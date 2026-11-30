@@ -222,9 +222,9 @@ textarea { resize: vertical; }
 .inline-error { color: #8c3025; }
 .pill { display: inline-flex; width: fit-content; border-radius: 99px; padding: 4px 8px; background: var(--olive-soft); color: var(--olive-dark); font-size: 11px; font-weight: 700; text-transform: capitalize; }
 
-.conversation { display: grid; gap: 14px; }
-.request-card { padding: 20px; }
-.request-question, .request-response { display: grid; grid-template-columns: 110px 1fr; gap: 18px; }
+.conversation { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.request-card { padding: 20px; overflow-wrap: anywhere; }
+.request-question, .request-response { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 18px; }
 .request-question > span, .request-response > span { color: var(--muted); font-size: 12px; font-weight: 700; }
 .request-question p { margin: 0; white-space: pre-wrap; line-height: 1.55; }
 .request-response { margin: 18px 0 0 18px; padding: 18px; background: var(--surface); border-radius: 12px; }
@@ -281,7 +281,7 @@ textarea { resize: vertical; }
 .interaction-metrics { margin-top: 16px; padding: 9px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .interaction-metrics-label { color: var(--ink); font-weight: 700; }
 @keyframes progress-spin { to { transform: rotate(360deg); } }
-.request-card footer { display: flex; align-items: center; gap: 7px; margin-top: 16px; color: var(--muted); font-size: 11px; text-transform: capitalize; }
+.request-card footer { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin-top: 16px; color: var(--muted); font-size: 11px; text-transform: capitalize; }
 .request-id-button { margin-left: auto; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; text-transform: none; }
 .status-dot { width: 7px; height: 7px; border-radius: 50%; background: #c19d45; }
 .status-complete { background: #6f8a58; }
@@ -899,7 +899,7 @@ button.editable-object-content:focus-visible, button.todo-item-content:focus-vis
   .routine-publish-actions .button { flex: 1; }
   .calendar-overview { overflow-x: auto; }
   .two-week-grid { min-width: 720px; }
-  .request-question, .request-response { grid-template-columns: 1fr; gap: 5px; }
+  .request-question, .request-response { grid-template-columns: minmax(0, 1fr); gap: 5px; }
   .request-response { margin-left: 0; }
   .turn-brief { margin-left: 0; }
   .composer-toolbar { align-items: flex-start; }
