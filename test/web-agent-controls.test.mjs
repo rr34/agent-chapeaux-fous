@@ -145,6 +145,8 @@ test("request cards open the whole trace in collapsed sections with a copy actio
   assert.match(app, /useState\("Copy trace"\)/);
   assert.match(app, /navigator\.clipboard\.writeText\(JSON\.stringify\(trace, null, 2\)\)/);
   assert.match(styles, /\.trace-panel \{/);
+  assert.match(styles, /\.trace-events \{[^}]*display: flex;[^}]*flex-direction: column;[^}]*overflow: auto;/);
+  assert.match(styles, /\.trace-event \{[^}]*flex: 0 0 auto;/);
 });
 
 test("request cards and traces explicitly copy the full request ID", () => {

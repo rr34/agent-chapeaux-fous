@@ -370,8 +370,8 @@ textarea { resize: vertical; }
 .trace-heading { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 18px 20px; border-bottom: 1px solid var(--line); }
 .trace-heading h2 { margin: 3px 0 0; font: 600 28px/1 "Newsreader", Georgia, serif; }
 .trace-actions { display: flex; gap: 8px; }
-.trace-events { min-height: 120px; display: grid; align-content: start; gap: 9px; overflow: auto; padding: 14px; }
-.trace-event { overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.trace-events { min-height: 120px; display: flex; flex-direction: column; gap: 9px; overflow: auto; padding: 14px; }
+.trace-event { flex: 0 0 auto; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
 .trace-event summary { padding: 11px 13px; cursor: pointer; color: var(--ink); font-size: 13px; font-weight: 700; }
 .trace-event pre { max-height: 60vh; margin: 0; padding: 13px; overflow: auto; border-top: 1px solid var(--line); background: var(--paper); color: var(--ink); font: 12px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 
