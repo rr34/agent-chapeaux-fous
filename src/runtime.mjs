@@ -1257,7 +1257,7 @@ export class SlayerRuntime {
         input: args.text,
         developerInstructions: joinedInstructions(
           orientationDeveloperInstructions,
-          temporalRepairContext(core, temporalFindings),
+          temporalRepairContext(orientation.structuredValue, temporalFindings),
         ),
         requestAttachmentInput: orientationBaseContext.orientationAttachmentInput
           ?? orientationBaseContext.requestAttachmentInput

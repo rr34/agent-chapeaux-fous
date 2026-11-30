@@ -906,18 +906,20 @@ boundaries must survive. Each orientation mapping contains complete source and
 destination role definitions. Every participant structurally includes its
 immediate container object, which recursively includes its own container until
 the outermost role explicitly contains `null`; orientation emits no ordered
-container arrays or role-name foreign keys. Application code deterministically normalizes that structure
-into the accepted core's role table, containment references, count equalities,
-and role-name mappings. This makes dangling semantic-role references
-unrepresentable in model output without an additional model interaction. One
+container arrays or role-name foreign keys. The version-5 Orientation response
+uses three action fields: `instruction`, one `targets` list for exact objects,
+object sets, directed relationship sets, or unresolved targets, and one `scope`
+list for participants, mappings, or result cardinalities that need verification.
+Leave `scope` empty when the instruction and targets sufficiently express the
+work. Application code normalizes the response into the version-4 accepted
+core before tool selection, including its existing target fields, role table,
+containment references, count equalities, and role-name mappings. This makes
+dangling semantic-role references unrepresentable in model output. One
 overall requested result and one destination
 container never make their members singular. Copy, move, transfer, migration,
 and conversion preserve member boundaries unless the user requests a merge,
-summary, bundle, consolidation, or another structural collapse. This version-4
-common-sense core deliberately moves multiplicity and mapping shape from prose
-inside the core to machine-checkable JSON fields; the exact request remains
-authoritative, and the prose objective and instructions remain its readable
-semantic summary.
+summary, bundle, consolidation, or another structural collapse. The exact
+request remains authoritative.
 After orientation, the application also creates a compact persistent intent
 state with five always-present buckets: `requested`, `observed`, `current`,
 `remaining`, and `cause`. `requested` is a stable projection of the accepted

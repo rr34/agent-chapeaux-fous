@@ -259,9 +259,11 @@ capability families, confirmed prepared-change references, and literal temporal
 resolutions. Outcome objects preserve continuity into execution and completion;
 they describe intended first-class final-state roles rather than rows, calls, or
 tool order. It does not select exact tools, copy full object bindings, generate
-audit policy, or restate generic safety prose. Application code verifies current
-selections and hydrates exact bindings before a separate schema-free interaction
-selects the initial exact tool names. Execution then receives the core, the
+audit policy, or restate generic safety prose. Orientation emits an instruction,
+targets, and scope per action. Application code normalizes these into the
+accepted core, verifies current selections, and hydrates exact bindings. A
+separate schema-free interaction selects the initial exact tool names.
+Execution then receives the core, the
 selection brief, and exact schemas only for those selected tools.
 
 **57. Object reference set** — A named immutable membership snapshot whose

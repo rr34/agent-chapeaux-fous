@@ -5,6 +5,14 @@ import {
 import { compactReferenceSets, referenceSetObjectRefs } from "./reference-sets.mjs";
 
 export const commonSenseCoreVersion = 4;
+export const orientationOutputVersion = 5;
+
+const targetBuckets = {
+  object: ["targetRefs", 500],
+  object_set: ["targetSetRefs", 100],
+  relationship_set: ["relationshipSetRefs", 100],
+  unresolved: ["unresolvedTargets", 20],
+};
 
 const text = (maximum = 2_000) => ({ type: "string", minLength: 1, maxLength: maximum });
 const textList = (maximumItems = 12, maximumText = 1_000) => ({
@@ -68,18 +76,22 @@ export function commonSenseCoreSchema({
   const allowedRelationshipSetRefs = [...new Set(relationshipSetRefs)].sort();
   const localObjectSetPattern = `^agent-slayer://requests/${encodeURIComponent(requestId).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/object-sets/[A-Za-z0-9._~-]+$`;
   const localRelationshipSetPattern = `^agent-slayer://requests/${encodeURIComponent(requestId).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/relationship-sets/[A-Za-z0-9._~-]+$`;
-  const selectableSetRefs = (availableRefs, localPattern) => ({
-    type: "array",
-    maxItems: 100,
-    uniqueItems: true,
-    items: availableRefs.length
+  const selectableSetRef = (availableRefs, localPattern) => (
+    availableRefs.length
       ? { anyOf: [{ type: "string", enum: availableRefs }, { type: "string", pattern: localPattern }] }
-      : { type: "string", pattern: localPattern },
+      : { type: "string", pattern: localPattern }
+  );
+  const exactTarget = (kind, ref) => ({
+    type: "object",
+    additionalProperties: false,
+    properties: { kind: { type: "string", enum: [kind] }, ref },
+    required: ["kind", "ref"],
   });
   const unresolvedTarget = {
     type: "object",
     additionalProperties: false,
     properties: {
+      kind: { type: "string", enum: ["unresolved"] },
       slot: { type: "string", pattern: "^[a-z][a-z0-9_]{0,79}$" },
       description: text(1_000),
       semanticType: {
@@ -89,7 +101,7 @@ export function commonSenseCoreSchema({
       role: text(200),
       cardinality: { type: "string", enum: ["one", "many"] },
     },
-    required: ["slot", "description", "semanticType", "role", "cardinality"],
+    required: ["kind", "slot", "description", "semanticType", "role", "cardinality"],
   };
   const semanticRoleName = { type: "string", pattern: "^[a-z][a-z0-9_]{0,79}$" };
   const semanticMultiplicity = {
@@ -143,12 +155,41 @@ export function commonSenseCoreSchema({
     },
     required: ["sourceRole", "destinationRole", "shape", "coverage", "preserveMemberBoundaries"],
   };
+  const outcomeScope = {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      description: {
+        ...text(1_000),
+        description: "One distinct requested result in ordinary language. Keep tags, relationships, field changes, and lifecycle effects in the instruction.",
+      },
+      targetRefs: {
+        ...enumArray(allowedObjectRefs, 500),
+        description: "Supplied existing objects that fill this result role. Leave empty for new or unresolved results.",
+      },
+      cardinality: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          minimum: { type: "integer", minimum: 0, maximum: 10000 },
+          maximum: { type: ["integer", "null"], minimum: 0, maximum: 10000 },
+          basis: {
+            type: "string",
+            enum: ["request", "inferred"],
+            description: "Use request when the user or exact selected set establishes the count. Inferred counts are advisory.",
+          },
+        },
+        required: ["minimum", "maximum", "basis"],
+      },
+    },
+    required: ["description", "targetRefs", "cardinality"],
+  };
   return {
     type: "object",
     additionalProperties: false,
     $defs: { semanticRole },
     properties: {
-      version: { type: "integer", enum: [commonSenseCoreVersion] },
+      version: { type: "integer", enum: [orientationOutputVersion] },
       mode: {
         type: "string",
         enum: ["act", "answer", "clarify"],
@@ -171,75 +212,34 @@ export function commonSenseCoreSchema({
           additionalProperties: false,
           properties: {
             instruction: text(1_500),
-            targetRefs: {
-              ...enumArray(allowedObjectRefs, 500),
-              description: "Only the exact supplied objects that the user intends this action to affect. Previously observed objects are evidence, not automatic targets; never copy a whole binding group merely because some members are relevant. Omit objects that have not been supplied as references.",
-            },
-            targetSetRefs: {
-              ...selectableSetRefs(allowedObjectSetRefs, localObjectSetPattern),
-              description: "Named exact object sets to which this action applies. Selecting a set selects every member exactly once.",
-            },
-            relationshipSetRefs: {
-              ...selectableSetRefs(allowedRelationshipSetRefs, localRelationshipSetPattern),
-              description: "Named exact directed relationship sets to preserve while carrying out this action. Never replace their edges with two independent object lists.",
-            },
-            unresolvedTargets: {
+            targets: {
               type: "array",
-              maxItems: 20,
-              items: unresolvedTarget,
-              description: "Target roles described by the user whose exact objects have not yet been supplied. Describe their ordinary-language semantic kind without choosing a capability resource type; execution may resolve them through an owning read. Do not invent an unresolved target for a tag label, relationship, field value, or other qualifier.",
-            },
-            semanticRoles: {
-              type: "array",
-              maxItems: 20,
-              items: { $ref: "#/$defs/semanticRole" },
-              description: "Machine-checkable number and container/member shape for semantic participants when that shape matters to scope or completion. Keep empty when exact target refs or ordinary prose already express all relevant multiplicity.",
-            },
-            mappings: {
-              type: "array",
-              maxItems: 20,
-              items: semanticMapping,
-              description: "Requested correspondence between semantic roles. Each mapping owns complete source and destination role definitions; do not repeat those endpoint roles in semanticRoles. Use this for copy, move, convert, split, merge, or transfer operations whose member boundaries or coverage must survive execution.",
-            },
-            outcomes: {
-              type: "array",
-              maxItems: 20,
-              description: "Compact semantic outcome roles whose final-state meaning and cardinality are already established by the request or an exact selected set. Describe one requested result once even when it contains many details. Do not choose a capability resource type, row shape, tool result type, or other concrete representation; execution binds authoritative resource types from owning tool contracts and receipts. Never invent an outcome for a tag, relationship, field value, lifecycle effect, receipt, or possible implementation.",
+              maxItems: Object.values(targetBuckets).reduce((sum, [, limit]) => sum + limit, 0),
+              uniqueItems: true,
+              description: "Only targets of this action. An exact set selects every member or directed edge. Use unresolved for a target that needs an owning read and preserve any literal locator in its description.",
               items: {
-                type: "object",
-                additionalProperties: false,
-                properties: {
-                  description: {
-                    ...text(1_000),
-                    description: "The requested final-state role and composition of this semantic result in ordinary language, without prescribing resource types, tools, or storage mechanics.",
-                  },
-                  targetRefs: {
-                    ...enumArray(allowedObjectRefs, 500),
-                    description: "Exact supplied existing objects that fill this semantic outcome role. Keep empty for results that do not exist yet or whose identities owning reads must resolve. The application derives their resource types from verified bindings.",
-                  },
-                  cardinality: {
-                    type: "object",
-                    additionalProperties: false,
-                    properties: {
-                      minimum: { type: "integer", minimum: 0, maximum: 10000 },
-                      maximum: { type: ["integer", "null"], minimum: 0, maximum: 10000 },
-                      basis: {
-                        type: "string",
-                        enum: ["request", "inferred"],
-                        description: "request means the exact request or exact selected set establishes this bound independently of execution. inferred is advisory semantic context only: it never restricts calls, competes for automatic receipt correlation, or proves completion failure.",
-                      },
-                    },
-                    required: ["minimum", "maximum", "basis"],
-                  },
-                },
-                required: ["description", "targetRefs", "cardinality"],
+                anyOf: [
+                  ...(allowedObjectRefs.length ? [exactTarget("object", objectRefValue)] : []),
+                  exactTarget("object_set", selectableSetRef(allowedObjectSetRefs, localObjectSetPattern)),
+                  exactTarget("relationship_set", selectableSetRef(allowedRelationshipSetRefs, localRelationshipSetPattern)),
+                  unresolvedTarget,
+                ],
+              },
+            },
+            scope: {
+              type: "array",
+              maxItems: 60,
+              description: "Machine-checkable scope only when it matters to execution or verification. Use a role for number or containment, a mapping for member correspondence, or a cardinality rule for a distinct result. A mapping already defines its endpoint roles. Leave empty when the request and targets suffice.",
+              items: {
+                anyOf: [
+                  { $ref: "#/$defs/semanticRole" },
+                  semanticMapping,
+                  outcomeScope,
+                ],
               },
             },
           },
-          required: [
-            "instruction", "targetRefs", "targetSetRefs", "relationshipSetRefs",
-            "unresolvedTargets", "semanticRoles", "mappings", "outcomes",
-          ],
+          required: ["instruction", "targets", "scope"],
         },
       },
       objectSets: {
@@ -503,7 +503,7 @@ export function commonSenseContext({
     "",
     ...(priorObjects.length ? [
       "## Exact previously verified object references",
-      "These are available identity evidence, not a target list. Put a stable reference in targetRefs only when the user intends that individual object to be affected by that action. Select individual members from a binding group; never copy the whole group merely because one or some members are relevant. Names without these bindings remain ordinary search text.",
+      "These are available identity evidence, not a target list. Use an object target only when the user intends that individual object to be affected. Select individual members from a binding group; never copy the whole group merely because one or some members are relevant. Names without these bindings remain ordinary search text.",
       JSON.stringify(priorObjects, null, 2),
       "",
     ] : []),
@@ -531,7 +531,7 @@ export function commonSenseContext({
     ] : []),
     "## Connected capability families",
     compactCapabilityCatalog(capabilityCatalog, requestText),
-    "Select capability families, not tools. Exact matched request vocabulary is strong routing evidence for the relevant part of the request when a generic noun could otherwise fit another family; prefer the declared alias unless the request explicitly names a different owner. Catalog resources explain family scope, but orientation must not choose a resource type or tool representation for a semantic outcome; execution binds representation from owning contracts and receipts. Catalog relationships describe edges and must never be recast as outcomes. You may point directly to supplied objects and supplied sets. You may also define a request-local object set or relationship set from supplied object refs, then select that set from an action. For every relationship set, declare the actual fromType and toType and preserve that direction in every edge. Describe not-yet-supplied targets in unresolvedTargets so execution can resolve them through an owning read. Keep a requested relationship, tag assignment, field change, or other non-object final state in the ordinary-language action and constraints; do not invent an outcome object for it.",
+    "Select capability families, not tools. Exact matched request vocabulary is strong routing evidence for the relevant part of the request when a generic noun could otherwise fit another family; prefer the declared alias unless the request explicitly names a different owner. Catalog resources explain family scope, but orientation must not choose a resource type or tool representation for a semantic outcome; execution binds representation from owning contracts and receipts. Catalog relationships describe edges and must never be recast as outcomes. You may point directly to supplied objects and supplied sets. You may also define a request-local object set or relationship set from supplied object refs, then select that set from an action. For every relationship set, declare the actual fromType and toType and preserve that direction in every edge. Use an unresolved target for an owning read to resolve. Keep a requested relationship, tag assignment, field change, or other non-object final state in the ordinary-language action and constraints; do not invent an outcome object for it.",
   ].join("\n");
 }
 
@@ -693,25 +693,12 @@ export function auditContext({
 }
 
 export const commonSenseInstructions = [
-  "You are the common-sense orientation phase of Time v3 Agent. Produce only the schema-constrained intent core.",
-  "Prioritize the exact current request and any explicit composer selections. Use older conversation only to resolve genuine references or continuations.",
-  "Describe the end state in ordinary language. Do not select tools, write audit policy, copy tool protocols, manufacture prohibitions, or turn preservation of unrelated state into verbose constraints.",
-  "Perform a number-and-shape check for every action. Use semanticRoles and mappings when singular containers, plural or potentially plural members, or copy/move/convert/split/merge correspondence materially affects scope or completion. Every participant must contain its complete immediate container object; that container recursively contains its own container, ending with null at the outermost role. Every mapping must contain the complete definitions of its sourceRole and destinationRole; put only unmapped roles in semanticRoles. One overall requested result or one destination container never makes its member collection singular.",
-  "Preserve collection member boundaries by default for copy, move, transfer, migration, and conversion. Use a one_to_one mapping with coverage=all and preserveMemberBoundaries=true when every source member must have one corresponding destination member. Use many_to_one only when the request actually asks to combine, summarize, bundle, consolidate, or otherwise collapse members.",
-  "Treat deliberate forms such as item(s) as strong evidence for one_or_more multiplicity, while still using the full request and domain relationships to understand number. Mapping shape and coverage express correspondence; the application derives count equality during normalization rather than receiving a role-name reference from orientation.",
-  "When the user plainly rejects an object the agent just created by mistake, include removal of that mistaken object in the requested end state; do not reduce the correction to emptying or ignoring it.",
-  "Use outcomes only for semantic result roles whose meaning and cardinality are already established by the exact request or an exact selected set. The application assigns stable action and outcome identities after orientation; do not manufacture correlation IDs. One requested result containing six listed details is one outcome, while six independently requested results may be six outcomes or one outcome with cardinality six.",
-  "Never choose or emit a capability resource type for an outcome. Do not predict the row, provider object, tool, or result shape that execution will discover; owning tool contracts and successful receipts bind that representation later. A tag, relationship, field value, lifecycle effect, receipt, or tool result is not an outcome object merely because it is part of the requested final state. Preserve it in the action instruction or an exact relationship set.",
-  "When the user only confirms one supplied provider-prepared change, preserve its reference ID on the action but do not create an outcome that merely restates execution, commitment, sending, deletion, or another effect of that confirmed change. Its exact successful receipt proves that effect.",
-  "Use cardinality basis=request only when the exact request or an exact selected set establishes the bound independently of execution. Use basis=inferred sparingly for genuinely useful semantic structure; inferred outcomes are advisory and never restrict tool calls, compete for automatic receipt correlation, or prove that completion failed.",
-  "A list of unresolved names, email addresses, search keys, or other lookup values does not by itself establish the number of distinct first-class objects: several keys may resolve to one object, one key may resolve to several, or current evidence may change whether creation is needed. Do not turn the input-list length into basis=request outcome cardinality unless the request independently requires that many distinct objects.",
-  "For a batch, write one action and directly select exact object refs or an exact object set. A binding is identity evidence, not proof that every member is a current target. Use separate actions only for genuinely different requested operations.",
-  "When the request specifies pairings, preserve them as one typed directed relationship set with one exact fromRef/toRef edge per pairing and the actual fromType/toType contract. Never represent pairings as two independent lists, because that loses correspondence.",
-  "You may define request-local sets only from object refs supplied in this orientation interaction. Put targets that still require search or resolution in unresolvedTargets instead of inventing refs; describe only their ordinary-language semantic kind, never a capability resource type.",
-  "Select the smallest plausible capability-family set. A capability family says where execution belongs; exact tool selection happens later from exact schemas.",
-  "Use contextRequests only for advertised read-only context that execution genuinely needs. Explicit composer selections are verified automatically.",
-  "When the request names a weekday or relative calendar date that governs execution, record the literal, source event, IANA time zone, weekday, resolved local date, role, and affected field in temporalResolutions.",
-  "Use mode act only when the requested end state requires an application mutation. Use answer for read-only retrieval, analysis, explanation, or writing, including work that needs read-only application tools. Use clarify only for a genuine unresolved ambiguity that blocks a correct result.",
+  "In common-sense orientation, return only the structured intent core. Describe the requested end state in ordinary language and select the relevant capability families. Leave exact tools and implementation to later calls.",
+  "Prioritize the current request and explicit composer selections. Use history only to resolve references or continuations. Preserve exact scope and constraints. Ask only when a material ambiguity blocks progress and only the user can resolve it.",
+  "Check each action for materially different counts or shapes. One destination or preview can contain many members. Treat deliberate forms like item(s) as evidence for one_or_more.",
+  "Preserve separate members when copying, moving, transferring, migrating, or converting a collection. Use a one-to-one mapping covering every source member when each must have its own result. Combine members only when requested.",
+  "Count outcomes by the distinct results the user requested. Lookup values alone do not establish how many distinct objects exist. Use inferred bounds sparingly.",
+  "Include removal when the user plainly rejects an object the agent just created by mistake. For a bare confirmation of one prepared change, record its exact reference without adding an outcome that restates the confirmed effect.",
 ].join("\n");
 
 export const toolSelectionInstructions = [
@@ -790,10 +777,38 @@ export function intentContinuityProblem(core) {
   return null;
 }
 
+function unpackOrientationAction({ instruction, targets, scope }) {
+  const action = {
+    instruction, targetRefs: [], targetSetRefs: [], relationshipSetRefs: [], unresolvedTargets: [],
+    semanticRoles: [], mappings: [], outcomes: [],
+  };
+  for (const { kind, ...target } of targets) {
+    const [field, limit] = targetBuckets[kind];
+    const value = kind === "unresolved" ? target : target.ref;
+    if (kind !== "unresolved" && action[field].includes(value)) {
+      throw new Error(`Orientation action repeats a ${kind} target`);
+    }
+    if (action[field].length === limit) {
+      throw new Error(`Orientation action has more than ${limit} ${kind} targets`);
+    }
+    action[field].push(value);
+  }
+  for (const rule of scope) {
+    const bucket = rule.sourceRole ? action.mappings
+      : rule.cardinality ? action.outcomes : action.semanticRoles;
+    if (bucket.length === 20) throw new Error("Orientation action has too many scope rules of one type");
+    bucket.push(rule);
+  }
+  return action;
+}
+
 export function connectCoreIntent(core) {
+  const fromOrientation = core.version === orientationOutputVersion;
   return {
     ...core,
-    actions: (core.actions ?? []).map((action, actionIndex) => {
+    ...(fromOrientation ? { version: commonSenseCoreVersion } : {}),
+    actions: (core.actions ?? []).map((rawAction, actionIndex) => {
+      const action = fromOrientation ? unpackOrientationAction(rawAction) : rawAction;
       const { outcomeObjects: legacyOutcomes, ...semanticAction } = action;
       const semanticRoles = [];
       const addRole = (role) => {

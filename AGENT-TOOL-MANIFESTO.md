@@ -711,15 +711,17 @@ Agent Slayer uses a structured loop derived from the military OODA loop:
    sets, unresolved target slots, explicit constraints, genuine questions,
    context needs, and capability families. Do not select capability resource
    types, exact tools, result shapes, or audits.
+   Each model-output action has an instruction, one list of exact or unresolved
+   targets, and one scope list. Scope carries roles, mappings, or result counts
+   only when execution or verification needs the structure.
    Mapping output contains complete source and destination semantic-role
    definitions. Every participant contains its immediate container object,
    which recursively contains its own container and terminates with `null` at
    the outermost role; there is no separately ordered container path or
    role-name foreign key. Application code
-   deterministically normalizes those self-contained correspondences into the
-   accepted core's role table, containment references, count equalities, and
-   role-name edges, so semantic-role integrity does not require another model
-   call.
+   deterministically normalizes targets and scope into the accepted core's
+   target fields, role table, containment references, count equalities, and
+   role-name edges.
    The application then projects that accepted core into a compact persistent
    intent state whose always-present buckets are `requested`, `observed`,
    `current`, `remaining`, and `cause`. The requested bucket is immutable for

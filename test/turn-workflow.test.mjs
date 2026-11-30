@@ -7,6 +7,7 @@ import { ToolRegistry } from "../src/tools/registry.mjs";
 import { registerNativeCapabilities } from "../src/native-capabilities.mjs";
 import { registerNativeObjectContextView } from "../src/native-object-search.mjs";
 import { objectInputBindingsMetadataKey } from "../src/object-input-bindings.mjs";
+import { orientationOutput } from "./orientation-fixture.mjs";
 
 function usage(totalTokens) {
   return {
@@ -48,20 +49,11 @@ function core(overrides = {}) {
     temporalResolutions: [],
     ...overrides,
   };
-  return {
+  return orientationOutput({
     ...value,
-    actions: value.actions.map((action) => ({
-      targetSetRefs: [],
-      relationshipSetRefs: [],
-      unresolvedTargets: [],
-      semanticRoles: [],
-      mappings: [],
-      outcomes: [],
-      ...action,
-    })),
     objectSets: value.objectSets ?? [],
     relationshipSets: value.relationshipSets ?? [],
-  };
+  });
 }
 
 function fakeLedger({

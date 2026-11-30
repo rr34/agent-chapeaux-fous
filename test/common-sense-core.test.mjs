@@ -19,6 +19,11 @@ import {
   toolSelectionSchema,
 } from "../src/common-sense-core.mjs";
 import { nativeCapabilityManifest } from "../src/native-capabilities.mjs";
+import { orientationOutput } from "./orientation-fixture.mjs";
+
+function parseOrientation(value, schema) {
+  return parseStructuredModelOutput(JSON.stringify(orientationOutput(value)), schema, "Orientation");
+}
 
 function validCore() {
   return {
@@ -69,18 +74,19 @@ test("the common-sense core is compact, batch-shaped, and contains no tool plann
     ],
   });
   const value = validCore();
-  assert.deepEqual(parseStructuredModelOutput(JSON.stringify(value), schema, "Orientation"), value);
+  const parsed = parseOrientation(value, schema);
+  assert.deepEqual(Object.keys(parsed.actions[0]), ["instruction", "targets", "scope"]);
   assert.deepEqual(coreTargetRefs(value), value.actions[0].targetRefs);
   assert.equal(Object.hasOwn(schema.properties, "requiredTools"), false);
   assert.equal(Object.hasOwn(schema.properties, "audit"), false);
   assert.equal(Object.hasOwn(schema.properties, "conversationState"), false);
   assert.equal(Object.hasOwn(schema.properties, "completionCriteria"), false);
   assert.equal(Object.hasOwn(
-    schema.properties.actions.items.properties.outcomes.items.properties,
+    schema.properties.actions.items.properties.scope.items.anyOf[2].properties,
     "objectType",
   ), false);
   assert.equal(Object.hasOwn(
-    schema.properties.actions.items.properties.unresolvedTargets.items.properties,
+    schema.properties.actions.items.properties.targets.items.anyOf.at(-1).properties,
     "objectType",
   ), false);
   const orientationRoleSchema = schema.$defs.semanticRole;
@@ -91,11 +97,12 @@ test("the common-sense core is compact, batch-shaped, and contains no tool plann
     orientationRoleSchema.properties.container.anyOf[0].$ref,
     "#/$defs/semanticRole",
   );
-  const orientationMappingSchema = schema.properties.actions.items.properties.mappings.items;
+  const orientationMappingSchema = schema.properties.actions.items.properties.scope.items.anyOf[1];
   assert.ok(orientationMappingSchema.required.includes("sourceRole"));
   assert.ok(orientationMappingSchema.required.includes("destinationRole"));
   assert.match(schema.properties.mode.description, /act only when.*mutation/i);
-  const connected = connectCoreIntent(value);
+  const connected = connectCoreIntent(parsed);
+  assert.deepEqual(connected, connectCoreIntent(value));
   assert.equal(connected.actions[0].actionId, "action_1");
   assert.equal(connected.actions[0].outcomes[0].outcomeId, "outcome_1");
   assert.equal(intentContinuityProblem(connected), null);
@@ -142,8 +149,8 @@ test("the core represents singular containers and plural member preservation exp
       }],
     }],
   };
-  const parsed = parseStructuredModelOutput(JSON.stringify(value), schema, "Orientation");
-  assert.equal(parsed.actions[0].mappings[0].sourceRole.role, "source_members");
+  const parsed = parseOrientation(value, schema);
+  assert.equal(parsed.actions[0].scope[0].sourceRole.role, "source_members");
   const connected = connectCoreIntent(parsed);
   assert.equal(intentContinuityProblem(connected), null);
   assert.equal(connected.actions[0].semanticRoles[3].sameCountAs, "source_members");
@@ -151,6 +158,32 @@ test("the core represents singular containers and plural member preservation exp
 
   connected.actions[0].mappings[0].toRole = "missing_members";
   assert.match(intentContinuityProblem(connected), /references an unknown role/u);
+});
+
+test("a simple Orientation action preserves an unresolved locator without scope rules", () => {
+  const schema = commonSenseCoreSchema({ capabilities: ["integration:accounting"] });
+  const target = {
+    slot: "import_job",
+    description: "Resolve the supplied accounting://statement-import-jobs/example reference.",
+    semanticType: "Accounting import job",
+    role: "source",
+    cardinality: "one",
+  };
+  const value = {
+    ...orientationOutput(validCore()),
+    capabilities: ["integration:accounting"],
+    actions: [{
+      instruction: "Prepare a pending transaction-list preview and stop for approval.",
+      targets: [{ kind: "unresolved", ...target }],
+      scope: [],
+    }],
+  };
+  const parsed = parseStructuredModelOutput(JSON.stringify(value), schema, "Orientation");
+  const [action] = connectCoreIntent(parsed).actions;
+  assert.deepEqual(action.unresolvedTargets, [target]);
+  assert.deepEqual(action.targetRefs, []);
+  assert.deepEqual(action.outcomes, []);
+  assert.deepEqual(action.mappings, []);
 });
 
 test("self-contained mapping endpoints prevent the Accounting orientation dangling-role failure", () => {
@@ -189,7 +222,7 @@ test("self-contained mapping endpoints prevent the Accounting orientation dangli
   };
 
   const connected = connectCoreIntent(
-    parseStructuredModelOutput(JSON.stringify(value), schema, "Orientation"),
+    parseOrientation(value, schema),
   );
   assert.deepEqual(
     connected.actions[0].semanticRoles.map(({ role }) => role),
@@ -252,7 +285,7 @@ test("nested containers merge repeated Accounting roles without an order convent
   };
 
   const connected = connectCoreIntent(
-    parseStructuredModelOutput(JSON.stringify(value), schema, "Orientation"),
+    parseOrientation(value, schema),
   );
   assert.deepEqual(connected.actions[0].semanticRoles.map(({ role }) => role), [
     "import_job", "selected_account", "source_evidence", "dated_source_movements",
@@ -262,7 +295,6 @@ test("nested containers merge repeated Accounting roles without an order convent
 });
 
 test("read-only work is answer mode and current receipts can correct factual premises", () => {
-  assert.match(commonSenseInstructions, /answer for read-only retrieval/i);
   assert.match(commonSenseInstructions, /rejects an object the agent just created by mistake/i);
   assert.match(commonSenseExecutionInstructions(validCore(), []), /Tool results are authoritative for current facts/);
   assert.match(commonSenseExecutionInstructions(validCore(), []), /successful owning-domain read is sufficient evidence/);
@@ -319,22 +351,22 @@ test("the core rejects unavailable capability families, context views, and objec
   const wrongCapability = validCore();
   wrongCapability.capabilities = ["calendar"];
   assert.throws(
-    () => parseStructuredModelOutput(JSON.stringify(wrongCapability), schema, "Orientation"),
+    () => parseOrientation(wrongCapability, schema),
     /capabilities\[0\] must be one of/,
   );
 
   const wrongContext = validCore();
   wrongContext.contextRequests = ["contacts.active_tags"];
   assert.throws(
-    () => parseStructuredModelOutput(JSON.stringify(wrongContext), schema, "Orientation"),
+    () => parseOrientation(wrongContext, schema),
     /contextRequests\[0\] must be one of/,
   );
 
   const wrongObject = validCore();
   wrongObject.actions[0].targetRefs = ["agent-slayer://todos/10"];
   assert.throws(
-    () => parseStructuredModelOutput(JSON.stringify(wrongObject), schema, "Orientation"),
-    /targetRefs\[0\] must be one of/,
+    () => parseOrientation(wrongObject, schema),
+    /targets\[0\] does not match any allowed schema/,
   );
 });
 
@@ -375,12 +407,10 @@ test("orientation contains families and selections but no exact tool catalog", (
   assert.match(context, /never copy the whole group/i);
   assert.doesNotMatch(context, /todo_complete_batch/);
   assert.match(commonSenseInstructions, /common-sense orientation/i);
-  assert.match(commonSenseInstructions, /Never choose or emit a capability resource type/i);
-  assert.match(commonSenseInstructions, /not proof that every member is a current target/i);
-  assert.match(commonSenseInstructions, /Do not predict the row, provider object, tool, or result shape/i);
-  assert.match(commonSenseInstructions, /tag, relationship, field value/i);
-  assert.match(commonSenseInstructions, /list of unresolved names, email addresses, search keys/i);
-  assert.match(commonSenseInstructions, /number-and-shape check for every action/i);
+  assert.match(commonSenseInstructions, /select the relevant capability families.*Leave exact tools/i);
+  assert.match(commonSenseInstructions, /prioritize the current request and explicit composer selections/i);
+  assert.match(commonSenseInstructions, /lookup values alone do not establish how many distinct objects exist/i);
+  assert.match(commonSenseInstructions, /one destination or preview can contain many members/i);
   assert.match(commonSenseInstructions, /item\(s\).*one_or_more/i);
   assert.match(auditInstructions, /one aggregate does not satisfy.*one-to-one/is);
   assert.match(auditInstructions, /missing or partial mechanical outcome-reference correlation/i);
@@ -412,7 +442,7 @@ test("tool selection is compact, schema-free, and cannot invent a tool", () => {
   assert.match(context, /provider-published routing summaries, not callable schemas/i);
   assert.doesNotMatch(context, /inputSchema|additionalProperties/);
   assert.match(toolSelectionInstructions, /Do not predict arguments, results, call order/i);
-  assert.match(commonSenseInstructions, /only confirms one supplied provider-prepared change/i);
+  assert.match(commonSenseInstructions, /bare confirmation of one prepared change.*record its exact reference without adding an outcome/i);
 });
 
 test("orientation distinguishes first-class objects from relationship effects", () => {
@@ -576,5 +606,5 @@ test("the core can define and select exact relationship sets from supplied objec
       }],
     }],
   };
-  assert.deepEqual(parseStructuredModelOutput(JSON.stringify(value), schema, "Orientation"), value);
+  assert.deepEqual(connectCoreIntent(parseOrientation(value, schema)), connectCoreIntent(value));
 });
