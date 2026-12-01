@@ -86,7 +86,7 @@ export function constrainToolObjectInputs(toolDefinition, selectedGroups = [], o
 
 export function objectInputBindingProblem({
   toolDefinition, argumentsObject, selectedGroups = [], observedGroups = [],
-  completeGroups = [],
+  completeGroups = [], exactSubjectGroups = [],
 }) {
   const contract = toolDefinition?.metadata?.[objectInputBindingsMetadataKey];
   if (!contract) return null;
@@ -94,6 +94,16 @@ export function objectInputBindingProblem({
     const supplied = valuesAt(argumentsObject, pointerSegments(binding.path))
       .filter((value) => value !== undefined && value !== null);
     if (!supplied.length) continue;
+    if (toolDefinition.annotations?.readOnlyHint !== true
+      && (binding.role ?? defaultObjectBindingRole) === defaultObjectBindingRole) {
+      const subjects = referencesFor(toolDefinition, binding.objectType, exactSubjectGroups, []);
+      if (subjects.length) {
+        const authorized = new Set(subjects.map((object) => object[binding.value]));
+        if (supplied.some((value) => !authorized.has(value))) {
+          return `${toolDefinition.name}${binding.path} must use the exact subjects selected for this request: ${JSON.stringify(modelReferences(subjects, binding))}`;
+        }
+      }
+    }
     const references = referencesFor(
       toolDefinition, binding.objectType, selectedGroups, observedGroups,
     );

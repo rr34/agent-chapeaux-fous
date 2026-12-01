@@ -570,8 +570,9 @@ publishes mappings for every tool input that consumes one of its first-class
 objects and keeps those mappings in contract tests.
 
 The callable schema remains the owning provider's exact schema. The application
-does not inject historical ID enums, treat an orientation selection as an
-authorization allow-list, or change the schema after a read. At the call
+does not inject historical ID enums or change the schema after a read. A selected
+subject establishes target scope for a write. Authorization to perform that
+write still comes from the user's request and the owning tool's checks. At the call
 boundary, every mapped ID or reference must still match a verified binding of
 the declared type and owning source. A substituted, guessed, conventional, or
 unidentified value such as `1` therefore cannot reach the tool. The verified
@@ -827,9 +828,17 @@ literal effect and retained history rather than claiming permanent erasure. An
 explicit request for physical or permanent erasure remains distinct and cannot
 be satisfied by a reversible lifecycle transition.
 
+When the accepted core selects exact subjects and has no unresolved target
+slots, a mutation's declared `subject` inputs of the same type and source stay
+within that selection. Owning reads and separately declared supporting roles
+remain available as the approach changes. Unresolved targets can be discovered
+through the owning read and binding contracts.
+
 Completion of an authorized mutation requires a successful receipt for the
-exact bound tool and arguments. Status reads and receipt inspection provide
-evidence for audit; the exact mutation receipt proves completion.
+exact bound tool and arguments. Agent Slayer checks for a successful mutation
+receipt even when audit judges the work complete. Status reads and receipt
+inspection provide evidence for audit, which may be needed to determine whether
+the mutation's actual effects satisfy the requested outcome.
 
 Tool expansion preserves a source-and-outcome index of same-request receipts.
 Bounded continuation context favors recent evidence and uses deterministic
@@ -1394,6 +1403,13 @@ application-owned native tool only when its registration explicitly opts into
 the confirmation handoff. Its `onApproval.tool` must resolve to a current
 native tool and its arguments must validate against that tool's exact schema.
 This opt-in does not make ordinary native results executable handoffs.
+
+A final tool that always requires an approved handoff declares
+`_meta["agent-slayer/requires-prepared-approval"]: true` on MCP or
+`requiresPreparedApproval: true` on its native registration. The dispatcher
+requires the exact confirmed tool and arguments even when there is no pending
+handoff in the current context. The owning provider revalidates its prepared
+change and enforces its own authorization.
 
 The Agent completes every available preparation and validation step before
 asking for final confirmation. An MCP or explicitly opted-in native tool emits

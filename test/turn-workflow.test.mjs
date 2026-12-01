@@ -479,6 +479,33 @@ test("the normal mutation path orients, selects tools without schemas, executes,
   assert.equal(intentStates[2].payload.state.remaining.status, "complete");
 });
 
+test("an approval-only tool and unsupported completion claim are blocked without a prepared handoff", async () => {
+  const registry = new ToolRegistry();
+  const ledger = fakeLedger();
+  const name = "remote_example_publish";
+  registry.register({
+    name, source: "mcp:example", capabilityId: "integration:example", description: "Publish the approved draft.",
+    annotations: { readOnlyHint: false }, metadata: { "agent-slayer/requires-prepared-approval": true },
+    parameters: { type: "object" },
+    async execute() { assert.fail("The provider must never receive an unapproved call"); },
+  });
+  const runtime = runtimeWith({ registry, ledger, requests: [], async runTurn(payload, index) {
+    if (index === 0) return completed(JSON.stringify(core({ capabilities: ["integration:example"] })));
+    if (payload.outputSchema) return completed(JSON.stringify({
+      version: 1, outcome: "complete", requiresUserInput: false, missingInformation: [],
+      summary: "Published.", satisfied: [], remaining: [], responseCorrection: null, repairInstructions: [],
+    }));
+    if (index === 1) {
+      const result = await payload.onToolCall({ tool: name, callId: "publish", arguments: { id: 12 } });
+      assert.match(result.error, /requires approval of its exact prepared change/);
+    }
+    return completed("Published.");
+  } });
+  const result = await runtime.run({ requestId: "request-publish", requestEventId: "event-current", text: "Publish the draft." });
+  assert.match(result, /could not verify/i);
+  assert.ok(ledger.events.some(({ type, error }) => type === "completion.guard" && error.includes("MUTATION_RECEIPT_REQUIRED")));
+});
+
 test("a confirmed action keeps its shared target tool available while another action remains pending", async () => {
   const requests = [];
   const targetTool = "remote_accounting_commit_transaction_import";

@@ -69,6 +69,23 @@ test("the call boundary rejects a substituted ID and accepts the exact bound ID"
   }), null);
 });
 
+test("exact mutation subjects exclude newly observed substitutes while reads and supporting roles can use them", () => {
+  const binding = { path: "/item_id", objectType: "example.item", value: "id" };
+  const definition = { name: "example_update", source: "mcp:example",
+    metadata: { [objectInputBindingsMetadataKey]: { ...contract, bindings: [binding] } } };
+  const group = (id) => ({ type: "example.item", source: "mcp:example", mention: "Item", sourceEventSeqs: [1],
+    objects: [{ id, ref: `example://items/${id}`, display: `Item ${id}` }] });
+  const request = { toolDefinition: definition, argumentsObject: { item_id: 2 },
+    selectedGroups: [group(1)], exactSubjectGroups: [group(1)], observedGroups: [group(2)] };
+  assert.match(objectInputBindingProblem(request), /exact subjects selected/);
+  assert.equal(objectInputBindingProblem({ ...request, argumentsObject: { item_id: 1 } }), null);
+  assert.equal(objectInputBindingProblem({ ...request,
+    toolDefinition: { ...definition, annotations: { readOnlyHint: true } } }), null);
+  assert.equal(objectInputBindingProblem({ ...request, toolDefinition: { ...definition,
+    metadata: { [objectInputBindingsMetadataKey]: { ...contract, bindings: [{ ...binding, role: "destination" }] } },
+  } }), null);
+});
+
 test("singleton inputs may choose one verified object while explicit batch selections require the complete set", () => {
   const selectedBatch = [{
     ...selected[0],

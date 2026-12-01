@@ -238,6 +238,7 @@ export function registerPaymentTools(registry, payments) {
 
   registry.register({
     name: "payment_invoice_send",
+    requiresPreparedApproval: true,
     description: "Send one exact prepared invoice after the user approved its returned confirmation handoff. The preview digest must match; this externally emails the payer through Stripe.",
     outputSchema: { type: "object", properties: {
       status: { type: "string" }, idempotentReplay: { type: "boolean" }, invoice: invoiceSchema,

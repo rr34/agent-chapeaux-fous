@@ -13,6 +13,7 @@ import {
   incompleteReceiptResponse,
   pendingConfirmationFindings,
   pendingConfirmationResponse,
+  preparedApprovalMetadataKey,
 } from "./deferred-actions.mjs";
 import {
   requestCapabilityCatalog,
@@ -162,6 +163,16 @@ export function needsPriorOperationalEvidence(requestText, selectedObjectCandida
 
 function needsLocalCalendar(requestText) {
   return localCalendarCue.test(String(requestText ?? ""));
+}
+
+function missingMutationEvidence(core, receipts, registry) {
+  if (core.mode !== "act" || !core.actions.length || receipts.some((receipt) => (
+    receipt.ok && registry.get(receipt.tool)?.annotations?.readOnlyHint === false
+  ))) return null;
+  return {
+    code: "MUTATION_RECEIPT_REQUIRED",
+    message: "There is no successful tool receipt verifying that a requested change was made.",
+  };
 }
 
 function exceptionalAuditReasons({ core, receipts, registry, findings, requestText }) {
@@ -1674,6 +1685,8 @@ export class SlayerRuntime {
       temporalResolutions: core.temporalResolutions,
       objectReferences: selectedObjectReferences,
       completeObjectReferences,
+      exactSubjectGroups: core.actions.every(({ unresolvedTargets }) => !unresolvedTargets?.length)
+        ? selectedObjectReferences : [],
       initialObjectReferences: mergeObjectReferenceGroups([
         ...executionObjectReferences,
         ...reusableReferencedObjectReferences,
@@ -1733,6 +1746,8 @@ export class SlayerRuntime {
       receipts: execution.receipts,
       confirmedActionReferences,
     });
+    const missingMutation = missingMutationEvidence(core, execution.receipts, this.registry);
+    if (missingMutation) receiptFindings.push(missingMutation);
     const intentFindings = intentOutcomeFindings({
       core,
       receipts: execution.receipts,
@@ -1743,6 +1758,23 @@ export class SlayerRuntime {
       execution.receipts,
       confirmedActionReferences,
     );
+    const finishPendingConfirmation = (stage, { text, receipts }, findings) => {
+      const reference = findings.length === 1 && core.actions.length === 1
+        ? receipts.find((receipt) => receipt.ok
+          && receipt.deferredActionReference?.referenceId === findings[0].referenceId)?.deferredActionReference
+        : null;
+      const response = reference?.confirmationInstruction ?? pendingConfirmationResponse(text);
+      intentState = reconcileIntentState(intentState, {
+        stage, outcome: "needs_information", remaining: findings.map(({ message }) => message),
+      });
+      persistIntentState("awaiting_confirmation");
+      this.ledger.append({
+        type: "confirmation.required", phase: "end", status: "complete", actorType: "service",
+        actorName: "Confirmation gate", channel, turnId: args.requestId,
+        name: "Waiting for user confirmation", content: response, payload: { findings },
+      });
+      return response;
+    };
     const terminalFindings = terminalToolFailureFindings(execution.receipts);
     intentState = observeIntentState(intentState, {
       stage: "execution",
@@ -1771,20 +1803,7 @@ export class SlayerRuntime {
         : joinedInstructions(execution.text, notice);
     }
     if (confirmationFindings.length > 0) {
-      const response = pendingConfirmationResponse(execution.text);
-      intentState = reconcileIntentState(intentState, {
-        stage: "execution",
-        outcome: "needs_information",
-        remaining: confirmationFindings.map(({ message }) => message),
-      });
-      persistIntentState("awaiting_confirmation");
-      this.ledger.append({
-        type: "confirmation.required", phase: "end", status: "complete", actorType: "service",
-        actorName: "Confirmation gate", channel, turnId: args.requestId,
-        name: "Waiting for user confirmation", content: response,
-        payload: { findings: confirmationFindings },
-      });
-      return response;
+      return finishPendingConfirmation("execution", execution, confirmationFindings);
     }
 
     const executionFindings = [...receiptFindings];
@@ -1844,6 +1863,10 @@ export class SlayerRuntime {
         intentState,
       }),
       outputSchema: completionAuditSchema,
+      acceptValue: (value) => missingMutation && value.outcome === "complete" ? {
+        ...value, outcome: "repair_needed", summary: missingMutation.message,
+        remaining: [missingMutation.message],
+      } : value,
       runTimeoutMs: remainingTimeoutMs(),
     });
     intentState = reconcileIntentState(intentState, {
@@ -1916,6 +1939,8 @@ export class SlayerRuntime {
       receipts: repair.receipts,
       confirmedActionReferences,
     });
+    const missingRepairMutation = missingMutationEvidence(core, repair.receipts, this.registry);
+    if (missingRepairMutation) finalFindings.push(missingRepairMutation);
     const repairIntentFindings = intentOutcomeFindings({
       core,
       receipts: repair.receipts,
@@ -1928,6 +1953,8 @@ export class SlayerRuntime {
       findings: finalFindings,
     });
     persistIntentState("repair");
+    const repairConfirmations = pendingConfirmationFindings(repair.receipts, confirmedActionReferences);
+    if (repairConfirmations.length > 0) return finishPendingConfirmation("repair", repair, repairConfirmations);
     if (finalFindings.length) {
       const response = incompleteReceiptResponse(finalFindings);
       intentState = reconcileIntentState(intentState, {
@@ -2022,7 +2049,7 @@ export class SlayerRuntime {
     isolatedConversation = false, conversationStartEventSeq = 0, initialReceipts = [],
     activeActionReferences = [], confirmedActionReferences = [],
     preparedCapabilityContext = null, temporalResolutions = [], objectReferences = [],
-    completeObjectReferences = [], initialObjectReferences = [],
+    completeObjectReferences = [], initialObjectReferences = [], exactSubjectGroups = [],
     intentCore = null,
   }) {
     const registeredTools = this.registry.toolDefinitions();
@@ -2544,7 +2571,7 @@ export class SlayerRuntime {
                 return { ok: false, error: message };
               }
             }
-            if (workflowStep) {
+            {
               const referenceProblem = deferredActionArgumentProblem(
                 name,
                 toolArguments,
@@ -2556,6 +2583,8 @@ export class SlayerRuntime {
                   )),
                   ...generatedActionReferences,
                 ],
+                registeredTool?.requiresPreparedApproval === true
+                  || registeredTool?.metadata?.[preparedApprovalMetadataKey] === true,
               );
               if (referenceProblem) {
                 failedToolAttempts.add(attemptKey);
@@ -2682,6 +2711,7 @@ export class SlayerRuntime {
               selectedGroups: currentObjectReferences,
               observedGroups: currentObservedObjectReferences,
               completeGroups: currentCompleteObjectReferences,
+              exactSubjectGroups,
             });
             if (objectBindingProblem) {
               sameRequestReceipts.push({

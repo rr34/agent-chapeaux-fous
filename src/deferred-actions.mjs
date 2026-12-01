@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { schemaProblem } from "./tools/registry.mjs";
 
 const receiptInspectionTool = /(?:^|_)tool_receipt_(?:list|read)$/u;
+export const preparedApprovalMetadataKey = "agent-slayer/requires-prepared-approval";
 
 function canonical(value) {
   if (Array.isArray(value)) return value.map(canonical);
@@ -107,6 +108,7 @@ export function extractDeferredActionReference({
     sourceUpstreamTool: toolDefinition.upstreamName ?? null,
     sourceRequestId: requestId,
     sourceReceiptEventSeq: Number.isSafeInteger(receiptEventSeq) ? receiptEventSeq : null,
+    confirmationInstruction: action.candidate.nextAction.instruction.trim(),
     targetTool: target.name,
     targetUpstreamTool: target.upstreamName ?? null,
     arguments: argumentsObject,
@@ -172,9 +174,9 @@ export function deferredActionArgumentProblem(
   argumentsObject,
   confirmedReferences,
   activeReferences = confirmedReferences,
+  requiresPreparedApproval = false,
 ) {
   const relevant = activeReferences.filter(({ targetTool }) => targetTool === toolName);
-  if (relevant.length === 0) return null;
   const confirmedForTool = confirmedReferences.filter(({ targetTool }) => targetTool === toolName);
   const confirmed = confirmedForTool.some((reference) => (
     reference.targetTool === toolName && sameValue(argumentsObject, reference.arguments)
@@ -183,6 +185,9 @@ export function deferredActionArgumentProblem(
   if (confirmedForTool.length > 0) {
     return "This call does not match the exact prepared change the user confirmed. Do not retry with guessed or substituted identifiers or arguments; use only the exact saved invocation.";
   }
+  if (relevant.length === 0) return requiresPreparedApproval
+    ? "This operation requires approval of its exact prepared change. Prepare it through the owning tool and present its confirmation question."
+    : null;
   return "This prepared write is waiting for the user's confirmation and cannot run in the same request that prepared it. Do not retry it now. Tell the user what the preview contains and ask for a simple yes or no. Never mention internal references, orientation state, or invocation details.";
 }
 

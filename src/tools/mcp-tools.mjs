@@ -17,6 +17,7 @@ import {
   validateObjectInputBindings,
 } from "../object-input-bindings.mjs";
 import { attachModelInputAttachments } from "../model-input-attachments.mjs";
+import { preparedApprovalMetadataKey } from "../deferred-actions.mjs";
 import {
   outcomeEvidenceBindingSchemaProblem,
   outcomeEvidenceBindingsMetadataKey,
@@ -38,6 +39,10 @@ export function validateDiscoveredMcpTools(tools, { serverName, serverInfo } = {
   let objectCatalogBytes = 0;
   for (const tool of tools) {
     const label = `${serverName} ${tool.name}`;
+    if (Object.hasOwn(tool._meta ?? {}, preparedApprovalMetadataKey)
+      && (tool._meta[preparedApprovalMetadataKey] !== true || tool.annotations?.readOnlyHint === true)) {
+      throw new Error(`${label} requires a mutating tool and true for _meta["${preparedApprovalMetadataKey}"]`);
+    }
     const published = tool._meta?.[toolDescriptionMetadataKey];
     if (owned && !published) {
       throw new Error(`${label} requires _meta["${toolDescriptionMetadataKey}"] for an owned MCP`);
