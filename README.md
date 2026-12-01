@@ -787,7 +787,9 @@ ignored by Git and loaded by the process before configuration is evaluated.
 Set `OPENAI_API_KEY` and the desired `SLAYER_MODEL` in `.env`, then restart the
 process. The key remains server-side,
 is absent from health and traces, and is redacted from provider errors. Every
-Responses API call contains the exact currently callable function schemas.
+Responses API call contains the currently callable function schemas projected
+to OpenAI's supported syntax. Agent Slayer retains the owning schemas for
+application validation.
 Function results return through `function_call_output` in the same persisted
 response chain before that execution or repair call can finish. Orientation and
 completion audit calls have no callable functions and use strict structured

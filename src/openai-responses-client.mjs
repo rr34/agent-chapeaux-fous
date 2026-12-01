@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { RE2JS } from "re2js";
 import { redactText, redactValue } from "./redaction.mjs";
 import { modelInputAttachments } from "./model-input-attachments.mjs";
 
@@ -11,13 +12,46 @@ function combinedInstructions(baseInstructions, developerInstructions) {
   ].filter(Boolean).join("\n\n");
 }
 
+const schemaMapKeywords = new Set([
+  "$defs", "definitions", "properties", "patternProperties", "dependentSchemas", "dependencies",
+]);
+const subschemaKeywords = new Set([
+  "additionalItems", "additionalProperties", "allOf", "anyOf", "contains", "contentSchema",
+  "else", "if", "items", "not", "oneOf", "prefixItems", "propertyNames", "then",
+  "unevaluatedItems", "unevaluatedProperties",
+]);
+
 function openAICompatibleSchema(schema) {
-  if (schema == null) return schema;
-  // Retain application-only validation keywords in local schemas, but omit
-  // constraints the Responses API Structured Outputs subset rejects.
-  return JSON.parse(JSON.stringify(schema, (key, value) => (
-    key === "uniqueItems" ? undefined : value
-  )));
+  const compatiblePatterns = new Map();
+  function supportsPattern(pattern) {
+    if (!compatiblePatterns.has(pattern)) {
+      // Use the conservative RE2 syntax subset for the wire schema. The
+      // owning schema still validates the original pattern in the application.
+      try {
+        RE2JS.compile(pattern);
+        compatiblePatterns.set(pattern, true);
+      } catch {
+        compatiblePatterns.set(pattern, false);
+      }
+    }
+    return compatiblePatterns.get(pattern);
+  }
+
+  function project(node) {
+    if (Array.isArray(node)) return node.map(project);
+    if (node == null || typeof node !== "object") return node;
+    return Object.fromEntries(Object.entries(node).flatMap(([key, value]) => {
+      if (key === "uniqueItems" || (key === "pattern" && typeof value === "string" && !supportsPattern(value))) {
+        return [];
+      }
+      if (schemaMapKeywords.has(key) && value && typeof value === "object" && !Array.isArray(value)) {
+        return [[key, Object.fromEntries(Object.entries(value).map(([name, child]) => [name, project(child)]))]];
+      }
+      return [[key, subschemaKeywords.has(key) ? project(value) : structuredClone(value)]];
+    }));
+  }
+
+  return project(schema);
 }
 
 function openAITools(tools) {

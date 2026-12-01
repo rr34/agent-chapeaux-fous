@@ -1924,7 +1924,11 @@ The protocol records the exact typed input, exact provider-visible callable
 schemas actually sent, provider-visible request, normalized output, validation
 result, and usage as separate literal trace events. Registry definitions or
 intermediate candidate sets that were not sent are not substituted into an
-event labeled as provider-visible.
+event labeled as provider-visible. The OpenAI transport omits `uniqueItems`
+and patterns outside a conservative RE2 syntax subset from model-facing
+schemas, including nested schema branches. The owning tool and structured
+output validators retain their original schemas and constraints. The projection
+preserves property names, descriptions, literal values, and references.
 
 Each provider-visible tool-schema event records the exact sent tool names and
 schemas, their count, and their serialized schema byte size. Candidate and

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { attachModelInputAttachments } from "../src/model-input-attachments.mjs";
+import { ToolRegistry } from "../src/tools/registry.mjs";
 import {
   OpenAIResponsesClient,
   openAICompatibleSchema,
@@ -881,6 +882,69 @@ test("OpenAI schemas omit provider-unsupported uniqueness constraints without mu
       tools: [], outputSchema: localSchema, maxToolCalls: 0, runTimeoutMs: null,
     });
   assert.deepEqual(description.outputSchema, compatible);
+});
+
+test("OpenAI projects unsupported nested regex without changing schema field names or literal values", () => {
+  const lookarounds = ["(?=x)x", "(?!x)y", "(?<=x)y", "(?<!x)y", "^(x)\\1$"];
+  const schema = {
+    type: "object",
+    $defs: { nested: { type: "string", pattern: lookarounds[0] } },
+    properties: {
+      pattern: { type: "string", pattern: "^[(?=]$" },
+      uniqueItems: { type: "boolean" },
+      items: { type: "array", uniqueItems: true, items: {
+        anyOf: lookarounds.map((pattern) => ({ type: "string", pattern })),
+      } },
+      literal: { const: { pattern: "(?=x)x", uniqueItems: true } },
+      reference: { $ref: "#/$defs/nested" },
+    },
+    required: ["pattern", "uniqueItems"],
+  };
+  const compatible = openAICompatibleSchema(schema);
+  assert.deepEqual(compatible.$defs.nested, { type: "string" });
+  assert.deepEqual(compatible.properties.items.items.anyOf, lookarounds.map(() => ({ type: "string" })));
+  assert.equal(Object.hasOwn(compatible.properties.items, "uniqueItems"), false);
+  for (const property of ["pattern", "uniqueItems", "literal", "reference"]) {
+    assert.deepEqual(compatible.properties[property], schema.properties[property]);
+  }
+  assert.deepEqual(compatible.required, schema.required);
+  assert.equal(schema.properties.items.items.anyOf[0].pattern, lookarounds[0]);
+});
+
+test("an unused tool with a nested email lookahead can be sent and still enforces its owning schema", async () => {
+  const pattern = "^(?!\\.)(?!.*\\.\\.)[a-z.]+@[a-z]+\\.org$";
+  const registry = new ToolRegistry();
+  registry.register({
+    name: "example_update_profile",
+    description: "Update a profile email address.",
+    parameters: {
+      type: "object",
+      properties: { email: { anyOf: [{ type: "string", format: "email", pattern }, { type: "null" }] } },
+      required: ["email"],
+    },
+    async execute() { return "updated"; },
+  });
+  const client = new OpenAIResponsesClient({
+    apiKey: "sk_test_secret_value_123456",
+    fetchImpl: async (_url, options) => {
+      const { tools: sentTools } = JSON.parse(options.body);
+      assert.deepEqual(sentTools.map(({ name }) => name), ["todo_create", "example_update_profile"]);
+      assert.deepEqual(sentTools[1].parameters.properties.email.anyOf, [
+        { type: "string", format: "email" }, { type: "null" },
+      ]);
+      return jsonResponse({
+        id: "resp_compatible", status: "completed",
+        output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "Ready." }] }],
+      });
+    },
+  });
+  const result = await client.runTurn({
+    model: "test", input: "Review my to-do.", tools: [...tools, ...registry.toolDefinitions()],
+    onToolCall: async () => assert.fail("No function call was returned"),
+  });
+  assert.equal(result.text, "Ready.");
+  await assert.rejects(registry.execute("example_update_profile", { email: "a..b@example.org" }), /Invalid.*arguments/);
+  assert.equal(await registry.execute("example_update_profile", { email: "a.b@example.org" }), "updated");
 });
 
 test("OpenAI Responses sends strict JSON Schema output contracts", async () => {
