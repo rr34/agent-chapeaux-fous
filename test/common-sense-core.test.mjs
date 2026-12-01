@@ -326,6 +326,7 @@ test("completion audits distinguish missing user intent from executable repair",
     summary: "The source routines have conflicting recurrences.",
     satisfied: ["The exact source routines were read."],
     remaining: ["Choose one recurrence for the replacement routine."],
+    responseCorrection: null,
     repairInstructions: ["Ask the user to choose daily or weekdays."],
   };
   const parsed = parseStructuredModelOutput(

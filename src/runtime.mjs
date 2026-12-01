@@ -563,7 +563,13 @@ function protectedReadResultFields(toolDefinition, toolDefinitions) {
   ])];
 }
 
-function blockedAuditResponse(audit) {
+function auditedUserResponse(audit, proposedResponse) {
+  if (audit.responseCorrection) {
+    const replacement = audit.responseCorrection.replacement.trim();
+    if (audit.responseCorrection.reason.trim() && replacement) return replacement;
+  } else if (proposedResponse?.trim()) {
+    return proposedResponse;
+  }
   const summary = String(audit?.summary ?? "").trim();
   if (summary && !internalBlockedResponseNarration.test(summary)) return summary;
   const satisfied = audit?.satisfied ?? audit?.satisfiedCriteria;
@@ -1847,8 +1853,9 @@ export class SlayerRuntime {
       causes: audit.value.outcome === "complete" ? [] : auditReasons,
     });
     persistIntentState("audit");
-    if (audit.value.outcome === "needs_information") return execution.text;
-    if (audit.value.outcome === "blocked") return blockedAuditResponse(audit.value);
+    if (audit.value.outcome === "needs_information" || audit.value.outcome === "blocked") {
+      return auditedUserResponse(audit.value, execution.text);
+    }
     if (audit.value.outcome !== "repair_needed" && executionFindings.length === 0) {
       if (auditOnlyIntentFindings.length) {
         this.ledger.append({
@@ -1863,7 +1870,7 @@ export class SlayerRuntime {
           },
         });
       }
-      return execution.text;
+      return auditedUserResponse(audit.value, execution.text);
     }
 
     const remainingToolCalls = configuredMaxToolCalls === null
@@ -1977,9 +1984,7 @@ export class SlayerRuntime {
         : [{ code: "POST_REPAIR_AUDIT", message: repairAudit.value.summary }],
     });
     persistIntentState("repair_audit");
-    if (repairAudit.value.outcome === "complete"
-      || repairAudit.value.outcome === "needs_information") return repair.text;
-    return blockedAuditResponse(repairAudit.value);
+    return auditedUserResponse(repairAudit.value, repair.text);
   }
 
   async run(args) {

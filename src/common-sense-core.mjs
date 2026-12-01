@@ -348,6 +348,21 @@ export const completionAuditSchema = {
     summary: text(2_000),
     satisfied: textList(30),
     remaining: textList(30),
+    responseCorrection: {
+      description: "Null keeps the proposed reply. Supply a correction only for a specific material error or omission in the reply itself, or when the reply is missing. This is independent of the work outcome.",
+      anyOf: [
+        { type: "null" },
+        {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            reason: { ...text(1_000), description: "The concrete defect in the proposed reply that requires replacement." },
+            replacement: { ...text(12_000), description: "The full user-facing reply, correcting that defect while preserving accurate, useful details." },
+          },
+          required: ["reason", "replacement"],
+        },
+      ],
+    },
     repairInstructions: {
       ...textList(30),
       description: "Application work that can execute immediately without new user input. Keep empty for complete and needs_information outcomes; asking the user is not a repair instruction.",
@@ -355,7 +370,7 @@ export const completionAuditSchema = {
   },
   required: [
     "version", "outcome", "requiresUserInput", "missingInformation", "summary", "satisfied",
-    "remaining", "repairInstructions",
+    "remaining", "responseCorrection", "repairInstructions",
   ],
 };
 
@@ -718,6 +733,8 @@ export const auditInstructions = [
   "Apply the ordinary meaning of qualitative filters such as morning when every evidenced candidate is clearly inside or outside the term; do not invent a missing numeric boundary. If a genuinely borderline candidate would materially change the action, use needs_information for that user-controlled boundary, never repair_needed for another pass over the same evidence.",
   "When correct continuation requires a material choice or value that only the user can supply, set requiresUserInput=true, list the exact missingInformation, and use outcome=needs_information. The existence of callable read or mutation tools does not make an unknown user preference repairable. Asking the user is not repair work.",
   "Use repair_needed only when every input needed for the remaining application work is already established and that work can proceed immediately without another user answer.",
+  "Assess the proposed reply separately from the work outcome. Keep it verbatim by setting responseCorrection to null when it accurately conveys the verified state and what the user needs next, even if the work is blocked, partial, or needs information. An incomplete outcome or ordinary wording differences alone do not justify rewriting the reply.",
+  "If the proposed reply is missing, makes an unsupported claim, or omits a material fact or next action, identify the specific defect in responseCorrection.reason and supply a complete user-facing responseCorrection.replacement. Preserve accurate, useful details from the proposed reply and receipts, including concrete blockers, their references, successful partial effects, and any supported next action. Do not narrate the audit or the draft in the replacement.",
   "Unresolved target identity is not proof that a capability is unavailable. When a callable owning read can resolve the target and a callable mutation contract states the requested effect, require repair rather than reporting a terminal block.",
 ].join("\n");
 

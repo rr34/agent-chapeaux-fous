@@ -118,6 +118,57 @@ function contextBuilder() {
   };
 }
 
+for (const correctDraft of [true, false]) {
+  test(`a blocked audit ${correctDraft ? "passes through an accurate draft" : "corrects a misleading draft"}`, async () => {
+    const requests = [];
+    const ledger = fakeLedger();
+    const registry = new ToolRegistry();
+    registerNativeCapabilities(registry);
+    const blocker = "november.csv · Joint Savings";
+    const sourceRef = "accounting://statement-import-jobs/774c8664-3ec3-4b6f-b565-31602a92d319";
+    registry.withCapability("calendar").register({
+      name: "test_start_import",
+      description: "Start the selected import.",
+      annotations: { readOnlyHint: false, destructiveHint: false },
+      parameters: { type: "object", additionalProperties: false, properties: {}, required: [] },
+      async execute() { throw new Error(`Finish or restart ${blocker} (${sourceRef}).`); },
+    });
+    const response = `No preview was created. Finish or restart ${blocker} (${sourceRef}) in Accounting before trying again.`;
+    const runtime = runtimeWith({
+      registry, ledger, requests,
+      runTurn: async (payload, index) => {
+        if (index === 0) return completed(JSON.stringify(core()));
+        if (index === 1) {
+          const result = await payload.onToolCall({ callId: "start-import", tool: "test_start_import", arguments: {} });
+          assert.equal(result.ok, false);
+          return completed(correctDraft ? response : "The preview is ready.");
+        }
+        assert.equal(index, 2);
+        assert.match(payload.developerInstructions, /november\.csv · Joint Savings/);
+        return completed(JSON.stringify({
+          version: 1,
+          outcome: "blocked",
+          requiresUserInput: false,
+          missingInformation: [],
+          summary: "The proposed response was checked against the failed import receipt.",
+          satisfied: ["Resolved the requested import."],
+          remaining: ["Create the requested preview."],
+          responseCorrection: correctDraft ? null : {
+            reason: "The draft claims a preview exists despite the start failure.",
+            replacement: response,
+          },
+          repairInstructions: [],
+        }));
+      },
+    });
+    assert.equal(await runtime.run({
+      requestId: "request-blocked-import", requestEventId: "event-current",
+      text: "Create the requested preview.",
+    }), response);
+    assert.equal(requests.length, 3);
+  });
+}
+
 test("prior receipt evidence requires an actual operational continuation", () => {
   assert.equal(needsPriorOperationalEvidence(
     "The MP3s should relate exactly to that booklet text. Import music and use web as necessary.",
@@ -814,6 +865,7 @@ test("explicit one-object intent rejects sibling create fan-out before any mutat
         satisfied: ["The one requested job exists."],
         remaining: [],
         repairInstructions: [],
+        responseCorrection: null,
       }));
     },
   });
@@ -1094,6 +1146,7 @@ test("explicit batch selections are verified once and stay one bulk action", asy
           satisfied: ["All three explicitly selected to-dos were completed."],
           remaining: [],
           repairInstructions: [],
+          responseCorrection: null,
         }));
       }
       assert.equal(index, 1, "selected-object hydration must not add a model call");
@@ -1794,6 +1847,7 @@ test("a declared reversible delete lifecycle satisfies ordinary delete language"
         satisfied: ["Routine 14 was disabled, stopping new event generation while retaining its definition and already-generated events."],
         remaining: [],
         repairInstructions: [],
+        responseCorrection: null,
       }));
     },
   });
@@ -1849,6 +1903,7 @@ test("semantic audit can resolve incomplete mechanical outcome correlation witho
         satisfied: ["calendar_event_update succeeded for event 3165 with title Admin."],
         remaining: [],
         repairInstructions: [],
+        responseCorrection: null,
       }));
     },
   });
@@ -2032,6 +2087,7 @@ test("a material user choice ends audit as needs information instead of starting
         satisfied: ["The three source routines and their recurrences were read."],
         remaining: ["Choose one recurrence before creating the replacement routine."],
         repairInstructions: ["Ask the user to choose daily or weekdays."],
+        responseCorrection: null,
       }));
     },
   });
@@ -2177,6 +2233,7 @@ test("an exceptional repair is audited again before its response is accepted", a
         satisfied: ["The event was cancelled."],
         remaining: ["The event must be permanently deleted."],
         repairInstructions: ["Call the exact permanent-delete tool for event 3165."],
+        responseCorrection: null,
       }));
       if (index === 3) {
         assert.match(payload.developerInstructions, /Cancellation did not satisfy deletion/);
@@ -2185,7 +2242,7 @@ test("an exceptional repair is audited again before its response is accepted", a
           arguments: { calendar_event_id: 3165 },
         });
         assert.equal(result.ok, true);
-        return completed("Deleted the event permanently.");
+        return completed("Deleted the event permanently and notified the attendees.");
       }
       assert.equal(index, 4);
       assert.match(payload.developerInstructions, /post_repair_verification/);
@@ -2199,6 +2256,10 @@ test("an exceptional repair is audited again before its response is accepted", a
         satisfied: ["Calendar event 3165 was permanently deleted."],
         remaining: [],
         repairInstructions: [],
+        responseCorrection: {
+          reason: "The receipt does not establish that attendees were notified.",
+          replacement: "Deleted the event permanently.",
+        },
       }));
     },
   });
@@ -2254,6 +2315,7 @@ test("repair retains failed-call history and blocks the identical doomed retry",
         satisfied: [],
         remaining: ["Rename event 3165 to Admin."],
         repairInstructions: ["Retry with the requested title Admin."],
+        responseCorrection: null,
       }));
       if (index === 3) {
         assert.match(payload.developerInstructions, /Failed-call ledger \(runtime-enforced across execution and repair\)/u);
@@ -2282,6 +2344,7 @@ test("repair retains failed-call history and blocks the identical doomed retry",
         satisfied: ["Calendar event 3165 is named Admin."],
         remaining: [],
         repairInstructions: [],
+        responseCorrection: null,
       }));
     },
   });
