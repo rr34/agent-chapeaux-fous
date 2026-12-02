@@ -1391,6 +1391,31 @@ Changes to model-visible field meaning also belong in the owning tool's input
 or output schema. No deployment-time extraction, fingerprint, or comment sync
 is needed. The standalone schema compiler remains in its separate repository.
 
+### R2 file storage integration boundary
+
+The file catalog keeps one person-owned row and stable `file_id` per file.
+`storage_provider = 'local'` identifies a filesystem path in `storage_path`.
+For R2, `storage_bucket` and `storage_path` are the bucket and object key.
+`purged_at_utc` records intentional removal of the bytes while preserving
+identity and references. Signed URLs are generated when needed.
+
+`src/r2-storage.mjs` provides the storage interface. Its multipart flow is
+begin, sign individual part URLs, verify the listed parts, and complete.
+Keep the upload descriptor in an authenticated, owner-bound upload session
+outside the file catalog. Expose just the upload plan and individual URLs to
+the browser. Confirm the browser resumes with the same file before reusing
+parts. Bind the session to one file-catalog finalization so repeat requests
+cannot create duplicate rows. Abandoned sessions should abort their pending
+multipart uploads. The optional browser helper is `web/src/r2-multipart.ts`.
+Configure the bucket CORS to allow browser PUTs from the Agent web origin.
+
+Backfill can use `uploadLocalFile` and `verifySha256`. Copy and verify before
+changing each existing row to the R2 locator. Verify authenticated reads
+through the application before retiring local copies. Preserve the mapping
+from local paths to file IDs until cleanup is verified. Migrate every local
+reader and writer before switching any existing records. These helpers do not
+wire application routes, upload existing files, or delete originals.
+
 ## Video
 
 The Agent view can select one through eight completed interactions and start a

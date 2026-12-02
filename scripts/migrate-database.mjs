@@ -389,6 +389,25 @@ export async function assertMigrationSpecificIntegrity(
   connection, migration, databaseName, schemaVersion = migration.version,
 ) {
   if (schemaVersion >= 70 && migration.version < 70) return;
+  if (migration.version === 76) {
+    const [columns] = await connection.query(`
+      SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = ? AND TABLE_NAME IN ('p_files', 'files')
+        AND COLUMN_NAME IN ('storage_provider', 'storage_bucket', 'purged_at_utc')
+    `, [databaseName]);
+    const expected = ["p_files", "files"].flatMap((table) =>
+      ["storage_provider", "storage_bucket", "purged_at_utc"].map((column) => `${table}.${column}`));
+    const found = new Set(columns.map((row) => `${row.TABLE_NAME}.${row.COLUMN_NAME}`));
+    if (!expected.every((column) => found.has(column))) {
+      throw new Error("Migration 0076 did not expose the file storage columns through the person-scoped view");
+    }
+    const [checks] = await connection.query(`
+      SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS
+      WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'p_files'
+        AND CONSTRAINT_TYPE = 'CHECK' AND CONSTRAINT_NAME = 'files_storage_locator'
+    `, [databaseName]);
+    if (checks.length !== 1) throw new Error("Migration 0076 did not establish the file storage locator check");
+  }
   if (migration.version === 75) {
     const [columns] = await connection.query(`SELECT IS_NULLABLE
       FROM information_schema.COLUMNS

@@ -16,6 +16,40 @@
 --   <schema and data SQL>
 --   -- end migration 0032
 
+-- migration 0076: file-storage-locators
+-- writer downtime: required while replacing the person-scoped file view.
+-- locking: the physical table alteration and view replacement take metadata
+-- locks. The ALTER may rebuild the table. This does not move file bytes.
+-- recovery: both statements are replayable after implicit DDL commits. Keep
+-- writers stopped and rerun before starting the matching application.
+
+ALTER TABLE p_files
+  ADD COLUMN IF NOT EXISTS storage_provider ENUM('local', 'r2') NOT NULL DEFAULT 'local'
+    COMMENT 'Provider holding the canonical bytes. Local identifies a filesystem path; r2 identifies a private Cloudflare R2 object.',
+  ADD COLUMN IF NOT EXISTS storage_bucket VARCHAR(63) CHARACTER SET ascii COLLATE ascii_bin NULL
+    COMMENT 'Private object bucket for an R2 file. Null for local files.',
+  ADD COLUMN IF NOT EXISTS purged_at_utc DATETIME(3) NULL
+    COMMENT 'UTC time when the file bytes were permanently removed. Retains file identity, locator, and provenance. Null means the file is expected to be available.',
+  MODIFY COLUMN storage_path TEXT NOT NULL
+    COMMENT 'Stable locator for the file bytes. A filesystem path for local files or the object key within storage_bucket for R2 files. Never a signed URL.',
+  DROP CONSTRAINT IF EXISTS files_storage_locator,
+  ADD CONSTRAINT files_storage_locator CHECK (
+    (storage_provider = 'local' AND storage_bucket IS NULL)
+    OR (storage_provider = 'r2' AND storage_bucket IS NOT NULL
+      AND CHAR_LENGTH(TRIM(storage_bucket)) > 0 AND CHAR_LENGTH(storage_path) > 0)
+  );
+
+CREATE OR REPLACE ALGORITHM=MERGE SQL SECURITY INVOKER VIEW files AS
+SELECT file_id, storage_path, storage_path_hash, original_filename, media_kind,
+       mime_type, sha256, byte_size, duration_ms, width, height, source_event_id,
+       created_at_utc, title, description, title_source, updated_at_utc,
+       storage_provider, storage_bucket, purged_at_utc
+FROM p_files
+WHERE person_id = timev3_current_person_id()
+WITH CASCADED CHECK OPTION;
+
+-- end migration 0076
+
 -- migration 0075: journal-number-or-text
 -- writer downtime: required. The matching application writes nullable journal
 -- text and requires the replacement content-or-number constraint.

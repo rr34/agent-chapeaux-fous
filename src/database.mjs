@@ -1,7 +1,7 @@
 import { openApplicationDatabase } from "./database-connection.mjs";
 import { legacyPersonDataTablePrefix, personDataTablePrefix } from "./person-isolation.mjs";
 
-export const requiredDatabaseSchemaVersion = 75;
+export const requiredDatabaseSchemaVersion = 76;
 
 export const requiredDatabaseShape = {
   database_meta: ["singleton", "schema_version"],
@@ -13,6 +13,7 @@ export const requiredDatabaseShape = {
   files: [
     "file_id", "storage_path", "original_filename", "title", "description", "title_source",
     "media_kind", "mime_type", "sha256", "byte_size", "created_at_utc", "updated_at_utc",
+    "storage_provider", "storage_bucket", "purged_at_utc",
   ],
   contacts: [
     "contact_id", "contact_kind", "display_name", "given_name", "family_name",
@@ -170,6 +171,7 @@ export const requiredEnumColumns = {
   files: {
     media_kind: ["audio", "video", "image", "document", "archive", "other"],
     title_source: ["original_filename", "ai", "user"],
+    storage_provider: ["local", "r2"],
   },
   activity_events: {
     event_phase: ["point", "start", "end", "error"],

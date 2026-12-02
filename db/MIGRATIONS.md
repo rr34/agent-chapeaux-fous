@@ -12,6 +12,20 @@ integrity checks succeed. Applied blocks remain in the ledger and are skipped
 on later runs. Versions are immutable after application, and pending versions
 must be sequential with no gaps.
 
+## Version 76: File storage locators
+
+Adds the storage provider, bucket, and purge timestamp to the existing
+person-owned file records. Existing records default to local storage. The
+person-scoped `files` view remains the only application catalog surface.
+This migration only updates metadata structure.
+
+Apply with Agent stopped and a verified database backup. The table
+alteration and view replacement take metadata locks. If interrupted, keep
+Agent stopped and rerun the replayable migration before verification and
+restart. Use the usual `SLAYER_MIGRATION_BACKUP_CONFIRMED=1
+SLAYER_MIGRATION_WRITERS_STOPPED=1 npm run db:migrate` command and verify
+with `npm run db:verify`.
+
 ## Version 75: Journal number or text
 
 Allows a personal journal entry to contain text, a numeric value, or both, while
