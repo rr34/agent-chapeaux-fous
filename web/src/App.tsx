@@ -11,6 +11,7 @@ import { TrackerSchedule } from "./components/TrackerSchedule";
 import { AccountScreen, CorrespondenceScreen, MusicScreen, useWebMusicPlayer } from "./components/AdditionalScreens";
 import AuthApp from "./AuthApp";
 import { SectionFilter } from "./components/SectionFilter";
+import { CodingSessionEditor } from "./components/CodingSessionEditor";
 import { Markdown } from "./components/Markdown";
 import { ObjectSelectionProvider, objectSelectionKey, useObjectSelection } from "./components/ObjectSelectionContext";
 import { ContactCard } from "./components/object-cards/ContactCard";
@@ -2144,6 +2145,7 @@ function LibraryScreen() {
   const [serverQuery, setServerQuery] = useState("");
   const [selectedGroupId, setSelectedGroupId] = useState("all");
   const [addingContent, setAddingContent] = useState(false);
+  const [editingCodingSession, setEditingCodingSession] = useState(false);
   const [addingGroup, setAddingGroup] = useState(false);
   const [editingContent, setEditingContent] = useState<Entity | null>(null);
   const [editingGroup, setEditingGroup] = useState<EditableGroup | null>(null);
@@ -2232,7 +2234,13 @@ function LibraryScreen() {
     else setServerQuery(nextQuery);
   };
   return <>
-    <PageHeading eyebrow="Reference shelf" title="Content Library" detail="Reusable material and published content." groupFilter={<GroupButtonFilter value={selectedGroupId} onChange={setSelectedGroupId} options={libraryGroupOptions} totalCount={content.length} disabled={groupsLoading} />} actions={<><button className="button button--quiet" type="button" onClick={() => setAddingGroup(true)}>Add group</button><button className="button" type="button" onClick={() => setAddingContent(true)}>Add content</button></>} />
+    <PageHeading eyebrow="Reference shelf" title="Content Library" detail="Reusable material and published content." groupFilter={<GroupButtonFilter value={selectedGroupId} onChange={setSelectedGroupId} options={libraryGroupOptions} totalCount={content.length} disabled={groupsLoading} />} actions={<>
+      <button className="button button--quiet" type="button" onClick={() => setAddingGroup(true)}>Add group</button>
+      <div className="library-content-actions">
+        <button className="button button--quiet" type="button" onClick={() => setEditingCodingSession(true)}>Agent Director</button>
+        <button className="button" type="button" onClick={() => setAddingContent(true)}>Add content</button>
+      </div>
+    </>} />
     <SectionFilter query={filterQuery} onChange={setFilterQuery} onSearch={searchLibrary} searching={loading} count={visibleContent.length} noun="item" />
     {(loading || groupsLoading) && <Loading />}
     {error && <ErrorState error={error} retry={reloadLibrary} />}
@@ -2279,6 +2287,12 @@ function LibraryScreen() {
         </ul> : <p className="library-group-empty">No items in this group.</p>}
       </section>)}
     </div>}
+    <CodingSessionEditor
+      open={editingCodingSession}
+      groups={libraryGroupOptions}
+      selectedGroupId={selectedGroupId}
+      onClose={() => setEditingCodingSession(false)}
+    />
     {addingContent && <LibraryContentEditor
       groups={groupData?.groups || []}
       initialGroupId={selectedGroupId === "all" ? undefined : Number(selectedGroupId)}

@@ -506,6 +506,14 @@ button.editable-object-content:focus-visible, button.todo-item-content:focus-vis
 .object-editor-check input { width: 17px; height: 17px; margin: 0; accent-color: var(--olive-dark); }
 .object-editor-note, .object-editor-state { margin: 0; padding: 10px 12px; border-radius: 9px; color: var(--muted); background: var(--olive-soft); font-size: 12px; }
 .object-editor-actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+.coding-session-editor { width: min(880px, calc(100% - 36px)); color: var(--ink); }
+.coding-session-editor::backdrop { background: rgb(var(--theme-base-rgb) / .62); backdrop-filter: blur(4px); }
+.coding-session-fields, .coding-session-fields fieldset { display: grid; gap: 14px; }
+.coding-session-fields { padding-top: 14px; }
+.coding-session-fields fieldset { min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: 9px; }
+.coding-session-fields legend { padding: 0 4px; font-weight: 700; font-size: 13px; }
+.coding-session-fields label, .coding-session-fields input { min-width: 0; }
+.coding-session-fields video { display: block; width: 100%; max-height: 42dvh; border-radius: 8px; background: var(--ink); }
 .group-delete-confirmation { display: grid; gap: 11px; padding: 14px; border: 1px solid #d8aaa2; border-radius: 11px; background: #fff3ef; }
 .group-delete-confirmation p { margin: 0; color: var(--ink); font-size: 13px; line-height: 1.5; }
 .group-delete-confirmation > div { display: flex; justify-content: flex-end; gap: 8px; }
@@ -650,6 +658,8 @@ button.editable-object-content:focus-visible, button.todo-item-content:focus-vis
 .invoice-send-confirmation { display: grid; gap: 11px; padding: 14px; border: 1px solid var(--theme-border); border-radius: 11px; background: var(--surface); }
 .invoice-send-confirmation p { margin: 0; color: var(--ink); font-size: 13px; line-height: 1.5; }
 .invoice-send-confirmation > div { display: flex; justify-content: flex-end; gap: 8px; }
+.library-content-actions { display: flex; gap: 10px; }
+.library-content-actions .button { white-space: nowrap; }
 .library-groups { display: grid; gap: 26px; }
 .library-group { min-width: 0; }
 .library-group-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 9px; padding: 0 3px 8px; border-bottom: 1px solid var(--line); }
@@ -917,6 +927,7 @@ button.editable-object-content:focus-visible, button.todo-item-content:focus-vis
   .run-limits-actions { align-items: stretch; flex-direction: column-reverse; }
   .object-editor-backdrop { padding: 0; }
   .object-editor { width: 100%; max-height: 100vh; min-height: 100vh; border-radius: 0; }
+  .coding-session-editor { max-height: 100dvh; min-height: 100dvh; }
   .network-backdrop { padding-bottom: var(--agent-composer-clearance); }
   .network-backdrop > .object-network { min-height: 0; max-height: calc(100dvh - var(--agent-composer-clearance)); }
   .object-editor-grid { grid-template-columns: 1fr; }
@@ -975,7 +986,7 @@ button.editable-object-content:focus-visible, button.todo-item-content:focus-vis
 @media print {
   html, body, #root { margin: 0 !important; padding: 0 !important; background: white !important; }
   body > * { visibility: hidden; }
-  .object-selection-control, .object-network-button, .composer, .trace-backdrop, .object-editor-backdrop { display: none !important; }
+  .object-selection-control, .object-network-button, .composer, .trace-backdrop, .object-editor-backdrop, .coding-session-editor { display: none !important; }
   #root, #root * { visibility: visible; }
   .app-shell .sidebar, .app-shell .page-heading, .app-shell .calendar-screen > :not(.paper-preview), .paper-preview > summary { display: none !important; }
   .app-shell, .workspace, .calendar-screen, .paper-preview { display: block !important; width: auto !important; max-width: none !important; margin: 0 !important; padding: 0 !important; border: 0 !important; background: white !important; box-shadow: none !important; }
