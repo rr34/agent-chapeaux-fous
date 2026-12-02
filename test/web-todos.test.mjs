@@ -107,7 +107,7 @@ test("each React to-do card moves that item within its group by one step or to e
   assert.match(appSource, /nextTodoIds\.splice\(targetIndex, 0, todoId\)/);
   assert.match(appSource, /api\(`\/api\/todo-groups\/\$\{groupId\}\/reorder`/);
   assert.match(appSource, /JSON\.stringify\(\{ orderedTodoIds: nextTodoIds \}\)/);
-  assert.match(appSource, /<TodoItem[\s\S]*cardControls=\{group\.groupId != null \? <>[\s\S]*<TodoPriorityControls/);
+  assert.match(appSource, /<TodoItem[\s\S]*cardControls=\{group\.groupId != null \? <TodoPriorityControls/);
   assert.match(appSource, /<TodoGroupCard[\s\S]*details=\{<div className="todo-group-management"><TodoPriorityControls/);
   assert.match(styles, /\.todo-priority-controls/);
   assert.match(styles, /\.todo-priority-button/);

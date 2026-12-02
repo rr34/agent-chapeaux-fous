@@ -1687,15 +1687,6 @@ function TodoScreen() {
       throw caught;
     }
   };
-  const assignNextSequence = async (todo: Entity) => {
-    setReorderError("");
-    try {
-      await api(`/api/todos/${Number(todo.id)}/assign-next-sequence`, { method: "POST", body: JSON.stringify({ version: todo.version }) });
-      await reload();
-    } catch (caught) {
-      setReorderError(caught instanceof Error ? caught.message : "Could not assign the next sequence number.");
-    }
-  };
   const moveTodo = async (groupId: number, orderedTodoIds: number[], todoId: number, movement: TodoPriorityMovement) => {
     const currentIndex = orderedTodoIds.indexOf(todoId);
     const targetIndex = movement === "top"
@@ -1809,14 +1800,14 @@ function TodoScreen() {
           todo={todo}
           groups={groupData?.groups || []}
           onChanged={reload}
-          cardControls={group.groupId != null ? <>{group.usesSequence && <button className="object-card-icon-button" type="button" onClick={() => void assignNextSequence(todo)}>Next #</button>}<TodoPriorityControls
+          cardControls={group.groupId != null ? <TodoPriorityControls
             todoId={Number(todo.id)}
             todoText={textKey(todo, "text", "title") || "Task"}
             todoIndex={todoIndex}
             todoCount={group.todos.length}
             busy={reorderingTodoId != null}
             onMove={(todoId, movement) => void moveTodo(group.groupId!, orderedTodoIds, todoId, movement)}
-          /></> : undefined}
+          /> : undefined}
           key={String(todo.id)}
         />)}</div>
       </section>;

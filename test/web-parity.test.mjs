@@ -37,7 +37,8 @@ test("React to-dos expose complete group, contact, and sequence management", () 
   assert.match(app, /resource="todo-groups"/);
   assert.match(app, /\/api\/todo-groups\/reorder/);
   assert.match(app, /\/sequence`/);
-  assert.match(app, /assign-next-sequence/);
+  assert.doesNotMatch(app, /Next #|assign-next-sequence/);
+  assert.match(editors, /sequence: draft\.sequence \? Number\(draft\.sequence\) : null/);
   assert.match(app, /relatedContactId/);
   assert.doesNotMatch(app, /\/calendar-links/);
   assert.match(editors, /Related contact/);

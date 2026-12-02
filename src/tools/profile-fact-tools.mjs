@@ -2,7 +2,7 @@
 const toolDescriptions = Object.freeze({
   "profile_fact_delete": { "summary": "Archive one durable profile-fact row by stable ID without affecting other facts of the same type." },
   "profile_fact_list": { "summary": "List active or archived durable profile facts with stable IDs." },
-  "profile_fact_set": { "summary": "Add or replace one durable cross-task fact, relationship, or lasting preference." }
+  "profile_fact_set": { "summary": "Add or replace one durable user fact, preference, or default. Use Contacts for details about another person." }
 });
 const profileFactRecordSchema = {
   type: ["object", "null"],
@@ -82,7 +82,7 @@ export function registerProfileFactTools(registry, profileFacts) {
 
   registry.register({
     name: "profile_fact_set",
-    description: "Add or replace one durable fact about the user, another person, a real-world item in their life, or a lasting cross-task preference. Call this when the user states or corrects stable personal information, even casually. Never store operational IDs, mappings, precision values, quantities, file metadata, import parameters, or other current-task working state unless the user explicitly asks to remember one as a lasting preference or default. Use a broad repeatable fact_type and self-contained fact_text identifying the person or item. Set replaces_profile_fact_id to the exact active row ID only when that same real-world fact changed; use null for a different person or item even if another active row has the same type.",
+    description: "Add or replace one durable fact about the user, their belongings, or their lasting preferences and defaults. Use Contacts for details about another person. Never store operational IDs, mappings, precision values, quantities, file metadata, import parameters, or other current-task working state unless the user explicitly asks to remember one as a lasting preference or default. Use a broad repeatable fact_type and self-contained fact_text. Set replaces_profile_fact_id to the exact active row ID only when that same fact changed. Use null for a distinct fact even if another active row has the same type.",
     outputSchema: {
       type: "object",
       properties: { fact: profileFactRecordSchema, previous_fact: profileFactRecordSchema },
@@ -96,7 +96,7 @@ export function registerProfileFactTools(registry, profileFacts) {
           type: "string",
           minLength: 1,
           maxLength: 10000,
-          description: "Self-contained durable personal fact, such as 'My wife's car is a 2020 Honda CR-V.' Never use this for a domain operation's working parameters.",
+          description: "Self-contained durable user fact, such as 'I prefer temperatures in Celsius.' Never use this for a domain operation's working parameters.",
         },
         replaces_profile_fact_id: {
           type: ["integer", "null"],
