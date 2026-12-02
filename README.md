@@ -1515,6 +1515,72 @@ Video production uses `SLAYER_VIDEO_OUTPUT_ROOT`, `SLAYER_TTS_MODEL`,
 `REMOTION_BROWSER_EXECUTABLE` may select an installed Chromium executable.
 `OPENAI_API_KEY` is required when a queued production reaches narration.
 
+### Coding-session render worker
+
+The new recording-based production path starts with an isolated Docker worker
+under `video/SessionWorker.Dockerfile`. Its input is an original MP4 plus a
+versioned job manifest. It uses source MP4 time in milliseconds for ranges,
+captions, Codex dialogue, cover selection, and keyboard alignment. Opening,
+cover, and credits frames extend the export without shifting source timestamps.
+The existing interaction worker remains active until the native Library
+replacement is ready for cutover.
+
+Build this image on a Docker host from the repository root:
+
+```sh
+docker build -f video/SessionWorker.Dockerfile -t agent-session-worker .
+```
+
+On the render host, create an input directory with `source.mp4`, any referenced
+assets, and `job.json`. Create a separate empty output directory writable by
+the container's unprivileged user. Run with the input mounted read-only:
+
+```sh
+docker run --rm --network none \
+  --user "$(id -u):$(id -g)" \
+  --mount "type=bind,source=/absolute/job/input,target=/input,readonly" \
+  --mount "type=bind,source=/absolute/job/output,target=/output" \
+  agent-session-worker
+```
+
+`session.inspect` accepts `{"version":1,"task":"session.inspect","source":"source.mp4"}`
+and produces `source-audio.wav` and `result.json` with the duration and track
+start offsets. Use the audio start offset when translating extracted-audio
+timestamps back to the original MP4.
+
+`session.render` accepts, for example:
+
+```json
+{
+  "version": 1,
+  "task": "session.render",
+  "source": "source.mp4",
+  "title": "Building the first preview",
+  "hook": "Can we find the bug?",
+  "orientation": "portrait",
+  "openingMs": 2500,
+  "creditsMs": 2000,
+  "coverMs": 1000,
+  "captions": [{ "startMs": 1000, "endMs": 3500, "text": "Let’s start with the trace." }]
+}
+```
+
+Omit `startMs` and `endMs` to render the whole recording. Optional fields include
+`opening`, `credits`, `coverImage` (staged PNG, JPEG, or WebP),
+`includeCoverFrame`, and `coverOnly`. Use `replies` like `captions` with a
+`speaker` label, and `voice` with `startMs`, `endMs`, and the staged audio
+`file`. Supply either `keys` with `startMs` and `key`, or normalized
+`keyboardEvents` with `keyboardMs` and `key` plus two `keyboardAnchors`
+containing `keyboardMs` and `sourceMs`. Logger-specific parsing and anchor
+review belong upstream of this interface.
+
+The render produces `cover.png` and normally `video.mp4`. Only collect outputs
+after a successful exit with `result.json`. Use a fresh output directory for
+each retry. Progress is emitted as JSON lines on stdout. Inputs and outputs
+use flat filenames and the Docker build context excludes session data and
+credentials. Provider-specific staging and collection can use this same
+mount-based contract.
+
 ## Voice transcription
 
 The web client records audio and sends it to the same FIFO request queue. To

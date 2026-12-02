@@ -1,0 +1,209 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { bundle } from "@remotion/bundler";
+import { renderMedia, renderStill, selectComposition } from "@remotion/renderer";
+import { keyboardClockMapping, sessionFrames } from "./session-timeline.mjs";
+
+const run = promisify(execFile);
+const entryPoint = fileURLToPath(new URL("./session-remotion/index.jsx", import.meta.url));
+const inputName = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/u;
+const fps = 30;
+
+async function inputFile(root, name, extension) {
+  if (typeof name !== "string" || !inputName.test(name) || !extension.test(name)) {
+    throw new Error("Invalid staged input filename.");
+  }
+  const filename = path.join(root, name);
+  if (await fs.realpath(filename) !== filename || !(await fs.stat(filename)).isFile()) {
+    throw new Error(`Input must be a regular file in the staging directory: ${name}`);
+  }
+  return filename;
+}
+
+function millisecond(value, name, min, max) {
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw new Error(`${name} must be an integer from ${min} to ${max} milliseconds.`);
+  }
+  return value;
+}
+
+function label(value, name, max, fallback = "") {
+  const text = value ?? fallback;
+  if (typeof text !== "string" || text.length > max) throw new Error(`Invalid ${name}.`);
+  return text.trim();
+}
+
+function cues(value, name, limit) {
+  const list = value ?? [];
+  if (!Array.isArray(list) || list.length > limit) throw new Error(`Invalid ${name} list.`);
+  return list;
+}
+
+export async function inspectSessionMedia(filename, ffprobe = "ffprobe") {
+  const { stdout } = await run(ffprobe, [
+    "-v", "error", "-show_entries", "format=duration,start_time:stream=codec_type,start_time,width,height",
+    "-of", "json", filename,
+  ], { timeout: 30_000 });
+  const { streams, format } = JSON.parse(stdout);
+  const video = streams?.find((stream) => stream.codec_type === "video");
+  const audio = streams?.find((stream) => stream.codec_type === "audio");
+  const durationMs = Math.round(Number(format?.duration) * 1000);
+  if (!video || !audio || !Number.isSafeInteger(durationMs) || durationMs <= 0) {
+    throw new Error("The source MP4 needs a video track, an audio track, and a known duration.");
+  }
+  const start = Number(format.start_time) || 0;
+  const offset = (stream) => Math.round((Number(stream.start_time ?? start) - start) * 1000);
+  return { durationMs, width: video.width, height: video.height, videoStartMs: offset(video), audioStartMs: offset(audio) };
+}
+
+export function normalizeSessionRender(manifest, durationMs) {
+  const title = label(manifest.title, "title", 200);
+  if (!title) throw new Error("A title is required.");
+  const startMs = millisecond(manifest.startMs ?? 0, "Range start", 0, durationMs - 1);
+  const endMs = millisecond(manifest.endMs ?? durationMs, "Range end", startMs + 1, durationMs);
+  const orientation = manifest.orientation ?? "portrait";
+  if (!["portrait", "landscape"].includes(orientation)) throw new Error("Invalid orientation.");
+  for (const name of ["coverOnly", "includeCoverFrame"]) {
+    if (manifest[name] != null && typeof manifest[name] !== "boolean") throw new Error(`Invalid ${name}.`);
+  }
+  const timed = (list, name, limit, fields) => cues(list, name, limit).map((cue) => ({
+    startMs: millisecond(cue?.startMs, `${name} start`, 0, durationMs - 1),
+    ...fields(cue),
+  })).sort((a, b) => a.startMs - b.startMs);
+  const captionFields = (cue) => ({
+    endMs: millisecond(cue.endMs, "Cue end", cue.startMs + 1, durationMs),
+    text: label(cue.text, "cue text", 2000),
+    speaker: label(cue.speaker, "speaker", 100),
+  });
+  let keys = manifest.keys;
+  if (manifest.keyboardEvents != null) {
+    if (keys != null || !Array.isArray(manifest.keyboardAnchors) || manifest.keyboardAnchors.length !== 2) {
+      throw new Error("Provide either synchronized keys or keyboard events with two sync anchors.");
+    }
+    const [first, last] = manifest.keyboardAnchors;
+    const sourceTime = keyboardClockMapping(first, last);
+    millisecond(first.sourceMs, "First sync anchor", 0, durationMs - 1);
+    millisecond(last.sourceMs, "Last sync anchor", first.sourceMs + 1, durationMs);
+    keys = cues(manifest.keyboardEvents, "keyboard events", 250_000).map((cue) => {
+      if (!Number.isFinite(cue?.keyboardMs)) throw new Error("Keyboard event has no valid clock time.");
+      return { startMs: Math.round(sourceTime(cue.keyboardMs)), key: cue.key };
+    }).filter((cue) => cue.startMs >= 0 && cue.startMs < durationMs);
+  }
+  return {
+    source: manifest.source, coverImage: manifest.coverImage ?? null, title, startMs, endMs, orientation,
+    hook: label(manifest.hook, "thumbnail hook", 200, title) || title,
+    opening: label(manifest.opening, "opening text", 300, title) || title,
+    credits: label(manifest.credits, "credits", 1200, "Thanks for watching"),
+    openingMs: millisecond(manifest.openingMs ?? 2500, "Opening", 0, 60_000),
+    creditsMs: millisecond(manifest.creditsMs ?? 2500, "Credits", 0, 60_000),
+    coverMs: millisecond(manifest.coverMs ?? startMs, "Cover time", startMs, endMs - 1),
+    coverOnly: manifest.coverOnly === true,
+    includeCoverFrame: manifest.includeCoverFrame === true,
+    captions: timed(manifest.captions, "captions", 30_000, captionFields),
+    replies: timed(manifest.replies, "replies", 2000, captionFields),
+    keys: timed(keys, "keys", 250_000, (cue) => ({ key: label(cue.key, "key", 40) })),
+    voice: timed(manifest.voice, "voice", 2000, (cue) => ({
+      endMs: millisecond(cue.endMs, "Voice end", cue.startMs + 1, durationMs),
+      file: cue.file,
+    })),
+  };
+}
+
+export async function runContainerJob({ manifest, inputDirectory, outputDirectory, browserExecutable, ffprobe, ffmpeg = "ffmpeg" }) {
+  if (manifest?.version !== 1 || !["session.inspect", "session.render"].includes(manifest.task)) {
+    throw new Error("Unknown container job version or task.");
+  }
+  const root = await fs.realpath(inputDirectory);
+  const output = await fs.realpath(outputDirectory);
+  if (output === root || output.startsWith(root + path.sep) || root.startsWith(output + path.sep)) {
+    throw new Error("Mount separate input and output directories.");
+  }
+  if ((await fs.readdir(output)).length) throw new Error("Use an empty output directory for each job attempt.");
+  const source = await inputFile(root, manifest.source, /\.mp4$/iu);
+  const media = await inspectSessionMedia(source, ffprobe);
+  if (manifest.task === "session.inspect") {
+    await run(ffmpeg, ["-nostdin", "-v", "error", "-i", source, "-map", "0:a:0",
+      "-ac", "1", "-ar", "16000", "-n", path.join(output, "source-audio.wav")]);
+    return { ...media, audio: "source-audio.wav" };
+  }
+
+  const input = normalizeSessionRender(manifest, media.durationMs);
+  // Stage only referenced assets. The composition can never see sibling job files.
+  const working = await fs.mkdtemp(path.join(output, ".session-"));
+  try {
+    const assets = path.join(working, "assets");
+    await fs.mkdir(assets);
+    const filenames = new Set([source]);
+    if (input.coverImage !== null) {
+      filenames.add(await inputFile(root, input.coverImage, /\.(png|jpe?g|webp)$/iu));
+    }
+    for (const cue of input.voice) {
+      filenames.add(await inputFile(root, cue.file, /\.(wav|mp3|m4a)$/iu));
+    }
+    const serveUrl = await bundle({
+      entryPoint,
+      publicDir: assets,
+      outDir: path.join(working, "bundle"),
+      enableCaching: false,
+      onProgress: () => {},
+      webpackOverride(config) {
+        // The worker is JSX-only. Don't let Remotion's loader use the legacy
+        // TypeScript API when the application's TypeScript 7 is installed.
+        for (const rule of config.module.rules) {
+          if (!rule || !Array.isArray(rule.use)) continue;
+          for (const loader of rule.use) {
+            if (loader?.loader?.endsWith("/esbuild-loader/index.js")) {
+              loader.options = { ...loader.options, tsconfigRaw: {} };
+            }
+          }
+        }
+        return config;
+      },
+    });
+    const publicDirectory = path.join(serveUrl, "public");
+    await fs.mkdir(publicDirectory, { recursive: true });
+    for (const filename of filenames) {
+      await fs.copyFile(filename, path.join(publicDirectory, path.basename(filename)));
+    }
+    const inputProps = { input, fps };
+    const selection = { serveUrl, inputProps, browserExecutable, logLevel: "warn" };
+    const cover = await selectComposition({ ...selection, id: "session-cover" });
+    await renderStill({ ...selection, composition: cover, output: path.join(output, "cover.png") });
+    if (input.coverOnly) return { ...media, cover: "cover.png" };
+
+    const composition = await selectComposition({ ...selection, id: "session-video" });
+    let lastProgress = -1;
+    await renderMedia({ ...selection, composition, codec: "h264", audioCodec: "aac",
+      outputLocation: path.join(output, "video.mp4"),
+      onProgress: ({ progress }) => {
+        const percent = Math.floor(progress * 20) * 5;
+        if (percent > lastProgress) {
+          lastProgress = percent;
+          console.log(JSON.stringify({ type: "progress", percent }));
+        }
+      },
+    });
+    return { ...media, cover: "cover.png", video: "video.mp4", fps,
+      width: composition.width, height: composition.height, durationInFrames: composition.durationInFrames,
+      frames: sessionFrames(input, fps) };
+  } finally {
+    await fs.rm(working, { recursive: true, force: true });
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const [, , manifestPath = "/input/job.json", inputDirectory = "/input", outputDirectory = "/output"] = process.argv;
+  try {
+    if ((await fs.stat(manifestPath)).size > 20 * 1024 * 1024) throw new Error("Job manifest is too large.");
+    const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+    const result = await runContainerJob({ manifest, inputDirectory, outputDirectory,
+      browserExecutable: process.env.REMOTION_BROWSER_EXECUTABLE });
+    await fs.writeFile(path.join(outputDirectory, "result.json"), JSON.stringify(result, null, 2) + "\n");
+  } catch (error) {
+    console.error(JSON.stringify({ type: "error", message: error.message }));
+    process.exitCode = 1;
+  }
+}
