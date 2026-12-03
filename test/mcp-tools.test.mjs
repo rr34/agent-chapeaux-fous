@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { auth } from "@modelcontextprotocol/sdk/client/auth.js";
+import { createFileArtifactSource } from "../src/artifact-source.mjs";
 import { FileOAuthClientProvider } from "../src/mcp-oauth.mjs";
 import { objectDescriptionMetadataKey } from "../src/object-description.mjs";
 import { objectInputBindingsMetadataKey } from "../src/object-input-bindings.mjs";
@@ -18,6 +19,7 @@ import {
   validateDiscoveredMcpTools,
 } from "../src/tools/mcp-tools.mjs";
 import { toolDescriptionMetadataKey } from "../src/tool-description.mjs";
+import { registerFileTools } from "../src/tools/file-tools.mjs";
 import { schemaProblem, ToolRegistry } from "../src/tools/registry.mjs";
 import { modelInputAttachments } from "../src/model-input-attachments.mjs";
 
@@ -297,6 +299,21 @@ test("an advertised HTTP artifact receiver becomes one resumable file-upload app
   }));
   const data = Buffer.from('{"id":1}\n{"id":2}\n', "utf8");
   const digest = createHash("sha256").update(data).digest("hex");
+  const mediaRoot = temporary.directory;
+  const sourceBytes = Buffer.concat([data, Buffer.from('{"id":3}\n')]);
+  fs.writeFileSync(path.join(mediaRoot, "records.jsonl"), sourceBytes);
+  const ledger = {
+    file: (fileId) => fileId === 218 ? {
+      file_id: fileId, original_filename: "records.jsonl", storage_path: "media/records.jsonl",
+      mime_type: "application/x-ndjson", byte_size: sourceBytes.length,
+      sha256: createHash("sha256").update(sourceBytes).digest("hex"),
+    } : null,
+    fileDetails: (fileId) => fileId === 218 ? { fileId } : null,
+    registerFile: () => assert.fail("Temporary parts must bypass the file library"),
+  };
+  const fileSource = createFileArtifactSource({ ledger, mediaRoot });
+  let expectedFilename = "records.jsonl";
+  let clientRequestId = `agent-slayer:${digest}`;
   let received = Buffer.from(data.subarray(0, 4));
   let closeCount = 0;
   let completed = false;
@@ -350,8 +367,8 @@ test("an advertised HTTP artifact receiver becomes one resumable file-upload app
     if (options.method === "POST" && url.pathname === "/mcp/artifacts") {
       const body = JSON.parse(options.body);
       assert.deepEqual(body, {
-        client_request_id: `agent-slayer:${digest}`,
-        file_name: "records.jsonl",
+        client_request_id: clientRequestId,
+        file_name: expectedFilename,
         media_type: "application/x-ndjson",
         byte_size: data.length,
         sha256: digest,
@@ -363,7 +380,7 @@ test("an advertised HTTP artifact receiver becomes one resumable file-upload app
     if (options.method === "GET" && url.pathname === "/mcp/artifacts/artifact-1") {
       return Response.json(completed ? {
         artifact_id: "artifact-1", status: "complete", next_offset: data.length,
-        file_name: "records.jsonl", media_type: "application/x-ndjson",
+        file_name: expectedFilename, media_type: "application/x-ndjson",
         byte_size: data.length, sha256: digest,
       } : { artifact_id: "artifact-1", status: "receiving", next_offset: received.length });
     }
@@ -389,6 +406,7 @@ test("an advertised HTTP artifact receiver becomes one resumable file-upload app
     transportFactory: () => ({ async close() {} }),
     fetchFn,
     artifactSource: {
+      ...fileSource,
       async open(fileId) {
         assert.equal(fileId, 218);
         return {
@@ -422,7 +440,8 @@ test("an advertised HTTP artifact receiver becomes one resumable file-upload app
     consumerDefinition.metadata[toolDescriptionMetadataKey].protocol,
     "agent-slayer.tool-description",
   );
-  assert.deepEqual(definition.inputSchema.required, ["file_id"]);
+  assert.ok(definition.inputSchema.properties.file_id);
+  assert.ok(definition.inputSchema.properties.temporary_part);
   assert.deepEqual(definition.metadata[objectInputBindingsMetadataKey].bindings, [{
     path: "/file_id", objectType: "files.file", role: "artifact_source", value: "id",
   }]);
@@ -462,6 +481,36 @@ test("an advertised HTTP artifact receiver becomes one resumable file-upload app
   assert.equal(requests.filter(({ method, path: requestPath }) => (
     method === "POST" && requestPath.endsWith("/complete")
   )).length, 1);
+  registerFileTools(registry, { ledger, mediaRoot });
+  const args = { file_id: 218, records_per_file: 2, max_parts: 1 };
+  const partition = await registry.execute("file_jsonl_partition", args);
+  const part = partition.parts[0].temporaryPart;
+  const temporaryArgs = { temporary_part: part.temporary_part };
+  await assert.rejects(registry.execute(wrapperName, {}), /exactly one/);
+  await assert.rejects(registry.execute(wrapperName, { file_id: 218, ...temporaryArgs }), /exactly one/);
+
+  expectedFilename = "records-part-0001.jsonl";
+  const identityDigest = createHash("sha256").update(JSON.stringify([expectedFilename, digest])).digest("hex");
+  clientRequestId = `agent-slayer:temporary:${identityDigest}`;
+  received = Buffer.from(data.subarray(0, 4));
+  completed = false;
+  const result = await registry.execute(wrapperName, temporaryArgs);
+  assert.equal(result.file, undefined);
+  assert.deepEqual(result.temporaryPart, temporaryArgs);
+  assert.equal(result.transfer.resumed_from_offset, 4);
+  assert.equal(result.transfer.bytes_sent_this_call, data.length - 4);
+  assert.equal(schemaProblem(result, definition.outputSchema, "result"), null);
+  assert.deepEqual(received, data);
+  assert.equal(events.at(-1).primaryFileId, 218);
+  assert.equal(events.at(-1).payload.temporaryPart, part.temporary_part);
+
+  const regenerated = await registry.execute("file_jsonl_partition", args);
+  const retried = await registry.execute(wrapperName, {
+    temporary_part: regenerated.parts[0].temporaryPart.temporary_part,
+  });
+  assert.equal(retried.transfer.artifact_id, result.transfer.artifact_id);
+  assert.equal(retried.transfer.client_request_id, result.transfer.client_request_id);
+  assert.equal(retried.transfer.chunks_sent, 0);
   await manager.close();
 });
 

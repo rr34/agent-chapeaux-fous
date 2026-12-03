@@ -6,7 +6,7 @@ import path from "node:path";
 import { loadConfig } from "./config.mjs";
 import { createStaticHandler } from "./static-files.mjs";
 import { createGoogleMessagesExtensionArchive } from "./extension-archive.mjs";
-import { createFileArtifactSource } from "./artifact-source.mjs";
+import { createFileArtifactSource, expireTemporaryArtifactParts } from "./artifact-source.mjs";
 import { ContextBuilder } from "./context.mjs";
 import { SlayerDatabase } from "./database.mjs";
 import { Ledger } from "./ledger.mjs";
@@ -176,6 +176,14 @@ const modelTransport = await createModelTransport(config);
 await modelTransport.start().catch((error) => {
   console.error(`[agent-slayer] ${modelTransport.displayName} transport startup failed:`, error);
 });
+function cleanTemporaryArtifactParts() {
+  void expireTemporaryArtifactParts(config.mediaRoot).catch((error) => {
+    console.error("[agent-slayer] Temporary artifact cleanup failed:", error);
+  });
+}
+cleanTemporaryArtifactParts();
+const temporaryPartCleanup = setInterval(cleanTemporaryArtifactParts, 60 * 60 * 1000).unref();
+
 const mcp = new McpToolManager({
   configPath: config.mcpConfigPath,
   userConfigPath: config.mcpUserConfigPath,
@@ -2284,6 +2292,7 @@ server.listen(config.port, config.host, () => {
 });
 
 async function shutdown() {
+  clearInterval(temporaryPartCleanup);
   server.close();
   await videoRenderWorker?.stop();
   transcriber.close();

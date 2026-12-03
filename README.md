@@ -1281,22 +1281,29 @@ protocol translation. Provider-owned tools are not the application tool path.
 Missing or failed integrations are visible in `/health`; they are never
 silently represented as available.
 
-An MCP can opt into application-managed persisted-file transfer by publishing
+An MCP can opt into application-managed artifact transfer by publishing
 the versioned `agent-slayer/artifactUpload` metadata contract defined under
 “Large artifacts across the Agent Slayer–MCP boundary” in
 [`AGENT-TOOL-MANIFESTO.md`](AGENT-TOOL-MANIFESTO.md). Agent Slayer then exposes
 one exact resumable file-upload function beside the provider's artifact consumer
 tool. Selecting an artifact consumer deterministically makes that upload wrapper
-callable; when it accepts JSON Lines, the same dependency closure also makes the
-general `file_jsonl_create` materializer callable. That native tool validates a
+callable. For JSON Lines, the dependency closure includes the general
+`file_jsonl_create` materializer and the `file_jsonl_partition` tool when the
+wrapper supports temporary parts. The materializer validates a
 bounded set of complete interaction-produced records against the provider's
 authoritative per-record schema before atomically saving canonical JSON Lines.
 Table transformations converge on the same generated-file storage path rather
-than defining destination-specific serializers. The application verifies local
-UTF-8 packaging, size, and SHA-256; sends raw chunks of no more than 1 MiB
-through the provider's same-origin HTTP artifact endpoint with the same bearer
-authorization; resumes from the provider-confirmed byte offset; and verifies
-the completed provider artifact.
+than defining destination-specific serializers. Partitioning for a provider record
+limit keeps the complete canonical file in the library and puts each generated
+part in private server storage for up to 24 hours. The upload wrapper accepts a
+temporary part handle or an existing file ID. The application prunes expired
+temporary parts at startup and hourly, and callers can regenerate a missing
+part from its canonical source without losing the provider's transfer offset
+or import receipts. The application verifies local UTF-8 packaging, size, and
+SHA-256 before sending raw chunks of no more than 1 MiB through the provider's
+same-origin HTTP artifact endpoint with the same bearer authorization. It
+resumes from the provider-confirmed byte offset and verifies the completed
+provider artifact.
 File contents never enter model context. Transfer does not infer or execute the
 provider's domain workflow; the MCP consumer tool owns that later operation.
 Required artifact routes or methods that contradict the advertised contract

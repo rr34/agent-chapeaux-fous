@@ -106,31 +106,29 @@ targeted repair. A successful transform proves the mapping was applied and any
 provided JSON Schema was checked; it does not prove that a downstream provider
 accepted or imported the generated records.
 
-When the destination publishes a maximum records per request or artifact, compare
-it with the transformed record count before transfer. If the artifact is larger,
-call `file_jsonl_partition` on the canonical JSON Lines file with
-`records_per_file` at or below that published maximum. This works for any JSON
-Lines data, regardless of source CSV or destination domain. The tool verifies
-the complete source, preserves record order, saves each bounded part, and returns
-stable file IDs and exact ranges. If `hasMore` is true, continue from `nextPart`
-until every part is listed. Transfer and process every part using the
-destination's own published tools, checking each receipt and keeping track of
-which part numbers succeeded. A successful partition is only file preparation;
-it does not mean any destination records were imported. On an interrupted run,
-recover prior transfer and import receipts before retrying a part. Report exact
-successful, failed, and outstanding part and record counts.
+When the complete canonical JSON Lines file fits the destination's published
+limit, upload it once using its existing file ID. If a destination limits
+records per artifact and the complete file exceeds the limit, call
+`file_jsonl_partition` with `records_per_file` at or below the published limit.
+Use the default temporary storage for import parts. Use `storage=library` only
+when the user explicitly requests durable copies of the individual parts.
+The tool verifies the complete source, preserves record order, and returns
+exact ranges. If `hasMore` is true, continue from `nextPart` until every part
+is listed.
 
-When data originated as an uploaded file, keep the resulting canonical artifact
-as the transfer authority. After partitioning, each part file is the transfer
-authority for its own record range; do not send the oversized parent artifact.
-If the selected MCP advertises a resumable file transfer tool, call that tool
-with each applicable part file ID. Do not page through a
-JSON Lines artifact or reproduce its records in ordinary tool arguments. The
-application verifies and streams the persisted bytes, while the MCP owns the
-upload checkpoint and returns an opaque artifact ID. Then follow only the MCP's
-published tool schema for attaching or consuming that artifact. A successful
-file transfer proves byte-for-byte receipt by the MCP; it does not prove that a
-domain import was validated, previewed, or committed.
+For each temporary part, pass the exact `temporaryPart.temporary_part` handle
+as `temporary_part` to the selected MCP's resumable upload tool. Use `file_id`
+when the part result instead gives an existing or explicitly saved library
+file. The application verifies and streams the bytes without placing records
+in tool arguments. The MCP owns the upload checkpoint and returns an opaque
+artifact ID. Follow only the MCP's published tool schema for attaching or
+consuming that artifact. Check each import receipt. For interrupted jobs, recover prior transfer and
+import receipts, then retry only outstanding parts. If a temporary handle has
+expired, call `file_jsonl_partition` on the same canonical file with the same
+record limit and the outstanding part's `start_part`. Report exact successful,
+failed, and outstanding part and record counts. A successful file transfer
+proves byte-for-byte receipt by the MCP. The domain import's own receipts
+establish validation, preview, and commit.
 
 Records created directly in conversation may continue through ordinary JSON
 tools. File-origin records use the artifact path even when the particular file

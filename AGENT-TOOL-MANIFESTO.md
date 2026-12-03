@@ -1650,10 +1650,18 @@ exposes a single application upload function only when this metadata and the
 consumer schema validate. It does not infer activation or workflow meaning from
 tool names, descriptions, field names, or server prose.
 
-That application upload function consumes one native `files.file` binding in
-the `artifact_source` role. Native transforms and partitions mark only their
-intended output files with that role, keeping original inputs and exception
-files distinct without copying file contents into model context.
+That application upload function accepts one native `files.file` binding in
+the `artifact_source` role. Native transforms mark their canonical output
+with that role. For a receiver that accepts JSON Lines, the upload function
+also accepts a `temporary_part` handle returned by `file_jsonl_partition`.
+The function takes exactly one source. The host verifies the temporary handle
+against private, owner-scoped storage and the part checksum. Temporary parts
+have no library file ID. Their exact source and record ranges appear in the
+partition receipt, and their bytes expire after 24 hours. The canonical file
+can be partitioned again to regenerate an expired part for the same provider
+upload. Explicitly requested library parts use the native file binding.
+The provider-facing metadata, HTTP requests, and consumer arguments are the
+same for both kinds of source.
 
 For version 1, Agent Slayer resolves `endpointPath` against the configured MCP
 server origin and refuses a cross-origin endpoint. It captures the exact bearer
@@ -1678,9 +1686,11 @@ The resumable upload sequence is:
    }
    ```
 
-   `client_request_id` is stable for the same provider and whole-file digest.
-   An exact replay returns the same provider artifact rather than creating
-   another logical upload. The JSON response supplies `artifact_id`.
+   `client_request_id` is stable for the same provider and library file
+   digest. For a temporary part, the host uses a separate namespace and
+   derives the key from the part filename and digest, so regenerating the
+   part preserves its transfer identity and an exact replay returns the same
+   provider artifact. The JSON response supplies `artifact_id`.
 
 2. Read authoritative progress with
    `GET <endpointPath>/<artifact_id>`. Its JSON response supplies

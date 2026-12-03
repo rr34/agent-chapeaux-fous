@@ -4,7 +4,7 @@ import path from "node:path";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import { RE2JS } from "re2js";
-import { createFileArtifactSource } from "../artifact-source.mjs";
+import { createFileArtifactSource, temporaryPartHandleSchema } from "../artifact-source.mjs";
 import { inspectTextStructure } from "../file-structure-inspect.mjs";
 import { musicMetadataInputSchema, serializeMusicMetadata } from "../music-metadata.mjs";
 import { imagesToPdfBytes, mergePdfBytes, orderPdfSources } from "../pdf-assembly.mjs";
@@ -31,7 +31,7 @@ const toolDescriptions = Object.freeze({
   "file_jsonl_partition": {
     "protocol": "agent-slayer.tool-description",
     "version": 1,
-    "summary": "Partition a verified JSON Lines artifact into ordered, reusable files with a declared maximum record count and exact ranges for downstream batch processing.",
+    "summary": "Partition a verified JSON Lines artifact into ordered temporary parts with exact record ranges for downstream batch limits.",
     "actionClasses": [
       "CREATE"
     ],
@@ -1170,7 +1170,7 @@ export function registerFileTools(registry, {
 
   registry.register({
     name: "file_jsonl_partition",
-    description: "Split a complete, checksum-verified JSON Lines file into ordered durable part files with at most records_per_file objects each. Use the destination's published batch limit as records_per_file before artifact transfer. Returns every part's stable file ID, exact record range and count, plus paging for very many parts. No rows pass through model arguments. Repeated calls reuse identical part files. This prepares data only; use the destination's own tools to transfer and process every part and check each receipt.",
+    description: "Split a checksum-verified JSON Lines file into ordered parts with at most records_per_file objects each. Use the destination's published record limit. By default, parts are temporary server files with a temporary_part handle for the destination's resumable upload tool. A complete JSON Lines file that already fits uses its existing file ID. Use storage=library only when the user requests durable copies of the individual parts. Returns exact record ranges and paging. If a temporary part expires, repeat this call for that range. Check the destination's import receipts separately.",
     parameters: {
       type: "object",
       additionalProperties: false,
@@ -1178,6 +1178,8 @@ export function registerFileTools(registry, {
         file_id: { type: "integer", minimum: 1 },
         records_per_file: { type: "integer", minimum: 1, maximum: 100000,
           description: "Maximum JSON objects per output part, taken from the destination's published batch limit." },
+        storage: { type: "string", enum: ["temporary", "library"],
+          description: "Temporary by default. Use library only for explicitly requested durable part files." },
         start_part: { type: "integer", minimum: 1, maximum: 1000000,
           description: "One-based part number to begin returning; omit for the first part." },
         max_parts: { type: "integer", minimum: 1, maximum: 50,
@@ -1200,7 +1202,13 @@ export function registerFileTools(registry, {
           lastRecord: { type: "integer", minimum: 1 },
           recordCount: { type: "integer", minimum: 1 },
           file: { type: "object" },
-        }, required: ["partNumber", "firstRecord", "lastRecord", "recordCount", "file"] } },
+          temporaryPart: { type: "object", properties: {
+            temporary_part: temporaryPartHandleSchema,
+            sha256: { type: "string", pattern: "^[0-9a-f]{64}$" },
+            byte_size: { type: "integer", minimum: 1 },
+          }, required: ["temporary_part", "sha256", "byte_size"] },
+        }, required: ["partNumber", "firstRecord", "lastRecord", "recordCount"],
+          anyOf: [{ required: ["file"] }, { required: ["temporaryPart"] }] } },
         hasMore: { type: "boolean" },
         nextPart: { type: ["integer", "null"], minimum: 1 },
       },
@@ -1216,8 +1224,12 @@ export function registerFileTools(registry, {
       }]),
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    async execute({ file_id: fileId, records_per_file: recordsPerFile, start_part: startPart = 1, max_parts: maxParts = 50 }, context = {}) {
-      const source = await createFileArtifactSource({ ledger, mediaRoot }).open(fileId);
+    async execute({
+      file_id: fileId, records_per_file: recordsPerFile, storage = "temporary",
+      start_part: startPart = 1, max_parts: maxParts = 50,
+    }, context = {}) {
+      const artifactSource = createFileArtifactSource({ ledger, mediaRoot });
+      const source = await artifactSource.open(fileId);
       try {
         const { descriptor } = source;
         if (descriptor.mimeType !== "application/x-ndjson"
@@ -1241,28 +1253,29 @@ export function registerFileTools(registry, {
             throw new Error(`Part ${part.partNumber} exceeds the ${maximumGeneratedBytes}-byte generated-file ceiling`);
           }
         }
+        const sourceFile = requireFile(ledger, fileId);
         const sourceName = path.parse(descriptor.filename).name;
         const parts = [];
-        for (const part of partitioned.parts) {
-          const file = partitioned.totalParts === 1
-            ? requireFile(ledger, fileId)
-            : await storeGeneratedJsonLines({
-                ledger, mediaRoot, contents: part.contents,
-                originalFilename: `${sourceName}-part-${String(part.partNumber).padStart(4, "0")}.jsonl`,
-                title: `${sourceName} part ${part.partNumber} of ${partitioned.totalParts}`,
-                description: `Records ${part.firstRecord}–${part.lastRecord} of file ${fileId}, SHA-256 ${descriptor.sha256}, partitioned at ${recordsPerFile} records per part.`,
-                maximumBytes: maximumGeneratedBytes,
-              });
-          parts.push({
-            partNumber: part.partNumber,
-            firstRecord: part.firstRecord,
-            lastRecord: part.lastRecord,
-            recordCount: part.recordCount,
-            file: { ...file, objectRole: "artifact_source" },
-          });
+        for (const { contents, ...range } of partitioned.parts) {
+          const { partNumber } = range;
+          if (partitioned.totalParts === 1 && descriptor.mimeType === "application/x-ndjson") {
+            parts.push({ ...range, file: { ...sourceFile, objectRole: "artifact_source" } });
+          } else if (storage === "library") {
+            const file = await storeGeneratedJsonLines({
+              ledger, mediaRoot, contents,
+              originalFilename: `${sourceName}-part-${String(partNumber).padStart(4, "0")}.jsonl`,
+              title: `${sourceName} part ${partNumber} of ${partitioned.totalParts}`,
+              description: `Records ${range.firstRecord}–${range.lastRecord} of file ${fileId}, SHA-256 ${descriptor.sha256}, partitioned at ${recordsPerFile} records per part.`,
+              maximumBytes: maximumGeneratedBytes,
+            });
+            parts.push({ ...range, file: { ...file, objectRole: "artifact_source" } });
+          } else {
+            const temporaryPart = await artifactSource.storeTemporaryPart({ fileId, partNumber, contents });
+            parts.push({ ...range, temporaryPart });
+          }
         }
         const result = {
-          sourceFile: requireFile(ledger, fileId),
+          sourceFile,
           sourceSha256: descriptor.sha256,
           verified: true,
           sourceRecordCount: partitioned.recordCount,
@@ -1276,12 +1289,15 @@ export function registerFileTools(registry, {
           type: "file.jsonl.partitioned", status: "complete", actorType: "tool", actorName: "file_jsonl_partition",
           channel: context.channel, turnId: context.requestId, operationId: context.callId,
           name: `Partitioned file #${fileId} into ${partitioned.totalParts} ordered parts`,
-          subjectType: "file", subjectId: String(fileId), primaryFileId: parts[0]?.file?.fileId ?? null,
+          subjectType: "file", subjectId: String(fileId), primaryFileId: fileId,
           payload: {
             sourceFileId: fileId, sourceSha256: descriptor.sha256,
             sourceRecordCount: partitioned.recordCount, recordsPerFile,
             totalPartCount: partitioned.totalParts,
-            returnedParts: parts.map(({ partNumber, file, recordCount }) => ({ partNumber, fileId: file.fileId, recordCount })),
+            returnedParts: parts.map(({ file, temporaryPart, ...range }) => ({
+              ...range,
+              ...(file ? { fileId: file.fileId } : { temporaryPart }),
+            })),
             nextPart: partitioned.nextPart,
           },
         });

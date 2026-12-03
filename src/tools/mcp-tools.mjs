@@ -4,6 +4,7 @@ import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { auth, UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { temporaryPartHandleSchema } from "../artifact-source.mjs";
 import { FileOAuthClientProvider } from "../mcp-oauth.mjs";
 import {
   defineToolDescription, toolDescriptionMetadataKey, validateToolDescription,
@@ -252,6 +253,11 @@ const artifactUploadOutputSchema = {
       properties: { file_id: { type: "integer", minimum: 1 } },
       required: ["file_id"],
     },
+    temporaryPart: {
+      type: "object", additionalProperties: false,
+      properties: { temporary_part: temporaryPartHandleSchema },
+      required: ["temporary_part"],
+    },
     artifact: {
       type: "object", additionalProperties: false,
       properties: {
@@ -279,7 +285,8 @@ const artifactUploadOutputSchema = {
       ],
     },
   },
-  required: ["contractVersion", "status", "destination", "file", "artifact", "transfer"],
+  required: ["contractVersion", "status", "destination", "artifact", "transfer"],
+  anyOf: [{ required: ["file"] }, { required: ["temporaryPart"] }],
 };
 
 function artifactUploadMetadata(tool) {
@@ -1144,15 +1151,23 @@ export class McpToolManager {
     const modelName = remoteToolName(serverName, `upload_${upload.transportId}_file`);
     if (this.registeredTools.has(modelName)) return { transportId: upload.transportId, tool: modelName };
     const maximumDescription = upload.maximumBytes == null ? "provider-enforced" : upload.maximumBytes;
+    const acceptsTemporaryParts = typeof this.artifactSource.openTemporaryPart === "function"
+      && mimeTypeAccepted("application/x-ndjson", upload.acceptedMediaTypes);
+    const sourceDescription = acceptsTemporaryParts
+      ? " Supply file_id for a library file or temporary_part for a handle returned by file_jsonl_partition."
+      : " Supply the library file ID.";
     this.registry.register({
       name: modelName,
       title: `Upload file to ${serverName}`,
-      description: `[${serverName}] Upload one complete, verified, persisted file through the MCP's advertised resumable HTTP artifact receiver. Use this for data that originated as a file instead of reading or reproducing its records through the model. The application uses the integration's bearer token, resumes from the MCP-confirmed byte offset, and returns an opaque artifact ID. This does not run ${upload.consumerTool.name}; after upload, call that MCP tool with its other required arguments and the returned artifact_id. Accepted media types: ${upload.acceptedMediaTypes.join(", ")}. Maximum bytes: ${maximumDescription}.`,
+      description: `[${serverName}] Upload one verified artifact through the MCP's advertised resumable HTTP artifact receiver.${sourceDescription} Use this for data that originated as a file instead of reading or reproducing its records through the model. The application uses the integration's bearer token, resumes from the MCP-confirmed byte offset, and returns an opaque artifact ID. This does not run ${upload.consumerTool.name}; after upload, call that MCP tool with its other required arguments and the returned artifact_id. Accepted media types: ${upload.acceptedMediaTypes.join(", ")}. Maximum bytes: ${maximumDescription}.`,
       parameters: {
         type: "object",
         additionalProperties: false,
-        properties: { file_id: { type: "integer", minimum: 1 } },
-        required: ["file_id"],
+        properties: {
+          file_id: { type: "integer", minimum: 1 },
+          ...(acceptsTemporaryParts ? { temporary_part: temporaryPartHandleSchema } : {}),
+        },
+        ...(acceptsTemporaryParts ? {} : { required: ["file_id"] }),
       },
       outputSchema: artifactUploadOutputSchema,
       annotations: {
@@ -1160,7 +1175,7 @@ export class McpToolManager {
       },
       metadata: {
         [toolDescriptionMetadataKey]: defineToolDescription({
-          summary: `Upload one complete verified durable file to ${serverName}'s advertised artifact receiver. This transfers bytes but does not invoke the provider's consuming tool.`,
+          summary: `Upload one verified artifact to ${serverName}'s advertised artifact receiver. This transfers bytes but does not invoke the provider's consuming tool.`,
           actionClasses: ["EXECUTE"],
           effectClassifications: ["MUTATING", "EXTERNAL"],
         }),
@@ -1185,15 +1200,19 @@ export class McpToolManager {
       strict: true,
       validateArguments: true,
       source: `mcp:${serverName}`,
-      execute: (argumentsObject, context) => this.uploadArtifact(
-        serverName, upload, argumentsObject.file_id, context,
-      ),
+      execute: ({ file_id: fileId, temporary_part: temporaryPart }, context) => {
+        if ((fileId == null) === (temporaryPart == null)) {
+          throw requestError("Supply exactly one of file_id or temporary_part", 400);
+        }
+        return this.uploadArtifact(serverName, upload, { fileId, temporaryPart }, context);
+      },
     });
     this.rememberRegisteredTool(serverName, modelName);
     return { transportId: upload.transportId, tool: modelName };
   }
 
-  appendArtifactEvent(serverName, role, toolName, status, context, fileId, payload, error = null) {
+  appendArtifactEvent(serverName, role, toolName, status, context, source, payload, error = null) {
+    const { fileId, temporaryPart } = source;
     this.ledger?.append?.({
       type: `mcp.artifact.${role}`,
       phase: "point",
@@ -1204,11 +1223,11 @@ export class McpToolManager {
       channel: context?.channel,
       turnId: context?.requestId,
       operationId: context?.callId,
-      name: `${role} persisted file transfer through ${serverName}`,
+      name: `${role} ${temporaryPart ? "temporary part" : "file"} transfer through ${serverName}`,
       primaryFileId: fileId,
       subjectType: "file",
       subjectId: String(fileId),
-      payload,
+      payload: temporaryPart ? { ...payload, temporaryPart } : payload,
       error,
     });
   }
@@ -1251,7 +1270,7 @@ export class McpToolManager {
     );
   }
 
-  async artifactHttp(serverName, upload, role, url, options, context, fileId, traceRequest, { optionalJson = false } = {}) {
+  async artifactHttp(serverName, upload, role, url, options, context, source, traceRequest, { optionalJson = false } = {}) {
     const fetchFn = this.fetchFn ?? globalThis.fetch;
     let response;
     try {
@@ -1268,7 +1287,7 @@ export class McpToolManager {
         method: traceRequest.method,
         path: traceRequest.path,
       });
-      this.appendArtifactEvent(serverName, role, "MCP artifact HTTP", "error", context, fileId, {
+      this.appendArtifactEvent(serverName, role, "MCP artifact HTTP", "error", context, source, {
         request: traceRequest,
         toolFailure,
       }, `${serverName} artifact ${role} transport failed`);
@@ -1278,7 +1297,7 @@ export class McpToolManager {
       await boundedResponseText(response, `${serverName} artifact ${role}`).catch(() => "");
       const toolFailure = artifactHttpFailure(serverName, upload, role, traceRequest, response.status);
       const message = `${serverName} artifact ${role} returned HTTP ${response.status}`;
-      this.appendArtifactEvent(serverName, role, "MCP artifact HTTP", "error", context, fileId, {
+      this.appendArtifactEvent(serverName, role, "MCP artifact HTTP", "error", context, source, {
         request: traceRequest,
         response: { status: response.status, uploadOffset: response.headers.get("upload-offset") },
         toolFailure,
@@ -1302,14 +1321,14 @@ export class McpToolManager {
         path: traceRequest.path,
         httpStatus: response.status,
       });
-      this.appendArtifactEvent(serverName, role, "MCP artifact HTTP", "error", context, fileId, {
+      this.appendArtifactEvent(serverName, role, "MCP artifact HTTP", "error", context, source, {
         request: traceRequest,
         response: { status: response.status, uploadOffset: response.headers.get("upload-offset") },
         toolFailure,
       }, message);
       throw artifactTransferError(message, toolFailure);
     }
-    this.appendArtifactEvent(serverName, role, "MCP artifact HTTP", "complete", context, fileId, {
+    this.appendArtifactEvent(serverName, role, "MCP artifact HTTP", "complete", context, source, {
       request: traceRequest,
       response: {
         status: response.status,
@@ -1320,7 +1339,7 @@ export class McpToolManager {
     return { response, result };
   }
 
-  async uploadArtifact(serverName, upload, fileId, context = {}) {
+  async uploadArtifact(serverName, upload, { fileId, temporaryPart }, context = {}) {
     const failureKey = artifactFailureKey(serverName, upload);
     const rememberedFailure = this.artifactContractFailures.get(failureKey);
     if (rememberedFailure) {
@@ -1333,9 +1352,13 @@ export class McpToolManager {
         toolFailure,
       );
     }
-    const opened = await this.artifactSource.open(fileId);
+    const opened = temporaryPart
+      ? await this.artifactSource.openTemporaryPart(temporaryPart)
+      : await this.artifactSource.open(fileId);
     try {
       const { descriptor } = opened;
+      const source = { fileId: descriptor.sourceFileId ?? fileId, temporaryPart };
+      const sourceLabel = temporaryPart ? `temporary part ${descriptor.filename}` : `file ${fileId}`;
       if (!mimeTypeAccepted(descriptor.mimeType, upload.acceptedMediaTypes)) {
         throw requestError(`${serverName} does not accept ${descriptor.mimeType} artifacts`, 415);
       }
@@ -1349,7 +1372,11 @@ export class McpToolManager {
       if (endpoint.origin !== connection.serverUrl.origin) {
         throw new Error(`${serverName} artifact endpoint must use the MCP server origin`);
       }
-      const clientRequestId = `agent-slayer:${descriptor.sha256}`;
+      // Include the temporary part filename in its upload identity because
+      // receivers can require identical names when they replay a begin call.
+      const clientRequestId = temporaryPart
+        ? `agent-slayer:temporary:${createHash("sha256").update(JSON.stringify([descriptor.filename, descriptor.sha256])).digest("hex")}`
+        : `agent-slayer:${descriptor.sha256}`;
       const beginBody = {
         client_request_id: clientRequestId,
         file_name: descriptor.filename,
@@ -1362,7 +1389,7 @@ export class McpToolManager {
         method: "POST",
         headers: { Authorization: authorization, "Content-Type": "application/json" },
         body: JSON.stringify(beginBody),
-      }, context, fileId, beginRequest);
+      }, context, source, beginRequest);
       let artifactId;
       try {
         artifactId = requiredString(begin.result.artifact_id, "artifact begin artifact_id");
@@ -1377,7 +1404,7 @@ export class McpToolManager {
       const resume = await this.artifactHttp(serverName, upload, "resume", artifactUrl, {
         method: "GET",
         headers: { Authorization: authorization },
-      }, context, fileId, resumeRequest);
+      }, context, source, resumeRequest);
       if (resume.result.artifact_id !== artifactId) {
         throw artifactContractFailure(
           serverName, upload, "resume", "MCP_ARTIFACT_IDENTITY_MISMATCH",
@@ -1398,7 +1425,7 @@ export class McpToolManager {
       let bytesSentThisCall = 0;
       while (offset < descriptor.byteSize) {
         const bytes = await opened.read(offset, chunkSize);
-        if (bytes.length === 0) throw new Error(`File ${fileId} ended before transfer completed`);
+        if (bytes.length === 0) throw new Error(`Artifact ${sourceLabel} ended before transfer completed`);
         const chunkDigest = createHash("sha256").update(bytes).digest("hex");
         const chunkRequest = {
           method: "PATCH",
@@ -1416,7 +1443,7 @@ export class McpToolManager {
             "X-Content-SHA256": chunkDigest,
           },
           body: bytes,
-        }, context, fileId, chunkRequest, { optionalJson: true });
+        }, context, source, chunkRequest, { optionalJson: true });
         const confirmedOffset = Number(chunk.response.headers.get("upload-offset") ?? chunk.result.next_offset);
         const expectedOffset = offset + bytes.length;
         if (!Number.isSafeInteger(confirmedOffset) || confirmedOffset !== expectedOffset) {
@@ -1435,13 +1462,13 @@ export class McpToolManager {
         await this.artifactHttp(serverName, upload, "complete", completeUrl, {
           method: "POST",
           headers: { Authorization: authorization },
-        }, context, fileId, { method: "POST", path: completeUrl.pathname }, { optionalJson: true });
+        }, context, source, { method: "POST", path: completeUrl.pathname }, { optionalJson: true });
       }
       const verifyRequest = { method: "GET", path: artifactUrl.pathname };
       const finalState = await this.artifactHttp(serverName, upload, "verify", artifactUrl, {
         method: "GET",
         headers: { Authorization: authorization },
-      }, context, fileId, verifyRequest);
+      }, context, source, verifyRequest);
       const finish = finalState.result;
       if (finish.artifact_id !== artifactId) {
         throw artifactContractFailure(
@@ -1473,19 +1500,19 @@ export class McpToolManager {
       if (providerDigest !== descriptor.sha256) {
         throw artifactContractFailure(
           serverName, upload, "verify", "MCP_ARTIFACT_FINAL_DIGEST_MISMATCH",
-          `${serverName} artifact completion returned a checksum that does not match file ${fileId}`, verifyRequest,
+          `${serverName} artifact completion returned a checksum that does not match ${sourceLabel}`, verifyRequest,
         );
       }
       if (Number(finish.byte_size) !== descriptor.byteSize) {
         throw artifactContractFailure(
           serverName, upload, "verify", "MCP_ARTIFACT_FINAL_SIZE_MISMATCH",
-          `${serverName} artifact completion returned a byte size that does not match file ${fileId}`, verifyRequest,
+          `${serverName} artifact completion returned a byte size that does not match ${sourceLabel}`, verifyRequest,
         );
       }
       if (String(finish.media_type ?? finish.mime_type ?? "").toLowerCase() !== descriptor.mimeType) {
         throw artifactContractFailure(
           serverName, upload, "verify", "MCP_ARTIFACT_FINAL_MEDIA_TYPE_MISMATCH",
-          `${serverName} artifact completion returned a media type that does not match file ${fileId}`, verifyRequest,
+          `${serverName} artifact completion returned a media type that does not match ${sourceLabel}`, verifyRequest,
         );
       }
       return {
@@ -1496,7 +1523,7 @@ export class McpToolManager {
           capability_id: `integration:${serverName}`,
           transport_id: upload.transportId,
         },
-        file: descriptor.file,
+        ...(temporaryPart ? { temporaryPart: descriptor.temporaryPart } : { file: descriptor.file }),
         artifact: {
           artifact_id: artifactId,
           filename: descriptor.filename,

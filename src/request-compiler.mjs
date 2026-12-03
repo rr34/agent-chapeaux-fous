@@ -512,26 +512,25 @@ function exactSelectedToolSelection(tools, capabilities, requestedToolNames) {
   // dependencies in deterministically instead of requiring the model to know
   // which provider wrapper or local serializer happens to implement them.
   for (const name of [...requestedSet]) {
-    const consumer = allByName.get(name);
-    const selectedUploadMetadata = consumer?.metadata?.[artifactUploadMetadataKey];
-    if (selectedUploadMetadata?.consumerTool) {
-      const destinationConsumer = tools.find((candidate) => (
-        candidate.source === consumer.source
-        && candidate.upstreamName === selectedUploadMetadata.consumerTool
+    const selected = allByName.get(name);
+    const selectedUpload = selected?.metadata?.[artifactUploadMetadataKey];
+    let upload = selected;
+    if (selectedUpload?.consumerTool) {
+      const consumer = tools.find((candidate) => (
+        candidate.source === selected.source && candidate.upstreamName === selectedUpload.consumerTool
       ));
-      if (destinationConsumer) requestedSet.add(destinationConsumer.name);
-      const acceptedMediaTypes = selectedUploadMetadata.acceptedMediaTypes ?? [];
-      if (acceptedMediaTypes.some((mediaType) => jsonLinesMediaTypes.has(String(mediaType).toLowerCase()))) {
-        if (allByName.has("file_jsonl_create")) requestedSet.add("file_jsonl_create");
-      }
-      continue;
+      if (consumer) requestedSet.add(consumer.name);
+    } else {
+      upload = tools.find((candidate) => (
+        candidate.source === selected?.source
+        && candidate.metadata?.[artifactUploadMetadataKey]?.consumerTool === selected?.upstreamName
+      ));
+      if (!upload) continue;
+      requestedSet.add(upload.name);
     }
-    const upload = tools.find((candidate) => (
-      candidate.source === consumer?.source
-      && candidate.metadata?.[artifactUploadMetadataKey]?.consumerTool === consumer?.upstreamName
-    ));
-    if (!upload) continue;
-    requestedSet.add(upload.name);
+    if (upload.inputSchema?.properties?.temporary_part && allByName.has("file_jsonl_partition")) {
+      requestedSet.add("file_jsonl_partition");
+    }
     const acceptedMediaTypes = upload.metadata?.[artifactUploadMetadataKey]?.acceptedMediaTypes ?? [];
     if (acceptedMediaTypes.some((mediaType) => jsonLinesMediaTypes.has(String(mediaType).toLowerCase()))) {
       if (allByName.has("file_jsonl_create")) requestedSet.add("file_jsonl_create");

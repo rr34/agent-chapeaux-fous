@@ -4,7 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { createFileArtifactSource } from "../src/artifact-source.mjs";
+import { createFileArtifactSource, expireTemporaryArtifactParts } from "../src/artifact-source.mjs";
+import { runWithPerson } from "../src/person-context.mjs";
 import { registerFileTools } from "../src/tools/file-tools.mjs";
 import { ToolRegistry } from "../src/tools/registry.mjs";
 
@@ -50,7 +51,7 @@ function harness(context, source) {
   return { mediaRoot, files, events, ledger, sourceFile, registry };
 }
 
-test("verified JSON Lines partition makes eight durable, ordered batches for 72,895 records", async (context) => {
+test("verified JSON Lines partition makes eight temporary, ordered batches for 72,895 records", async (context) => {
   const records = Array.from({ length: 72895 }, (_, index) => JSON.stringify({ n: index + 1 }));
   const fixture = harness(context, `${records.join("\n")}\n`);
   const parameters = { file_id: fixture.sourceFile.fileId, records_per_file: 10000 };
@@ -69,25 +70,63 @@ test("verified JSON Lines partition makes eight durable, ordered batches for 72,
   const artifactSource = createFileArtifactSource({ ledger: fixture.ledger, mediaRoot: fixture.mediaRoot });
   const restored = [];
   for (const part of result.parts) {
-    const file = fixture.files.get(part.file.fileId);
-    const contents = fs.readFileSync(path.join(fixture.mediaRoot, file.storage_path.slice(6)), "utf8");
-    restored.push(...contents.trimEnd().split("\n"));
-    const artifact = await artifactSource.open(part.file.fileId);
-    assert.equal(artifact.descriptor.jsonLineRecordCount, part.recordCount);
-    await artifact.close();
+    assert.equal(part.file, undefined);
+    const artifact = await artifactSource.openTemporaryPart(part.temporaryPart.temporary_part);
+    try {
+      const { descriptor } = artifact;
+      assert.equal(descriptor.jsonLineRecordCount, part.recordCount);
+      assert.equal(descriptor.sha256, part.temporaryPart.sha256);
+      const bytes = await artifact.read(0, descriptor.byteSize);
+      restored.push(...bytes.toString("utf8").trimEnd().split("\n"));
+    } finally {
+      await artifact.close();
+    }
   }
   assert.deepEqual(restored, records);
   assert.equal(fixture.events[0].type, "file.jsonl.partitioned");
   assert.equal(fixture.events[0].payload.totalPartCount, 8);
+  assert.equal(fixture.files.size, 1);
 
-  const priorFileCount = fixture.files.size;
-  const replay = await fixture.registry.execute("file_jsonl_partition", parameters);
-  assert.deepEqual(replay.parts.map((part) => part.file.fileId), result.parts.map((part) => part.file.fileId));
-  assert.equal(fixture.files.size, priorFileCount);
   const page = await fixture.registry.execute("file_jsonl_partition", { ...parameters, start_part: 7, max_parts: 1 });
   assert.deepEqual(page.parts.map((part) => part.partNumber), [7]);
   assert.equal(page.hasMore, true);
   assert.equal(page.nextPart, 8);
+  assert.equal(page.parts[0].temporaryPart.sha256, result.parts[6].temporaryPart.sha256);
+  assert.equal(fixture.files.size, 1);
+});
+
+test("temporary parts are private, verified and removed when expired", async (context) => {
+  const fixture = harness(context, '{"n":1}\n{"n":2}\n');
+  const result = await fixture.registry.execute("file_jsonl_partition", { file_id: 1, records_per_file: 1 });
+  const source = createFileArtifactSource({ ledger: fixture.ledger, mediaRoot: fixture.mediaRoot });
+  const handle = result.parts[0].temporaryPart.temporary_part;
+  await assert.rejects(runWithPerson(2, () => source.openTemporaryPart(handle)), /unavailable/);
+  await assert.rejects(source.openTemporaryPart("../source.jsonl"), /unavailable/);
+
+  const directory = path.join(fixture.mediaRoot, ".temporary-artifact-parts");
+  const filename = path.join(directory, fs.readdirSync(directory).find((entry) => entry.includes(handle)));
+  fs.writeFileSync(filename, '{"n":3}\n');
+  await assert.rejects(source.openTemporaryPart(handle), /checksum does not match/);
+  const expired = new Date(Date.now() - 25 * 60 * 60 * 1000);
+  fs.utimesSync(filename, expired, expired);
+  await assert.rejects(source.openTemporaryPart(handle), /expired/);
+  await expireTemporaryArtifactParts(fixture.mediaRoot);
+  assert.equal(fs.existsSync(filename), false);
+  assert.equal(fs.readdirSync(directory).length, 1);
+  assert.equal(fs.existsSync(path.join(fixture.mediaRoot, "source.jsonl")), true);
+});
+
+test("partition reuses complete JSON Lines and can explicitly save durable parts", async (context) => {
+  const fixture = harness(context, '{"n":1}\n{"n":2}\n');
+  const whole = await fixture.registry.execute("file_jsonl_partition", { file_id: 1, records_per_file: 2 });
+  assert.equal(whole.parts[0].file.fileId, 1);
+  assert.equal(whole.parts[0].temporaryPart, undefined);
+  const parameters = { file_id: 1, records_per_file: 1, storage: "library" };
+  const saved = await fixture.registry.execute("file_jsonl_partition", parameters);
+  const replay = await fixture.registry.execute("file_jsonl_partition", parameters);
+  assert.deepEqual(saved.parts.map(({ file }) => file.fileId), [2, 3]);
+  assert.deepEqual(replay.parts.map(({ file }) => file.fileId), [2, 3]);
+  assert.equal(fixture.files.size, 3);
 });
 
 test("partition rejects changed or invalid source before creating parts", async (context) => {
