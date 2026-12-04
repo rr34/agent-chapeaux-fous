@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Modal, Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { createPreparedConcert, discardPreparedConcert, fetchMusic, generateMusicNarration, musicSource, narrationSource, preparedConcertSource } from './api';
+import { createPreparedConcert, directMusicUrl, discardPreparedConcert, fetchMusic, generateMusicNarration, musicSource, narrationSource, preparedConcertSource } from './api';
 import { colors } from './theme';
 import type { ConnectionSettings, MusicFile, MusicNarration, MusicSequence, PreparedConcert } from './types';
 
@@ -557,14 +557,14 @@ export function MusicPlayerModal({ visible, settings, onClose }: { visible: bool
     return promise;
   }, [settings, updateQueue]);
 
-  const loadItem = useCallback((item: ConcertItem, index: number) => {
+  const loadItem = useCallback((item: ConcertItem, index: number, directUrl: string | null) => {
     if (boundaryTimer.current) clearTimeout(boundaryTimer.current);
     if (playTimer.current) clearTimeout(playTimer.current);
     handledFinish.current = false;
     setCurrentIndex(index);
     setNotice('');
     if (item.kind === 'music') {
-      player.replace(musicSource(settings, item.file));
+      player.replace(musicSource(settings, item.file, directUrl));
       player.volume = 1;
       player.setActiveForLockScreen(true, {
         title: trackTitle(item.file),
@@ -604,18 +604,24 @@ export function MusicPlayerModal({ visible, settings, onClose }: { visible: bool
           item = live;
         }
         if (version !== playbackVersion.current) return;
-        loadItem(item, index);
+        const directUrl = item.kind === 'music' ? await directMusicUrl(settings, item.file) : null;
+        if (version !== playbackVersion.current) return;
+        loadItem(item, index, directUrl);
         return;
       }
       setComplete(true);
       setNotice('Concert complete. Playback stopped.');
+    } catch (error) {
+      if (version === playbackVersion.current) {
+        setNotice(error instanceof Error ? error.message : 'Could not load this track.');
+      }
     } finally {
       if (version === playbackVersion.current) {
         changing.current = false;
         setTransitioning(false);
       }
     }
-  }, [loadItem, prepareNarration]);
+  }, [loadItem, prepareNarration, settings]);
 
   useEffect(() => {
     if (preparedConcert) return;

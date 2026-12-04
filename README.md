@@ -1411,8 +1411,13 @@ durable files. The adapter uses the default R2 account endpoint, so use a
 bucket without a jurisdiction restriction. Existing local records remain
 readable alongside R2 records. Ordinary attachments and generated files may
 use bounded inputs or local working files during validation and processing.
-Authenticated application downloads preserve the existing access checks and
-support byte ranges for local and R2 records.
+Authenticated downloads and media playback authorize the exact file through
+the application, then fetch R2-backed bytes directly with a short-lived
+private URL. Browser media players are free to seek by byte range. Bearer
+clients resolve the playback URL before making a separate request without
+Agent credentials. Older bearer clients retain the authenticated byte-stream
+fallback. Local files and ephemeral generated media continue to be served by
+the application.
 
 In the Content Library, Agent Director offers direct uploads for MP4
 recordings (up to 32 GiB) and keyboard JSONL files (up to 64 MiB). Configure

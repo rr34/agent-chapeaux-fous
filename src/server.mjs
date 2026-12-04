@@ -1,7 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import fsp from "node:fs/promises";
 import http from "node:http";
-import { pipeline } from "node:stream/promises";
 import path from "node:path";
 import { loadConfig } from "./config.mjs";
 import { createStaticHandler } from "./static-files.mjs";
@@ -34,6 +33,7 @@ import { capabilityForTool, RequestCompiler } from "./request-compiler.mjs";
 import { createNativeSearchCoordinator, registerEmailSearchProvider } from "./search/native-search.mjs";
 import { receiveRequestAttachment } from "./request-attachments.mjs";
 import { FileStorage, r2FromEnvironment, registerStoredFile } from "./file-storage.mjs";
+import { byteRange, writeStoredFile } from "./stored-file-http.mjs";
 import { DirectFileUploads } from "./direct-file-uploads.mjs";
 import { musicLibraryEntry, parseMusicMetadataDescription } from "./music-metadata.mjs";
 import { normalizeRunLimits } from "./run-limits.mjs";
@@ -329,25 +329,6 @@ function sendJson(response, statusCode, body) {
   response.end(encoded);
 }
 
-function byteRange(header, size) {
-  if (!header) return null;
-  const match = /^bytes=(\d*)-(\d*)$/u.exec(String(header).trim());
-  if (!match || (!match[1] && !match[2])) return false;
-  let start;
-  let end;
-  if (!match[1]) {
-    const suffix = Number(match[2]);
-    if (!Number.isSafeInteger(suffix) || suffix <= 0) return false;
-    start = Math.max(0, size - suffix);
-    end = size - 1;
-  } else {
-    start = Number(match[1]);
-    end = match[2] ? Number(match[2]) : size - 1;
-  }
-  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= size || end < start) return false;
-  return { start, end: Math.min(end, size - 1) };
-}
-
 function sendAudioBuffer(request, response, { bytes, mimeType, filename, aiGenerated = false }) {
   const range = byteRange(request.headers.range, bytes.length);
   if (range === false) {
@@ -373,50 +354,14 @@ function sendAudioBuffer(request, response, { bytes, mimeType, filename, aiGener
   response.end(bytes.subarray(start, end + 1));
 }
 
-async function sendStoredFile(request, response, file, {
-  missingMessage = "The stored file is missing", disposition = "attachment",
-  fallbackType = "application/octet-stream", fallbackName = `file-${file.file_id}`,
-} = {}) {
-  const stat = await fileStorage.stat(file).catch((error) => {
-    if (error.statusCode === 404 || error.code === "ENOENT") return null;
-    throw error;
-  });
-  if (!stat) {
-    sendJson(response, 404, { error: missingMessage });
-    return;
-  }
-  const range = byteRange(request.headers.range, stat.size);
-  if (range === false) {
-    response.writeHead(416, {
-      "Content-Range": `bytes */${stat.size}`,
-      "Accept-Ranges": "bytes",
-      "Cache-Control": "private, no-store",
-    });
-    response.end();
-    return;
-  }
-  const start = range?.start ?? 0;
-  const end = range?.end ?? stat.size - 1;
-  const downloadName = String(file.original_filename || fallbackName)
-    .replace(/[^A-Za-z0-9._-]+/g, "-");
-  const stream = stat.size ? await fileStorage.open(file, range) : null;
-  response.writeHead(range ? 206 : 200, {
-    "Content-Type": file.mime_type || fallbackType,
-    "Content-Length": end - start + 1,
-    "Content-Disposition": `${disposition}; filename="${downloadName}"`,
-    "Accept-Ranges": "bytes",
-    ...(range ? { "Content-Range": `bytes ${start}-${end}/${stat.size}` } : {}),
-    "Cache-Control": "private, no-store",
-  });
-  if (!stream) response.end();
-  else await pipeline(stream, response).catch((error) => {
-    if (!response.destroyed) throw error;
-  });
+function sendStoredFile(request, response, file, options) {
+  return writeStoredFile({ request, response, file, fileStorage, publicUrl: config.publicUrl, sendJson }, options);
 }
 
-function sendStoredMusic(request, response, file, { missingMessage = "The stored music file is missing" } = {}) {
+function sendStoredMusic(request, response, file, { missingMessage = "The stored music file is missing", remainingSeconds } = {}) {
   return sendStoredFile(request, response, file, {
     missingMessage, disposition: "inline", fallbackType: "audio/mpeg", fallbackName: `music-${file.file_id}.mp3`,
+    remainingSeconds,
   });
 }
 
@@ -969,7 +914,7 @@ const server = http.createServer(async (request, response) => {
           sendJson(response, 404, { error: "Prepared concert music was not found" });
           return;
         }
-        await sendStoredMusic(request, response, file);
+        await sendStoredMusic(request, response, file, { remainingSeconds: item.remainingSeconds });
       });
       return;
     }
@@ -1995,6 +1940,7 @@ const server = http.createServer(async (request, response) => {
       });
       sendJson(response, 200, {
         schemaVersion: 2,
+        supportsDirectDelivery: Boolean(fileStorage.r2),
         count: files.length,
         files,
       });

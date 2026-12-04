@@ -117,6 +117,7 @@ export type MusicFile = {
   metadata: MusicMetadata | null;
   metadataError: string | null;
   streamUrl: string;
+  supportsDirectDelivery?: boolean;
 };
 
 export type MusicNarration = {

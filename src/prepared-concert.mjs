@@ -166,7 +166,8 @@ export class PreparedConcertService {
     const concert = this.concerts.get(String(concertId));
     if (!concert || !sameSecret(token, concert.playbackToken)) return null;
     if (!Number.isSafeInteger(index) || index < 0 || index >= concert.items.length) return null;
-    return { ...concert.items[index], personId: concert.personId };
+    return { ...concert.items[index], personId: concert.personId,
+      remainingSeconds: Math.floor((concert.expiresAtMs - this.now()) / 1000) };
   }
 
   discard(concertId) {

@@ -1,9 +1,10 @@
 """Authenticated Time v3 HTTP client used by the headless node."""
 
 import json
+import shutil
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 from urllib.request import Request, urlopen
 
 
@@ -72,12 +73,28 @@ class TimeV3Client:
         return self._request_json(request, timeout=60)
 
     def download_recording(self, correspondence_id: int, target: Path) -> Path:
+        path = f"/api/correspondence/{correspondence_id}/recording"
         request = Request(
-            f"{self.server_url}/api/correspondence/{correspondence_id}/recording",
+            f"{self.server_url}{path}?delivery=url",
             headers={"Authorization": f"Bearer {self.token}"},
         )
         with urlopen(request, timeout=30) as response:
-            target.write_bytes(response.read())
+            if response.headers.get_content_type() != "application/json":
+                with target.open("wb") as output:
+                    shutil.copyfileobj(response, output)
+                return target
+            delivery = json.load(response)
+        if delivery.get("direct"):
+            signed_url = delivery.get("url", "")
+            parsed = urlparse(signed_url)
+            if parsed.scheme != "https" or not (parsed.hostname or "").endswith(".r2.cloudflarestorage.com") or parsed.username or parsed.password:
+                raise ValueError("The server returned an invalid R2 recording URL")
+            # Only the original Agent request receives the device credential.
+            request = Request(signed_url)
+        else:
+            request = Request(f"{self.server_url}{path}", headers={"Authorization": f"Bearer {self.token}"})
+        with urlopen(request, timeout=30) as response, target.open("wb") as output:
+            shutil.copyfileobj(response, output)
         return target
 
     def begin_pairing(self, device_name: str, hardware_identifier: str | None = None) -> dict:

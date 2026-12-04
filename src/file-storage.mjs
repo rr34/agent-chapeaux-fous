@@ -60,6 +60,11 @@ export class FileStorage {
     return createReadStream(safeMediaPath(this.mediaRoot, file.storage_path), range ?? undefined);
   }
 
+  async directDownload(file, options) {
+    const remote = this.remote(file);
+    return remote ? remote.signDownload(file.storage_path, options) : null;
+  }
+
   async read(file, maximumBytes) {
     const { size } = await this.stat(file);
     if (size > maximumBytes) throw new Error("Stored file exceeds the configured limit");

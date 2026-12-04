@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
-import { api, authenticatedObjectUrl, downloadAuthenticated } from "../api";
+import { api, downloadAuthenticated } from "../api";
 import { useApi } from "../hooks";
 import type { Entity, SelectedObjectCandidate } from "../types";
 import { Empty, ErrorState, Loading } from "./State";
@@ -103,21 +103,12 @@ function voiceClock(milliseconds: number) {
 }
 
 function AuthenticatedVoiceMessage({ url }: { url: string }) {
-  const [source, setSource] = useState("");
-  const [error, setError] = useState("");
-  useEffect(() => {
-    let active = true;
-    let objectUrl = "";
-    setSource(""); setError("");
-    void authenticatedObjectUrl(url).then((value) => {
-      if (!active) { URL.revokeObjectURL(value); return; }
-      objectUrl = value; setSource(value);
-    }).catch((caught) => setError(caught instanceof Error ? caught.message : String(caught)));
-    return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [url]);
-  if (error) return <small className="voice-message-error">{error}</small>;
-  if (!source) return <small>Loading voice message…</small>;
-  return <audio className="voice-message-audio" controls preload="metadata" src={source} />;
+  const [failedUrl, setFailedUrl] = useState("");
+  return <>
+    <audio className="voice-message-audio" controls preload="metadata" src={url}
+      onError={() => setFailedUrl(url)} onLoadedMetadata={() => setFailedUrl("")} />
+    {failedUrl === url && <small className="voice-message-error">Could not play this voice message.</small>}
+  </>;
 }
 
 function TimeV3VoiceRecorder({ contactId, disabled, onActiveChange, onDelivered }: {
@@ -1081,7 +1072,6 @@ function concertProgramGroups(files: MusicFile[]) {
 export function useWebMusicPlayer(onMusicScreen = false) {
   const [queue, setQueue] = useState<ConcertItem[]>([]);
   const [index, setIndex] = useState(-1);
-  const [source, setSource] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [hasStarted, setHasStarted] = useState(false);
@@ -1099,6 +1089,7 @@ export function useWebMusicPlayer(onMusicScreen = false) {
   const changing = useRef(false);
   const narrationPromises = useRef(new Map<string, Promise<ConcertItem | null>>());
   const current = index >= 0 ? queue[index] || null : null;
+  const source = current?.kind === "music" ? current.file.streamUrl : current?.narration?.streamUrl || "";
   const musicItems = queue.filter((item): item is Extract<ConcertItem, { kind: "music" }> => item.kind === "music");
   const duration = musicItems.reduce((total, item) => total + (item.file.durationMs || 0), 0);
   const durationKnown = musicItems.every((item) => (item.file.durationMs || 0) > 0);
@@ -1113,18 +1104,11 @@ export function useWebMusicPlayer(onMusicScreen = false) {
   };
 
   useEffect(() => {
-    let active = true; let objectUrl = "";
-    if (!current) { setSource(""); return; }
-    setSource("");
     setPlaying(false);
     setPlaybackSeconds(0);
     setDurationSeconds(0);
-    const streamUrl = current.kind === "music" ? current.file.streamUrl : current.narration?.streamUrl;
-    if (!streamUrl) return;
-    void authenticatedObjectUrl(streamUrl).then((url) => { if (!active) return; objectUrl = url; setSource(url); }).catch((caught) => setError(caught instanceof Error ? caught.message : String(caught)));
-    return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
   }, [current?.key]);
-  useEffect(() => { if (source) void audio.current?.play().catch(() => setNotice("Concert is ready. Press play to continue.")); }, [source]);
+  useEffect(() => { if (source) void audio.current?.play().catch(() => setNotice("Concert is ready. Press play to continue.")); }, [current?.key, source]);
   useEffect(() => {
     if (audio.current && current) audio.current.volume = current.kind === "narration" ? voiceVolume : 1;
   }, [current?.key, source, voiceVolume]);
@@ -1273,7 +1257,7 @@ export function useWebMusicPlayer(onMusicScreen = false) {
 
   return {
     queue, musicItems, current, error, notice, fields, hasStarted, complete, transitioning, summary, voiceVolume, setVoiceVolume, concertExpanded, setConcertExpanded, enqueue, remove, clear, start, toggleField, copyDescription,
-    element: queue.length ? <aside className="music-mini-player" aria-label="Concert player">{onMusicScreen ? <button className="music-mini-player-summary" aria-label={concertExpanded ? "Collapse concert" : "Expand concert"} aria-expanded={concertExpanded} onClick={() => setConcertExpanded((value) => !value)}>{playerIdentity}</button> : <span>{playerIdentity}</span>}{current ? <div className="music-player-transport"><button className="music-player-toggle" aria-label={playing ? "Pause concert" : "Play concert"} disabled={!source} onClick={togglePlayback}>{playing ? "❚❚" : "▶"}</button><div className="music-player-timeline"><input aria-label="Playback position" aria-valuetext={`${formatPlaybackTime(playbackSeconds)} of ${formatPlaybackTime(durationSeconds)}`} max={durationSeconds || 0} min="0" step="0.1" type="range" value={Math.min(playbackSeconds, durationSeconds || 0)} onChange={(event) => seek(Number(event.target.value))} style={{ "--music-progress": `${progress}%` } as CSSProperties} /><div><time>{formatPlaybackTime(playbackSeconds)}</time><time>{formatPlaybackTime(durationSeconds)}</time></div></div><audio ref={audio} src={source} preload="auto" onDurationChange={(event) => setDurationSeconds(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 0)} onEnded={() => { setPlaying(false); void playAt(index + 1); }} onLoadedMetadata={(event) => setDurationSeconds(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 0)} onPause={() => setPlaying(false)} onPlay={() => setPlaying(true)} onTimeUpdate={(event) => setPlaybackSeconds(event.currentTarget.currentTime)} /></div> : <button className="button" disabled={transitioning} onClick={start}>{transitioning ? "Preparing AI voice…" : complete ? "Replay concert" : "Start concert"}</button>}<button className="button button--quiet" onClick={clear}>Clear</button></aside> : null,
+    element: queue.length ? <aside className="music-mini-player" aria-label="Concert player">{onMusicScreen ? <button className="music-mini-player-summary" aria-label={concertExpanded ? "Collapse concert" : "Expand concert"} aria-expanded={concertExpanded} onClick={() => setConcertExpanded((value) => !value)}>{playerIdentity}</button> : <span>{playerIdentity}</span>}{current ? <div className="music-player-transport"><button className="music-player-toggle" aria-label={playing ? "Pause concert" : "Play concert"} disabled={!source} onClick={togglePlayback}>{playing ? "❚❚" : "▶"}</button><div className="music-player-timeline"><input aria-label="Playback position" aria-valuetext={`${formatPlaybackTime(playbackSeconds)} of ${formatPlaybackTime(durationSeconds)}`} max={durationSeconds || 0} min="0" step="0.1" type="range" value={Math.min(playbackSeconds, durationSeconds || 0)} onChange={(event) => seek(Number(event.target.value))} style={{ "--music-progress": `${progress}%` } as CSSProperties} /><div><time>{formatPlaybackTime(playbackSeconds)}</time><time>{formatPlaybackTime(durationSeconds)}</time></div></div><audio key={current.key} ref={audio} src={source || undefined} onError={() => setError("Could not play this track.")} preload="auto" onDurationChange={(event) => setDurationSeconds(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 0)} onEnded={() => { setPlaying(false); void playAt(index + 1); }} onLoadedMetadata={(event) => setDurationSeconds(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 0)} onPause={() => setPlaying(false)} onPlay={() => setPlaying(true)} onTimeUpdate={(event) => setPlaybackSeconds(event.currentTarget.currentTime)} /></div> : <button className="button" disabled={transitioning} onClick={start}>{transitioning ? "Preparing AI voice…" : complete ? "Replay concert" : "Start concert"}</button>}<button className="button button--quiet" onClick={clear}>Clear</button></aside> : null,
   };
 }
 

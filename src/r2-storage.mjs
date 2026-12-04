@@ -249,8 +249,14 @@ export function createR2Storage({
       const result = await head(key);
       return result ? fileMetadata(bucket, key, result) : null;
     },
-    async signDownload(key, { expiresInSeconds = 300 } = {}) {
-      return signUrl(s3, new GetObjectCommand(target(key)), { expiresIn: expiry(expiresInSeconds) });
+    async signDownload(key, { expiresInSeconds = 300, contentType, contentDisposition } = {}) {
+      const command = new GetObjectCommand({
+        ...target(key),
+        ...(contentType ? { ResponseContentType: mimeType(contentType) } : {}),
+        ...(contentDisposition ? { ResponseContentDisposition: contentDisposition } : {}),
+        ResponseCacheControl: "private, no-store",
+      });
+      return signUrl(s3, command, { expiresIn: expiry(expiresInSeconds) });
     },
     async signUpload(key, { contentType, expiresInSeconds = 900 } = {}) {
       const type = mimeType(contentType);

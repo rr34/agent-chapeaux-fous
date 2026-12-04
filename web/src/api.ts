@@ -9,7 +9,6 @@ export class ApiError extends Error {
     this.reference = reference;
   }
 }
-
 function headers(extra?: HeadersInit) {
   return new Headers(extra);
 }
@@ -41,6 +40,17 @@ export async function api<T>(url: string, options: RequestInit = {}): Promise<T>
 }
 
 export async function downloadAuthenticated(url: string, fallbackName: string) {
+  const target = new URL(url, window.location.origin);
+  if (target.origin === window.location.origin && /^\/api\/(?:files|videos)\/\d+\/download$/u.test(target.pathname)) {
+    target.searchParams.set("delivery", "url");
+    const delivery = await api<{ url: string }>(target.toString());
+    const link = document.createElement("a");
+    link.href = delivery.url;
+    link.download = fallbackName;
+    link.referrerPolicy = "no-referrer";
+    link.click();
+    return;
+  }
   const response = await fetch(url, { headers: headers(), cache: "no-store" });
   if (!response.ok) throw new ApiError(`Download failed (HTTP ${response.status})`, response.status);
   const blob = await response.blob();
@@ -74,10 +84,4 @@ export async function previewAuthenticated(url: string) {
     preview.close();
     throw error;
   }
-}
-
-export async function authenticatedObjectUrl(url: string) {
-  const response = await fetch(url, { headers: headers(), cache: "no-store" });
-  if (!response.ok) throw new ApiError(`Media load failed (HTTP ${response.status})`, response.status);
-  return URL.createObjectURL(await response.blob());
 }

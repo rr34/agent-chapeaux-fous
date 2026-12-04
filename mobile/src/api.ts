@@ -171,11 +171,22 @@ export async function updateAgentContact(
 }
 
 export async function fetchMusic(settings: ConnectionSettings): Promise<MusicFile[]> {
-  const result = await requestJson<{ files: MusicFile[] }>(settings, '/api/music?limit=500');
-  return result.files;
+  const result = await requestJson<{ files: MusicFile[]; supportsDirectDelivery?: boolean }>(settings, '/api/music?limit=500');
+  return result.files.map((file) => ({ ...file, supportsDirectDelivery: result.supportsDirectDelivery }));
 }
 
-export function musicSource(settings: ConnectionSettings, file: MusicFile) {
+export async function directMusicUrl(settings: ConnectionSettings, file: MusicFile) {
+  if (!file.supportsDirectDelivery) return null;
+  const result = await requestJson<{ url: string; direct: boolean }>(settings, `${file.streamUrl}?delivery=url`);
+  if (!result.direct) return null;
+  if (!/^https:\/\/[a-z0-9.-]+\.r2\.cloudflarestorage\.com\//iu.test(result.url)) {
+    throw new ApiError('The server returned an invalid R2 playback URL.');
+  }
+  return result.url;
+}
+
+export function musicSource(settings: ConnectionSettings, file: MusicFile, directUrl: string | null) {
+  if (directUrl) return { uri: directUrl, name: file.title };
   return {
     uri: `${settings.baseUrl}${file.streamUrl}`,
     headers: { Authorization: `Bearer ${settings.deviceCredential}` },
