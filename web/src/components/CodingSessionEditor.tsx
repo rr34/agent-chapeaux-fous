@@ -182,9 +182,9 @@ export function CodingSessionEditor({ open, groups, selectedGroupId, content, on
           {!groups.length && <option value="">No groups available</option>}
           {groups.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
         </select></label>
-        <label>Orientation<select value={orientation} onChange={(event) => setOrientation(event.target.value)}>
+        <label>Output orientation<select value={orientation} onChange={(event) => setOrientation(event.target.value)}>
           <option value="portrait">Portrait (2:3)</option>
-          <option value="landscape">Landscape (16:9)</option>
+          <option value="landscape">Landscape (3:2)</option>
         </select></label>
       </div>
       <fieldset>

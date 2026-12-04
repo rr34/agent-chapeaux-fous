@@ -6,7 +6,7 @@ import {
 import { lastCueAt, sessionFrames } from "../session-timeline.mjs";
 
 const dimensions = (input) => input.orientation === "landscape"
-  ? { width: 1920, height: 1080 }
+  ? { width: 1620, height: 1080 }
   : { width: 1080, height: 1620 };
 const coverFrames = (input, fps) => input.includeCoverFrame ? Math.round(fps / 2) : 0;
 const defaultProps = { fps: 30, input: {

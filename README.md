@@ -1632,6 +1632,7 @@ under `video/SessionWorker.Dockerfile`. Its input is an original MP4 plus a
 versioned job manifest. It uses source MP4 time in milliseconds for ranges,
 captions, Codex dialogue, cover selection, and keyboard alignment. Opening,
 cover, and credits frames extend the export without shifting source timestamps.
+The video and cover use 1080 × 1620 in portrait and 1620 × 1080 in landscape.
 The existing interaction worker remains active until the native Library
 replacement is ready for cutover.
 
