@@ -1406,7 +1406,13 @@ For R2, `storage_bucket` and `storage_path` are the bucket and object key.
 `purged_at_utc` records intentional removal of the bytes while preserving
 identity and references. Signed URLs are generated when needed.
 
-`src/r2-storage.mjs` provides the storage interface. Its multipart flow is
+`src/r2-storage.mjs` provides the storage interface. Its configuration comes
+from the Cloudflare account ID, private bucket name, and a bucket-scoped
+Object Read & Write token. The corresponding server variables are listed in
+`.env.example` for the later integration. The adapter uses the default R2
+account endpoint, so use a bucket without a jurisdiction restriction.
+
+Its multipart flow is
 begin, sign individual part URLs, verify the listed parts, and complete.
 Keep the upload descriptor in an authenticated, owner-bound upload session
 outside the file catalog. Expose just the upload plan and individual URLs to
