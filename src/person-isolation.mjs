@@ -17,7 +17,7 @@ export const agentPersonTables = Object.freeze([
   "correspondence_participants_join", "object_relationship_edge_index",
 ]);
 
-export function inspectPersonIsolation(database, applicationTables = agentPersonTables) {
+export function inspectPersonIsolation(database, applicationTables = [...agentPersonTables, "content_files_join"]) {
   const names = [...new Set(applicationTables)].filter((name) => name !== "database_meta");
   const meta = database.prepare(`
     SELECT schema_version FROM database_meta WHERE singleton = 1

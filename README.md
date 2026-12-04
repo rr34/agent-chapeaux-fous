@@ -1576,10 +1576,19 @@ Video production uses `SLAYER_VIDEO_OUTPUT_ROOT`, `SLAYER_TTS_MODEL`,
 ### Coding-session render worker
 
 On a video card in Content Library, **Upload content** opens Agent Director
-for that item. Upload an MP4 or attach one already in R2. The existing
-`content_items.primary_file_id` points to that recording, and extraction
-jobs use `video_jobs.content_id` to link back to the same card. Replacing
-the recording leaves the previous file in Files.
+for that item. A recording, keyboard log, face crop, and extracted audio each
+link to the same card in `content_files_join` with their production roles.
+The primary file still supplies the card's download. Earlier recording
+links survive replacement. Keyboard capture, transcript, and summary each
+have one current file role. Use the original MP4's playback timeline to
+review their coverage. Images and short exports can cover a different range.
+
+The Director plan is application-validated JSON text in
+`content_items.director_json`. Original plans can retain clip drafts without
+assigning sequence numbers. The promotion operation atomically moves one
+draft's plan to a numbered child and keeps its exact recording and time
+range. Both items can reference the same stored bytes. The child's
+`parent_content_id` exposes the relationship in both directions in Network.
 
 Agent Director's **Extract face and audio** tool accepts an OBS MP4 up to
 32 GiB. Upload it directly to R2 or choose an existing upload. Use the local

@@ -2026,14 +2026,39 @@ const server = http.createServer(async (request, response) => {
       await sendStoredFile(request, response, file, { disposition: preview ? "inline" : "attachment" });
       return;
     }
-    const contentRecordingMatch = /^\/api\/content-items\/(\d+)\/recording$/u.exec(url.pathname);
-    if (request.method === "PUT" && contentRecordingMatch) {
+    const directorPlanMatch = /^\/api\/content-items\/(\d+)\/director-plan(\/promote)?$/u.exec(url.pathname);
+    if (directorPlanMatch && (directorPlanMatch[2] ? request.method === "POST" : ["GET", "PUT"].includes(request.method))) {
+      if (request.timev3Auth?.person.experience !== "full") {
+        throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
+      }
+      const id = directorPlanMatch[1];
+      if (request.method === "GET") {
+        sendJson(response, 200, organizer.getDirectorPlan(id));
+        return;
+      }
+      requireRequestOrigin(request, new URL(config.publicUrl).origin);
+      if (directorPlanMatch[2]) {
+        sendJson(response, 200, { content: organizer.promoteDirectorClip(id, await readJson(request, 8192)) });
+      } else {
+        sendJson(response, 200, organizer.saveDirectorPlan(id, await readJson(request, 256 * 1024)));
+      }
+      return;
+    }
+    const contentSourceMatch = /^\/api\/content-items\/(\d+)\/(recording|keyboard-capture|director-files)$/u.exec(url.pathname);
+    if (contentSourceMatch && ((request.method === "GET" && contentSourceMatch[2] === "director-files")
+      || (request.method === "PUT" && contentSourceMatch[2] !== "director-files"))) {
       if (request.timev3Auth?.person.experience !== "full") {
         throw Object.assign(new Error("Uploading content requires a full web account."), { statusCode: 403 });
       }
+      const [, contentId, source] = contentSourceMatch;
+      if (request.method === "GET") {
+        sendJson(response, 200, { files: organizer.directorFiles(contentId) });
+        return;
+      }
       requireRequestOrigin(request, new URL(config.publicUrl).origin);
       if (!fileStorage.r2) throw Object.assign(new Error("R2 storage is not configured."), { statusCode: 503 });
-      sendJson(response, 200, organizer.attachVideoRecording(contentRecordingMatch[1], await readJson(request, 8192), fileStorage.r2.bucket));
+      const role = source === "recording" ? "recording" : "keyboard_capture";
+      sendJson(response, 200, organizer.attachVideoSource(contentId, await readJson(request, 8192), fileStorage.r2.bucket, role));
       return;
     }
     if (request.method === "PATCH" && contentMatch) {

@@ -12,6 +12,21 @@ integrity checks succeed. Applied blocks remain in the ledger and are skipped
 on later runs. Versions are immutable after application, and pending versions
 must be sequential with no gaps.
 
+## Version 77: Library video sources and lineage
+
+Adds the person-scoped `content_files_join` catalog links, a nullable
+same-person parent link on Library items, and the nullable UTF-8 `LONGTEXT`
+Director plan column. Existing primary-file links are copied as `primary`
+roles. Files, file locators, and assigned sequences are preserved. The Network
+index keeps a single edge per content/file pair and exposes promoted clips in
+both directions. Originals with enrolled shorts are protected from deletion.
+
+Apply with Agent stopped and a verified database backup. Table alterations,
+view replacement, and trigger replacement take metadata locks. The backfill
+reads and writes catalog rows only. Keep writers stopped and replay the
+migration after an interrupted DDL commit. Run `npm run db:verify` before
+restarting the matching app and uploading recordings.
+
 ## Version 76: File storage locators
 
 Adds the storage provider, bucket, and purge timestamp to the existing

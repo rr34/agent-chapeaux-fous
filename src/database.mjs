@@ -1,7 +1,7 @@
 import { openApplicationDatabase } from "./database-connection.mjs";
 import { legacyPersonDataTablePrefix, personDataTablePrefix } from "./person-isolation.mjs";
 
-export const requiredDatabaseSchemaVersion = 76;
+export const requiredDatabaseSchemaVersion = 77;
 
 export const requiredDatabaseShape = {
   database_meta: ["singleton", "schema_version"],
@@ -68,7 +68,9 @@ export const requiredDatabaseShape = {
   content_items: [
     "content_id", "content_group_id", "sequence", "content_type", "title",
     "transcript", "description", "published_at_utc", "content_host", "content_status", "content_url",
+    "primary_file_id", "parent_content_id", "director_json",
   ],
+  content_files_join: ["content_id", "file_id", "file_role", "created_at_utc"],
   todo_content_join: ["personal_task_id", "content_id", "created_at_utc"],
   physical_item_groups: [
     "physical_item_group_id", "name", "sort_position", "archived_at_utc",
@@ -165,8 +167,12 @@ export const requiredEnumColumns = {
       "todo-correspondence", "event-correspondence", "correspondence-file",
       "todo-group", "physical-item-group", "todo-contact", "invoice-payer",
       "invoice-line", "journal-group", "tracker-entry", "routine-event",
-      "content-group", "content-file", "script-content",
+      "content-group", "content-file", "script-content", "content-derivative",
     ],
+  },
+  content_files_join: {
+    file_role: ["primary", "recording", "keyboard_capture", "transcript", "summary",
+      "face_crop", "extracted_audio", "cover", "export"],
   },
   files: {
     media_kind: ["audio", "video", "image", "document", "archive", "other"],

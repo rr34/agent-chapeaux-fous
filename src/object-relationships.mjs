@@ -25,6 +25,7 @@ export const objectRelationshipTypes = Object.freeze([
   ["content-group", "video.content_group", "video.content_item", false],
   ["content-file", "video.content_item", "files.file", false],
   ["script-content", "video.script", "video.content_item", false],
+  ["content-derivative", "video.content_item", "video.content_item", false],
 ].map(([name, leftType, rightType, removable]) => Object.freeze({
   name, leftType, rightType, removable,
   publicName: name.endsWith("-owned") ? name.slice(0, -6) : name,

@@ -16,6 +16,239 @@
 --   <schema and data SQL>
 --   -- end migration 0032
 
+-- migration 0077: library-video-sources-and-lineage
+-- writer downtime: required for the content view, foreign keys, and Network triggers.
+-- locking: the physical tables take metadata locks. The backfill reads existing content
+-- links and writes catalog rows only. It never opens or copies stored files.
+-- recovery: keep writers stopped and rerun this replayable block before starting Agent.
+
+ALTER TABLE p_content_items
+  ADD COLUMN IF NOT EXISTS director_json LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL
+    COMMENT 'Versioned Director plan and unpublished clip drafts. Application code validates and serializes the JSON text.',
+  ADD COLUMN IF NOT EXISTS parent_content_id BIGINT UNSIGNED NULL
+    COMMENT 'Original Library item from which a short was promoted. The user sees the current group-local sequence of that item.',
+  ADD INDEX IF NOT EXISTS content_items_parent (person_id, parent_content_id);
+
+ALTER TABLE p_content_items DROP FOREIGN KEY IF EXISTS content_items_parent_fk;
+
+ALTER TABLE p_content_items
+  ADD CONSTRAINT content_items_parent_fk FOREIGN KEY (person_id, parent_content_id)
+    REFERENCES p_content_items (person_id, content_id) ON DELETE RESTRICT;
+
+CREATE TABLE IF NOT EXISTS p_content_files_join (
+  person_id BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Time v3 person owning both linked records.',
+  content_id BIGINT UNSIGNED NOT NULL COMMENT 'Library item to which this file contributes.',
+  file_id BIGINT UNSIGNED NOT NULL COMMENT 'Existing catalog record for the stored bytes.',
+  file_role ENUM('primary', 'recording', 'keyboard_capture', 'transcript', 'summary', 'face_crop', 'extracted_audio', 'cover', 'export') NOT NULL
+    COMMENT 'How the item uses the file. Primary preserves a catalog primary-file link whose production role was unspecified.',
+  singleton_role VARCHAR(24) AS (CASE WHEN file_role IN ('keyboard_capture', 'transcript', 'summary') THEN file_role END) PERSISTENT
+    COMMENT 'Enforces one current full-session file for each covered role.',
+  created_at_utc DATETIME(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3)) COMMENT 'UTC timestamp when the file was linked to the item.',
+  PRIMARY KEY (person_id, content_id, file_id, file_role),
+  UNIQUE KEY content_files_singleton_role (person_id, content_id, singleton_role),
+  KEY content_files_by_file (person_id, file_id, content_id),
+  CONSTRAINT content_files_content_fk FOREIGN KEY (person_id, content_id)
+    REFERENCES p_content_items (person_id, content_id) ON DELETE CASCADE,
+  CONSTRAINT content_files_file_fk FOREIGN KEY (person_id, file_id)
+    REFERENCES p_files (person_id, file_id) ON DELETE CASCADE
+) ENGINE=InnoDB COMMENT='Links one person-owned stored file to a Content Library item in one production role.';
+
+CREATE OR REPLACE ALGORITHM=MERGE SQL SECURITY INVOKER VIEW content_items AS
+SELECT content_id, content_group_id, sequence, content_type, title, transcript, description,
+       published_at_utc, content_host, content_status, content_url, relationship_to_user,
+       creator_contact_id, personal_notes, external_id, primary_file_id, consumed_at_utc,
+       source_event_id, created_at_utc, updated_at_utc, t3_ref_owner_c4fd0aae6bff8fbe,
+       t3_ref_owner_3f3a11d804340523, t3_ref_owner_55a472634ba31d53, director_json, parent_content_id
+FROM p_content_items
+WHERE person_id = timev3_current_person_id()
+WITH CASCADED CHECK OPTION;
+
+CREATE OR REPLACE ALGORITHM=MERGE SQL SECURITY INVOKER VIEW content_files_join AS
+SELECT content_id, file_id, file_role, created_at_utc
+FROM p_content_files_join
+WHERE person_id = timev3_current_person_id()
+WITH CASCADED CHECK OPTION;
+
+-- Backfill all owners before installing the session-owned insert trigger.
+DROP TRIGGER IF EXISTS t3_person_insert_content_files_join;
+DROP TRIGGER IF EXISTS ore_content_files_join_ai;
+
+INSERT INTO p_content_files_join (person_id, content_id, file_id, file_role)
+SELECT person_id, content_id, primary_file_id, 'primary' FROM p_content_items
+WHERE primary_file_id IS NOT NULL
+ON DUPLICATE KEY UPDATE created_at_utc = p_content_files_join.created_at_utc;
+
+CREATE OR REPLACE TRIGGER t3_person_insert_content_files_join BEFORE INSERT ON p_content_files_join
+FOR EACH ROW SET NEW.person_id = timev3_current_person_id();
+
+SET @director_trigger_sql = 'CREATE OR REPLACE TRIGGER t3_person_update_content_files_join BEFORE UPDATE ON p_content_files_join FOR EACH ROW
+BEGIN
+  IF NEW.content_id <> OLD.content_id OR NEW.file_id <> OLD.file_id OR NEW.file_role <> OLD.file_role THEN
+    SIGNAL SQLSTATE ''45000'' SET MESSAGE_TEXT = ''Replace content file links by deleting and inserting.'';
+  END IF;
+  SET NEW.person_id = OLD.person_id;
+END';
+PREPARE director_trigger_statement FROM @director_trigger_sql;
+EXECUTE director_trigger_statement;
+DEALLOCATE PREPARE director_trigger_statement;
+
+ALTER TABLE p_object_relationship_edge_index
+  MODIFY COLUMN relationship_type ENUM('event-contact', 'event-contact-owned', 'invoice-file-receipt', 'todo-content', 'thing-todo', 'thing-todo-owned', 'thing-content', 'thing-content-owned', 'thing-file', 'thing-file-owned', 'thing-contact', 'thing-contact-owned', 'todo-correspondence', 'event-correspondence', 'correspondence-file', 'todo-group', 'physical-item-group', 'todo-contact', 'invoice-payer', 'invoice-line', 'journal-group', 'tracker-entry', 'routine-event', 'content-group', 'content-file', 'script-content', 'content-derivative') NOT NULL
+    COMMENT 'Reviewed relationship kind whose contract fixes the ordered first-class endpoint types.';
+
+CREATE OR REPLACE SQL SECURITY INVOKER VIEW object_relationship_edges_source AS
+WITH canonical_edges AS (
+  SELECT IF(link.participant_role = 'other', 'event-contact', 'event-contact-owned') AS relationship_type,
+         link.calendar_event_id AS left_id, link.contact_id AS right_id
+  FROM calendar_event_contacts_join AS link
+
+  UNION ALL
+  SELECT 'invoice-file-receipt', line.payment_invoice_id, receipt.file_id
+  FROM payment_invoice_line_receipts_join AS receipt
+  JOIN payment_invoice_lines AS line USING (payment_invoice_line_id)
+
+  UNION ALL
+  SELECT 'todo-content', link.personal_task_id, link.content_id FROM todo_content_join AS link
+
+  UNION ALL
+  SELECT IF(link.relationship_kind = 'related', 'thing-todo', 'thing-todo-owned'),
+         link.physical_item_id, link.personal_task_id FROM physical_items_todo_join AS link
+
+  UNION ALL
+  SELECT IF(link.relationship_kind = 'related', 'thing-content', 'thing-content-owned'),
+         link.physical_item_id, link.content_id FROM physical_items_content_join AS link
+
+  UNION ALL
+  SELECT IF(link.file_role = 'attachment', 'thing-file', 'thing-file-owned'),
+         link.physical_item_id, link.file_id FROM physical_items_files_join AS link
+
+  UNION ALL
+  SELECT IF(link.relationship_kind = 'related', 'thing-contact', 'thing-contact-owned'),
+         link.physical_item_id, link.contact_id FROM physical_items_contacts_join AS link
+
+  UNION ALL
+  SELECT 'todo-correspondence', link.personal_task_id, link.correspondence_id FROM todo_correspondence_join AS link
+
+  UNION ALL
+  SELECT 'event-correspondence', link.calendar_event_id, link.correspondence_id FROM calendar_events_correspondence_join AS link
+
+  UNION ALL
+  SELECT 'correspondence-file', link.correspondence_id, link.file_id FROM correspondence_files_join AS link
+
+  UNION ALL
+  SELECT 'todo-group', task.todo_group_id, task.personal_task_id FROM todo_personal AS task
+
+  UNION ALL
+  SELECT 'todo-contact', task.personal_task_id, task.related_contact_id
+  FROM todo_personal AS task WHERE task.related_contact_id IS NOT NULL
+
+  UNION ALL
+  SELECT 'physical-item-group', item.physical_item_group_id, item.physical_item_id FROM physical_items AS item
+
+  UNION ALL
+  SELECT 'invoice-payer', invoice.payment_invoice_id, invoice.payer_contact_id
+  FROM payment_invoices AS invoice WHERE invoice.payer_contact_id IS NOT NULL
+
+  UNION ALL
+  SELECT 'invoice-line', line.payment_invoice_id, line.personal_task_id
+  FROM payment_invoice_lines AS line WHERE line.personal_task_id IS NOT NULL
+
+  UNION ALL
+  SELECT 'journal-group', tracker.journal_group_id, tracker.tracker_id FROM journal2_trackers AS tracker
+
+  UNION ALL
+  SELECT 'tracker-entry', entry.tracker_id, entry.journal_entry_id FROM journal3_entries AS entry
+
+  UNION ALL
+  SELECT 'routine-event', event.calendar_routine_id, event.calendar_event_id
+  FROM calendar_events AS event WHERE event.calendar_routine_id IS NOT NULL
+
+  UNION ALL
+  SELECT 'content-group', content.content_group_id, content.content_id FROM content_items AS content
+
+  UNION ALL
+  SELECT 'content-file', content.content_id, content.primary_file_id
+  FROM content_items AS content WHERE content.primary_file_id IS NOT NULL
+
+  UNION ALL
+  SELECT 'content-file', link.content_id, link.file_id FROM content_files_join AS link
+
+  UNION ALL
+  SELECT 'content-derivative', content.parent_content_id, content.content_id
+  FROM content_items AS content WHERE content.parent_content_id IS NOT NULL
+
+  UNION ALL
+  SELECT 'script-content', job.video_script_id, job.content_id
+  FROM video_jobs AS job WHERE job.video_script_id IS NOT NULL AND job.content_id IS NOT NULL
+)
+SELECT DISTINCT relationship_type, left_id, right_id
+FROM canonical_edges
+WHERE left_id IS NOT NULL AND right_id IS NOT NULL;
+
+SET @director_trigger_sql = 'CREATE OR REPLACE TRIGGER ore_content_items_au AFTER UPDATE ON p_content_items FOR EACH ROW
+BEGIN
+  DELETE FROM object_relationship_edge_index WHERE relationship_type = ''content-group'' AND left_id = OLD.content_group_id AND right_id = OLD.content_id;
+  IF NOT (OLD.primary_file_id <=> NEW.primary_file_id) AND NOT EXISTS (
+    SELECT 1 FROM p_content_files_join
+    WHERE person_id = OLD.person_id AND content_id = OLD.content_id AND file_id = OLD.primary_file_id
+  ) THEN
+    DELETE FROM object_relationship_edge_index WHERE relationship_type = ''content-file'' AND left_id = OLD.content_id AND right_id = OLD.primary_file_id;
+  END IF;
+  INSERT IGNORE INTO object_relationship_edge_index (relationship_type, left_id, right_id)
+    VALUES (''content-group'', NEW.content_group_id, NEW.content_id);
+  IF NEW.primary_file_id IS NOT NULL THEN
+    INSERT IGNORE INTO object_relationship_edge_index (relationship_type, left_id, right_id)
+      VALUES (''content-file'', NEW.content_id, NEW.primary_file_id);
+  END IF;
+  IF NOT (OLD.parent_content_id <=> NEW.parent_content_id) THEN
+    DELETE FROM object_relationship_edge_index WHERE relationship_type = ''content-derivative'' AND left_id = OLD.parent_content_id AND right_id = OLD.content_id;
+    IF NEW.parent_content_id IS NOT NULL THEN
+      INSERT IGNORE INTO object_relationship_edge_index (relationship_type, left_id, right_id)
+        VALUES (''content-derivative'', NEW.parent_content_id, NEW.content_id);
+    END IF;
+  END IF;
+END';
+PREPARE director_trigger_statement FROM @director_trigger_sql;
+EXECUTE director_trigger_statement;
+DEALLOCATE PREPARE director_trigger_statement;
+
+SET @director_trigger_sql = 'CREATE OR REPLACE TRIGGER ore_content_parent_ai AFTER INSERT ON p_content_items FOR EACH ROW
+BEGIN
+  IF NEW.parent_content_id IS NOT NULL THEN
+    INSERT IGNORE INTO object_relationship_edge_index (relationship_type, left_id, right_id)
+      VALUES (''content-derivative'', NEW.parent_content_id, NEW.content_id);
+  END IF;
+END';
+PREPARE director_trigger_statement FROM @director_trigger_sql;
+EXECUTE director_trigger_statement;
+DEALLOCATE PREPARE director_trigger_statement;
+
+SET @director_trigger_sql = 'CREATE OR REPLACE TRIGGER ore_content_parent_ad AFTER DELETE ON p_content_items FOR EACH ROW
+  DELETE FROM object_relationship_edge_index WHERE relationship_type = ''content-derivative'' AND right_id = OLD.content_id';
+PREPARE director_trigger_statement FROM @director_trigger_sql;
+EXECUTE director_trigger_statement;
+DEALLOCATE PREPARE director_trigger_statement;
+
+SET @director_trigger_sql = 'CREATE OR REPLACE TRIGGER ore_content_files_join_ai AFTER INSERT ON p_content_files_join FOR EACH ROW
+  INSERT IGNORE INTO object_relationship_edge_index (relationship_type, left_id, right_id)
+    VALUES (''content-file'', NEW.content_id, NEW.file_id)';
+PREPARE director_trigger_statement FROM @director_trigger_sql;
+EXECUTE director_trigger_statement;
+DEALLOCATE PREPARE director_trigger_statement;
+
+SET @director_trigger_sql = 'CREATE OR REPLACE TRIGGER ore_content_files_join_ad AFTER DELETE ON p_content_files_join FOR EACH ROW
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM p_content_files_join WHERE person_id = OLD.person_id AND content_id = OLD.content_id AND file_id = OLD.file_id)
+    AND NOT EXISTS (SELECT 1 FROM p_content_items WHERE person_id = OLD.person_id AND content_id = OLD.content_id AND primary_file_id = OLD.file_id) THEN
+    DELETE FROM object_relationship_edge_index WHERE relationship_type = ''content-file'' AND left_id = OLD.content_id AND right_id = OLD.file_id;
+  END IF;
+END';
+PREPARE director_trigger_statement FROM @director_trigger_sql;
+EXECUTE director_trigger_statement;
+DEALLOCATE PREPARE director_trigger_statement;
+
+-- end migration 0077
+
 -- migration 0076: file-storage-locators
 -- writer downtime: required while replacing the person-scoped file view.
 -- locking: the physical table alteration and view replacement take metadata

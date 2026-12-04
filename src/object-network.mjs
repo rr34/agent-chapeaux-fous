@@ -348,7 +348,9 @@ export class ObjectNetworkService {
       const relationship = objectRelationshipTypeByName.get(row.relationship_type);
       if (!relationship) return [];
       const relatedType = Number(row.is_reverse) ? relationship.leftType : relationship.rightType;
-      return [edge(relatedType, row.related_id, relationship.publicName, relationship.removable)];
+      const kind = relationship.name === "content-derivative"
+        ? (Number(row.is_reverse) ? "parent-video" : "short-clip") : relationship.publicName;
+      return [edge(relatedType, row.related_id, kind, relationship.removable)];
     }).sort((a, b) => a.type.localeCompare(b.type) || a.id - b.id);
   }
 
@@ -411,6 +413,11 @@ export class ObjectNetworkService {
     const hydrated = this.#readObjects(identities);
     const connections = bounded.flatMap((connection, index) => {
       const object = hydrated.get(identities[index].ref);
+      if (object && ["parent-video", "short-clip"].includes(connection.kind)) {
+        return [{ object: { ...object, attributes: [
+          ...object.attributes, { label: "Relationship", value: connection.kind === "parent-video" ? "Original video" : "Short from this video" },
+        ] }, removable: false }];
+      }
       return object ? [{ object, removable: connection.removable }] : [];
     });
     return {

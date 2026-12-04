@@ -30,9 +30,11 @@ const block = (version, name = `migration-${version}`, sql = `SELECT ${version};
   const label = String(version).padStart(4, "0");
   return `-- migration ${label}: ${name}\n${sql}\n-- end migration ${label}\n`;
 };
+const relationshipTypesV68 = requiredEnumColumns.object_relationship_edge_index.relationship_type
+  .filter((kind) => kind !== "content-derivative");
 
 test("calendar-event/to-do link retirement requires the table and trigger surface to be gone", async () => {
-  const relationshipTypes = requiredEnumColumns.object_relationship_edge_index.relationship_type;
+  const relationshipTypes = relationshipTypesV68;
   const enumColumn = [{ DATA_TYPE: "enum", COLUMN_TYPE: `enum(${relationshipTypes.map((value) => `'${value}'`).join(",")})` }];
   const cleanupTriggers = [
     { TRIGGER_NAME: "ore_cleanup_calendar_events_bd", ACTION_STATEMENT: "DELETE event relationships" },
@@ -152,7 +154,7 @@ test("indexed relationship projection integrity requires its table, lookup key, 
 });
 
 test("compact relationship integrity requires three columns, both lookup keys, bounded sources, and parity", async () => {
-  const enumType = `enum(${requiredEnumColumns.object_relationship_edge_index.relationship_type
+  const enumType = `enum(${relationshipTypesV68
     .map((value) => `'${value}'`).join(",")})`;
   const columns = [
     { COLUMN_NAME: "relationship_type", DATA_TYPE: "enum", COLUMN_TYPE: enumType },
@@ -189,9 +191,9 @@ test("compact relationship integrity requires three columns, both lookup keys, b
   } });
   await assertMigrationSpecificIntegrity(connection(), { version: 67 }, "test_database", 68);
   const legacyTypes = [
-    ...requiredEnumColumns.object_relationship_edge_index.relationship_type.slice(0, 3),
+    ...relationshipTypesV68.slice(0, 3),
     "todo-event", "todo-event-owned",
-    ...requiredEnumColumns.object_relationship_edge_index.relationship_type.slice(3),
+    ...relationshipTypesV68.slice(3),
   ];
   const legacyColumns = columns.map((column) => column.COLUMN_NAME === "relationship_type"
     ? { ...column, COLUMN_TYPE: `enum(${legacyTypes.map((value) => `'${value}'`).join(",")})` }
@@ -1029,11 +1031,12 @@ test("Journal migration failures identify the exact leftover constraint without 
 
 test("the migration ledger is newest-first and returned oldest-first for execution", () => {
   const migrations = readMigrationLedger(migrationsFilename);
-  assert.deepEqual(migrations.map(({ version }) => version), [30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76]);
-  for (let current = 29; current <= 76; current += 1) {
+  assert.deepEqual(migrations.map(({ version }) => version), [30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77]);
+  const latest = migrations.at(-1).version;
+  for (let current = 29; current <= latest; current += 1) {
     assert.deepEqual(
       validatePendingMigrations(migrations, current).map(({ version }) => version),
-      Array.from({ length: 76 - current }, (_, index) => current + index + 1),
+      Array.from({ length: latest - current }, (_, index) => current + index + 1),
     );
   }
 });

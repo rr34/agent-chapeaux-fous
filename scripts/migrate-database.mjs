@@ -193,6 +193,8 @@ const relationshipJoinTablesV55 = relationshipJoinTables
   .filter((name) => name !== "correspondence_email_mailboxes_join");
 const relationshipJoinTablesV54 = relationshipJoinTablesV55
   .filter((name) => !name.startsWith("physical_items_"));
+const relationshipTypesV68 = requiredEnumColumns.object_relationship_edge_index.relationship_type
+  .filter((kind) => kind !== "content-derivative");
 
 async function assertVersion30Integrity(connection, databaseName) {
   const [columns] = await connection.query(
@@ -208,7 +210,7 @@ async function assertVersion30Integrity(connection, databaseName) {
   for (const [tableName, fields] of Object.entries(requiredEnumColumns)) {
     // Physical items are introduced by migration 0055 and do not exist while
     // validating the historical migration 0030 enum conversion.
-    if (tableName === "physical_items") continue;
+    if (tableName === "physical_items" || tableName === "content_files_join") continue;
     for (const [fieldName, expectedValues] of Object.entries(fields)) {
       const qualifiedName = `${tableName}.${fieldName}`;
       // Historical enum validation also runs before migration 0044 renames
@@ -389,6 +391,40 @@ export async function assertMigrationSpecificIntegrity(
   connection, migration, databaseName, schemaVersion = migration.version,
 ) {
   if (schemaVersion >= 70 && migration.version < 70) return;
+  if (migration.version === 77) {
+    const [shape] = await connection.query(`
+      SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = ? AND (
+        (TABLE_NAME = 'content_items' AND COLUMN_NAME IN ('director_json', 'parent_content_id'))
+        OR (TABLE_NAME = 'content_files_join' AND COLUMN_NAME IN ('content_id', 'file_id', 'file_role'))
+      )
+    `, [databaseName]);
+    if (shape.length !== 5 || !shape.some((column) => column.COLUMN_NAME === "director_json" && column.DATA_TYPE === "longtext")) {
+      throw new Error("Migration 0077 did not expose the Director plan and file links through the person-scoped views");
+    }
+    const [missing] = await connection.query(`
+      SELECT item.content_id FROM p_content_items AS item
+      WHERE (SELECT schema_version FROM database_meta WHERE singleton = 1) = 76
+        AND item.primary_file_id IS NOT NULL AND NOT EXISTS (
+          SELECT 1 FROM p_content_files_join AS link WHERE link.person_id = item.person_id
+            AND link.content_id = item.content_id AND link.file_id = item.primary_file_id AND link.file_role = 'primary'
+        )
+      UNION ALL
+      SELECT item.content_id FROM p_content_items AS item
+      WHERE item.parent_content_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM p_object_relationship_edge_index AS edge WHERE edge.person_id = item.person_id
+          AND edge.relationship_type = 'content-derivative' AND edge.left_id = item.parent_content_id AND edge.right_id = item.content_id
+      )
+      UNION ALL
+      SELECT link.content_id FROM p_content_files_join AS link
+      WHERE NOT EXISTS (
+        SELECT 1 FROM p_object_relationship_edge_index AS edge WHERE edge.person_id = link.person_id
+          AND edge.relationship_type = 'content-file' AND edge.left_id = link.content_id AND edge.right_id = link.file_id
+      )
+      LIMIT 1
+    `);
+    if (missing.length) throw new Error("Migration 0077 found a Library file or parent link missing from the catalog or Network index");
+  }
   if (migration.version === 76) {
     const [columns] = await connection.query(`
       SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS
@@ -516,7 +552,7 @@ export async function assertMigrationSpecificIntegrity(
         AND COLUMN_NAME = 'relationship_type'`, [databaseName]);
     if (columns[0]?.DATA_TYPE !== "enum"
         || JSON.stringify(enumValues(columns[0]?.COLUMN_TYPE))
-          !== JSON.stringify(requiredEnumColumns.object_relationship_edge_index.relationship_type)) {
+          !== JSON.stringify(relationshipTypesV68)) {
       throw new Error("Migration 0068 did not narrow the relationship type enum");
     }
     const [tables] = await connection.query(`SELECT TABLE_NAME FROM information_schema.TABLES
@@ -588,7 +624,7 @@ export async function assertMigrationSpecificIntegrity(
       throw new Error("Migration 0067 did not establish the compact relationship index shape");
     }
     const relationshipType = columns.find((row) => row.COLUMN_NAME === "relationship_type");
-    const currentRelationshipTypes = requiredEnumColumns.object_relationship_edge_index.relationship_type;
+    const currentRelationshipTypes = relationshipTypesV68;
     const expectedRelationshipTypes = schemaVersion < 68
       ? [...currentRelationshipTypes.slice(0, 3), "todo-event", "todo-event-owned", ...currentRelationshipTypes.slice(3)]
       : currentRelationshipTypes;

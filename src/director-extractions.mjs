@@ -1,4 +1,5 @@
 import { currentPersonId } from "./person-context.mjs";
+import { linkContentFile } from "./content-files.mjs";
 
 const template = "director-extraction-v1";
 const maxSourceBytes = 32 * 1024 ** 3;
@@ -323,6 +324,11 @@ export class DirectorExtractions {
       const audioFile = register("audio", {
         originalFilename: `${filename}-audio.wav`, mediaKind: "audio", durationMs: result.audioDurationMs,
       });
+      if (row.content_id != null) {
+        linkContentFile(database, row.content_id, input.sourceFileId, "recording");
+        linkContentFile(database, row.content_id, faceFile.fileId, "face_crop");
+        linkContentFile(database, row.content_id, audioFile.fileId, "extracted_audio");
+      }
       const timing = Object.fromEntries(["sourceDurationMs", "videoStartMs", "audioStartMs", "faceDurationMs",
         "audioDurationMs", "width", "height", "downloadMs", "extractMs"].map((field) => [field, result[field]]));
       const now = new Date(this.now()).toISOString();

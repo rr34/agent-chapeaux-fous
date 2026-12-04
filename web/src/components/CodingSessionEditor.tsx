@@ -3,6 +3,8 @@ import { uploadDirectorSource } from "../r2-multipart";
 import { DirectorExtraction } from "./DirectorExtraction";
 import { api } from "../api";
 
+type DirectorFile = { fileId: number; role: string; filename: string | null };
+
 function DirectorSourceUpload({ kind, replacing = false, onSelect, onSaved }: {
   kind: "recording" | "keyboard";
   replacing?: boolean;
@@ -85,6 +87,31 @@ export function CodingSessionEditor({ open, groups, selectedGroupId, content, on
   const [attachedId, setAttachedId] = useState(attachedFile.current);
   const [attachError, setAttachError] = useState("");
   const attaching = useRef(false);
+  const [files, setFiles] = useState<DirectorFile[]>([]);
+  const [uploadedKeyboardId, setUploadedKeyboardId] = useState<number | null>(null);
+  const keyboardFile = useRef<number | null>(null);
+  const [keyboardBusy, setKeyboardBusy] = useState(false);
+  const contentId = content?.id;
+  const filesUrl = contentId ? `/api/content-items/${contentId}/director-files` : "";
+
+  useEffect(() => {
+    if (!open || !filesUrl) return;
+    const controller = new AbortController();
+    void api<{ files: DirectorFile[] }>(filesUrl, { signal: controller.signal })
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        keyboardFile.current = result.files.find(({ role }) => role === "keyboard_capture")?.fileId ?? null;
+        setFiles(result.files);
+      })
+      .catch((error) => { if (!controller.signal.aborted) setAttachError(error.message); });
+    return () => controller.abort();
+  }, [open, filesUrl]);
+
+  async function refreshFiles() {
+    const result = await api<{ files: DirectorFile[] }>(filesUrl);
+    keyboardFile.current = result.files.find(({ role }) => role === "keyboard_capture")?.fileId ?? null;
+    setFiles(result.files);
+  }
 
   async function attachRecording(fileId: number) {
     if (!content || attaching.current) return;
@@ -96,10 +123,26 @@ export function CodingSessionEditor({ open, groups, selectedGroupId, content, on
       });
       attachedFile.current = fileId;
       setAttachedId(fileId);
+      await refreshFiles();
       await onRecordingAttached?.();
     } catch (error) {
       setAttachError(error instanceof Error ? error.message : "Could not attach the recording.");
     } finally { attaching.current = false; }
+  }
+
+  async function attachKeyboard(fileId: number) {
+    if (!contentId || keyboardBusy) return;
+    setKeyboardBusy(true);
+    setAttachError("");
+    try {
+      await api(`/api/content-items/${contentId}/keyboard-capture`, {
+        method: "PUT", body: JSON.stringify({ fileId, previousFileId: keyboardFile.current }),
+      });
+      await refreshFiles();
+      setUploadedKeyboardId(null);
+    } catch (error) {
+      setAttachError(error instanceof Error ? error.message : "Could not attach the keyboard log.");
+    } finally { setKeyboardBusy(false); }
   }
 
   const fallbackGroupId = groups.some((group) => group.value === selectedGroupId)
@@ -131,7 +174,7 @@ export function CodingSessionEditor({ open, groups, selectedGroupId, content, on
     </header>
     <div className="coding-session-fields">
       <p className="object-editor-note">{content
-        ? "Upload an MP4 to attach it to this Library video."
+        ? "Upload a recording or keyboard log to attach it to this Library video."
         : "Upload source files to save them in Files. Draft fields stay in this editor while the Library is open."}</p>
       <div className="object-editor-grid">
         <label>Title<input ref={titleInput} maxLength={200} defaultValue={content?.title} readOnly={Boolean(content)} /></label>
@@ -150,8 +193,18 @@ export function CodingSessionEditor({ open, groups, selectedGroupId, content, on
           <DirectorSourceUpload kind="recording" replacing={attachedId !== null}
             onSelect={(file) => { setRecording(file); setUploadedRecordingId(null); }}
             onSaved={(id) => { setUploadedRecordingId(id); void attachRecording(id); }} />
-          <DirectorSourceUpload kind="keyboard" />
+          <DirectorSourceUpload kind="keyboard" onSelect={() => setUploadedKeyboardId(null)}
+            onSaved={(id) => { if (contentId) { setUploadedKeyboardId(id); void attachKeyboard(id); } }} />
         </div>
+        {uploadedKeyboardId !== null && !keyboardBusy && <div className="director-actions">
+          <button type="button" className="button button--quiet" onClick={() => void attachKeyboard(uploadedKeyboardId)}>Attach uploaded keyboard log</button>
+        </div>}
+        {files.length > 0 && <details className="library-transcript">
+          <summary>Attached files</summary>
+          <ul>{files.map((file) => <li key={`${file.role}:${file.fileId}`}>
+            {file.role.replaceAll("_", " ")} · <a href={`/api/files/${file.fileId}/download`}>{file.filename || `File #${file.fileId}`}</a>
+          </li>)}</ul>
+        </details>}
       </fieldset>
       <DirectorExtraction open={open} localUrl={recordingUrl} uploadedId={uploadedRecordingId}
         contentId={content?.id} attachedId={attachedId} onAttach={content ? attachRecording : undefined} />
