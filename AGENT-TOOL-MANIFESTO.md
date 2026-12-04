@@ -1572,7 +1572,7 @@ runs. Version 1 accepts PDF, JPEG, PNG, WebP, GIF, UTF-8 `text/csv`, and UTF-8
 {
   "contractVersion": 1,
   "transportId": "statement_evidence_download",
-  "sourceRef": "accounting://evidence-files/1",
+  "sourceRef": "provider://evidence-files/1",
   "fileName": "statement.pdf",
   "mediaType": "application/pdf",
   "byteSize": 641681,
@@ -1632,7 +1632,7 @@ consumer tool's `_meta` contains:
 {
   "agent-slayer/artifactUpload": {
     "contractVersion": 1,
-    "transportId": "transaction_import",
+    "transportId": "records_import",
     "endpointPath": "/mcp/artifacts",
     "acceptedMediaTypes": ["application/x-ndjson"],
     "maximumChunkBytes": 1048576,
@@ -1644,8 +1644,7 @@ consumer tool's `_meta` contains:
 `maximumBytes` may be `null` when the provider enforces its limit during begin.
 `transportId` is unique among one server's advertised artifact consumers.
 The consumer tool must require `artifact_id` as a string. Any additional
-workflow arguments remain entirely provider-owned; for example, Accounting's
-`stage_transaction_import_artifact` also requires `import_job_id`. Agent Slayer
+workflow arguments, such as an `import_job_id`, remain provider-owned. Agent Slayer
 exposes a single application upload function only when this metadata and the
 consumer schema validate. It does not infer activation or workflow meaning from
 tool names, descriptions, field names, or server prose.

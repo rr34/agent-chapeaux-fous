@@ -30,19 +30,6 @@ function optionalSequence(value, label) {
   return positiveInteger(value, label);
 }
 
-function optionalMoney(amountValue, currencyValue, label) {
-  if (amountValue == null && currencyValue == null) return null;
-  const amountMinor = positiveInteger(amountValue, `${label} billable amount`);
-  const currency = String(currencyValue ?? "").trim().toUpperCase();
-  if (!/^[A-Z]{3}$/u.test(currency)) throw inputError(`${label} billable currency must be a three-letter code`);
-  try {
-    new Intl.NumberFormat("en-US", { style: "currency", currency }).format(0);
-  } catch {
-    throw inputError(`${label} billable currency is not supported`);
-  }
-  return { amountMinor, currency };
-}
-
 export function normalizeTodoPdfInput(input = {}) {
   if (!Array.isArray(input.groups) || input.groups.length > MAXIMUM_GROUPS) {
     throw inputError(`groups must be an array of at most ${MAXIMUM_GROUPS} visible groups`);
@@ -85,7 +72,6 @@ export function normalizeTodoPdfInput(input = {}) {
           text: text(todo.text, `${label}.text`, 5_000),
           status,
           sequence: optionalSequence(todo.sequence, `${label}.sequence`),
-          billable: optionalMoney(todo.billableAmountMinor, todo.billableCurrency, label),
         };
       }),
     };
@@ -99,15 +85,10 @@ function escapeHtml(value) {
   })[character]);
 }
 
-function money({ amountMinor, currency }) {
-  return new Intl.NumberFormat("en-US", { style: "currency", currency }).format(amountMinor / 100);
-}
-
 function todoMeta(todo) {
   const values = [];
   if (todo.status === "ai_suggested") values.push("AI suggested");
   if (todo.status === "complete") values.push("Completed");
-  if (todo.billable) values.push(`Billable ${money(todo.billable)}`);
   return values.length ? `<small>${escapeHtml(values.join(" · "))}</small>` : "";
 }
 

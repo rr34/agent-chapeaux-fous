@@ -11,7 +11,7 @@ import { ObjectCardNetworkButton, ObjectCardSelectionCheckbox } from "./object-c
 import { useObjectSelection } from "./ObjectSelectionContext";
 
 const supportedTypes = new Set([
-  "contacts.contact", "todos.todo_group", "todos.personal_task", "payments.invoice",
+  "contacts.contact", "todos.todo_group", "todos.personal_task",
   "journal.group", "journal.tracker", "journal.entry", "calendar.event", "calendar.routine",
   "files.file", "profile.fact", "correspondence.item", "video.script", "video.content_group",
   "video.content_item", "things.physical_item_group", "things.physical_item",

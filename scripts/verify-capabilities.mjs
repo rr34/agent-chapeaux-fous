@@ -4,13 +4,14 @@ import {
 } from "../src/capability-packages.mjs";
 import { nativeFirstClassObjectTypes } from "../src/native-object-types.mjs";
 import { nativeGlobalSearchObjectTypes } from "../src/search/native-search.mjs";
-import { baselineFilename } from "./agent-schema.mjs";
+import { baselineFilename, retiredPaymentTables } from "./agent-schema.mjs";
 
 const packages = loadCapabilityPackages();
 const toolHints = packages.reduce((count, capability) => count + (capability.readOnlyTools?.length ?? 0), 0);
 const schema = fs.readFileSync(baselineFilename, "utf8");
 const relationshipTables = [...schema.matchAll(/^CREATE TABLE ([a-z][a-z0-9_]*_join) \(/gmu)]
-  .map(([, table]) => table);
+  .map(([, table]) => table)
+  .filter((table) => !retiredPaymentTables.includes(table));
 validateNativeResourceCoverage(packages, {
   objectTypes: nativeFirstClassObjectTypes,
   relationshipTables,

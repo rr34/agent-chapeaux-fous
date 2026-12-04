@@ -681,7 +681,7 @@ UTF-16, or Windows-1252. Image originals remain in the existing media store and
 are loaded only while the queued request is processed. OpenAI receives images at
 the configured detail; `original` is the default so small receipt text remains
 visible. PDF originals are verified and retained as durable files without being
-decoded as text; invoice receipts use their exact file bindings. Small text files appear in full in visible model context;
+decoded as text. Small text files appear in full in visible model context;
 large files contribute a bounded preview while native file tools can process the verified
 full attachment. Full to-do cards expose the completion instant when present
 and the row's latest update instant as **Last changed**.
@@ -1097,8 +1097,8 @@ Native discovery has one in-process search coordinator shared by agent
 `global_search`, the user-facing Search screen and `/api/global-search`, and the
 internal native-object picker. Calendar, contacts, files, conversation history,
 to-dos, things, journal, content, video scripts, profile facts, correspondence,
-invoices, and connected live email retain their own matching and
-completeness rules behind provider adapters. The coordinator handles bounded
+and connected live email retain their own matching and completeness rules
+behind provider adapters. The coordinator handles bounded
 cross-domain fan-out, compact normalized hits, stable references,
 deduplication, source-diverse interleaving, and literal partial-failure
 reporting. This is separate from the pre-model capability selector, which
@@ -1388,8 +1388,8 @@ marked unavailable and is not silently redirected to local database tools.
 
 No database is committed. MariaDB is the application's only database engine.
 `db/mariadb/0001-baseline.sql` is the schema-69 bootstrap for a fresh
-installation; the migration runner completes programmatic schema 70 before the
-application starts. `npm run db:verify` checks the configured database's required
+installation. The migration runner applies schema 70 and subsequent versions
+before the application starts. `npm run db:verify` checks the configured database's required
 shape, schema version, ENUM values, required FULLTEXT indexes, and migration
 integrity without
 mutating data. Incremental changes are stacked newest-first in the single

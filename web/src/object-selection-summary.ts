@@ -10,7 +10,6 @@ const objectTypeNames: Record<string, { singular: string; plural: string }> = {
   "journal.entry": { singular: "journal entry", plural: "journal entries" },
   "journal.group": { singular: "journal group", plural: "journal groups" },
   "journal.tracker": { singular: "journal tracker", plural: "journal trackers" },
-  "payments.invoice": { singular: "invoice", plural: "invoices" },
   "profile.fact": { singular: "profile fact", plural: "profile facts" },
   "todos.personal_task": { singular: "to-do", plural: "to-dos" },
   "todos.todo_group": { singular: "to-do group", plural: "to-do groups" },

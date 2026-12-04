@@ -11,7 +11,7 @@ function input() {
     groups: [{
       name: "House",
       todos: [
-        { id: 7, text: "Paint <entry>", status: "todo", sequence: 123, billableAmountMinor: 4500, billableCurrency: "usd" },
+        { id: 7, text: "Paint <entry>", status: "todo", sequence: 123 },
         { id: 8, text: "Finished prep", status: "complete", sequence: null },
       ],
     }],
@@ -23,7 +23,6 @@ test("to-do PDF normalizes the bounded visible projection and renders a safe che
   assert.equal(model.protocol, "agent-slayer.todo-checklist");
   assert.equal(model.todoCount, 2);
   assert.deepEqual(model.filters, { group: "House", completion: "Open and completed", search: "paint" });
-  assert.deepEqual(model.groups[0].todos[0].billable, { amountMinor: 4500, currency: "USD" });
   const html = renderTodoChecklistHtml(model, new Date("2026-10-15T15:30:00.000Z"));
   assert.match(html, /To-do checklist/);
   assert.match(html, /Paint &lt;entry&gt;/);
@@ -35,7 +34,6 @@ test("to-do PDF normalizes the bounded visible projection and renders a safe che
   assert.match(html, /@page :first \{ margin-top: \.5in; \}/);
   assert.match(html, /\.todo-group \{[^}]*page-break-inside: avoid;[^}]*break-inside: avoid-page;/);
   assert.match(html, /Search<\/strong>paint/);
-  assert.match(html, /Billable \$45\.00/);
 });
 
 test("to-do PDF rejects snapshots that contradict the visible completion filter", () => {

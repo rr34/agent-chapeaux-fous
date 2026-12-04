@@ -1175,37 +1175,7 @@ interface TodoDraft {
   groupId: string;
   sequence: string;
   status: string;
-  billableAmount: string;
-  billableCurrency: string;
   relatedContactId: string;
-}
-
-function currencyDigits(currency: string): number {
-  try {
-    return new Intl.NumberFormat("en-US", { style: "currency", currency })
-      .resolvedOptions().maximumFractionDigits ?? 2;
-  } catch { throw new Error("Billable currency must be a valid three-letter currency code."); }
-}
-
-function formatBillableAmount(amountMinor: unknown, currencyValue: unknown) {
-  if (amountMinor == null || !currencyValue) return "";
-  const currency = String(currencyValue).toUpperCase();
-  const divisor = 10 ** currencyDigits(currency);
-  return new Intl.NumberFormat(undefined, { style: "currency", currency }).format(Number(amountMinor) / divisor);
-}
-
-function billableMinorUnits(amount: string, currencyValue: string) {
-  if (!amount.trim()) return { billableAmountMinor: null, billableCurrency: null };
-  const currency = currencyValue.trim().toUpperCase();
-  if (!/^[A-Z]{3}$/.test(currency)) throw new Error("Billable currency must be a three-letter currency code.");
-  const digits = currencyDigits(currency);
-  const match = new RegExp(`^(?:0|[1-9]\\d*)(?:\\.(\\d{1,${digits}}))?$`).exec(amount.trim());
-  if (!match) throw new Error(`Billable amount must be positive with at most ${digits} decimal places.`);
-  const whole = Number(amount.trim().split(".")[0] ?? "0");
-  const fraction = (match[1] || "").padEnd(digits, "0");
-  const minor = whole * (10 ** digits) + Number(fraction || 0);
-  if (!Number.isSafeInteger(minor) || minor <= 0) throw new Error("Billable amount must be greater than zero.");
-  return { billableAmountMinor: minor, billableCurrency: currency };
 }
 
 export function TodoEditor({ todoId: id, suppliedGroups, initialGroupId, onClose, onChanged }: {
@@ -1245,10 +1215,6 @@ export function TodoEditor({ todoId: id, suppliedGroups, initialGroupId, onClose
         groupId: String(current?.groupId || selectedGroup?.id || ""),
         sequence: current?.sequence == null ? "" : String(current.sequence),
         status: String(current?.status || "todo"),
-        billableAmount: current?.billableAmountMinor == null ? "" : String(
-          Number(current.billableAmountMinor) / (10 ** currencyDigits(String(current.billableCurrency || "USD"))),
-        ),
-        billableCurrency: String(current?.billableCurrency || "USD"),
         relatedContactId: current?.relatedContactId == null ? "" : String(current.relatedContactId),
       });
     }).catch((caught) => {
@@ -1265,7 +1231,6 @@ export function TodoEditor({ todoId: id, suppliedGroups, initialGroupId, onClose
     setSaving(true);
     setError("");
     try {
-      const price = billableMinorUnits(draft.billableAmount, draft.billableCurrency);
       await api(id == null ? "/api/todos" : `/api/todos/${id}`, {
         method: id == null ? "POST" : "PATCH",
         body: JSON.stringify({
@@ -1275,7 +1240,6 @@ export function TodoEditor({ todoId: id, suppliedGroups, initialGroupId, onClose
           sequence: draft.sequence ? Number(draft.sequence) : null,
           status: draft.status,
           relatedContactId: draft.relatedContactId ? Number(draft.relatedContactId) : null,
-          ...price,
         }),
       });
       await onChanged();
@@ -1299,11 +1263,6 @@ export function TodoEditor({ todoId: id, suppliedGroups, initialGroupId, onClose
           <label>Sequence<input type="number" min={1} step={1} value={draft.sequence} onChange={(change) => setDraft({ ...draft, sequence: change.target.value })} /></label>
           <label>Related contact<select value={draft.relatedContactId} onChange={(change) => setDraft({ ...draft, relatedContactId: change.target.value })}><option value="">No related contact</option>{contacts.map((contact) => <option value={String(contact.id)} key={String(contact.id)}>{String(contact.displayName)}{contact.status && contact.status !== "active" ? ` (${String(contact.status)})` : ""}</option>)}</select></label>
         </div>
-        <div className="object-editor-grid">
-          <label>Billable amount<input inputMode="decimal" placeholder="125.00" value={draft.billableAmount} onChange={(change) => setDraft({ ...draft, billableAmount: change.target.value })} /></label>
-          <label>Currency<input maxLength={3} value={draft.billableCurrency} onChange={(change) => setDraft({ ...draft, billableCurrency: change.target.value.toUpperCase() })} /></label>
-        </div>
-        <small>Leave the amount blank to make this to-do non-billable. Invoices preserve a snapshot after preparation.</small>
         <label>Status<select value={draft.status} onChange={(change) => setDraft({ ...draft, status: change.target.value })}><option value="todo">To do</option><option value="complete">Complete</option><option value="ignore">Ignore</option><option value="archive">Archive</option><option value="ai_suggested">AI suggested</option></select></label>
       </>}
       {error && <p className="inline-error" role="alert">{error}</p>}
@@ -1326,10 +1285,6 @@ export function TodoItem({
   const id = todoId(todo);
   const text = todoText(todo);
   const status = todoStatus(todo);
-  const billable = formatBillableAmount(
-    "billableAmountMinor" in todo ? todo.billableAmountMinor : null,
-    "billableCurrency" in todo ? todo.billableCurrency : null,
-  );
   const complete = status === "complete";
   const completedAtUtc = complete && typeof todo.completedAtUtc === "string" ? todo.completedAtUtc : null;
   const updatedAtUtc = "updatedAtUtc" in todo && typeof todo.updatedAtUtc === "string"
@@ -1362,7 +1317,6 @@ export function TodoItem({
         ...(sequence ? [{ label: "Sequence", value: `#${sequence}` }] : []),
         ...(completedAtUtc ? [{ label: "Completed", value: formatDisplayDate(completedAtUtc) }] : []),
         ...(updatedAtUtc ? [{ label: "Last changed", value: formatDisplayDate(updatedAtUtc) }] : []),
-        ...(billable ? [{ label: "Billable", value: billable }] : []),
       ],
     }}
     leading={!editable ? <span className={`paper-checkbox ${complete ? "is-complete" : ""}`} aria-hidden="true">{complete ? "✓" : ""}</span> : undefined}

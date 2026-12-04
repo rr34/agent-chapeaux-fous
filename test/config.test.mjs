@@ -193,26 +193,6 @@ test("Time v3 Auth requires a valid initial owner email", () => {
   }), /valid email address/u);
 });
 
-test("Stripe Connect secrets stay in server configuration", () => {
-  const config = loadTestConfig({
-    STRIPE_SECRET_KEY: "sk_test_example",
-    STRIPE_CONNECT_CLIENT_ID: "ca_example",
-    STRIPE_CONNECT_STATE_SECRET: "state-secret",
-    STRIPE_CONNECT_WEBHOOK_SECRET: "whsec_example",
-  });
-  assert.deepEqual({
-    stripeSecretKey: config.stripeSecretKey,
-    stripeConnectClientId: config.stripeConnectClientId,
-    stripeConnectStateSecret: config.stripeConnectStateSecret,
-    stripeConnectWebhookSecret: config.stripeConnectWebhookSecret,
-  }, {
-    stripeSecretKey: "sk_test_example",
-    stripeConnectClientId: "ca_example",
-    stripeConnectStateSecret: "state-secret",
-    stripeConnectWebhookSecret: "whsec_example",
-  });
-});
-
 test("the public URL rejects credentials and non-HTTP schemes", () => {
   assert.throws(
     () => loadTestConfig({ SLAYER_PUBLIC_URL: "file:///tmp/slayer" }),

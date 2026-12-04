@@ -11,7 +11,6 @@ const scopeOptions = {
   video: {},
   files: {},
   profile: {},
-  payments: {},
 };
 
 function offsetDate(date, days) {

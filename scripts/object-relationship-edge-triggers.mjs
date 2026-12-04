@@ -11,6 +11,25 @@ const quoted = (value) => `'${value.replaceAll("'", "''")}'`;
 const fixed = (value) => () => quoted(value);
 const column = (name) => (record) => `${record}.${name}`;
 
+// The generator reproduces the historical schema-69 baseline.
+export const schema69RelationshipTypes = Object.freeze([
+  "event-contact", "event-contact-owned", "invoice-file-receipt",
+  "todo-content", "thing-todo", "thing-todo-owned", "thing-content", "thing-content-owned",
+  "thing-file", "thing-file-owned", "thing-contact", "thing-contact-owned",
+  "todo-correspondence", "event-correspondence", "correspondence-file",
+  "todo-group", "physical-item-group", "todo-contact", "invoice-payer",
+  "invoice-line", "journal-group", "tracker-entry", "routine-event",
+  "content-group", "content-file", "script-content",
+]);
+
+const historicalRelationshipTypes = [
+  ...objectRelationshipTypes,
+  { name: "invoice-file-receipt", leftType: "payments.invoice", rightType: "files.file" },
+  { name: "invoice-payer", leftType: "payments.invoice", rightType: "contacts.contact" },
+  { name: "invoice-line", leftType: "payments.invoice", rightType: "todos.personal_task" },
+].filter(({ name }) => schema69RelationshipTypes.includes(name))
+  .sort((left, right) => schema69RelationshipTypes.indexOf(left.name) - schema69RelationshipTypes.indexOf(right.name));
+
 const edgeSources = Object.freeze([
   { table: "calendar_event_contacts_join", deduplicated: true, type: (r) => `IF(${r}.participant_role = 'other', 'event-contact', 'event-contact-owned')`, left: column("calendar_event_id"), right: column("contact_id") },
   { table: "payment_invoice_line_receipts_join", deduplicated: true, type: fixed("invoice-file-receipt"), left: (r) => `(SELECT payment_invoice_id FROM payment_invoice_lines WHERE payment_invoice_line_id = ${r}.payment_invoice_line_id)`, right: column("file_id") },
@@ -133,8 +152,8 @@ function sourceTriggerBody(table, event, specs) {
 }
 
 function cleanupTrigger(table, objectType, idColumn) {
-  const leftTypes = objectRelationshipTypes.filter(({ leftType }) => leftType === objectType).map(({ name }) => quoted(name));
-  const rightTypes = objectRelationshipTypes.filter(({ rightType }) => rightType === objectType).map(({ name }) => quoted(name));
+  const leftTypes = historicalRelationshipTypes.filter(({ leftType }) => leftType === objectType).map(({ name }) => quoted(name));
+  const rightTypes = historicalRelationshipTypes.filter(({ rightType }) => rightType === objectType).map(({ name }) => quoted(name));
   const predicates = [];
   if (leftTypes.length) predicates.push(`(relationship_type IN (${leftTypes.join(", ")}) AND left_id = OLD.${idColumn})`);
   if (rightTypes.length) predicates.push(`(relationship_type IN (${rightTypes.join(", ")}) AND right_id = OLD.${idColumn})`);

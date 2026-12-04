@@ -16,6 +16,141 @@
 --   <schema and data SQL>
 --   -- end migration 0032
 
+-- migration 0078: retire-native-payments
+-- writer downtime: required while removing the native payments schema and replacing dependent views and triggers.
+-- locking: the view and table changes take metadata locks. Narrowing the Network enum may rebuild its index table.
+-- recovery: keep writers stopped and rerun this block after an interruption. Recover retired data from the backup.
+
+CREATE OR REPLACE SQL SECURITY INVOKER VIEW object_relationship_edges_source AS
+WITH canonical_edges AS (
+  SELECT IF(link.participant_role = 'other', 'event-contact', 'event-contact-owned') AS relationship_type,
+         link.calendar_event_id AS left_id, link.contact_id AS right_id
+  FROM calendar_event_contacts_join AS link
+
+  UNION ALL
+  SELECT 'todo-content', link.personal_task_id, link.content_id FROM todo_content_join AS link
+
+  UNION ALL
+  SELECT IF(link.relationship_kind = 'related', 'thing-todo', 'thing-todo-owned'),
+         link.physical_item_id, link.personal_task_id FROM physical_items_todo_join AS link
+
+  UNION ALL
+  SELECT IF(link.relationship_kind = 'related', 'thing-content', 'thing-content-owned'),
+         link.physical_item_id, link.content_id FROM physical_items_content_join AS link
+
+  UNION ALL
+  SELECT IF(link.file_role = 'attachment', 'thing-file', 'thing-file-owned'),
+         link.physical_item_id, link.file_id FROM physical_items_files_join AS link
+
+  UNION ALL
+  SELECT IF(link.relationship_kind = 'related', 'thing-contact', 'thing-contact-owned'),
+         link.physical_item_id, link.contact_id FROM physical_items_contacts_join AS link
+
+  UNION ALL
+  SELECT 'todo-correspondence', link.personal_task_id, link.correspondence_id FROM todo_correspondence_join AS link
+
+  UNION ALL
+  SELECT 'event-correspondence', link.calendar_event_id, link.correspondence_id FROM calendar_events_correspondence_join AS link
+
+  UNION ALL
+  SELECT 'correspondence-file', link.correspondence_id, link.file_id FROM correspondence_files_join AS link
+
+  UNION ALL
+  SELECT 'todo-group', task.todo_group_id, task.personal_task_id FROM todo_personal AS task
+
+  UNION ALL
+  SELECT 'todo-contact', task.personal_task_id, task.related_contact_id
+  FROM todo_personal AS task WHERE task.related_contact_id IS NOT NULL
+
+  UNION ALL
+  SELECT 'physical-item-group', item.physical_item_group_id, item.physical_item_id FROM physical_items AS item
+
+  UNION ALL
+  SELECT 'journal-group', tracker.journal_group_id, tracker.tracker_id FROM journal2_trackers AS tracker
+
+  UNION ALL
+  SELECT 'tracker-entry', entry.tracker_id, entry.journal_entry_id FROM journal3_entries AS entry
+
+  UNION ALL
+  SELECT 'routine-event', event.calendar_routine_id, event.calendar_event_id
+  FROM calendar_events AS event WHERE event.calendar_routine_id IS NOT NULL
+
+  UNION ALL
+  SELECT 'content-group', content.content_group_id, content.content_id FROM content_items AS content
+
+  UNION ALL
+  SELECT 'content-file', content.content_id, content.primary_file_id
+  FROM content_items AS content WHERE content.primary_file_id IS NOT NULL
+
+  UNION ALL
+  SELECT 'content-file', link.content_id, link.file_id FROM content_files_join AS link
+
+  UNION ALL
+  SELECT 'content-derivative', content.parent_content_id, content.content_id
+  FROM content_items AS content WHERE content.parent_content_id IS NOT NULL
+
+  UNION ALL
+  SELECT 'script-content', job.video_script_id, job.content_id
+  FROM video_jobs AS job WHERE job.video_script_id IS NOT NULL AND job.content_id IS NOT NULL
+)
+SELECT DISTINCT relationship_type, left_id, right_id
+FROM canonical_edges
+WHERE left_id IS NOT NULL AND right_id IS NOT NULL;
+
+DROP VIEW IF EXISTS payment_invoice_line_receipts_join, payment_invoice_lines, payment_invoices, payment_provider_accounts;
+
+DROP TABLE IF EXISTS p_payment_invoice_line_receipts_join;
+DROP TABLE IF EXISTS p_payment_invoice_lines;
+DROP TABLE IF EXISTS p_payment_invoices;
+DROP TABLE IF EXISTS p_payment_provider_accounts;
+
+DELETE FROM p_object_relationship_edge_index
+WHERE relationship_type IN ('invoice-file-receipt', 'invoice-payer', 'invoice-line');
+
+SET @payment_cleanup_trigger_sql = 'CREATE OR REPLACE TRIGGER ore_cleanup_contacts_bd BEFORE DELETE ON p_contacts FOR EACH ROW BEGIN
+  DELETE FROM object_relationship_edge_index WHERE (relationship_type IN (''event-contact'', ''event-contact-owned'', ''thing-contact'', ''thing-contact-owned'', ''todo-contact'') AND right_id = OLD.contact_id);
+END';
+PREPARE payment_cleanup_trigger_statement FROM @payment_cleanup_trigger_sql;
+EXECUTE payment_cleanup_trigger_statement;
+DEALLOCATE PREPARE payment_cleanup_trigger_statement;
+
+SET @payment_cleanup_trigger_sql = 'CREATE OR REPLACE TRIGGER ore_cleanup_files_bd BEFORE DELETE ON p_files FOR EACH ROW BEGIN
+  DELETE FROM object_relationship_edge_index WHERE (relationship_type IN (''thing-file'', ''thing-file-owned'', ''correspondence-file'', ''content-file'') AND right_id = OLD.file_id);
+END';
+PREPARE payment_cleanup_trigger_statement FROM @payment_cleanup_trigger_sql;
+EXECUTE payment_cleanup_trigger_statement;
+DEALLOCATE PREPARE payment_cleanup_trigger_statement;
+
+SET @payment_cleanup_trigger_sql = 'CREATE OR REPLACE TRIGGER ore_cleanup_todo_personal_bd BEFORE DELETE ON p_todo_personal FOR EACH ROW BEGIN
+  DELETE FROM object_relationship_edge_index WHERE (relationship_type IN (''todo-content'', ''todo-correspondence'', ''todo-contact'') AND left_id = OLD.personal_task_id) OR (relationship_type IN (''thing-todo'', ''thing-todo-owned'', ''todo-group'') AND right_id = OLD.personal_task_id);
+END';
+PREPARE payment_cleanup_trigger_statement FROM @payment_cleanup_trigger_sql;
+EXECUTE payment_cleanup_trigger_statement;
+DEALLOCATE PREPARE payment_cleanup_trigger_statement;
+
+ALTER TABLE p_object_relationship_edge_index
+  MODIFY COLUMN relationship_type ENUM('event-contact', 'event-contact-owned', 'todo-content', 'thing-todo', 'thing-todo-owned', 'thing-content', 'thing-content-owned', 'thing-file', 'thing-file-owned', 'thing-contact', 'thing-contact-owned', 'todo-correspondence', 'event-correspondence', 'correspondence-file', 'todo-group', 'physical-item-group', 'todo-contact', 'journal-group', 'tracker-entry', 'routine-event', 'content-group', 'content-file', 'script-content', 'content-derivative') NOT NULL
+    COMMENT 'Reviewed relationship kind whose contract fixes the ordered first-class endpoint types.';
+
+CREATE OR REPLACE ALGORITHM=MERGE SQL SECURITY INVOKER VIEW todo_personal AS
+SELECT personal_task_id, todo_group_id, sequence, related_contact_id, text, status,
+       sort_position, completed_at_utc, source, external_id, source_event_id, created_at_utc, updated_at_utc,
+       t3_ref_owner_48b4e2aa93931f77, t3_ref_owner_2342a1904dddf9d5
+FROM p_todo_personal
+WHERE person_id = timev3_current_person_id()
+WITH CASCADED CHECK OPTION;
+
+CREATE OR REPLACE VIEW open_todo_personal AS
+SELECT * FROM todo_personal WHERE status IN ('todo', 'ai_suggested');
+
+ALTER TABLE p_todo_personal DROP CONSTRAINT IF EXISTS todo_personal_billable;
+ALTER TABLE p_todo_personal
+  DROP COLUMN IF EXISTS billable_amount_minor,
+  DROP COLUMN IF EXISTS billable_currency,
+  COMMENT='Stores personal to-do tasks and their lifecycle history. Calendar events own schedules and deadlines. Sensitivity: Contains private tasks, plans, relationships, and source references.';
+
+-- end migration 0078
+
 -- migration 0077: library-video-sources-and-lineage
 -- writer downtime: required for the content view, foreign keys, and Network triggers.
 -- locking: the physical tables take metadata locks. The backfill reads existing content

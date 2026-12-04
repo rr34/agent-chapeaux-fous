@@ -15,7 +15,6 @@ export const nativeObjectSearchDomains = Object.freeze([
   ["video", "Native source-grounded video scripts.", ["video.script"]],
   ["profile", "Native durable profile facts and preferences.", ["profile.fact"]],
   ["correspondence", "Synchronized correspondence items.", ["correspondence.item"]],
-  ["payments", "Native prepared and sent payment invoices.", ["payments.invoice"]],
 ]);
 
 export const nativeGlobalSearchObjectTypes = Object.freeze([

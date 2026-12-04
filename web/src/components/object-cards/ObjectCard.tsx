@@ -3,7 +3,6 @@ import { CalendarRoutineCard } from "./CalendarRoutineCard";
 import { ContactCard } from "./ContactCard";
 import { CorrespondenceCard } from "./CorrespondenceCard";
 import { FileCard } from "./FileCard";
-import { InvoiceCard } from "./InvoiceCard";
 import { JournalEntryCard } from "./JournalEntryCard";
 import { JournalGroupCard } from "./JournalGroupCard";
 import { JournalTrackerCard } from "./JournalTrackerCard";
@@ -24,7 +23,6 @@ export function ObjectCard(props: ObjectCardProps) {
     case "correspondence.item": return <CorrespondenceCard {...props} />;
     case "todos.todo_group": return <TodoGroupCard {...props} />;
     case "todos.personal_task": return <TodoCard {...props} />;
-    case "payments.invoice": return <InvoiceCard {...props} />;
     case "journal.group": return <JournalGroupCard {...props} />;
     case "journal.tracker": return <JournalTrackerCard {...props} />;
     case "journal.entry": return <JournalEntryCard {...props} />;

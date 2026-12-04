@@ -17,7 +17,6 @@ function objectFor(domainType) {
     "video.script": ["video_script", "native:video", "agent-slayer://video-scripts/7", "Search demo"],
     "profile.fact": ["profile_fact", "native:profile", "agent-slayer://profile-facts/7", "Prefers tea"],
     "correspondence.item": ["correspondence", "native:correspondence", "agent-slayer://correspondence/7", "Message from Alice"],
-    "payments.invoice": ["payments.invoice", "native:payments", "agent-slayer://payment-invoices/7", "Alice — Invoice 7"],
   };
   const definition = definitions[domainType];
   if (!definition) return null;
@@ -43,7 +42,7 @@ test("global discovery advertises every consolidated native domain while keeping
   const coordinator = createNativeSearchCoordinator({ store: {}, organizer: organizer(), ledger: {} });
   assert.deepEqual(coordinator.listProviders().map(({ id }) => id), [
     "calendar", "contacts", "files", "history", "todos", "things", "journal", "content",
-    "video", "profile", "correspondence", "payments",
+    "video", "profile", "correspondence",
   ]);
   assert.equal(coordinator.listProviders().some(({ id }) => id === "objects"), false);
   assert.equal(coordinator.listProviders({ includeInternal: true }).some(({ id }) => id === "objects"), true);

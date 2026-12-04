@@ -6,7 +6,7 @@ import process from "node:process";
 import { pathToFileURL } from "node:url";
 import mysql from "mysql2/promise";
 import { requiredEnumColumns } from "../src/database.mjs";
-import { repositoryRoot } from "./agent-schema.mjs";
+import { repositoryRoot, retiredPaymentTables } from "./agent-schema.mjs";
 import { databaseConnectionFromEnvironment, quoteMariaDbIdentifier } from "./mariadb-schema.mjs";
 import {
   readMigrationLedger,
@@ -14,7 +14,7 @@ import {
   validatePendingMigrations,
 } from "./database-migrations.mjs";
 import {
-  objectRelationshipEdgeEndpointTables, objectRelationshipEdgeSourceTables,
+  objectRelationshipEdgeEndpointTables, objectRelationshipEdgeSourceTables, schema69RelationshipTypes,
 } from "./object-relationship-edge-triggers.mjs";
 import {
   applyPersonIsolationMigration, applyShortPersonTablePrefixMigration,
@@ -193,8 +193,7 @@ const relationshipJoinTablesV55 = relationshipJoinTables
   .filter((name) => name !== "correspondence_email_mailboxes_join");
 const relationshipJoinTablesV54 = relationshipJoinTablesV55
   .filter((name) => !name.startsWith("physical_items_"));
-const relationshipTypesV68 = requiredEnumColumns.object_relationship_edge_index.relationship_type
-  .filter((kind) => kind !== "content-derivative");
+const relationshipTypesV68 = schema69RelationshipTypes;
 
 async function assertVersion30Integrity(connection, databaseName) {
   const [columns] = await connection.query(
@@ -391,6 +390,29 @@ export async function assertMigrationSpecificIntegrity(
   connection, migration, databaseName, schemaVersion = migration.version,
 ) {
   if (schemaVersion >= 70 && migration.version < 70) return;
+  if (migration.version === 78) {
+    const retiredObjects = retiredPaymentTables.flatMap((table) => [table, `p_${table}`]);
+    const placeholders = retiredObjects.map(() => "?").join(", ");
+    const [objects] = await connection.query(`
+      SELECT TABLE_NAME FROM information_schema.TABLES
+      WHERE TABLE_SCHEMA = ? AND TABLE_NAME IN (${placeholders})
+    `, [databaseName, ...retiredObjects]);
+    const [pricingColumns] = await connection.query(`
+      SELECT COLUMN_NAME FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = ? AND TABLE_NAME IN ('p_todo_personal', 'todo_personal', 'open_todo_personal')
+        AND COLUMN_NAME IN ('billable_amount_minor', 'billable_currency')
+    `, [databaseName]);
+    const [edgeType] = await connection.query(`
+      SELECT COLUMN_TYPE FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'p_object_relationship_edge_index' AND COLUMN_NAME = 'relationship_type'
+    `, [databaseName]);
+    if (objects.length || pricingColumns.length || JSON.stringify(enumValues(edgeType[0]?.COLUMN_TYPE))
+        !== JSON.stringify(requiredEnumColumns.object_relationship_edge_index.relationship_type)) {
+      throw new Error("Migration 0078 did not remove the native payment schema and Network relationship types");
+    }
+    await connection.query("SELECT 1 FROM object_relationship_edges_source LIMIT 0");
+    await connection.query("SELECT 1 FROM open_todo_personal LIMIT 0");
+  }
   if (migration.version === 77) {
     const [shape] = await connection.query(`
       SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE FROM information_schema.COLUMNS
@@ -498,7 +520,7 @@ export async function assertMigrationSpecificIntegrity(
     }
   }
   if (migration.version === 72) {
-    await assertShortPersonTablePrefixMigration(connection, databaseName);
+    await assertShortPersonTablePrefixMigration(connection, databaseName, schemaVersion);
   }
   if (migration.version === 73) {
     const [columns] = await connection.query(`SELECT COLUMN_NAME, DATA_TYPE, COLUMN_TYPE

@@ -15,7 +15,7 @@
       "aliases": ["mail"],
       "capability": "email",
       "description": "Read, draft, send, organize, and clean up email.",
-      "example": "Time v3 Agent, as my email, send John the invoice."
+      "example": "Time v3 Agent, as my email, send John the notes."
     },
     {
       "id": "contacts",
@@ -52,15 +52,6 @@
       "capability": "calendar",
       "description": "Read and manage calendar events and schedules.",
       "example": "Time v3 Agent, as my calendar, add a dentist appointment Tuesday at 14:00."
-    },
-    {
-      "id": "accountant",
-      "label": "accountant",
-      "icon": "accountant",
-      "aliases": ["accounting", "bookkeeper", "bookkeeping"],
-      "capability": "integration:accounting",
-      "description": "Work with accounts, transactions, and financial records through the connected accounting tools.",
-      "example": "Time v3 Agent, as my accountant, show me this month's transactions."
     },
     {
       "id": "property-manager",

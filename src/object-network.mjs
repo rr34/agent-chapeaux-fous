@@ -5,7 +5,7 @@ import { OrganizerInputError } from "./organizer-store.mjs";
 const maximumConnections = 100;
 const maximumRecentContactCorrespondence = 20;
 const supportedTypes = new Set([
-  "contacts.contact", "todos.todo_group", "todos.personal_task", "payments.invoice",
+  "contacts.contact", "todos.todo_group", "todos.personal_task",
   "journal.group", "journal.tracker", "journal.entry", "calendar.event",
   "calendar.routine", "files.file", "profile.fact", "correspondence.item",
   "video.script", "video.content_group", "video.content_item",
@@ -20,15 +20,12 @@ const objectReaderSql = Object.freeze({
     status, birth_date, notes FROM contacts`],
   "todos.todo_group": ["todo_group_id", `SELECT todo_group_id, name, uses_sequence, daily_paper_pinned,
     archived_at_utc FROM todo_groups`],
-  "todos.personal_task": ["personal_task_id", `SELECT personal_task_id, text, status, sequence,
-    billable_amount_minor, billable_currency FROM todo_personal`],
+  "todos.personal_task": ["personal_task_id", `SELECT personal_task_id, text, status, sequence FROM todo_personal`],
   "things.physical_item_group": ["physical_item_group_id", `SELECT physical_item_group_id, name,
     sort_position, archived_at_utc FROM physical_item_groups`],
   "things.physical_item": ["physical_item_id", `SELECT physical_item_id, name, description, personal_notes,
     quantity, location_text, item_condition, status, manufacturer, model_number,
     serial_number, acquired_on FROM physical_items`],
-  "payments.invoice": ["payment_invoice_id", `SELECT payment_invoice_id, status, currency, amount_minor,
-    due_on, description FROM payment_invoices`],
   "journal.group": ["journal_group_id", "SELECT journal_group_id, name, archived_at_utc FROM journal1_groups"],
   "journal.tracker": ["tracker_id", `SELECT tracker_id, name, unit, asking_starts_at_utc,
     asking_recurrence_rule, archived_at_utc FROM journal2_trackers`],
@@ -99,11 +96,6 @@ function pair(left, right) {
 
 function edge(type, id, kind, removable = false) {
   return { type, id: Number(id), kind, removable };
-}
-
-function money(minor, currency) {
-  if (minor == null || !currency) return null;
-  return new Intl.NumberFormat("en-US", { style: "currency", currency }).format(Number(minor) / 100);
 }
 
 function contactLinks(methods) {
@@ -229,7 +221,6 @@ export class ObjectNetworkService {
     if (type === "todos.personal_task") {
       return this.#card(definition, id, row.text, { attributes: [
         attribute("Status", row.status), attribute("Sequence", row.sequence),
-        attribute("Billable", money(row.billable_amount_minor, row.billable_currency)),
       ] });
     }
     if (type === "things.physical_item_group") {
@@ -245,11 +236,6 @@ export class ObjectNetworkService {
         attribute("Manufacturer", row.manufacturer), attribute("Model", row.model_number),
         attribute("Serial number", row.serial_number), attribute("Acquired", row.acquired_on),
       ] });
-    }
-    if (type === "payments.invoice") {
-      return this.#card(definition, id, `Invoice ${id} · ${money(row.amount_minor, row.currency)}`, {
-        body: row.description, attributes: [attribute("Status", row.status), attribute("Due", row.due_on)],
-      });
     }
     if (type === "journal.group") {
       return this.#card(definition, id, row.name, { attributes: [

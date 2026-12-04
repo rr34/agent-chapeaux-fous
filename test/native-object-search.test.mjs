@@ -87,7 +87,7 @@ test("native object candidates come from selected authoritative tables and rank 
     "agent-slayer://journal-trackers/11");
   assert.equal(searchNativeObjects(database, { query: "family" }).objects[0].ref, "agent-slayer://contacts/7");
   assert.deepEqual(nativeObjectTypes.map(({ table }) => table), [
-    "contacts", "contact_methods", "todo_groups", "todo_personal", "physical_item_groups", "physical_items", "payment_invoices", "journal1_groups", "journal2_trackers", "journal3_entries",
+    "contacts", "contact_methods", "todo_groups", "todo_personal", "physical_item_groups", "physical_items", "journal1_groups", "journal2_trackers", "journal3_entries",
     "calendar_events", "calendar_routines", "files", "profile_facts",
     "correspondence", "video_scripts", "content_groups", "content_items",
   ]);
@@ -286,7 +286,6 @@ test("content hydration exposes the real primary key and cheap routing fields wi
   assert.equal(Object.hasOwn(candidate, "id"), false);
 });
 
-
 test("composer object selections retain exact searchable identity fields", () => {
   const selected = normalizeSelectedObjectCandidates([{
     mention: "@Lucas Ruffing",
@@ -326,22 +325,6 @@ test("composer object selections retain exact searchable identity fields", () =>
     normalizeSelectedObjectCandidates(cardSelections).map(({ type, id }) => ({ type, id })),
     cardSelections.map(({ type, id }) => ({ type, id })),
   );
-
-  assert.deepEqual(normalizeSelectedObjectCandidates([{
-    mention: "@Payer not set — not priced — Payment invoice #51",
-    type: "payments.invoice",
-    source: "native:payments",
-    id: 51,
-    ref: "agent-slayer://payment-invoices/51",
-    display: "Payer not set — not priced",
-  }]), [{
-    mention: "@Payer not set — not priced — Payment invoice #51",
-    type: "payments.invoice",
-    source: "native:payments",
-    id: 51,
-    ref: "agent-slayer://payment-invoices/51",
-    display: "Payer not set — not priced",
-  }]);
 });
 
 test("composer calendar selections retain distinct exact occurrences of one recurring master", () => {
@@ -420,47 +403,6 @@ test("the organizer verifies selected occurrence timestamps against the current 
   assert.deepEqual(resolved.map(({ occurrenceStartsAtUtc }) => occurrenceStartsAtUtc), [
     "2026-10-21T20:15:00.000Z",
   ]);
-});
-
-test("searchable invoices remain rereadable by exact stable reference", () => {
-  let statement = "";
-  const database = { prepare(sql) {
-    statement = sql;
-    assert.match(sql, /FROM payment_invoices/u);
-    return { get(id) {
-      assert.equal(id, 51);
-      return { title: "Payer not set — not priced" };
-    } };
-  } };
-  const selected = [{
-    mention: "@Payer not set — not priced — Payment invoice #51",
-    type: "payments.invoice", source: "native:payments", id: 51,
-    ref: "agent-slayer://payment-invoices/51", display: "Payer not set — not priced",
-  }];
-
-  const resolved = resolveNativeObjectCandidates(database, selected);
-  assert.deepEqual(resolved, [{
-    type: "payments.invoice", domainType: "payments.invoice", source: "native:payments",
-    table: "payment_invoices", id: 51, ref: "agent-slayer://payment-invoices/51",
-    label: "Payment invoice", title: "Payer not set — not priced", detail: "",
-    matchedOn: ["selected stable reference"], related: [],
-    fields: {
-      payment_invoice_id: 51, ref: "agent-slayer://payment-invoices/51",
-      display: "Payer not set — not priced",
-    },
-  }]);
-  assert.equal(nativeObjectTypes.some(({ domainType }) => domainType === "payments.invoice"), true);
-  assert.match(statement, /\bcurrency\b/u);
-  assert.deepEqual(objectReferenceGroupsFromToolResult({
-    toolDefinition: { name: "context:search.native_object_candidates", source: "local" },
-    result: { objects: resolved },
-    sourceEventSeq: 91,
-  }), [{
-    mention: "Payment invoice returned by context:search.native_object_candidates",
-    role: "subject", type: "payments.invoice", source: "native:payments",
-    objects: [{ id: 51, ref: "agent-slayer://payment-invoices/51", display: "Payer not set — not priced" }],
-    sourceEventSeqs: [91],
-  }]);
 });
 
 test("searchable contact methods remain rereadable by exact stable reference", () => {

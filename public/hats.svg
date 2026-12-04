@@ -40,12 +40,6 @@
     <circle cx="60" cy="33" r="2" fill="#c94b51"/><circle cx="69" cy="33" r="2" fill="#c94b51"/>
   </symbol>
 
-  <symbol id="hat-accountant" viewBox="0 0 128 128">
-    <path d="M31 43c2-20 15-31 33-31s31 11 33 31Z" fill="#2f8d56" stroke="#111315" stroke-width="6" stroke-linejoin="round"/>
-    <path d="M27 42h74c8 0 12 5 9 10-15 9-34 12-55 8l-28-7Z" fill="#66b887" stroke="#111315" stroke-width="6" stroke-linejoin="round"/>
-    <rect x="54" y="19" width="23" height="25" rx="3" fill="#fff2e8" stroke="#111315" stroke-width="3"/>
-    <path d="M59 25h13M60 32h1m8 0h1m-10 6h1m8 0h1" fill="none" stroke="#2f8d56" stroke-width="3" stroke-linecap="round"/>
-  </symbol>
 
   <symbol id="hat-property-manager" viewBox="0 0 128 128">
     <path d="M31 47c1-22 14-36 33-36s32 14 33 36Z" fill="#f07831" stroke="#111315" stroke-width="6" stroke-linejoin="round"/>

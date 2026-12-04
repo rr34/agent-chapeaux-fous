@@ -12,7 +12,7 @@ test("every visible first-class domain owns a named card component", () => {
     "ContactCard.tsx", "TodoCard.tsx", "TodoGroupCard.tsx", "CalendarEventCard.tsx",
     "CalendarRoutineCard.tsx", "FileCard.tsx", "LibraryItemCard.tsx", "LibraryGroupCard.tsx",
     "VideoScriptCard.tsx", "JournalTrackerCard.tsx", "JournalEntryCard.tsx",
-    "JournalGroupCard.tsx", "InvoiceCard.tsx", "ProfileFactCard.tsx", "CorrespondenceCard.tsx",
+    "JournalGroupCard.tsx", "ProfileFactCard.tsx", "CorrespondenceCard.tsx",
     "PhysicalItemCard.tsx", "PhysicalItemGroupCard.tsx",
     "CompactObjectCard.tsx", "FullObjectCard.tsx", "ObjectCardButtons.tsx", "ObjectCardIcons.tsx",
     "ObjectCardSequence.tsx",
@@ -31,7 +31,7 @@ test("the network dispatches to domain cards instead of rendering its own object
   assert.match(dispatcher, /case "todos\.personal_task": return <TodoCard/);
   assert.match(dispatcher, /case "contacts\.contact": return <ContactCard/);
   for (const domainType of [
-    "todos.todo_group", "payments.invoice", "journal.group", "journal.tracker", "journal.entry",
+    "todos.todo_group", "journal.group", "journal.tracker", "journal.entry",
     "calendar.event", "calendar.routine", "files.file", "profile.fact", "correspondence.item",
     "video.script", "video.content_group", "video.content_item",
   ]) assert.match(dispatcher, new RegExp(`case "${domainType.replaceAll(".", "\\.")}": return <`));
@@ -40,7 +40,6 @@ test("the network dispatches to domain cards instead of rendering its own object
   assert.match(editable, /<CalendarRoutineCard/);
   assert.match(app, /<ContactCard/);
   assert.match(app, /<FileCard/);
-  assert.match(app, /<InvoiceCard/);
 });
 
 test("compact cards have one identity and exactly the shared expand, network, and selection controls", () => {
@@ -224,7 +223,7 @@ test("interactive views do not retain pre-reusable or view-scoped card styling",
     "first-class-object-", "compact-object-", "contact-card", "todo-card", "todo-group-card",
     "calendar-event-card", "calendar-routine-card", "file-card", "library-item-card",
     "library-group-card", "video-script-card", "journal-tracker-card", "journal-entry-card",
-    "journal-group-card", "invoice-card", "profile-fact-card", "correspondence-card",
+    "journal-group-card", "profile-fact-card", "correspondence-card",
     "physical-item-card", "physical-item-group-card",
   ];
   for (const line of styles.split("\n")) {

@@ -27,13 +27,6 @@ user plainly rejects a group the agent just created by mistake, completing the
 correction includes deleting that mistaken group after its tasks are moved.
 Do not merely report that it is empty. Inbox is permanent; do not create a
 replacement group or move tasks to simulate a rename.
-When the user assigns a price to work, store a positive
-`billable_amount_minor` together with its uppercase three-letter
-`billable_currency`; use `clear_billable_price` only when the user explicitly
-removes it. A to-do owns only its current price. Preparing and sending a
-customer invoice belongs to the Payments capability, which snapshots the
-selected to-do text and price.
-
 Daily-paper pinning belongs to a to-do group, never to an individual task. Use
 `todo_group_daily_paper_pin_set` with every exact bound group the user names.
 A pinned active group and all of its open tasks appear on every daily paper,

@@ -3,14 +3,29 @@
 `migrations.sql` is the incremental migration ledger. Add each migration block
 directly below its header, newest first. The runner validates that layout and
 applies pending blocks oldest first. `mariadb/0001-baseline.sql` currently
-bootstraps schema 69; fresh installations must run the migration runner once to
-install the programmatic person-isolation conversion in schema 70.
+bootstraps schema 69. Fresh installations must run the migration runner to
+apply the person-isolation conversion and subsequent migrations.
 
 `database_meta.schema_version` is the durable completion marker. The runner
 updates it only after every SQL statement in a block and the migration's
 integrity checks succeed. Applied blocks remain in the ledger and are skipped
 on later runs. Versions are immutable after application, and pending versions
 must be sequential with no gaps.
+
+## Version 78: Retire native payments
+
+Drops the four Agent payment and invoice tables and their person-scoped views.
+Removes to-do pricing columns and the three invoice relationships from the
+Network. The migration preserves task records, contacts, file records and
+bytes, non-invoice relationships, and historical activity receipts.
+
+Stop Agent writers and verify a recoverable database backup before applying the
+migration. Table and view changes take metadata locks, and narrowing the enum
+may rebuild the Network index table. Run
+`SLAYER_MIGRATION_BACKUP_CONFIRMED=1 SLAYER_MIGRATION_WRITERS_STOPPED=1 npm run db:migrate`
+and then `npm run db:verify` before starting the matching application. After
+an interruption, keep writers stopped and rerun the migration. Use the backup
+to recover retired records if needed.
 
 ## Version 77: Library video sources and lineage
 

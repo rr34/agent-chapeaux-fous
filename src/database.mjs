@@ -1,7 +1,7 @@
 import { openApplicationDatabase } from "./database-connection.mjs";
 import { legacyPersonDataTablePrefix, personDataTablePrefix } from "./person-isolation.mjs";
 
-export const requiredDatabaseSchemaVersion = 77;
+export const requiredDatabaseSchemaVersion = 78;
 
 export const requiredDatabaseShape = {
   database_meta: ["singleton", "schema_version"],
@@ -111,26 +111,7 @@ export const requiredDatabaseShape = {
   ],
   todo_personal: [
     "personal_task_id", "todo_group_id", "text", "status", "sort_position",
-    "completed_at_utc", "source_event_id", "billable_amount_minor", "billable_currency",
-  ],
-  payment_provider_accounts: [
-    "provider", "connected_account_id", "account_status", "charges_enabled",
-    "payouts_enabled", "details_submitted", "disabled_reason", "last_synced_at_utc",
-  ],
-  payment_invoices: [
-    "payment_invoice_id", "payer_contact_id", "status", "currency", "amount_minor",
-    "due_on", "payment_method_policy", "payer_name_snapshot", "payer_email_snapshot",
-    "preview_digest", "preparation_expires_at_utc", "local_idempotency_key",
-    "stripe_connected_account_id", "stripe_customer_id", "stripe_invoice_id",
-    "processor_status", "hosted_invoice_url", "amount_paid_minor", "created_at_utc",
-  ],
-  payment_invoice_lines: [
-    "payment_invoice_line_id", "payment_invoice_id", "line_source", "personal_task_id", "line_position",
-    "description_snapshot", "amount_minor_snapshot", "created_at_utc",
-  ],
-  payment_invoice_line_receipts_join: [
-    "payment_invoice_line_id", "file_id", "display_name_snapshot", "mime_type_snapshot",
-    "sha256_snapshot", "created_at_utc",
+    "completed_at_utc", "source_event_id",
   ],
   object_relationship_edge_index: [
     "relationship_type", "left_id", "right_id",
@@ -160,13 +141,13 @@ export const requiredDatabaseViewShape = {
 export const requiredEnumColumns = {
   object_relationship_edge_index: {
     relationship_type: [
-      "event-contact", "event-contact-owned", "invoice-file-receipt",
+      "event-contact", "event-contact-owned",
       "todo-content",
       "thing-todo", "thing-todo-owned", "thing-content", "thing-content-owned",
       "thing-file", "thing-file-owned", "thing-contact", "thing-contact-owned",
       "todo-correspondence", "event-correspondence", "correspondence-file",
-      "todo-group", "physical-item-group", "todo-contact", "invoice-payer",
-      "invoice-line", "journal-group", "tracker-entry", "routine-event",
+      "todo-group", "physical-item-group", "todo-contact",
+      "journal-group", "tracker-entry", "routine-event",
       "content-group", "content-file", "script-content", "content-derivative",
     ],
   },
@@ -196,15 +177,6 @@ export const requiredEnumColumns = {
   },
   calendar_event_contacts_join: { participant_role: ["organizer", "attendee", "customer", "other"] },
   todo_personal: { status: ["todo", "complete", "ignore", "archive", "ai_suggested"] },
-  payment_provider_accounts: {
-    provider: ["stripe"],
-    account_status: ["pending", "restricted", "enabled", "disabled"],
-  },
-  payment_invoices: {
-    status: ["prepared", "sending", "open", "processing", "paid", "failed", "voided", "uncollectible"],
-    payment_method_policy: ["ach_only", "card_only", "card_and_ach"],
-  },
-  payment_invoice_lines: { line_source: ["todo", "manual"] },
   reminders: {
     delivery_method: ["agent", "webhook", "notification", "email", "sms", "other"],
     status: ["pending", "processing", "delivered", "snoozed", "cancelled", "error"],

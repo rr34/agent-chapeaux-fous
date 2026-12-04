@@ -1,7 +1,6 @@
 export const objectRelationshipTypes = Object.freeze([
   ["event-contact", "calendar.event", "contacts.contact", true],
   ["event-contact-owned", "calendar.event", "contacts.contact", false],
-  ["invoice-file-receipt", "payments.invoice", "files.file", false],
   ["todo-content", "todos.personal_task", "video.content_item", true],
   ["thing-todo", "things.physical_item", "todos.personal_task", true],
   ["thing-todo-owned", "things.physical_item", "todos.personal_task", false],
@@ -17,8 +16,6 @@ export const objectRelationshipTypes = Object.freeze([
   ["todo-group", "todos.todo_group", "todos.personal_task", false],
   ["physical-item-group", "things.physical_item_group", "things.physical_item", false],
   ["todo-contact", "todos.personal_task", "contacts.contact", true],
-  ["invoice-payer", "payments.invoice", "contacts.contact", false],
-  ["invoice-line", "payments.invoice", "todos.personal_task", false],
   ["journal-group", "journal.group", "journal.tracker", false],
   ["tracker-entry", "journal.tracker", "journal.entry", false],
   ["routine-event", "calendar.routine", "calendar.event", false],

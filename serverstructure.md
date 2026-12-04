@@ -279,7 +279,7 @@ sudo nginx -t
 The domain/filesystem migration completed on 2026-11-16. Online payment use was
 disabled. Historical WooCommerce product and order data was intentionally
 retained while products are converted to ordinary posts/pages. Do not enable a
-website gateway; generic invoicing belongs to Time v3 Agent.
+website gateway; invoicing belongs to Accounting.
 
 Before deleting WooCommerce data, confirm product conversion and take a current
 database export.

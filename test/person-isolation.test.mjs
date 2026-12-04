@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 import {
-  agentPersonTables, assertPersonIsolationReady, inspectPersonIsolation, personIsolationSchemaVersion,
+  assertPersonIsolationReady, inspectPersonIsolation, personIsolationSchemaVersion,
 } from "../src/person-isolation.mjs";
 import {
   applyPersonIsolationMigration, applyShortPersonTablePrefixMigration,
-  canonicalSchema69Artifacts, personIsolationForeignKeyStatements,
+  canonicalSchema69Artifacts, personIsolationForeignKeyStatements, schema69PersonTables,
 } from "../scripts/person-isolation-migration.mjs";
 
 function fakeDatabase({ version, tables }) {
@@ -43,7 +43,7 @@ test("the person isolation manifest covers every schema-69 Agent base table", ()
     .map((match) => match[1])
     .filter((name) => name !== "database_meta")
     .toSorted();
-  assert.deepEqual([...agentPersonTables].toSorted(), baseTables);
+  assert.deepEqual([...schema69PersonTables].toSorted(), baseTables);
 });
 
 test("person isolation gives ordinary foreign keys a separately named composite index", () => {
@@ -80,7 +80,7 @@ test("SET NULL references use a nullable owner shadow without changing the row o
 test("a structurally converted schema-69 database resumes the interrupted migration in place", async () => {
   const canonical = canonicalSchema69Artifacts();
   const calls = [];
-  const objectRows = agentPersonTables.flatMap((name) => [
+  const objectRows = schema69PersonTables.flatMap((name) => [
     { TABLE_NAME: name, TABLE_TYPE: "VIEW" },
     { TABLE_NAME: `person_data_${name}`, TABLE_TYPE: "BASE TABLE" },
   ]).concat({ TABLE_NAME: canonical.derivedViews[0].name, TABLE_TYPE: "VIEW" });
@@ -130,7 +130,7 @@ test("a structurally converted schema-69 database resumes the interrupted migrat
 
 test("schema 72 replaces the long physical prefix with p_ while retaining filtered domain views", async () => {
   const canonical = canonicalSchema69Artifacts();
-  const objectRows = agentPersonTables.flatMap((name) => [
+  const objectRows = schema69PersonTables.flatMap((name) => [
     { TABLE_NAME: name, TABLE_TYPE: "VIEW" },
     { TABLE_NAME: `person_data_${name}`, TABLE_TYPE: "BASE TABLE" },
   ]).concat(canonical.derivedViews.map(({ name }) => ({ TABLE_NAME: name, TABLE_TYPE: "VIEW" })));

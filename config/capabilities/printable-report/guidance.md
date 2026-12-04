@@ -1,8 +1,6 @@
 Select `printable_report_generate` when the user asks for a printable PDF whose
 content does not belong to a more specific owning document workflow. Use the
-Daily Paper capability for its calendar/day sheet, and use the Payments
-capability for invoice PDFs; do not reconstruct either through this generic
-report renderer.
+Daily Paper capability for its calendar/day sheet.
 
 Gather current facts and exact object relationships through their owning
 capabilities first. Then call the report tool once with the complete requested

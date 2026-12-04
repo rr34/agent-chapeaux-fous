@@ -57,11 +57,6 @@ const exactCandidateReads = Object.freeze({
   video_script: { display: "title", where: "1 = 1", fields: ["status", "version", "updated_at_utc"] },
   content_group: { display: "name", where: "1 = 1", fields: ["sort_position", "uses_sequence", "updated_at_utc"] },
   content_item: { display: "title", where: "1 = 1", fields: ["content_group_id", "sequence", "content_status", "updated_at_utc", "created_at_utc"] },
-  "payments.invoice": {
-    display: "CONCAT(COALESCE(payer_name_snapshot, 'Payer not set'), ' — Invoice ', payment_invoice_id)",
-    where: "1 = 1",
-    fields: ["payer_contact_id", "status", "currency", "amount_minor", "due_on", "created_at_utc"],
-  },
 });
 const missingExactCandidateRead = nativeObjectTypes.find(({ type }) => !exactCandidateReads[type]);
 if (missingExactCandidateRead) {
@@ -353,16 +348,6 @@ function readCandidates(database, tokens, selectedTypes = null, query = "", tole
     "content.content_status IN ('draft', 'unlisted', 'published') AND content_group.archived_at_utc IS NULL",
     ["content.title", "content.description", "content.personal_notes", "content_group.name"], [],
     "content.content_id DESC");
-  read("payments.invoice", `invoice.payment_invoice_id AS id,
-      CONCAT(COALESCE(invoice.payer_name_snapshot, 'Payer not set'), ' — Invoice ', invoice.payment_invoice_id) AS title,
-      invoice.status, invoice.currency, invoice.amount_minor, invoice.due_on,
-      invoice.payer_name_snapshot, invoice.payer_email_snapshot`,
-    "payment_invoices AS invoice", "1 = 1",
-    ["invoice.payer_name_snapshot", "invoice.payer_email_snapshot", "invoice.description", "invoice.status", "invoice.currency"],
-    [`EXISTS (SELECT 1 FROM payment_invoice_lines AS invoice_line
-      WHERE invoice_line.payment_invoice_id = invoice.payment_invoice_id
-        AND LOWER(invoice_line.description_snapshot) LIKE ?)`],
-    "invoice.payment_invoice_id DESC");
   return candidates;
 }
 
@@ -417,7 +402,6 @@ function scoreCandidate({ type, row }, tokens, tolerateNameTypos) {
               : type === "file" ? [row.media_kind, row.original_filename].filter(Boolean).join(" · ")
                 : type === "profile_fact" ? row.fact_type
                   : type === "correspondence" ? [row.medium, row.direction, row.occurred_at_utc].filter(Boolean).join(" · ")
-                  : type === "payments.invoice" ? [row.status, row.currency, row.amount_minor].filter(Boolean).join(" · ")
                     : type === "content_item" ? [row.parent_title, row.content_status].filter(Boolean).join(" · ")
                       : type === "physical_item" ? [row.parent_title, row.item_condition, row.status, row.location_text].filter(Boolean).join(" · ")
                       : row.status ?? "";
@@ -441,9 +425,6 @@ function scoreCandidate({ type, row }, tokens, tolerateNameTypos) {
       content_group_id: row.parent_id, sequence: row.sequence,
       content_status: row.content_status, groupId: row.parent_id,
       contentStatus: row.content_status, version: row.version,
-    },
-    "payments.invoice": {
-      status: row.status, currency: row.currency, amount_minor: row.amount_minor, due_on: row.due_on,
     },
   }[type] ?? {};
   const exactFields = {

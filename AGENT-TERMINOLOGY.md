@@ -284,7 +284,7 @@ resulting PDF; and returns a typed receipt plus first-class file binding. It
 formats already gathered content and verifies any supplied source references
 against the current exact object bindings. It does not query source domains,
 accept arbitrary HTML or remote assets, or replace purpose-built document
-workflows such as Daily Paper and Payments invoices.
+workflows such as Daily Paper.
 
 **60. Object relationship-edge view** — The read-only indexed MariaDB consumer
 surface `object_relationship_edges`. Its transactionally maintained derived

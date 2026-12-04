@@ -22,7 +22,6 @@ import { MessagesWebSyncRequests } from "./messages-web-sync-requests.mjs";
 import { CorrespondenceService } from "./correspondence.mjs";
 import { receiveVoiceMessage } from "./voice-message-media.mjs";
 import { ObjectNetworkService } from "./object-network.mjs";
-import { PaymentService } from "./payments.mjs";
 import { normalizeSelectedObjectCandidates, registerNativeObjectContextView } from "./native-object-search.mjs";
 import { createModelTransport } from "./model-transport.mjs";
 import { assertNativeCapabilityRegistrations, registerNativeCapabilities, validateNativeCapabilityPackages } from "./native-capabilities.mjs";
@@ -66,7 +65,6 @@ import { ToolRegistry } from "./tools/registry.mjs";
 import { registerProfileFactTools } from "./tools/profile-fact-tools.mjs";
 import { registerSearchTools } from "./tools/search-tools.mjs";
 import { registerTodoTools } from "./tools/todo-tools.mjs";
-import { registerPaymentTools } from "./tools/payment-tools.mjs";
 import { registerWebPageTools } from "./tools/web-page-tools.mjs";
 import { registerAgentSelfTools } from "./tools/agent-self-tools.mjs";
 import { registerVideoScriptTools } from "./tools/video-script-tools.mjs";
@@ -129,14 +127,6 @@ const messagesWebSync = store.status.ready
   : null;
 const messagesWebSyncRequests = new MessagesWebSyncRequests();
 const profileFacts = new ProfileFacts({ store, ledger });
-const payments = store.status.ready ? new PaymentService({
-  store,
-  config,
-  ledger,
-  timeZone: () => timeZoneFromProfileFacts(
-    profileFacts.list({ status: "active", limit: null }).facts,
-  ),
-}) : null;
 const journalSchedule = store.status.ready ? new JournalScheduleService(store, ledger) : null;
 const dailyPaperWeather = new DailyPaperWeatherService({ profileFacts });
 const dailyPaper = store.status.ready ? new DailyPaperService({
@@ -177,7 +167,7 @@ const hatCatalog = await loadHatCatalog(config.hatCatalogPath);
 const registry = new ToolRegistry();
 const legacyIntegrationTool = (tool) => (
   String(tool.source).startsWith("mcp:")
-  || /^(?:email_|payment_)/u.test(tool.name)
+  || tool.name.startsWith("email_")
 );
 registry.setAccessPolicy((tool) => currentPersonId() === config.legacyPersonId || !legacyIntegrationTool(tool));
 registerNativeCapabilities(registry, nativeCapabilities);
@@ -227,7 +217,6 @@ if (store.status.ready) {
   registerDailyPaperTools(registry, dailyPaper);
   registerPrintableReportTools(registry, printableReport);
   registerTodoTools(registry, store, ledger);
-  registerPaymentTools(registry, payments);
   registerJournalTools(registry, store, ledger);
   registerJournalScheduleTools(registry, journalSchedule);
   registerProfileFactTools(registry, profileFacts);
@@ -266,7 +255,7 @@ registerAgentSelfTools(registry, {
   runtimeIdentity: identity,
   config,
   modelTransport,
-  integrationHealth: () => ({ ...mcp.health(), email: jmap.health(), stripe: payments?.health() ?? { ready: false } }),
+  integrationHealth: () => ({ ...mcp.health(), email: jmap.health() }),
   hatCatalog,
 });
 assertNativeToolDescriptions(registry.toolDefinitions());
@@ -409,17 +398,6 @@ async function readJson(request, maximumBytes = 64 * 1024) {
   }
   try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); }
   catch { throw Object.assign(new Error("Body must be valid JSON"), { statusCode: 400 }); }
-}
-
-async function readRaw(request, maximumBytes = 2 * 1024 * 1024) {
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of request) {
-    size += chunk.length;
-    if (size > maximumBytes) throw Object.assign(new Error("Request body is too large"), { statusCode: 413 });
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks);
 }
 
 function normalizeReferencedRequestIds(value) {
@@ -808,7 +786,6 @@ function health() {
     integrations: {
       ...mcp.health(),
       email: jmap.health(),
-      stripe: payments?.health() ?? { ready: false },
       webSearch: {
         ready: model.ready,
         provider: "openai-responses",
@@ -832,39 +809,6 @@ const server = http.createServer(async (request, response) => {
   const url = new URL(request.url || "/", `http://${request.headers.host || "localhost"}`);
   try {
     if (await handlePublicAuthRoute(request, response, url)) return;
-    if (request.method === "GET" && url.pathname === "/api/payments/stripe/oauth/callback") {
-      if (!payments) throw Object.assign(new Error("Payments are unavailable while the database is unavailable."), { statusCode: 503 });
-      if (url.searchParams.has("error")) {
-        sendOAuthPage(response, 400, {
-          title: "Stripe authorization failed",
-          message: url.searchParams.get("error_description") || url.searchParams.get("error"),
-        });
-        return;
-      }
-      try {
-        await payments.finishOAuth({ code: url.searchParams.get("code"), state: url.searchParams.get("state") });
-        sendOAuthPage(response, 200, {
-          title: "Stripe connected",
-          message: "Stripe authorization completed. Invoices can be prepared once the account can accept charges.",
-          redirect: true,
-        });
-      } catch (error) {
-        sendOAuthPage(response, error.statusCode || 400, {
-          title: "Stripe authorization failed",
-          message: error instanceof Error ? error.message : String(error),
-        });
-      }
-      return;
-    }
-    if (request.method === "POST" && url.pathname === "/api/payments/stripe/webhook") {
-      if (!payments) throw Object.assign(new Error("Payments are unavailable while the database is unavailable."), { statusCode: 503 });
-      const result = await payments.handleWebhook(
-        await readRaw(request),
-        String(request.headers["stripe-signature"] ?? ""),
-      );
-      sendJson(response, 200, result);
-      return;
-    }
     const oauthCallbackMatch = /^\/api\/integrations\/([A-Za-z0-9_-]+)\/oauth\/callback$/.exec(url.pathname);
     if (request.method === "GET" && oauthCallbackMatch) {
       const serverName = oauthCallbackMatch[1];
@@ -945,7 +889,6 @@ const server = http.createServer(async (request, response) => {
     if (!requireAuthorization(request, response)) return;
     const nodeRestrictedRoute = url.pathname.startsWith("/api/account/")
       || url.pathname.startsWith("/api/integrations/")
-      || url.pathname.startsWith("/api/payments/")
       || url.pathname.startsWith("/api/node/")
       || url.pathname.startsWith("/api/correspondence/email-sync")
       || /\/invite-draft$/u.test(url.pathname);
@@ -953,7 +896,6 @@ const server = http.createServer(async (request, response) => {
       throw Object.assign(new Error("A linked device credential cannot manage accounts or connected services."), { statusCode: 403 });
     }
     const legacyIntegrationRoute = url.pathname.startsWith("/api/integrations/")
-      || url.pathname.startsWith("/api/payments/")
       || url.pathname.startsWith("/api/correspondence/email-sync")
       || /\/invite-draft$/u.test(url.pathname);
     const authenticatedPerson = request.timev3Auth?.person ?? request.timev3Node?.person;
@@ -1250,61 +1192,6 @@ const server = http.createServer(async (request, response) => {
       sendJson(response, 200, profileFacts.archive({ factId: Number(profileFactMatch[1]) }, {
         actorType: "user", actorName: "Nate", channel: "web",
       }));
-      return;
-    }
-    if (request.method === "GET" && url.pathname === "/api/payments/stripe/status") {
-      sendJson(response, 200, { stripe: await payments.stripeStatus({ refresh: true }) });
-      return;
-    }
-    if (request.method === "POST" && url.pathname === "/api/payments/stripe/oauth/start") {
-      sendJson(response, 200, payments.beginOAuth());
-      return;
-    }
-    if (request.method === "GET" && url.pathname === "/api/payment-invoices") {
-      const invoices = await payments.listInvoices({ limit: url.searchParams.get("limit") || 100 });
-      sendJson(response, 200, { count: invoices.length, invoices });
-      return;
-    }
-    if (request.method === "POST" && url.pathname === "/api/payment-invoices/prepare") {
-      sendJson(response, 201, await payments.prepareInvoice(
-        await readJson(request), { actorType: "user", actorName: "payments_page" },
-      ));
-      return;
-    }
-    const paymentInvoiceMatch = /^\/api\/payment-invoices\/(\d+)$/.exec(url.pathname);
-    if (request.method === "PATCH" && paymentInvoiceMatch) {
-      sendJson(response, 200, payments.updatePreparedInvoice(
-        Number(paymentInvoiceMatch[1]),
-        await readJson(request),
-        { actorType: "user", actorName: "payments_page" },
-      ));
-      return;
-    }
-    const paymentInvoicePreviewPdfMatch = /^\/api\/payment-invoices\/(\d+)\/preview-pdf$/.exec(url.pathname);
-    if (request.method === "GET" && paymentInvoicePreviewPdfMatch) {
-      const pdf = await payments.localInvoicePdf(Number(paymentInvoicePreviewPdfMatch[1]));
-      const disposition = url.searchParams.get("download") === "true" ? "attachment" : "inline";
-      response.writeHead(200, {
-        "Content-Type": "application/pdf",
-        "Content-Length": pdf.bytes.length,
-        "Content-Disposition": `${disposition}; filename="${pdf.filename}"`,
-        "Cache-Control": "private, no-store",
-      });
-      response.end(pdf.bytes);
-      return;
-    }
-    const paymentInvoicePdfMatch = /^\/api\/payment-invoices\/(\d+)\/pdf$/.exec(url.pathname);
-    if (request.method === "GET" && paymentInvoicePdfMatch) {
-      sendJson(response, 200, await payments.invoicePdf(Number(paymentInvoicePdfMatch[1])));
-      return;
-    }
-    const paymentInvoiceSendMatch = /^\/api\/payment-invoices\/(\d+)\/send$/.exec(url.pathname);
-    if (request.method === "POST" && paymentInvoiceSendMatch) {
-      const body = await readJson(request);
-      sendJson(response, 200, await payments.sendInvoice({
-        invoice_id: Number(paymentInvoiceSendMatch[1]),
-        preview_digest: body.previewDigest,
-      }, { actorType: "user", actorName: "payments_page" }));
       return;
     }
     if (request.method === "GET" && url.pathname === "/api/global-search") {

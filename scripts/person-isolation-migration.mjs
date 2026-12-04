@@ -5,8 +5,12 @@ import {
   legacyPersonDataTablePrefix as personDataTablePrefix,
   personDataTablePrefix as shortPersonDataTablePrefix,
 } from "../src/person-isolation.mjs";
-import { baselineFilename } from "./agent-schema.mjs";
+import { baselineFilename, retiredPaymentTables } from "./agent-schema.mjs";
 import { parseMariaDbScript } from "./mariadb-schema.mjs";
+
+export const schema69PersonTables = Object.freeze([
+  ...agentPersonTables.filter((table) => table !== "content_files_join"), ...retiredPaymentTables,
+]);
 
 function quote(name) {
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(name)) throw new Error(`Unsafe MariaDB identifier: ${name}`);
@@ -39,7 +43,7 @@ export function canonicalSchema69Artifacts() {
   const derivedViews = [];
   for (const statement of statements) {
     const table = statement.match(/\bCREATE\s+TABLE\s+`?([A-Za-z_][A-Za-z0-9_]*)`?/iu)?.[1];
-    if (table && agentPersonTables.includes(table)) {
+    if (table && schema69PersonTables.includes(table)) {
       const pattern = /CONSTRAINT\s+`?([A-Za-z_][A-Za-z0-9_]*)`?\s+FOREIGN KEY\s*\(([^)]+)\)\s+REFERENCES\s+`?([A-Za-z_][A-Za-z0-9_]*)`?\s*\(([^)]+)\)([^,;\n]*)/giu;
       for (const match of statement.matchAll(pattern)) {
         const childColumns = match[2].split(",").map((value) => value.trim().replaceAll("`", ""));
@@ -59,7 +63,7 @@ export function canonicalSchema69Artifacts() {
       }
     }
     const view = statement.match(/\bCREATE(?:\s+OR\s+REPLACE)?[\s\S]*?\bVIEW\s+`?([A-Za-z_][A-Za-z0-9_]*)`?\s+AS\b/iu)?.[1];
-    if (view && !agentPersonTables.includes(view)) derivedViews.push({ name: view, sql: statement });
+    if (view && !schema69PersonTables.includes(view)) derivedViews.push({ name: view, sql: statement });
   }
   if (foreignKeys.length !== 68 || derivedViews.length !== 9) {
     throw new Error(`Could not reconstruct schema-69 artifacts: found ${foreignKeys.length} foreign keys and ${derivedViews.length} views`);
@@ -189,7 +193,7 @@ async function queryRows(connection, sql, parameters = []) {
 }
 
 async function installPersonForeignKeys(connection, foreignKeys, initialPersonId) {
-  const expected = new Set(agentPersonTables);
+  const expected = new Set(schema69PersonTables);
   for (const rows of foreignKeys) {
     const first = rows[0];
     if (!expected.has(first.TABLE_NAME) || !expected.has(first.REFERENCED_TABLE_NAME)) {
@@ -218,7 +222,7 @@ export async function applyPersonIsolationMigration(connection, databaseName, {
      WHERE TABLE_SCHEMA = ?
   `, [databaseName]);
   const types = new Map(objects.map((row) => [row.TABLE_NAME, row.TABLE_TYPE]));
-  const completed = agentPersonTables.every((name) => (
+  const completed = schema69PersonTables.every((name) => (
     types.get(name) === "VIEW" && types.get(`${personDataTablePrefix}${name}`) === "BASE TABLE"
   ));
   if (completed) {
@@ -236,7 +240,7 @@ export async function applyPersonIsolationMigration(connection, databaseName, {
     output.write("Repaired the partial schema-70 conversion in place.\n");
     return;
   }
-  const missing = agentPersonTables.filter((name) => types.get(name) !== "BASE TABLE");
+  const missing = schema69PersonTables.filter((name) => types.get(name) !== "BASE TABLE");
   if (missing.length) {
     throw new Error(`Schema 70 requires intact schema-69 base tables; missing: ${missing.join(", ")}`);
   }
@@ -280,7 +284,7 @@ export async function applyPersonIsolationMigration(connection, databaseName, {
     await connection.query(`ALTER TABLE ${quote(rows[0].TABLE_NAME)} DROP FOREIGN KEY ${quote(rows[0].CONSTRAINT_NAME)}`);
   }
 
-  for (const table of agentPersonTables) {
+  for (const table of schema69PersonTables) {
     const indexName = `t3_person_${table}`.slice(0, 64);
     await connection.query(`ALTER TABLE ${quote(table)}
       ADD COLUMN person_id BIGINT UNSIGNED NOT NULL DEFAULT ${personId}
@@ -309,7 +313,7 @@ export async function applyPersonIsolationMigration(connection, databaseName, {
     }
   }
 
-  const renameSql = agentPersonTables.map((name) => (
+  const renameSql = schema69PersonTables.map((name) => (
     `${quote(name)} TO ${quote(`${personDataTablePrefix}${name}`)}`
   )).join(", ");
   await connection.query(`RENAME TABLE ${renameSql}`);
@@ -318,7 +322,7 @@ export async function applyPersonIsolationMigration(connection, databaseName, {
   await connection.query(`CREATE FUNCTION timev3_current_person_id()
     RETURNS BIGINT UNSIGNED DETERMINISTIC NO SQL RETURN @timev3_person_id`);
 
-  for (const table of agentPersonTables) {
+  for (const table of schema69PersonTables) {
     const physical = `${personDataTablePrefix}${table}`;
     const columnRows = await queryRows(connection, `
       SELECT COLUMN_NAME FROM information_schema.COLUMNS
@@ -341,7 +345,7 @@ export async function applyPersonIsolationMigration(connection, databaseName, {
   await installPersonForeignKeys(connection, foreignKeys, personId);
 
   for (const view of viewDefinitions) await connection.query(view.sql);
-  output.write(`Assigned schema-69 Agent rows to person_id ${personId} and installed ${agentPersonTables.length} person-filtered logical views.\n`);
+  output.write(`Assigned schema-69 Agent rows to person_id ${personId} and installed ${schema69PersonTables.length} person-filtered logical views.\n`);
 }
 
 export async function assertPersonIsolationMigration(connection, databaseName) {
@@ -351,7 +355,7 @@ export async function assertPersonIsolationMigration(connection, databaseName) {
      WHERE TABLE_SCHEMA = ?
   `, [databaseName]);
   const types = new Map(rows.map((row) => [row.TABLE_NAME, row.TABLE_TYPE]));
-  for (const table of agentPersonTables) {
+  for (const table of schema69PersonTables) {
     if (types.get(table) !== "VIEW") throw new Error(`Schema 70 is missing logical person view ${table}`);
     if (types.get(`${personDataTablePrefix}${table}`) !== "BASE TABLE") {
       throw new Error(`Schema 70 is missing physical person table ${personDataTablePrefix}${table}`);
@@ -369,7 +373,7 @@ export async function assertPersonIsolationMigration(connection, databaseName) {
      WHERE TABLE_SCHEMA = ? AND COLUMN_NAME = 'person_id'
   `, [databaseName]);
   const personColumns = new Set(columns.map((row) => row.TABLE_NAME));
-  const missingColumns = agentPersonTables
+  const missingColumns = schema69PersonTables
     .map((table) => `${personDataTablePrefix}${table}`)
     .filter((table) => !personColumns.has(table));
   if (missingColumns.length) {
@@ -384,7 +388,7 @@ export async function assertPersonIsolationMigration(connection, databaseName) {
   const triggerKeys = new Set(triggers.map((row) => (
     `${row.EVENT_OBJECT_TABLE}\0${row.ACTION_TIMING}\0${row.EVENT_MANIPULATION}`
   )));
-  for (const table of agentPersonTables) {
+  for (const table of schema69PersonTables) {
     const physical = `${personDataTablePrefix}${table}`;
     if (!triggerKeys.has(`${physical}\0BEFORE\0INSERT`) || !triggerKeys.has(`${physical}\0BEFORE\0UPDATE`)) {
       throw new Error(`Schema 70 is missing person ownership triggers for ${physical}`);
@@ -397,7 +401,7 @@ export async function assertPersonIsolationMigration(connection, databaseName) {
      WHERE TABLE_SCHEMA = ?
   `, [databaseName]);
   const viewByName = new Map(views.map((view) => [view.TABLE_NAME, view]));
-  for (const table of agentPersonTables) {
+  for (const table of schema69PersonTables) {
     const view = viewByName.get(table);
     if (view?.CHECK_OPTION !== "CASCADED"
         || !String(view.VIEW_DEFINITION).toLowerCase().includes("timev3_current_person_id")) {
@@ -451,7 +455,7 @@ export async function applyShortPersonTablePrefixMigration(connection, databaseN
      WHERE TABLE_SCHEMA = ?
   `, [databaseName]);
   const types = new Map(objects.map((row) => [row.TABLE_NAME, row.TABLE_TYPE]));
-  const invalid = agentPersonTables.filter((table) => (
+  const invalid = schema69PersonTables.filter((table) => (
     types.get(table) !== "VIEW"
     || types.get(`${personDataTablePrefix}${table}`) !== "BASE TABLE"
   ));
@@ -462,12 +466,12 @@ export async function applyShortPersonTablePrefixMigration(connection, databaseN
   const canonical = canonicalSchema69Artifacts();
   const derived = canonical.derivedViews.map(({ name }) => name).filter((name) => types.get(name) === "VIEW");
   if (derived.length) await connection.query(`DROP VIEW ${derived.map(quote).join(", ")}`);
-  await connection.query(`DROP VIEW ${agentPersonTables.map(quote).join(", ")}`);
-  await connection.query(`RENAME TABLE ${agentPersonTables.map((table) => (
+  await connection.query(`DROP VIEW ${schema69PersonTables.map(quote).join(", ")}`);
+  await connection.query(`RENAME TABLE ${schema69PersonTables.map((table) => (
     `${quote(`${personDataTablePrefix}${table}`)} TO ${quote(`${shortPersonDataTablePrefix}${table}`)}`
   )).join(", ")}`);
 
-  for (const table of agentPersonTables) {
+  for (const table of schema69PersonTables) {
     const physical = `${shortPersonDataTablePrefix}${table}`;
     const columnRows = await queryRows(connection, `
       SELECT COLUMN_NAME FROM information_schema.COLUMNS
@@ -481,16 +485,17 @@ export async function applyShortPersonTablePrefixMigration(connection, databaseN
       WITH CASCADED CHECK OPTION`);
   }
   for (const view of canonical.derivedViews) await connection.query(view.sql);
-  output.write(`Shortened ${agentPersonTables.length} physical person-owned table names from ${personDataTablePrefix}* to ${shortPersonDataTablePrefix}*.\n`);
+  output.write(`Shortened ${schema69PersonTables.length} physical person-owned table names from ${personDataTablePrefix}* to ${shortPersonDataTablePrefix}*.\n`);
 }
 
-export async function assertShortPersonTablePrefixMigration(connection, databaseName) {
+export async function assertShortPersonTablePrefixMigration(connection, databaseName, schemaVersion = 72) {
+  const personTables = schemaVersion >= 78 ? agentPersonTables : schema69PersonTables;
   const objects = await queryRows(connection, `
     SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES
      WHERE TABLE_SCHEMA = ?
   `, [databaseName]);
   const types = new Map(objects.map((row) => [row.TABLE_NAME, row.TABLE_TYPE]));
-  for (const table of agentPersonTables) {
+  for (const table of personTables) {
     if (types.get(table) !== "VIEW") throw new Error(`Schema 72 is missing logical person view ${table}`);
     if (types.has(`${personDataTablePrefix}${table}`)) throw new Error(`Schema 72 retained long table name ${personDataTablePrefix}${table}`);
     if (types.get(`${shortPersonDataTablePrefix}${table}`) !== "BASE TABLE") {
@@ -502,7 +507,7 @@ export async function assertShortPersonTablePrefixMigration(connection, database
      WHERE TABLE_SCHEMA = ? AND COLUMN_NAME = 'person_id'
   `, [databaseName]);
   const personColumns = new Set(columns.map((row) => row.TABLE_NAME));
-  const missing = agentPersonTables
+  const missing = personTables
     .map((table) => `${shortPersonDataTablePrefix}${table}`)
     .filter((table) => !personColumns.has(table));
   if (missing.length) throw new Error(`Schema 72 is missing direct person_id on: ${missing.join(", ")}`);
@@ -512,7 +517,7 @@ export async function assertShortPersonTablePrefixMigration(connection, database
      WHERE TABLE_SCHEMA = ?
   `, [databaseName]);
   const byName = new Map(views.map((view) => [view.TABLE_NAME, view]));
-  for (const table of agentPersonTables) {
+  for (const table of personTables) {
     const view = byName.get(table);
     if (view?.CHECK_OPTION !== "CASCADED"
         || !String(view.VIEW_DEFINITION).toLowerCase().includes("timev3_current_person_id")) {
@@ -527,7 +532,7 @@ export async function assertShortPersonTablePrefixMigration(connection, database
   const triggerKeys = new Set(triggers.map((row) => (
     `${row.EVENT_OBJECT_TABLE}\0${row.ACTION_TIMING}\0${row.EVENT_MANIPULATION}`
   )));
-  for (const table of agentPersonTables) {
+  for (const table of personTables) {
     const physical = `${shortPersonDataTablePrefix}${table}`;
     if (!triggerKeys.has(`${physical}\0BEFORE\0INSERT`) || !triggerKeys.has(`${physical}\0BEFORE\0UPDATE`)) {
       throw new Error(`Schema 72 is missing ownership triggers for ${physical}`);

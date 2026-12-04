@@ -19,7 +19,6 @@ import { registerFileTools } from "../src/tools/file-tools.mjs";
 import { registerJournalTools } from "../src/tools/journal-tools.mjs";
 import { registerJmapEmailTools } from "../src/tools/jmap-email-tools.mjs";
 import { registerProfileFactTools } from "../src/tools/profile-fact-tools.mjs";
-import { registerPaymentTools } from "../src/tools/payment-tools.mjs";
 import { ToolRegistry } from "../src/tools/registry.mjs";
 import { registerTodoTools } from "../src/tools/todo-tools.mjs";
 import { registerVideoScriptTools } from "../src/tools/video-script-tools.mjs";
@@ -30,7 +29,6 @@ function nativeRegistry() {
   registerCalendarTools(registry, null, null, null);
   registerContactTools(registry, null, null, null);
   registerTodoTools(registry, null, null);
-  registerPaymentTools(registry, null, null);
   registerJournalTools(registry, null, null);
   registerProfileFactTools(registry, null);
   registerCorrespondenceTools(registry, null);
@@ -129,7 +127,6 @@ test("native authoritative reads publish the same Object Description contract as
   assert.deepEqual(objectTypes(definitions.get("contact_search")), ["contacts.contact", "contacts.method"]);
   assert.deepEqual(objectTypes(definitions.get("todo_group_list")), ["todos.todo_group"]);
   assert.deepEqual(objectTypes(definitions.get("todo_list")), ["todos.personal_task"]);
-  assert.deepEqual(objectTypes(definitions.get("payment_invoice_list")), ["payments.invoice"]);
   assert.deepEqual(objectTypes(definitions.get("tracker_list")), ["journal.group", "journal.tracker"]);
   assert.deepEqual(objectTypes(definitions.get("journal_list")), ["journal.entry"]);
   assert.deepEqual(objectTypes(definitions.get("calendar_event_search")), ["calendar.event"]);
@@ -159,7 +156,6 @@ test("native authoritative reads publish the same Object Description contract as
     .flatMap(({ objectTypes: types }) => types.map(({ id, readTool }) => `${id}:${readTool}`));
   assert.ok(catalogTypes.includes("contacts.contact:contact_search"));
   assert.ok(catalogTypes.includes("todos.personal_task:todo_list"));
-  assert.ok(catalogTypes.includes("payments.invoice:payment_invoice_list"));
   assert.ok(catalogTypes.includes("files.file:file_get"));
   assert.ok(catalogTypes.includes("correspondence.item:correspondence_list"));
   assert.ok(catalogTypes.includes("email.message:email_search"));
@@ -266,9 +262,6 @@ test("native ID consumers publish bindings for singleton and batch inputs", () =
     { path: "/links/*/calendar_event_id", objectType: "calendar.event", value: "id", role: "subject" },
     { path: "/links/*/contact_id", objectType: "contacts.contact", value: "id", role: "subject" },
   ]);
-  assert.deepEqual(bindings("payment_invoice_payment_status_set"), [{
-    path: "/updates/*/invoice_id", objectType: "payments.invoice", value: "id", role: "subject",
-  }]);
   assert.deepEqual(bindings("journal_update"), [
     { path: "/journal_entry_id", objectType: "journal.entry", value: "id", role: "subject" },
   ]);

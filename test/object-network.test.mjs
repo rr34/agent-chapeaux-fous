@@ -33,7 +33,6 @@ function fixture() {
       get(...parameters) {
         if (/SELECT personal_task_id, text, status/u.test(sql)) return {
           personal_task_id: 7, text: "Call the electrician", status: "todo", sequence: null,
-          billable_amount_minor: null, billable_currency: null,
         };
         if (/SELECT todo_group_id, related_contact_id/u.test(sql)) return {
           todo_group_id: 3, related_contact_id: null,

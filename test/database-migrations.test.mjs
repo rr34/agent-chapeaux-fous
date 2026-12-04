@@ -23,15 +23,14 @@ import {
 } from "../scripts/migrate-database.mjs";
 import { requiredEnumColumns } from "../src/database.mjs";
 import {
-  objectRelationshipEdgeEndpointTables, objectRelationshipEdgeSourceTables,
+  objectRelationshipEdgeEndpointTables, objectRelationshipEdgeSourceTables, schema69RelationshipTypes,
 } from "../scripts/object-relationship-edge-triggers.mjs";
 
 const block = (version, name = `migration-${version}`, sql = `SELECT ${version};`) => {
   const label = String(version).padStart(4, "0");
   return `-- migration ${label}: ${name}\n${sql}\n-- end migration ${label}\n`;
 };
-const relationshipTypesV68 = requiredEnumColumns.object_relationship_edge_index.relationship_type
-  .filter((kind) => kind !== "content-derivative");
+const relationshipTypesV68 = schema69RelationshipTypes;
 
 test("calendar-event/to-do link retirement requires the table and trigger surface to be gone", async () => {
   const relationshipTypes = relationshipTypesV68;
@@ -1031,7 +1030,7 @@ test("Journal migration failures identify the exact leftover constraint without 
 
 test("the migration ledger is newest-first and returned oldest-first for execution", () => {
   const migrations = readMigrationLedger(migrationsFilename);
-  assert.deepEqual(migrations.map(({ version }) => version), [30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77]);
+  assert.deepEqual(migrations.map(({ version }) => version), [30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78]);
   const latest = migrations.at(-1).version;
   for (let current = 29; current <= latest; current += 1) {
     assert.deepEqual(

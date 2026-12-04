@@ -51,7 +51,6 @@ test("the composer counts selections by object type without duplicating selected
   assert.match(summary, /selectedObjectSummary\(selections\)/);
   assert.match(summary, />Clear<\/button>/);
   assert.doesNotMatch(summary, /selections\.map|<ObjectCard|\.display|\.label/);
-  assert.match(summaryFormatter, /"payments\.invoice": \{ singular: "invoice", plural: "invoices" \}/);
   assert.match(summaryFormatter, /"files\.file": \{ singular: "file", plural: "files" \}/);
   assert.match(summaryFormatter, /groups\.get\(selection\.type\)/);
   assert.match(summaryFormatter, /parts\.length === 2\) return `\$\{parts\[0\]\} and \$\{parts\[1\]\}`/);
