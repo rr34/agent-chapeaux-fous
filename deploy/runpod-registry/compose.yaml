@@ -1,0 +1,15 @@
+name: agent-runpod-registry
+
+services:
+  registry:
+    image: registry:3
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5000:5000"
+    environment:
+      REGISTRY_HTTP_RELATIVEURLS: "true"
+    volumes:
+      - images:/var/lib/registry
+
+volumes:
+  images:

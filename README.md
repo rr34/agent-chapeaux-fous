@@ -1599,16 +1599,62 @@ WAV. Both assets appear in Files. The job keeps source track offsets for
 syncing later edits and shows download and extraction times. You can close
 Agent Director while the job runs.
 
-Build and push the FFmpeg image from a Docker host. Replace
-`REGISTRY/NAMESPACE` with your container registry and namespace.
+#### Host the worker image on the Agent server
+
+The registry stores the worker image on the Agent server. RunPod pulls that
+image over HTTPS and downloads recordings directly from R2.
+
+On the Agent server, install Docker Engine with the Compose plugin. Give the
+registry its own DNS hostname pointing at the server, such as
+`registry.example.com`. If Cloudflare hosts that DNS record, set it to **DNS
+only** so image pushes go directly to the server. Configure the hostname in
+your HTTPS reverse proxy with a publicly trusted certificate. The registry
+listens on `127.0.0.1:5000` and stores images in the Compose volume.
+
+For Nginx, install `htpasswd` (the `apache2-utils` package on Debian and
+Ubuntu), then run these commands once from the repo checkout. Use separate
+passwords for publishing and for RunPod. Change `www-data` if your Nginx
+workers use another group.
 
 ```sh
-docker build --platform linux/amd64 -f video/RunpodExtraction.Dockerfile \
-  -t REGISTRY/NAMESPACE/agent-director-extraction:1 .
-docker push REGISTRY/NAMESPACE/agent-director-extraction:1
+sudo install -d -m 0750 -o root -g www-data /etc/nginx/runpod-registry
+sudo htpasswd -cB /etc/nginx/runpod-registry/push.htpasswd publisher
+sudo install -m 0640 -o root -g www-data \
+  /etc/nginx/runpod-registry/push.htpasswd /etc/nginx/runpod-registry/pull.htpasswd
+sudo htpasswd -B /etc/nginx/runpod-registry/pull.htpasswd runpod
+sudo chgrp www-data /etc/nginx/runpod-registry/{pull,push}.htpasswd
+sudo chmod 0640 /etc/nginx/runpod-registry/{pull,push}.htpasswd
+sudo install -m 0644 deploy/runpod-registry/nginx.conf.example \
+  /etc/nginx/runpod-registry/registry.inc
+docker compose -f deploy/runpod-registry/compose.yaml up -d
 ```
 
-Create a RunPod Serverless **Queue** endpoint with that image. Give the worker
+Add the following inside the HTTPS `server` block for the registry hostname,
+then run `sudo nginx -t && sudo systemctl reload nginx`.
+
+```nginx
+include /etc/nginx/runpod-registry/registry.inc;
+```
+
+An unauthenticated request to `https://registry.example.com/v2/` should
+return HTTP 401. Log in as `publisher` and publish the worker using your
+actual registry hostname:
+
+```sh
+docker login registry.example.com --username publisher
+bash scripts/publish-runpod-worker.sh registry.example.com
+```
+
+The script builds the Linux AMD64 worker, pushes it once to your registry,
+and prints the versioned image address. Run it again after changing the
+worker and update the endpoint's image to the new address. Keep the old tag
+available if you need to roll back.
+
+In RunPod, add a **Container Registry Auth** credential with your registry
+hostname and the `runpod` username and password. This account can pull
+images. Choose **Deploy from a Docker image**, paste the address printed by
+the script, select that credential, and create a Serverless **Queue**
+endpoint. Give the worker
 `R2_ACCOUNT_ID` and `R2_BUCKET` in the endpoint environment. For the full
 32 GiB recording limit, allocate at least 50 GB of container disk for the
 source, outputs, and image. The FFmpeg encode uses the worker's CPU. Set
