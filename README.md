@@ -1575,6 +1575,12 @@ Video production uses `SLAYER_VIDEO_OUTPUT_ROOT`, `SLAYER_TTS_MODEL`,
 
 ### Coding-session render worker
 
+On a video card in Content Library, **Upload content** opens Agent Director
+for that item. Upload an MP4 or attach one already in R2. The existing
+`content_items.primary_file_id` points to that recording, and extraction
+jobs use `video_jobs.content_id` to link back to the same card. Replacing
+the recording leaves the previous file in Files.
+
 Agent Director's **Extract face and audio** tool accepts an OBS MP4 up to
 32 GiB. Upload it directly to R2 or choose an existing upload. Use the local
 recording or a frame from the R2 preview to draw the face-camera rectangle.

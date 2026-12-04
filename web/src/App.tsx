@@ -2137,6 +2137,7 @@ function LibraryScreen() {
   const [selectedGroupId, setSelectedGroupId] = useState("all");
   const [addingContent, setAddingContent] = useState(false);
   const [editingCodingSession, setEditingCodingSession] = useState(false);
+  const [uploadContent, setUploadContent] = useState<Entity | null>(null);
   const [addingGroup, setAddingGroup] = useState(false);
   const [editingContent, setEditingContent] = useState<Entity | null>(null);
   const [editingGroup, setEditingGroup] = useState<EditableGroup | null>(null);
@@ -2228,7 +2229,7 @@ function LibraryScreen() {
     <PageHeading eyebrow="Reference shelf" title="Content Library" detail="Reusable material and published content." groupFilter={<GroupButtonFilter value={selectedGroupId} onChange={setSelectedGroupId} options={libraryGroupOptions} totalCount={content.length} disabled={groupsLoading} />} actions={<>
       <button className="button button--quiet" type="button" onClick={() => setAddingGroup(true)}>Add group</button>
       <div className="library-content-actions">
-        <button className="button button--quiet" type="button" onClick={() => setEditingCodingSession(true)}>Agent Director</button>
+        <button className="button button--quiet" type="button" onClick={() => { setUploadContent(null); setEditingCodingSession(true); }}>Agent Director</button>
         <button className="button" type="button" onClick={() => setAddingContent(true)}>Add content</button>
       </div>
     </>} />
@@ -2255,6 +2256,9 @@ function LibraryScreen() {
           {group.items.map((entity, index) => {
             const entityId = entity.id || index;
             const title = textKey(entity, "title", "name") || `Item ${entityId}`;
+            const isVideo = textKey(entity, "contentType").startsWith("video_");
+            const fileId = Number(entity.primaryFileId);
+            const transcript = textKey(entity, "transcript");
             return <LibraryItemCard
               as="li"
               key={entityId}
@@ -2267,11 +2271,16 @@ function LibraryScreen() {
                   ...(textKey(entity, "contentHost") ? [{ label: "Host", value: textKey(entity, "contentHost") }] : []),
                   ...(textKey(entity, "publishedAtUtc") ? [{ label: "Published", value: formatDisplayDate(textKey(entity, "publishedAtUtc")) }] : []),
                 ],
-                links: textKey(entity, "contentUrl") ? [{ label: "Open content", href: textKey(entity, "contentUrl") }] : [],
+                links: [
+                  ...(textKey(entity, "contentUrl") ? [{ label: "Open content", href: textKey(entity, "contentUrl") }] : []),
+                  ...(isVideo && fileId > 0 ? [{ label: "Download recording", href: `/api/files/${fileId}/download` }] : []),
+                ],
                 badges: [textKey(entity, "contentType").replaceAll("_", " "), textKey(entity, "contentStatus", "status").replaceAll("_", " ")],
               })}
               onEdit={() => setEditingContent(entity)}
-              details={textKey(entity, "transcript") ? <details><summary>Transcript</summary><p>{textKey(entity, "transcript")}</p></details> : undefined}
+              actions={isVideo ? [{ key: "upload-content", label: "Upload content",
+                onClick: () => { setUploadContent(entity); setEditingCodingSession(true); } }] : undefined}
+              details={transcript ? <details className="library-transcript"><summary>Transcript</summary><p>{transcript}</p></details> : undefined}
               controls={<ObjectSelectionControls identity={genericEntityIdentity("content", entity)} subject={`library ${title}`} />}
             />;
           })}
@@ -2279,9 +2288,13 @@ function LibraryScreen() {
       </section>)}
     </div>}
     <CodingSessionEditor
+      key={uploadContent?.id ?? "director"}
       open={editingCodingSession}
       groups={libraryGroupOptions}
       selectedGroupId={selectedGroupId}
+      content={uploadContent ? { id: Number(uploadContent.id), title: textKey(uploadContent, "title"),
+        groupId: String(uploadContent.groupId), primaryFileId: Number(uploadContent.primaryFileId) || null } : undefined}
+      onRecordingAttached={reloadLibrary}
       onClose={() => setEditingCodingSession(false)}
     />
     {addingContent && <LibraryContentEditor

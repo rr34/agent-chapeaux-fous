@@ -4071,6 +4071,40 @@ export class OrganizerStore {
     }
   }
 
+  attachVideoRecording(idValue, input, bucket) {
+    const id = identifier(idValue, "content id");
+    const fileId = identifier(input?.fileId, "file id");
+    const expected = input?.previousFileId === null ? null : identifier(input?.previousFileId, "previous file id");
+    this.database.exec("START TRANSACTION");
+    try {
+      const content = this.getContent(id);
+      if (!content || content.groupArchivedAtUtc || !content.contentType.startsWith("video_")) {
+        throw new OrganizerInputError("Library video not found.", 404);
+      }
+      const file = this.database.prepare(`
+        SELECT file_id FROM files WHERE file_id = ? AND media_kind = 'video' AND mime_type = 'video/mp4'
+          AND storage_provider = 'r2' AND storage_bucket = ? AND purged_at_utc IS NULL
+      `).get(fileId, bucket);
+      if (!file) throw new OrganizerInputError("Uploaded MP4 not found.", 404);
+      if (content.primaryFileId !== fileId) {
+        const result = this.database.prepare(`
+          UPDATE content_items SET primary_file_id = ?, updated_at_utc = ?
+          WHERE content_id = ? AND primary_file_id <=> ? AND content_type = ?
+        `).run(fileId, new Date().toISOString(), id, expected, content.contentType);
+        if (result.changes !== 1) throw new OrganizerInputError("The attached recording changed. Reopen Upload content and try again.", 409);
+        this.#activity({
+          eventType: "content.recording.attached", status: "complete", name: "Video recording attached",
+          subjectType: "content_item", subjectId: id, contentText: content.title, payload: { fileId, previousFileId: expected },
+        });
+      }
+      this.database.exec("COMMIT");
+      return { fileId };
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
   updateContent(idValue, input) {
     const id = identifier(idValue, "content id");
     if (typeof input?.version !== "string" || !input.version) {

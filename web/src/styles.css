@@ -524,6 +524,8 @@ button.editable-object-content:focus-visible, button.todo-item-content:focus-vis
 .director-crop-coordinates { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; }
 .director-crop-coordinates input, .director-jobs audio { width: 100%; }
 .director-jobs section { padding-block: 12px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.library-transcript summary { cursor: pointer; }
+.library-transcript p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .group-delete-confirmation { display: grid; gap: 11px; padding: 14px; border: 1px solid #d8aaa2; border-radius: 11px; background: #fff3ef; }
 .group-delete-confirmation p { margin: 0; color: var(--ink); font-size: 13px; line-height: 1.5; }
 .group-delete-confirmation > div { display: flex; justify-content: flex-end; gap: 8px; }

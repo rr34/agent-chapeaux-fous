@@ -105,10 +105,11 @@ const directFileUploads = fileStorage.r2
   ? new DirectFileUploads({ r2: fileStorage.r2, ledger, secret: config.authChallengeSecret }) : null;
 const runpodApiKey = process.env.RUNPOD_API_KEY?.trim();
 const runpodEndpointId = process.env.RUNPOD_ENDPOINT_ID?.trim();
-const directorExtractions = fileStorage.r2 && runpodApiKey && runpodEndpointId
+const runpodExtraction = runpodApiKey && runpodEndpointId
+  ? createRunpodExtractionClient({ apiKey: runpodApiKey, endpointId: runpodEndpointId }) : null;
+const directorExtractions = fileStorage.r2
   ? new DirectorExtractions({
-      store, ledger, r2: fileStorage.r2,
-      runpod: createRunpodExtractionClient({ apiKey: runpodApiKey, endpointId: runpodEndpointId }),
+      store, ledger, r2: fileStorage.r2, runpod: runpodExtraction,
     })
   : null;
 const organizer = store.status.ready ? new OrganizerStore(config.databaseTarget, {
@@ -2025,6 +2026,16 @@ const server = http.createServer(async (request, response) => {
       await sendStoredFile(request, response, file, { disposition: preview ? "inline" : "attachment" });
       return;
     }
+    const contentRecordingMatch = /^\/api\/content-items\/(\d+)\/recording$/u.exec(url.pathname);
+    if (request.method === "PUT" && contentRecordingMatch) {
+      if (request.timev3Auth?.person.experience !== "full") {
+        throw Object.assign(new Error("Uploading content requires a full web account."), { statusCode: 403 });
+      }
+      requireRequestOrigin(request, new URL(config.publicUrl).origin);
+      if (!fileStorage.r2) throw Object.assign(new Error("R2 storage is not configured."), { statusCode: 503 });
+      sendJson(response, 200, organizer.attachVideoRecording(contentRecordingMatch[1], await readJson(request, 8192), fileStorage.r2.bucket));
+      return;
+    }
     if (request.method === "PATCH" && contentMatch) {
       sendJson(response, 200, { content: organizer.updateContent(contentMatch[1], await readJson(request)) });
       return;
@@ -2141,12 +2152,12 @@ const server = http.createServer(async (request, response) => {
       }
       if (request.method === "GET" && !extractionRoute[1]) {
         sendJson(response, 200, {
-          configured: Boolean(directorExtractions), jobs: directorExtractions?.list() ?? [],
+          configured: Boolean(directorExtractions && runpodExtraction), jobs: directorExtractions?.list(url.searchParams.get("contentId")) ?? [],
           sources: directorExtractions?.sources() ?? [],
         });
         return;
       }
-      if (!directorExtractions) {
+      if (!directorExtractions || !runpodExtraction) {
         throw Object.assign(new Error("RunPod extraction needs a configured R2 bucket, endpoint ID, and API key."), { statusCode: 503 });
       }
       if (request.method === "GET") {
@@ -2319,7 +2330,7 @@ server.listen(config.port, config.host, () => {
   ])];
   if (store.status.ready) for (const personId of startupPersonIds) queue.notify(personId);
   videoRenderWorker?.start(startupPersonIds);
-  if (directorExtractions) {
+  if (directorExtractions && runpodExtraction) {
     extractionTimer = setInterval(refreshExtractions, 30_000).unref();
     refreshExtractions();
   }

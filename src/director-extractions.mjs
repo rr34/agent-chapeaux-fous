@@ -114,11 +114,14 @@ export class DirectorExtractions {
     return row;
   }
 
-  list() {
+  list(contentId = null) {
+    const id = contentId === null ? null : Number(contentId);
+    if (id !== null && (!Number.isSafeInteger(id) || id < 1)) throw inputError("Invalid content ID.");
     return this.database.prepare(`
       SELECT * FROM video_jobs WHERE renderer = 'other' AND template = ?
+      ${id === null ? "" : "AND content_id = ?"}
       ORDER BY video_job_id DESC LIMIT 30
-    `).all(template).map(publicJob);
+    `).all(...(id === null ? [template] : [template, id])).map(publicJob);
   }
 
   sources() {
@@ -149,8 +152,9 @@ export class DirectorExtractions {
     });
   }
 
-  async create({ requestId, sourceFileId, crop: rawCrop } = {}) {
-    if (!requestIdPattern.test(requestId ?? "") || !Number.isSafeInteger(sourceFileId) || sourceFileId < 1) {
+  async create({ requestId, sourceFileId, contentId = null, crop: rawCrop } = {}) {
+    if (!requestIdPattern.test(requestId ?? "") || !Number.isSafeInteger(sourceFileId) || sourceFileId < 1
+      || (contentId !== null && (!Number.isSafeInteger(contentId) || contentId < 1))) {
       throw inputError("A source file and extraction request ID are required.");
     }
     const crop = validateDirectorCrop(rawCrop);
@@ -161,7 +165,8 @@ export class DirectorExtractions {
     `).get(template, requestId);
     const replay = (existing) => {
       const input = data(existing);
-      if (input.sourceFileId !== sourceFileId || JSON.stringify(input.crop) !== JSON.stringify(crop)) {
+      if (input.sourceFileId !== sourceFileId || (existing.content_id == null ? null : Number(existing.content_id)) !== contentId
+        || JSON.stringify(input.crop) !== JSON.stringify(crop)) {
         throw inputError("This extraction request ID belongs to another crop.", 409);
       }
       return publicJob(existing);
@@ -195,10 +200,14 @@ export class DirectorExtractions {
     let id;
     database.exec("START TRANSACTION");
     try {
+      if (contentId !== null && !database.prepare(`
+        SELECT content_id FROM content_items WHERE content_id = ? AND primary_file_id = ?
+          AND content_type IN ('video_promo', 'video_personal', 'video_tutorial')
+      `).get(contentId, sourceFileId)) throw inputError("Attach this recording to the Library video before extracting.", 409);
       const row = database.prepare(`
-        INSERT INTO video_jobs (renderer, template, status, input_json, started_at_utc)
-        VALUES ('other', ?, 'preparing', ?, ?) RETURNING video_job_id
-      `).get(template, JSON.stringify(input), now);
+        INSERT INTO video_jobs (renderer, template, status, input_json, started_at_utc, content_id)
+        VALUES ('other', ?, 'preparing', ?, ?, ?) RETURNING video_job_id
+      `).get(template, JSON.stringify(input), now, contentId);
       id = Number(row.video_job_id);
       const event = this.recordEvent(id, "requested", "Face and audio extraction requested", "queued", { sourceFileId, crop }, sourceFileId);
       database.prepare("UPDATE video_jobs SET request_event_id = ? WHERE video_job_id = ?").run(event, id);
