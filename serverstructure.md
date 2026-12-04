@@ -26,6 +26,7 @@ public domains or deployment paths.
 | `www.timev3tech.com` | Redirect to canonical apex | `timev3tech.com` |
 | `agent.timev3tech.com` | Time v3 Agent | `127.0.0.1:8787` |
 | `auth.timev3tech.com` | Time v3 authentication | `127.0.0.1:8787` |
+| `registry.timev3tech.com` | RunPod worker image registry | `127.0.0.1:5000` |
 | `accounting.timev3tech.com` | Accounting web/API/MCP | static client plus `127.0.0.1:5004` |
 | `awim.timev3tech.com` | AWIM API | port 5011 |
 | `timev3.com` | Astronomical Clock | static client plus port 5001 |
@@ -122,6 +123,38 @@ cd /srv/agent-timev3tech
 python3 -m venv --clear voice/.venv
 voice/.venv/bin/pip install -r voice/requirements.txt
 ```
+
+## RunPod worker image registry
+
+- DNS: Hostwinds Cloud DNS manages the `timev3tech.com` zone. The registry
+  has an IPv4 A record for `23.254.144.125`.
+- Runtime: Docker Engine 28 or later with Compose v2 and Buildx.
+- Compose file: `/srv/agent-timev3tech/deploy/runpod-registry/compose.yaml`
+- Container listener on the host: `127.0.0.1:5000`
+- Image volume: `agent-runpod-registry_images`
+- Nginx vhost: `/etc/nginx/sites-available/registry.timev3tech.com.conf`
+- Enabled vhost: `/etc/nginx/sites-enabled/registry.timev3tech.com.conf`
+- Nginx proxy include: `/etc/nginx/runpod-registry/registry.inc`, sourced from
+  `deploy/runpod-registry/nginx.conf.example` in the Agent checkout.
+- Let's Encrypt lineage: `registry.timev3tech.com`
+- Certbot webroot: `/var/www/letsencrypt`
+- Public registry API: `https://registry.timev3tech.com/v2/`
+
+The IPv4 HTTP vhost serves `/.well-known/acme-challenge/` from the Certbot
+webroot and redirects other requests to HTTPS. The IPv4 HTTPS vhost includes
+the registry proxy and serves the certificate from
+`/etc/letsencrypt/live/registry.timev3tech.com/`. Certbot reloads Nginx after
+renewal.
+
+Nginx reads bcrypt password hashes from `/etc/nginx/runpod-registry/`.
+`pull.htpasswd` contains `publisher` and `runpod` for GET and HEAD requests.
+`push.htpasswd` contains only `publisher` for writes. Both files are owned
+by `root:www-data` with mode `0640`.
+
+RunPod pulls images with the `runpod` credential. The extraction endpoint uses
+a CPU worker and a 50 GB container disk. Worker environment variables
+`R2_ACCOUNT_ID` and `R2_BUCKET` identify the R2 storage. The Agent server's
+`.env` holds `RUNPOD_API_KEY` and `RUNPOD_ENDPOINT_ID` for job submission.
 
 ## PM2 applications
 

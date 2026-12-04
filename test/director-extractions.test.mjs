@@ -25,7 +25,7 @@ test("Agent Director submits directly to the configured RunPod queue", async () 
   assert.equal(calls[0].options.headers.Authorization, "Bearer example-key");
   assert.equal(calls[0].options.redirect, "error");
   assert.deepEqual(JSON.parse(calls[0].options.body), {
-    input, policy: { executionTimeout: 21_600_000, ttl: 86_400_000 },
+    input, policy: { executionTimeout: 3_600_000, ttl: 86_400_000 },
   });
   assert.equal(calls[1].url, "https://api.runpod.ai/v2/endpoint/status/run-1");
   assert.equal(calls[1].options.method, "GET");

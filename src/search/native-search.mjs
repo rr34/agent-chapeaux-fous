@@ -37,7 +37,7 @@ export function createNativeSearchCoordinator({ store, organizer, ledger }) {
   return new SearchCoordinator({ providers: [
     new CalendarSearchProvider({ store, organizer }),
     new ContactSearchProvider({ organizer }),
-    new FileSearchProvider({ ledger }),
+    new FileSearchProvider({ ledger, organizer }),
     new HistorySearchProvider({ ledger }),
     ...nativeObjectSearchDomains.map(([id, description, domainTypes]) => new NativeObjectDomainSearchProvider({
       id, description, organizer, domainTypes,

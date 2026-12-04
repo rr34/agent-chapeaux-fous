@@ -104,6 +104,16 @@ test("request search keeps distinct occurrences of one series within a local cal
   ]);
 });
 
+test("a follow-up with no searchable names returns zero without reading any source", async () => {
+  const result = await searchRequest({ search() { assert.fail("Search should not run"); } }, {
+    query: "Can you change the times of those two logs to this morning at 9?",
+    timeZone: "America/New_York",
+  });
+  assert.deepEqual(result.terms, []);
+  assert.deepEqual(result.hits, []);
+  assert.equal(result.partial, false);
+});
+
 test("contact-method matches retain their own first-class identity", async () => {
   const provider = new ContactSearchProvider({
     organizer: {

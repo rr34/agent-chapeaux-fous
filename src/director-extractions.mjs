@@ -8,7 +8,7 @@ const activeRemote = new Set(["IN_QUEUE", "IN_PROGRESS"]);
 const outputTypes = { face: "video/mp4", audio: "audio/wav", receipt: "application/json" };
 const requestIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 const runIdPattern = /^[a-z0-9_-]{1,160}$/iu;
-const timeoutMs = 6 * 60 * 60 * 1000;
+const executionTimeoutMs = 60 * 60 * 1000;
 const ttlMs = 24 * 60 * 60 * 1000;
 
 function inputError(message, statusCode = 400) {
@@ -51,7 +51,7 @@ export function createRunpodExtractionClient({ apiKey, endpointId, fetchImpl = f
   }
   return {
     async submit(input) {
-      const result = await request("/run", { input, policy: { executionTimeout: timeoutMs, ttl: ttlMs } });
+      const result = await request("/run", { input, policy: { executionTimeout: executionTimeoutMs, ttl: ttlMs } });
       if (!runIdPattern.test(result?.id ?? "")) throw inputError("RunPod did not return a job ID.", 502);
       return result;
     },

@@ -142,6 +142,7 @@ const explicitOperationalContinuationCue = /(?:^\s*you\s+can\b|\b(?:again|approv
 const leadingOperationalReferenceCue = /^\s*(?:(?:can|could|would|will)\s+you\s+|please\s+)?(?:that|this|it|those|them|what\s+happened|tell\s+me\s+more|why\s+(?:did|was|is)|how\s+about|what\s+about)\b/iu;
 const actionOperationalReferenceCue = /\b(?:apply|archive|approve|change|connect|continue|delete|do|email|find|forward|move|open|read|remove|reply\s+to|restore|resume|send|show|trash|update|use)\s+(?:that|this|it|those|them)\b/iu;
 const definiteObjectContinuationCue = /\b(?:the|this|that)\s+(?:(?:current|recent|updated)\s+)?(?:(?:description|details?|status|text)\s+(?:of|for)\s+(?:the|this|that)\s+)?(?:appointment|contact|event|file|group|item|job|record|routine|task|to[ -]?do)\b/iu;
+const journalBatchContinuationCue = /\b(?:(?:those|these)\s+(two|three|four|five|\d+)|both(?:\s+(?:of\s+)?(?:those|these))?)\s+(?:journal\s+)?(?:logs|entries)\b/iu;
 const localCalendarCue = /(?:\b(?:today|tomorrow|yesterday|tonight|morning|afternoon|evening|sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b|\b(?:this|next|last)\s+(?:day|week|month|year|weekend)\b|\b\d{4}-\d{2}-\d{2}\b)/iu;
 
 export function needsPriorOperationalEvidence(requestText, selectedObjectCandidates, referencedExchanges) {
@@ -158,7 +159,27 @@ export function needsPriorOperationalEvidence(requestText, selectedObjectCandida
     // when they are embedded in a sentence rather than led by "it" or "that".
     // The relevance filter still decides which exact recent binding, if any,
     // has literal support in the active conversation.
-    || definiteObjectContinuationCue.test(text);
+    || definiteObjectContinuationCue.test(text)
+    || journalBatchContinuationCue.test(text);
+}
+
+function priorJournalBatchRefs(text, recentConversation, receipts) {
+  const match = journalBatchContinuationCue.exec(text);
+  if (!match) return [];
+  const numberWord = match[1]?.toLowerCase() ?? "two";
+  const count = ({ two: 2, three: 3, four: 4, five: 5 })[numberWord] ?? Number(numberWord);
+  if (!Number.isSafeInteger(count) || count < 2 || count > 20) return [];
+  const prior = recentConversation.at(-1);
+  if (prior?.role !== "assistant") return [];
+  const receiptSeqs = new Set(receipts.filter(({ requestId, ok, tool }) => (
+    requestId === prior.requestId && ok && /^journal_(?:add|update|list)$/u.test(tool)
+  )).map(({ receiptEventSeq }) => receiptEventSeq));
+  const refs = new Set((prior.objectReferences ?? []).flatMap((group) => (
+    group.type === "journal.entry" && group.source === "native:journal"
+      && group.sourceEventSeqs?.some((seq) => receiptSeqs.has(seq))
+      ? group.objects.map(({ ref }) => ref) : []
+  )));
+  return refs.size === count ? [...refs] : [];
 }
 
 function needsLocalCalendar(requestText) {
@@ -1122,6 +1143,8 @@ export class SlayerRuntime {
       ...reusableReferencedExchanges.flatMap(({ referenceSets = [] }) => referenceSets),
     ]);
     const inheritedSetObjectRefs = referenceSetObjectRefs(inheritedReferenceSets);
+    const priorBatchRefs = includePriorOperationalEvidence && !args.selectedObjectCandidates?.length
+      ? priorJournalBatchRefs(args.text, relevantConversation, recentToolReceipts) : [];
     // An explicit exchange reference is the user's subject switch. Keep that
     // exchange's exact bindings below, and admit a recent-conversation binding
     // only when the current request independently names its human display.
@@ -1132,7 +1155,7 @@ export class SlayerRuntime {
         : []),
       {
         evidenceText: recentEvidenceText,
-        alwaysRefs: inheritedSetObjectRefs,
+        alwaysRefs: [...inheritedSetObjectRefs, ...priorBatchRefs],
         // Orientation is the semantic selection point. Do not truncate a
         // relevant prior batch before the model can select its members or its
         // compact generated set.

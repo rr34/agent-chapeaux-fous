@@ -1,3 +1,5 @@
+import { nativeObjectHit } from "./native-object-domain-search-provider.mjs";
+
 function fileHit(file, { snippet = null, matchedFields = [], rank = null } = {}) {
   return {
     provider: "files",
@@ -16,17 +18,28 @@ function fileHit(file, { snippet = null, matchedFields = [], rank = null } = {})
 }
 
 export class FileSearchProvider {
-  constructor({ ledger }) {
+  constructor({ ledger, organizer = null }) {
     this.id = "files";
     this.description = "Durably stored uploads, including titles, descriptions, original filenames, and originating request text.";
     this.ledger = ledger;
+    this.organizer = organizer;
   }
 
   capabilities() {
     return { phrase: true, proximity: true, snippets: true };
   }
 
-  search({ query, mode, maxDistance, contextTokens, limit }) {
+  search({ query, mode, maxDistance, contextTokens, limit, options = {} }) {
+    if (options.requestLookup && this.organizer) {
+      const native = this.organizer.searchNativeObjects({
+        query, limit, domainTypes: ["files.file"], requestLookup: true,
+      });
+      return {
+        exhaustive: native.objects.length < limit,
+        hasMore: native.objects.length === limit,
+        hits: native.objects.map((object) => nativeObjectHit(this.id, object)),
+      };
+    }
     const database = this.ledger.store.requireReady();
     const metadata = database.hybridSearch({
         table: "files",

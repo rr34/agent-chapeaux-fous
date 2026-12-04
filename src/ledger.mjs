@@ -702,17 +702,21 @@ export class Ledger {
   }
 
   nextQueuedRequest() {
+    // Find the oldest eligible sequence using the event-type index before
+    // fetching its payload. MariaDB can otherwise use an ordered primary-key
+    // scan over the entire activity ledger, even when the queue is empty.
     const row = this.store.requireReady().prepare(`
-      SELECT received.*
-      FROM activity_events AS received
-      WHERE received.event_type = 'request.received'
-        AND NOT EXISTS (
-          SELECT 1 FROM activity_events AS terminal
-          WHERE terminal.turn_id = received.turn_id
-            AND terminal.event_type IN ('request.complete', 'request.error', 'request.cancelled')
-        )
-      ORDER BY received.event_seq
-      LIMIT 1
+      SELECT * FROM activity_events
+      WHERE event_seq = (
+        SELECT MIN(received.event_seq)
+        FROM activity_events AS received
+        WHERE received.event_type = 'request.received'
+          AND NOT EXISTS (
+            SELECT 1 FROM activity_events AS terminal
+            WHERE terminal.turn_id = received.turn_id
+              AND terminal.event_type IN ('request.complete', 'request.error', 'request.cancelled')
+          )
+      )
     `).get();
     return publicEvent(row);
   }

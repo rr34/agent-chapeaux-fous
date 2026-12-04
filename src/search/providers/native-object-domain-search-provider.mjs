@@ -37,6 +37,7 @@ export class NativeObjectDomainSearchProvider {
       query,
       limit: boundedLimit,
       ...(options.tolerateNameTypos ? { tolerateNameTypos: true } : {}),
+      ...(options.requestLookup ? { requestLookup: true } : {}),
       ...(requestedDomainTypes ? { domainTypes: requestedDomainTypes } : {}),
     });
     const hasMore = native.objects.length === boundedLimit;

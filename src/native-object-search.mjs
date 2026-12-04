@@ -1,4 +1,5 @@
 import { nativeFirstClassObjectTypes } from "./native-object-types.mjs";
+import { rankRequestMatch, requestMatchTerms } from "./search/request-matching.mjs";
 
 // Native object search is a bounded read path across searchable application
 // domains. The catalog names selected columns in their authoritative tables;
@@ -323,7 +324,7 @@ function readCandidates(database, tokens, selectedTypes = null, query = "", tole
     ["routine.title", "routine.description", "routine.location_text"], [],
     "routine.title, routine.calendar_routine_id");
   read("file", `file.file_id AS id, COALESCE(file.title, file.original_filename) AS title,
-      file.original_filename, file.media_kind, file.mime_type`,
+      file.original_filename, file.description, file.media_kind, file.mime_type`,
     "files AS file", "1 = 1", ["file.title", "file.original_filename", "file.description"], [],
     "file.created_at_utc DESC, file.file_id DESC");
   read("profile_fact", "fact.profile_fact_id AS id, fact.fact_text AS title, fact.fact_type, fact.fact_status",
@@ -351,7 +352,7 @@ function readCandidates(database, tokens, selectedTypes = null, query = "", tole
   return candidates;
 }
 
-function scoreCandidate({ type, row }, tokens, tolerateNameTypos) {
+function scoreCandidate({ type, row }, tokens, tolerateNameTypos, requestQuery) {
   const fields = [
     ["title", row.title, 6],
     ["description", row.description, 2],
@@ -364,26 +365,31 @@ function scoreCandidate({ type, row }, tokens, tolerateNameTypos) {
     ["location", row.location_text, 2],
     ["sequence", row.sequence, 8],
   ];
-  let score = 0;
-  const matchedOn = new Set();
+  const requestRank = requestQuery
+    ? rankRequestMatch({ query: requestQuery, terms: tokens, fields }) : null;
+  let score = requestRank?.score ?? 0;
+  const matchedOn = new Set(requestRank?.matchedFields);
   const titleWords = tolerateNameTypos && typoSearchFields[type]
     ? String(row.title ?? "").normalize("NFKC").toLocaleLowerCase().match(/\p{L}+/gu) ?? []
     : [];
   for (const token of tokens) {
     let strongestMatch = 0;
-    for (const [label, value, weight] of fields) {
-      if (String(value ?? "").toLocaleLowerCase().includes(token)) {
-        strongestMatch = Math.max(strongestMatch, weight);
-        matchedOn.add(label);
+    if (!requestRank) {
+      for (const [label, value, weight] of fields) {
+        if (String(value ?? "").toLocaleLowerCase().includes(token)) {
+          strongestMatch = Math.max(strongestMatch, weight);
+          matchedOn.add(label);
+        }
       }
     }
-    if (!strongestMatch && /^\p{L}{4,}$/u.test(token) && titleWords.some((word) => oneTypo(token, word))) {
+    if (!strongestMatch && !titleWords.includes(token) && /^\p{L}{4,}$/u.test(token)
+        && titleWords.some((word) => oneTypo(token, word))) {
       strongestMatch = 3;
       matchedOn.add("title (similar spelling)");
     }
     score += strongestMatch;
   }
-  if (!score) return null;
+  if (!score && !(requestRank && row.exact_group_sequence)) return null;
   const normalizedTitle = String(row.title ?? "").toLocaleLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, " ").trim();
   if (normalizedTitle === tokens.join(" ")) score += 10;
@@ -506,10 +512,10 @@ function relatedFor(database, item) {
 }
 
 export function searchNativeObjects(database, {
-  query, limit = 4, domainTypes = null, tolerateNameTypos = false,
+  query, limit = 4, domainTypes = null, tolerateNameTypos = false, requestLookup = false,
 } = {}) {
   const selectedTypes = selectedSearchTypes(domainTypes);
-  const tokens = objectSearchTerms(query ?? "");
+  const tokens = requestLookup ? requestMatchTerms(query) : objectSearchTerms(query ?? "");
   if (!tokens.length) return { query: String(query ?? ""), source: "native_mariadb_object_tables",
     capturedAtUtc: new Date().toISOString(), objects: [] };
   const boundedLimit = Number(limit);
@@ -517,7 +523,7 @@ export function searchNativeObjects(database, {
     throw new TypeError("Object search limit must be from 1 to 48.");
   }
   const ranked = readCandidates(database, tokens, selectedTypes, query, tolerateNameTypos)
-    .map((candidate) => scoreCandidate(candidate, tokens, tolerateNameTypos)).filter(Boolean)
+    .map((candidate) => scoreCandidate(candidate, tokens, tolerateNameTypos, requestLookup ? query : null)).filter(Boolean)
     .sort((left, right) => right.score - left.score
       || (left.row?.exact_group_sequence && right.row?.exact_group_sequence
         ? Number(left.row.sequence) - Number(right.row.sequence) : 0)

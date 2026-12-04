@@ -151,11 +151,32 @@ test("request search matches a tracker typo and preserves its canonical identity
     } };
   } };
   const result = searchNativeObjects(database, {
-    query: "hart", domainTypes: ["journal.tracker"], tolerateNameTypos: true,
+    query: "hart", domainTypes: ["journal.tracker"], tolerateNameTypos: true, requestLookup: true,
   });
   assert.deepEqual(result.objects.map(({ id, ref, matchedOn }) => ({ id, ref, matchedOn })), [
     { id: 12, ref: "agent-slayer://journal-trackers/12", matchedOn: ["title (similar spelling)"] },
   ]);
+});
+
+test("request search prefers exact names over incidental event or measurement words", () => {
+  const database = { prepare(sql) {
+    return { all() {
+      if (sql.includes("FROM contacts AS c")) return [
+        { id: 1, title: "Babysitter" }, { id: 2, title: "UPS" },
+      ];
+      if (sql.includes("FROM journal2_trackers AS tracker")) return [
+        { id: 3, title: "Pull-ups" }, { id: 4, title: "Stretching", unit: "minutes" },
+        { id: 5, title: "Stretching after exercise" },
+      ];
+      return [];
+    } };
+  } };
+  const result = searchNativeObjects(database, {
+    query: "Log 110 sit ups and 5 minutes of stretching",
+    domainTypes: ["contacts.contact", "journal.tracker"],
+    requestLookup: true,
+  });
+  assert.deepEqual(result.objects.map(({ id }) => id), [4, 5]);
 });
 
 test("object search bounds text and result count before database work", () => {

@@ -181,6 +181,38 @@ test("prior receipt evidence requires an actual operational continuation", () =>
   assert.equal(needsPriorOperationalEvidence("I want to see the description of the job.", [], []), true);
 });
 
+test("orientation gets the exact entries from the preceding receipt-backed journal batch", async () => {
+  const entry = (id, sourceEventSeq) => ({
+    mention: "Journal entry returned by journal_add", role: "subject", type: "journal.entry", source: "native:journal",
+    objects: [{ id, ref: `agent-slayer://journal-entries/${id}`, display: `Exercise measurement ${id}` }],
+    sourceEventSeqs: [sourceEventSeq],
+  });
+  const ledger = fakeLedger({
+    conversation: [
+      { requestId: "older", role: "assistant", content: "Done.", objectReferences: [entry(303, 3)] },
+      { requestId: "prior", role: "assistant", content: "Done.", objectReferences: [entry(317, 5), entry(318, 6)] },
+    ],
+    toolReceipts: [5, 6].map((receiptEventSeq) => ({
+      requestId: "prior", tool: "journal_add", status: "complete", ok: true, receiptEventSeq,
+    })),
+  });
+  const registry = new ToolRegistry();
+  registerNativeCapabilities(registry);
+  const runtime = runtimeWith({
+    registry, ledger, requests: [],
+    runTurn: async ({ developerInstructions }) => {
+      assert.match(developerInstructions, /agent-slayer:\/\/journal-entries\/317/u);
+      assert.match(developerInstructions, /agent-slayer:\/\/journal-entries\/318/u);
+      assert.doesNotMatch(developerInstructions, /agent-slayer:\/\/journal-entries\/303/u);
+      throw new Error("Orientation input verified");
+    },
+  });
+  await assert.rejects(runtime.run({
+    requestId: "follow-up", requestEventId: "event-current",
+    text: "Can you change the times of those two logs to this morning at 9?",
+  }), /Orientation input verified/u);
+});
+
 test("a definite job follow-up keeps the native task primary key and owning capability", async () => {
   const requests = [];
   const taskRef = "agent-slayer://todos/471";

@@ -23,9 +23,9 @@ parentPort.on("message", async ({ personId, query, nowUtc }) => {
       parentPort.postMessage(result);
       return;
     }
-    const { count, partial, hasMore, scopes, calendarWindow, hits, providers } = result;
+    const { terms, count, partial, hasMore, scopes, calendarWindow, hits, providers } = result;
     parentPort.postMessage({
-      count, partial, hasMore, scopes, calendarWindow,
+      terms, count, partial, hasMore, scopes, calendarWindow,
       providers: providers.map(({ scope, status, count: matches, exhaustive }) => ({
         scope, status, count: matches, exhaustive,
       })),

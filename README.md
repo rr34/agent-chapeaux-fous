@@ -1011,10 +1011,12 @@ the user's time zone. Journal searches active groups and trackers. Contacts
 use lexical matching across active contacts and contact methods without a
 recency preference. Synchronized correspondence is a separate source and
 surfaces linked contacts when available. Contacts, tracker names, and content
-titles support bounded single-typo matching in this mode.
+titles support bounded single-typo matching in this mode. Whole names have
+priority and a request can return zero candidates when its terms or matches
+are weak.
 
-The **Shadow search** event in the request trace records the query, elapsed
-time, calendar window, per-source status, and candidate IDs and stable
+The **Shadow search** event in the request trace records the query, search
+terms, elapsed time, calendar window, per-source status, and candidate IDs and stable
 references. Computed calendar occurrences include their series ID and
 original start instant. A busy worker or timed-out search is recorded in the
 trace.
@@ -1621,74 +1623,9 @@ WAV. Both assets appear in Files. The job keeps source track offsets for
 syncing later edits and shows download and extraction times. You can close
 Agent Director while the job runs.
 
-#### Host the worker image on the Agent server
-
-The registry stores the worker image on the Agent server. RunPod pulls that
-image over HTTPS and downloads recordings directly from R2.
-
-On the Agent server, install Docker Engine with the Compose plugin. Give the
-registry its own DNS hostname pointing at the server, such as
-`registry.example.com`. If Cloudflare hosts that DNS record, set it to **DNS
-only** so image pushes go directly to the server. Configure the hostname in
-your HTTPS reverse proxy with a publicly trusted certificate. The registry
-listens on `127.0.0.1:5000` and stores images in the Compose volume.
-
-For Nginx, install `htpasswd` (the `apache2-utils` package on Debian and
-Ubuntu), then run these commands once from the repo checkout. Use separate
-passwords for publishing and for RunPod. Change `www-data` if your Nginx
-workers use another group.
-
-```sh
-sudo install -d -m 0750 -o root -g www-data /etc/nginx/runpod-registry
-sudo htpasswd -cB /etc/nginx/runpod-registry/push.htpasswd publisher
-sudo install -m 0640 -o root -g www-data \
-  /etc/nginx/runpod-registry/push.htpasswd /etc/nginx/runpod-registry/pull.htpasswd
-sudo htpasswd -B /etc/nginx/runpod-registry/pull.htpasswd runpod
-sudo chgrp www-data /etc/nginx/runpod-registry/{pull,push}.htpasswd
-sudo chmod 0640 /etc/nginx/runpod-registry/{pull,push}.htpasswd
-sudo install -m 0644 deploy/runpod-registry/nginx.conf.example \
-  /etc/nginx/runpod-registry/registry.inc
-docker compose -f deploy/runpod-registry/compose.yaml up -d
-```
-
-Add the following inside the HTTPS `server` block for the registry hostname,
-then run `sudo nginx -t && sudo systemctl reload nginx`.
-
-```nginx
-include /etc/nginx/runpod-registry/registry.inc;
-```
-
-An unauthenticated request to `https://registry.example.com/v2/` should
-return HTTP 401. Log in as `publisher` and publish the worker using your
-actual registry hostname:
-
-```sh
-docker login registry.example.com --username publisher
-bash scripts/publish-runpod-worker.sh registry.example.com
-```
-
-The script builds the Linux AMD64 worker, pushes it once to your registry,
-and prints the versioned image address. Run it again after changing the
-worker and update the endpoint's image to the new address. Keep the old tag
-available if you need to roll back.
-
-In RunPod, add a **Container Registry Auth** credential with your registry
-hostname and the `runpod` username and password. This account can pull
-images. Choose **Deploy from a Docker image**, paste the address printed by
-the script, select that credential, and create a Serverless **Queue**
-endpoint. Give the worker
-`R2_ACCOUNT_ID` and `R2_BUCKET` in the endpoint environment. For the full
-32 GiB recording limit, allocate at least 50 GB of container disk for the
-source, outputs, and image. The FFmpeg encode uses the worker's CPU. Set
-`RUNPOD_API_KEY` and `RUNPOD_ENDPOINT_ID` in the Agent server's `.env` and
-load the updated app. The Agent provides short-lived, object-specific URLs
-to the worker. Existing R2 credentials stay on the Agent server.
-
-For R2 preview frames, add `GET` to your existing bucket CORS rule for the
-Agent web origin, alongside `PUT`. Allow `Range` and the existing
-`Content-Type` header. You can use the local MP4 for the crop preview while
-its upload runs. This extraction path uses the existing jobs and files
-catalogs.
+See [RunPod worker deployment](#runpod-worker-deployment) for the publish
+command. Remote frame previews use `GET` from the Agent web origin in the
+bucket's CORS rule, alongside upload `PUT`, with `Range` and `Content-Type` allowed.
 
 The new recording-based production path starts with an isolated Docker worker
 under `video/SessionWorker.Dockerfile`. Its input is an original MP4 plus a
@@ -1851,6 +1788,23 @@ commit implicitly, so each migration must state its own safe replay and recovery
 rules rather than assuming a transaction can roll back the complete schema
 change. Database comment changes are applied by the migration runner along with the
 deployed revision.
+
+### RunPod worker deployment
+
+Publish from the production Agent checkout. Docker reuses the publisher login.
+If a login is needed, use `sudo -H docker login registry.timev3tech.com --username publisher`.
+
+```bash
+(
+  set -e
+  cd /srv/agent-timev3tech
+  worker_tag="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short=12 HEAD)"
+  sudo -H bash scripts/publish-runpod-worker.sh registry.timev3tech.com "$worker_tag"
+)
+```
+
+Set the existing RunPod endpoint's container image to the address printed by
+the script.
 
 ## Journal scheduling
 

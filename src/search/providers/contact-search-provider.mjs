@@ -83,6 +83,7 @@ export class ContactSearchProvider {
     if (options.namesFirst) {
       const native = this.organizer.searchNativeObjects({
         query, limit, domainTypes: ["contacts.contact", "contacts.method"], tolerateNameTypos: true,
+        requestLookup: options.requestLookup === true,
       });
       return {
         native,
