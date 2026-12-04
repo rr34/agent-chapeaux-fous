@@ -35,6 +35,7 @@ import { receiveRequestAttachment } from "./request-attachments.mjs";
 import { FileStorage, r2FromEnvironment, registerStoredFile } from "./file-storage.mjs";
 import { byteRange, writeStoredFile } from "./stored-file-http.mjs";
 import { DirectFileUploads } from "./direct-file-uploads.mjs";
+import { createRunpodExtractionClient, DirectorExtractions } from "./director-extractions.mjs";
 import { musicLibraryEntry, parseMusicMetadataDescription } from "./music-metadata.mjs";
 import { normalizeRunLimits } from "./run-limits.mjs";
 import { SlayerRuntime } from "./runtime.mjs";
@@ -102,6 +103,14 @@ const fileStorage = new FileStorage({ mediaRoot: config.mediaRoot, r2: r2FromEnv
 ledger.fileStorage = fileStorage;
 const directFileUploads = fileStorage.r2
   ? new DirectFileUploads({ r2: fileStorage.r2, ledger, secret: config.authChallengeSecret }) : null;
+const runpodApiKey = process.env.RUNPOD_API_KEY?.trim();
+const runpodEndpointId = process.env.RUNPOD_ENDPOINT_ID?.trim();
+const directorExtractions = fileStorage.r2 && runpodApiKey && runpodEndpointId
+  ? new DirectorExtractions({
+      store, ledger, r2: fileStorage.r2,
+      runpod: createRunpodExtractionClient({ apiKey: runpodApiKey, endpointId: runpodEndpointId }),
+    })
+  : null;
 const organizer = store.status.ready ? new OrganizerStore(config.databaseTarget, {
   resolveTimeV3Handle: (value) => {
     const numeric = Number(value);
@@ -2001,14 +2010,19 @@ const server = http.createServer(async (request, response) => {
       await sendStoredMusic(request, response, file);
       return;
     }
-    const fileDownloadMatch = /^\/api\/files\/(\d+)\/download$/.exec(url.pathname);
+    const fileDownloadMatch = /^\/api\/files\/(\d+)\/(download|preview)$/.exec(url.pathname);
     if (request.method === "GET" && fileDownloadMatch) {
       const file = ledger.file(Number(fileDownloadMatch[1]));
       if (!file) {
         sendJson(response, 404, { error: "File was not found" });
         return;
       }
-      await sendStoredFile(request, response, file);
+      const preview = fileDownloadMatch[2] === "preview";
+      if (preview && !["video/mp4", "audio/wav"].includes(file.mime_type)) {
+        sendJson(response, 404, { error: "This file has no media preview." });
+        return;
+      }
+      await sendStoredFile(request, response, file, { disposition: preview ? "inline" : "attachment" });
       return;
     }
     if (request.method === "PATCH" && contentMatch) {
@@ -2118,6 +2132,35 @@ const server = http.createServer(async (request, response) => {
         payload: { fileId: file.fileId, titleSource: file.titleSource },
       });
       sendJson(response, 200, { file });
+      return;
+    }
+    const extractionRoute = /^\/api\/director\/extractions(?:\/(\d+))?$/u.exec(url.pathname);
+    if (extractionRoute && ["GET", "POST"].includes(request.method)) {
+      if (request.timev3Auth?.person.experience !== "full") {
+        throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
+      }
+      if (request.method === "GET" && !extractionRoute[1]) {
+        sendJson(response, 200, {
+          configured: Boolean(directorExtractions), jobs: directorExtractions?.list() ?? [],
+          sources: directorExtractions?.sources() ?? [],
+        });
+        return;
+      }
+      if (!directorExtractions) {
+        throw Object.assign(new Error("RunPod extraction needs a configured R2 bucket, endpoint ID, and API key."), { statusCode: 503 });
+      }
+      if (request.method === "GET") {
+        sendJson(response, 200, { job: await directorExtractions.status(Number(extractionRoute[1])) });
+      } else if (!extractionRoute[1]) {
+        requireRequestOrigin(request, new URL(config.publicUrl).origin);
+        const rate = identityStore.rateLimit({
+          action: "director_extraction", subject: String(currentPersonId()), maximum: 12, windowSeconds: 3600,
+        });
+        if (!rate.allowed) throw Object.assign(new Error("Too many extractions started. Try again later."), { statusCode: 429 });
+        sendJson(response, 202, { job: await directorExtractions.create((await readJson(request, 8192)) ?? {}) });
+      } else {
+        sendJson(response, 405, { error: "Use the extraction collection to submit a job." });
+      }
       return;
     }
     const directFileUpload = /^\/api\/files\/r2-uploads\/(begin|parts|sign|finish)$/u.exec(url.pathname);
@@ -2251,6 +2294,23 @@ const server = http.createServer(async (request, response) => {
   }
 });
 
+let extractionTimer;
+let extractionRefresh;
+function refreshExtractions() {
+  if (!store.status.ready || extractionRefresh) return;
+  const people = [...new Set([config.legacyPersonId, ...(identityStore?.activePersonIds() ?? [])])];
+  extractionRefresh = Promise.all(people.map((personId) => runWithPerson(personId, async () => {
+    for (const id of directorExtractions.pendingIds()) {
+      try {
+        await directorExtractions.status(id);
+      } catch (error) {
+        console.error(`[agent-slayer] Could not verify extraction #${id} (${error.statusCode || error.name}).`);
+      }
+    }
+  }))).catch(() => console.error("[agent-slayer] Could not list pending extractions."))
+    .finally(() => { extractionRefresh = null; });
+}
+
 server.listen(config.port, config.host, () => {
   console.log(`[agent-slayer] ${identity.commit || "uncommitted"}${identity.dirty ? "-dirty" : ""} listening on http://${config.host}:${config.port}`);
   const startupPersonIds = [...new Set([
@@ -2259,12 +2319,18 @@ server.listen(config.port, config.host, () => {
   ])];
   if (store.status.ready) for (const personId of startupPersonIds) queue.notify(personId);
   videoRenderWorker?.start(startupPersonIds);
+  if (directorExtractions) {
+    extractionTimer = setInterval(refreshExtractions, 30_000).unref();
+    refreshExtractions();
+  }
 });
 
 async function shutdown() {
   clearInterval(temporaryPartCleanup);
+  clearInterval(extractionTimer);
   server.close();
   await videoRenderWorker?.stop();
+  await extractionRefresh;
   transcriber.close();
   await modelTransport.close();
   await mcp.close();

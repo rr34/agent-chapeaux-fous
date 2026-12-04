@@ -1,0 +1,4 @@
+**
+!video/
+!video/runpod-extraction/
+!video/runpod-extraction/worker.py

@@ -516,6 +516,14 @@ button.editable-object-content:focus-visible, button.todo-item-content:focus-vis
 .coding-session-source { display: grid; align-content: start; gap: 8px; min-width: 0; }
 .coding-session-source progress { width: 100%; accent-color: var(--olive-dark); }
 .coding-session-fields video { display: block; width: 100%; max-height: 42dvh; border-radius: 8px; background: var(--ink); }
+.director-crop, .director-jobs, .director-jobs section { display: grid; gap: 10px; min-width: 0; }
+.director-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.director-crop-frame { position: relative; overflow: hidden; border-radius: 8px; touch-action: none; cursor: crosshair; user-select: none; }
+.director-crop-frame img { display: block; width: 100%; height: auto; }
+.director-crop-selection { position: absolute; outline: 2px solid white; box-shadow: 0 0 0 200vw rgb(0 0 0 / .55); pointer-events: none; }
+.director-crop-coordinates { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; }
+.director-crop-coordinates input, .director-jobs audio { width: 100%; }
+.director-jobs section { padding-block: 12px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .group-delete-confirmation { display: grid; gap: 11px; padding: 14px; border: 1px solid #d8aaa2; border-radius: 11px; background: #fff3ef; }
 .group-delete-confirmation p { margin: 0; color: var(--ink); font-size: 13px; line-height: 1.5; }
 .group-delete-confirmation > div { display: flex; justify-content: flex-end; gap: 8px; }

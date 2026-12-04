@@ -1575,6 +1575,38 @@ Video production uses `SLAYER_VIDEO_OUTPUT_ROOT`, `SLAYER_TTS_MODEL`,
 
 ### Coding-session render worker
 
+Agent Director's **Extract face and audio** tool accepts an OBS MP4 up to
+32 GiB. Upload it directly to R2 or choose an existing upload. Use the local
+recording or a frame from the R2 preview to draw the face-camera rectangle.
+The RunPod worker downloads the source once, applies the rectangle at the
+original pixel dimensions, and writes a silent H.264 MP4 and a 16 kHz mono
+WAV. Both assets appear in Files. The job keeps source track offsets for
+syncing later edits and shows download and extraction times. You can close
+Agent Director while the job runs.
+
+Build and push the FFmpeg image from a Docker host. Replace
+`REGISTRY/NAMESPACE` with your container registry and namespace.
+
+```sh
+docker build --platform linux/amd64 -f video/RunpodExtraction.Dockerfile \
+  -t REGISTRY/NAMESPACE/agent-director-extraction:1 .
+docker push REGISTRY/NAMESPACE/agent-director-extraction:1
+```
+
+Create a RunPod Serverless **Queue** endpoint with that image. Give the worker
+`R2_ACCOUNT_ID` and `R2_BUCKET` in the endpoint environment. For the full
+32 GiB recording limit, allocate at least 50 GB of container disk for the
+source, outputs, and image. The FFmpeg encode uses the worker's CPU. Set
+`RUNPOD_API_KEY` and `RUNPOD_ENDPOINT_ID` in the Agent server's `.env` and
+load the updated app. The Agent provides short-lived, object-specific URLs
+to the worker. Existing R2 credentials stay on the Agent server.
+
+For R2 preview frames, add `GET` to your existing bucket CORS rule for the
+Agent web origin, alongside `PUT`. Allow `Range` and the existing
+`Content-Type` header. You can use the local MP4 for the crop preview while
+its upload runs. This extraction path uses the existing jobs and files
+catalogs.
+
 The new recording-based production path starts with an isolated Docker worker
 under `video/SessionWorker.Dockerfile`. Its input is an original MP4 plus a
 versioned job manifest. It uses source MP4 time in milliseconds for ranges,

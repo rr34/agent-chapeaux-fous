@@ -1,0 +1,89 @@
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+import zlib
+
+import worker
+
+
+def frame_png(width, height):
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    pixels = b"".join(b"\0" + bytes((180, 72, y)) * width for y in range(height))
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
+
+
+class ExtractionTest(unittest.TestCase):
+    def test_returns_face_and_audio_then_receipt(self):
+        width, height = 160, 90
+        ffmpeg = os.environ.get("FFMPEG", "ffmpeg")
+        account = "a" * 32
+        bucket = "example"
+        base = f"https://{account}.r2.cloudflarestorage.com/{bucket}"
+        signed = {name: f"{base}/{name}?X-Amz-Signature=example"
+                  for name in ("source", "face", "audio", "receipt")}
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source.mp4"
+            still = root / "source.png"
+            still.write_bytes(frame_png(width, height))
+            subprocess.run([ffmpeg, "-v", "error", "-loop", "1", "-framerate", "10", "-i", str(still),
+                            "-f", "lavfi", "-i", "sine=frequency=440", "-t", "1", "-c:v", "libx264",
+                            "-pix_fmt", "yuv420p", "-c:a", "aac", str(source)], check=True)
+            crop = {"x": 20, "y": 18, "width": 80, "height": 46, "sourceWidth": width, "sourceHeight": height}
+            uploaded = []
+
+            def download(url, filename, size):
+                self.assertEqual(url, signed["source"])
+                self.assertEqual(size, source.stat().st_size)
+                shutil.copyfile(source, filename)
+
+            def put(url, filename, mime):
+                role = next(name for name, value in signed.items() if url == value)
+                uploaded.append(role)
+                self.assertEqual(mime, worker.ALLOWED_OUTPUTS[role])
+                shutil.copyfile(filename, root / filename.name)
+
+            with (patch.dict(os.environ, {"R2_ACCOUNT_ID": account, "R2_BUCKET": bucket}),
+                  patch.object(worker, "download", side_effect=download) as retrieved,
+                  patch.object(worker, "put", side_effect=put)):
+                result = worker.run_extraction({
+                    "version": 1, "task": "session.extract", "requestId": "c9e68d36-77cd-4b70-bd4d-5e8c1205194f",
+                    "sourceBytes": source.stat().st_size, "sourceUrl": signed["source"], "crop": crop,
+                    "outputUrls": {name: signed[name] for name in worker.ALLOWED_OUTPUTS},
+                })
+                retrieved.assert_called_once()
+
+            self.assertEqual(uploaded, ["face", "audio", "receipt"], result)
+            self.assertEqual(result, json.loads((root / "result.json").read_text()))
+            video, audio, duration, _ = worker.media_probe(root / "face.mp4")
+            self.assertEqual((video["width"], video["height"], duration), (80, 46, 1000))
+            self.assertIsNone(audio)
+            video, audio, duration, _ = worker.media_probe(root / "audio.wav")
+            self.assertIsNone(video)
+            self.assertIsNotNone(audio)
+            self.assertGreaterEqual(duration, 1000)
+            for role, name in (("face", "face.mp4"), ("audio", "audio.wav")):
+                body = (root / name).read_bytes()
+                self.assertEqual(result[role], {"bytes": len(body), "sha256": hashlib.sha256(body).hexdigest()})
+
+    def test_rejects_odd_crop_and_other_bucket(self):
+        with self.assertRaises(worker.ExtractionError):
+            worker.crop_parameters({"x": 1, "y": 0, "width": 40, "height": 40, "sourceWidth": 50, "sourceHeight": 50})
+        with patch.dict(os.environ, {"R2_ACCOUNT_ID": "a" * 32, "R2_BUCKET": "one"}):
+            with self.assertRaises(worker.ExtractionError):
+                worker.r2_url(f"https://{'a' * 32}.r2.cloudflarestorage.com/two/source?X-Amz-Signature=example")
+
+
+if __name__ == "__main__":
+    unittest.main()

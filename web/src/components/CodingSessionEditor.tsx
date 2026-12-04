@@ -1,9 +1,11 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { uploadDirectorSource } from "../r2-multipart";
+import { DirectorExtraction } from "./DirectorExtraction";
 
-function DirectorSourceUpload({ kind, onSelect }: {
+function DirectorSourceUpload({ kind, onSelect, onSaved }: {
   kind: "recording" | "keyboard";
   onSelect?: (file: File | null) => void;
+  onSaved?: (id: number) => void;
 }) {
   const [file, setFile] = useState<File | null>(null);
   const [progress, setProgress] = useState<number | null>(null);
@@ -25,6 +27,7 @@ function DirectorSourceUpload({ kind, onSelect }: {
         onProgress: (bytes, total) => setProgress(bytes / total),
       });
       setSavedId(result.fileId);
+      onSaved?.(result.fileId);
     } catch (error) {
       setMessage(current.signal.aborted
         ? "Upload paused. Select Resume upload to continue."
@@ -69,12 +72,11 @@ export function CodingSessionEditor({ open, groups, selectedGroupId, onClose }: 
   const headingId = useId();
   const titleInput = useRef<HTMLInputElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
-  const video = useRef<HTMLVideoElement>(null);
   const [groupOverride, setGroupOverride] = useState("");
   const [orientation, setOrientation] = useState("portrait");
   const [recording, setRecording] = useState<File | null>(null);
   const [recordingUrl, setRecordingUrl] = useState("");
-  const [playbackError, setPlaybackError] = useState(false);
+  const [uploadedRecordingId, setUploadedRecordingId] = useState<number | null>(null);
 
   const fallbackGroupId = groups.some((group) => group.value === selectedGroupId)
     ? selectedGroupId : groups[0]?.value ?? "";
@@ -87,7 +89,6 @@ export function CodingSessionEditor({ open, groups, selectedGroupId, onClose }: 
       element.showModal();
       titleInput.current?.focus();
     } else if (!open && element.open) {
-      video.current?.pause();
       element.close();
     }
   }, [open]);
@@ -120,13 +121,12 @@ export function CodingSessionEditor({ open, groups, selectedGroupId, onClose }: 
       <fieldset>
         <legend>Source files</legend>
         <div className="object-editor-grid">
-          <DirectorSourceUpload kind="recording" onSelect={(file) => { setRecording(file); setPlaybackError(false); }} />
+          <DirectorSourceUpload kind="recording" onSelect={(file) => { setRecording(file); setUploadedRecordingId(null); }}
+            onSaved={setUploadedRecordingId} />
           <DirectorSourceUpload kind="keyboard" />
         </div>
-        {recordingUrl && <video key={recordingUrl} ref={video} src={recordingUrl} controls playsInline
-          preload="metadata" aria-label="Source recording preview" onError={() => setPlaybackError(true)} />}
-        {playbackError && <p role="status" className="object-editor-note">This browser couldn’t play the selected recording.</p>}
       </fieldset>
+      <DirectorExtraction open={open} localUrl={recordingUrl} uploadedId={uploadedRecordingId} />
       <fieldset>
         <legend>Codex chats</legend>
         <div className="object-editor-grid">
