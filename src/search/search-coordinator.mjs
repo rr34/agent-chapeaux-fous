@@ -69,7 +69,8 @@ function normalizedHit(scope, hit) {
 function deduplicatedHits(hits) {
   const seen = new Set();
   return hits.filter((hit) => {
-    const key = hit.ref || `${hit.provider}:${hit.kind}:${hit.id}`;
+    const identity = hit.ref || `${hit.provider}:${hit.kind}:${hit.id}`;
+    const key = JSON.stringify([identity, hit.actionRef.occurrence_starts_at_utc ?? null]);
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
@@ -138,10 +139,13 @@ export class SearchCoordinator {
 
   async search({
     query, scopes = null, mode = "terms", maxDistance = 12, contextTokens = 24,
-    limit = 20, options = {},
+    limit = 20, perScopeLimit = limit, options = {},
   } = {}) {
     const selectedQuery = normalizedQuery(query);
     const selectedLimit = boundedInteger(limit, "limit", { minimum: 1, maximum: 100, fallback: 20 });
+    const providerLimit = boundedInteger(perScopeLimit, "perScopeLimit", {
+      minimum: 1, maximum: 100, fallback: selectedLimit,
+    });
     const availableScopes = this.listProviders().map(({ id }) => id);
     const availableScopeSet = new Set(availableScopes);
     if (scopes !== null && !Array.isArray(scopes)) {
@@ -163,7 +167,7 @@ export class SearchCoordinator {
           mode,
           maxDistance,
           contextTokens,
-          limit: selectedLimit,
+          limit: providerLimit,
           options: options?.[scope] ?? {},
         });
         return {

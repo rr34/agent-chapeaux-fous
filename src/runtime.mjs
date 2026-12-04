@@ -785,6 +785,7 @@ export class SlayerRuntime {
     modelTransport, registry, contextBuilder, requestCompiler = null, ledger, config,
     resultFilter = new ResultFilterBoundary(),
     objectReferenceFilter = (groups) => groups,
+    shadowRequestSearch = null,
   }) {
     this.modelTransport = modelTransport;
     this.registry = registry;
@@ -794,6 +795,7 @@ export class SlayerRuntime {
     this.config = config;
     this.resultFilter = resultFilter;
     this.objectReferenceFilter = objectReferenceFilter;
+    this.shadowRequestSearch = shadowRequestSearch;
     this.systemPrompt = null;
   }
 
@@ -1040,6 +1042,9 @@ export class SlayerRuntime {
       throw new Error(`Authorized request tool is unavailable: ${unavailable.join(", ")}`);
     }
     const availableTools = requestScopedTools(authorizedTools, args.text);
+    if (this.shadowRequestSearch && allowedToolNames === null && args.text?.trim()) {
+      void this.#recordShadowRequestSearch(args, channel);
+    }
 
     const boundaryEventSeq = typeof this.ledger.conversationBoundaryEventSeq === "function"
       ? this.ledger.conversationBoundaryEventSeq()
@@ -2012,6 +2017,28 @@ export class SlayerRuntime {
     });
     persistIntentState("repair_audit");
     return auditedUserResponse(repairAudit.value, repair.text);
+  }
+
+  async #recordShadowRequestSearch({ requestId, text }, channel) {
+    const startedAt = Date.now();
+    const startedAtUtc = new Date(startedAt).toISOString();
+    const query = text.trim().slice(0, 400);
+    let result;
+    try {
+      result = await this.shadowRequestSearch.search({ query, nowUtc: startedAtUtc });
+    } catch {
+      result = { unavailable: "The request search could not start." };
+    }
+    try {
+      this.ledger.append({
+        type: "search.shadow", actorType: "service", actorName: "Request search",
+        status: result.unavailable ? "error" : result.skipped ? "skipped" : "complete",
+        channel, turnId: requestId, name: "Shadow search",
+        payload: { query, startedAtUtc, elapsedMs: Date.now() - startedAt, ...result },
+      });
+    } catch {
+      console.error("[agent-slayer] Could not record shadow search in the request trace.");
+    }
   }
 
   async run(args) {

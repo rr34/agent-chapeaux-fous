@@ -6,6 +6,7 @@ import {
 import { nativeFirstClassObjectTypes } from "../src/native-object-types.mjs";
 import { nativeObjectTypes } from "../src/native-object-search.mjs";
 import { ContactSearchProvider } from "../src/search/providers/contact-search-provider.mjs";
+import { searchRequest } from "../src/search/request-search.mjs";
 
 function objectFor(domainType) {
   const definitions = {
@@ -79,6 +80,29 @@ test("every local first-class native object type has a global provider owner", (
     localTypes,
   );
   assert.deepEqual(nativeObjectTypes.map(({ domainType }) => domainType).sort(), localTypes);
+});
+
+test("request search keeps distinct occurrences of one series within a local calendar window", async () => {
+  const organizer = {
+    searchNativeObjects() { return { objects: [] }; },
+    listCalendar({ from, to }) {
+      assert.equal(from, "2026-11-27T05:00:00.000Z");
+      assert.equal(to, "2027-03-05T05:00:00.000Z");
+      return ["2026-12-05T14:00:00.000Z", "2026-12-12T14:00:00.000Z"].map((startsAtUtc) => ({
+        seriesId: 7, isGeneratedOccurrence: true, title: "Swim", startsAtUtc,
+      }));
+    },
+  };
+  const coordinator = createNativeSearchCoordinator({ store: {}, ledger: {}, organizer });
+  const result = await searchRequest(coordinator, {
+    query: "Move my swim", timeZone: "America/New_York", nowUtc: "2026-12-04T12:00:00.000Z",
+  });
+  assert.ok(result.scopes.includes("contacts"));
+  assert.ok(result.scopes.includes("correspondence"));
+  assert.deepEqual(result.hits.map(({ ref, actionRef }) => [ref, actionRef]), [
+    ["agent-slayer://calendar-events/7", { calendar_event_id: 7, occurrence_starts_at_utc: "2026-12-05T14:00:00.000Z" }],
+    ["agent-slayer://calendar-events/7", { calendar_event_id: 7, occurrence_starts_at_utc: "2026-12-12T14:00:00.000Z" }],
+  ]);
 });
 
 test("contact-method matches retain their own first-class identity", async () => {

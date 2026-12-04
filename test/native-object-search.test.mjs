@@ -142,6 +142,22 @@ test("named to-do group sequences outrank similarly numbered content-library tit
   assert.ok(objects.find(({ ref }) => ref === "agent-slayer://contacts/244"));
 });
 
+test("request search matches a tracker typo and preserves its canonical identity", () => {
+  const database = { prepare(sql) {
+    return { all(...parameters) {
+      if (!sql.includes("FROM journal2_trackers AS tracker")) return [];
+      assert.ok(parameters.includes("%rt%"));
+      return [{ id: 12, title: "Resting Heart Rate" }, { id: 13, title: "Fitness" }];
+    } };
+  } };
+  const result = searchNativeObjects(database, {
+    query: "hart", domainTypes: ["journal.tracker"], tolerateNameTypos: true,
+  });
+  assert.deepEqual(result.objects.map(({ id, ref, matchedOn }) => ({ id, ref, matchedOn })), [
+    { id: 12, ref: "agent-slayer://journal-trackers/12", matchedOn: ["title (similar spelling)"] },
+  ]);
+});
+
 test("object search bounds text and result count before database work", () => {
   assert.throws(() => objectSearchTerms("x".repeat(401)), /at most 400 characters/u);
   assert.throws(() => objectSearchTerms(null), /at most 400 characters/u);

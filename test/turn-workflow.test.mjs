@@ -346,7 +346,7 @@ function transport(runTurn, requests, toolSelectionRunTurn = null) {
 
 function runtimeWith({
   registry, ledger, runTurn, requests, contextBuilderOverride = null,
-  toolSelectionRunTurn = null, objectReferenceFilter = undefined,
+  toolSelectionRunTurn = null, objectReferenceFilter = undefined, shadowRequestSearch = null,
 }) {
   const runtime = new SlayerRuntime({
     modelTransport: transport(runTurn, requests, toolSelectionRunTurn),
@@ -355,6 +355,7 @@ function runtimeWith({
     requestCompiler: new RequestCompiler(),
     ledger,
     config: workflowConfig(),
+    shadowRequestSearch,
     ...(objectReferenceFilter ? { objectReferenceFilter } : {}),
   });
   runtime.systemPrompt = "SYSTEM PROMPT";
@@ -408,6 +409,8 @@ test("the normal mutation path orients, selects tools without schemas, executes,
   const ledger = fakeLedger();
   const registry = new ToolRegistry();
   registerNativeCapabilities(registry);
+  const search = Promise.withResolvers();
+  let lookupQuery;
   let updates = 0;
   calendarUpdateTool(registry, async (argumentsObject) => {
     updates += 1;
@@ -417,6 +420,12 @@ test("the normal mutation path orients, selects tools without schemas, executes,
     registry,
     ledger,
     requests,
+    shadowRequestSearch: {
+      search({ query }) {
+        lookupQuery = query;
+        return search.promise;
+      },
+    },
     toolSelectionRunTurn: async (payload) => {
       assert.match(payload.developerInstructions, /## Persistent intent state/u);
       assert.match(payload.developerInstructions, /"remaining":\s*\{/u);
@@ -429,6 +438,7 @@ test("the normal mutation path orients, selects tools without schemas, executes,
     },
     runTurn: async (payload, index) => {
       if (index === 0) {
+        assert.equal(lookupQuery, "Rename event 3165 to Admin.");
         assert.equal(payload.tools.length, 0);
         assert.match(payload.developerInstructions, /Common-sense orientation/);
         assert.doesNotMatch(payload.developerInstructions, /calendar_event_update/);
@@ -458,6 +468,13 @@ test("the normal mutation path orients, selects tools without schemas, executes,
   assert.equal(await runtime.run({
     requestId: "request-rename", requestEventId: "event-current", text: "Rename event 3165 to Admin.",
   }), "Renamed the event to Admin.");
+  assert.equal(ledger.events.some(({ type }) => type === "search.shadow"), false);
+  const candidates = [{ id: "3165", ref: "agent-slayer://calendar-events/3165" }];
+  search.resolve({ candidates });
+  await search.promise;
+  const shadowEvent = ledger.events.find(({ type }) => type === "search.shadow");
+  assert.equal(shadowEvent.turnId, "request-rename");
+  assert.deepEqual(shadowEvent.payload.candidates, candidates);
   assert.equal(updates, 1);
   assert.equal(requests.length, 2);
   assert.equal(ledger.events.filter(({ type }) => type === "orientation.core").length, 1);

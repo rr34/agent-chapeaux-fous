@@ -190,14 +190,48 @@ function mentionedPositiveIntegers(query, maximum = 20) {
   return [...new Set(values.map(Number).filter(Number.isSafeInteger))].slice(0, maximum);
 }
 
-function readCandidates(database, tokens, selectedTypes = null, query = "") {
+const typoSearchFields = {
+  contact: "c.display_name",
+  tracker: "tracker.name",
+  content_item: "content.title",
+  content_group: "content_group.name",
+};
+
+function nameFragments(tokens) {
+  return [...new Set(tokens.filter((token) => /^\p{L}{4,}$/u.test(token)).flatMap((token) => {
+    const length = Math.floor(token.length / 2);
+    return [token.slice(0, length), token.slice(-length)];
+  }))];
+}
+
+function oneTypo(left, right) {
+  if (Math.abs(left.length - right.length) > 1 || left === right) return false;
+  const sharedLength = Math.min(left.length, right.length);
+  let index = 0;
+  while (index < sharedLength && left[index] === right[index]) index++;
+  if (left.length !== right.length) {
+    const [shorter, longer] = left.length < right.length ? [left, right] : [right, left];
+    return shorter.slice(index) === longer.slice(index + 1);
+  }
+  return left.slice(index + 1) === right.slice(index + 1)
+    || (left[index] === right[index + 1] && left[index + 1] === right[index]
+      && left.slice(index + 2) === right.slice(index + 2));
+}
+
+function readCandidates(database, tokens, selectedTypes = null, query = "", tolerateNameTypos = false) {
   const candidates = [];
+  const fragments = tolerateNameTypos ? nameFragments(tokens) : [];
   const read = (type, select, from, baseWhere, fields, extras = [], order = "id DESC") => {
     if (selectedTypes && !selectedTypes.has(type)) return;
     const match = matchWhere(tokens, fields, extras);
+    const nameField = typoSearchFields[type];
+    const fuzzy = nameField && fragments.length ? matchWhere(fragments, [nameField]) : null;
+    const condition = fuzzy ? `(${match.sql} OR ${fuzzy.sql})` : match.sql;
+    const ordering = fuzzy ? `${match.sql} DESC, ${order}` : order;
+    const parameters = fuzzy ? [...match.values, ...fuzzy.values, ...match.values] : match.values;
     const rows = database.prepare(`SELECT ${select} FROM ${from}
-      WHERE ${baseWhere} AND ${match.sql} ORDER BY ${order} LIMIT ?`)
-      .all(...match.values, 24);
+      WHERE ${baseWhere} AND ${condition} ORDER BY ${ordering} LIMIT ?`)
+      .all(...parameters, 24);
     for (const row of rows) candidates.push({ type, row });
   };
 
@@ -312,7 +346,7 @@ function readCandidates(database, tokens, selectedTypes = null, query = "") {
     "content_groups AS content_group", "content_group.archived_at_utc IS NULL", ["content_group.name"], [],
     "content_group.sort_position, content_group.content_group_id");
   read("content_item", `content.content_id AS id, content.title, content.sequence,
-      content.content_status, content.content_type, content.content_group_id AS parent_id,
+      content.content_status, content.content_type, content.description, content.content_group_id AS parent_id,
       content_group.name AS parent_title,
       COALESCE(content.updated_at_utc, content.created_at_utc) AS version`,
     "content_items AS content JOIN content_groups AS content_group USING (content_group_id)",
@@ -332,9 +366,10 @@ function readCandidates(database, tokens, selectedTypes = null, query = "") {
   return candidates;
 }
 
-function scoreCandidate({ type, row }, tokens) {
+function scoreCandidate({ type, row }, tokens, tolerateNameTypos) {
   const fields = [
     ["title", row.title, 6],
+    ["description", row.description, 2],
     ["tags", row.tag_labels, 3],
     ["name", [row.given_name, row.family_name, row.organization_name].filter(Boolean).join(" "), 3],
     ["unit", row.unit, 2],
@@ -346,6 +381,9 @@ function scoreCandidate({ type, row }, tokens) {
   ];
   let score = 0;
   const matchedOn = new Set();
+  const titleWords = tolerateNameTypos && typoSearchFields[type]
+    ? String(row.title ?? "").normalize("NFKC").toLocaleLowerCase().match(/\p{L}+/gu) ?? []
+    : [];
   for (const token of tokens) {
     let strongestMatch = 0;
     for (const [label, value, weight] of fields) {
@@ -353,6 +391,10 @@ function scoreCandidate({ type, row }, tokens) {
         strongestMatch = Math.max(strongestMatch, weight);
         matchedOn.add(label);
       }
+    }
+    if (!strongestMatch && /^\p{L}{4,}$/u.test(token) && titleWords.some((word) => oneTypo(token, word))) {
+      strongestMatch = 3;
+      matchedOn.add("title (similar spelling)");
     }
     score += strongestMatch;
   }
@@ -426,6 +468,13 @@ function relatedObject(type, id, title) {
 
 function relatedFor(database, item) {
   const { type, id, row } = item;
+  if (type === "correspondence") {
+    return database.prepare(`SELECT DISTINCT contact.contact_id AS id, contact.display_name AS title
+      FROM correspondence_participants_join AS participant JOIN contacts AS contact USING (contact_id)
+      WHERE participant.correspondence_id = ? AND contact.status = 'active'
+      ORDER BY title, id LIMIT 3`).all(id)
+      .map(({ id: contactId, title }) => relatedObject("contact", contactId, title));
+  }
   if (type === "journal_group") {
     return database.prepare(`SELECT tracker_id AS id, name AS title FROM journal2_trackers
       WHERE journal_group_id = ? AND archived_at_utc IS NULL ORDER BY name LIMIT 3`)
@@ -475,7 +524,9 @@ function relatedFor(database, item) {
   return [];
 }
 
-export function searchNativeObjects(database, { query, limit = 4, domainTypes = null } = {}) {
+export function searchNativeObjects(database, {
+  query, limit = 4, domainTypes = null, tolerateNameTypos = false,
+} = {}) {
   const selectedTypes = selectedSearchTypes(domainTypes);
   const tokens = objectSearchTerms(query ?? "");
   if (!tokens.length) return { query: String(query ?? ""), source: "native_mariadb_object_tables",
@@ -484,8 +535,8 @@ export function searchNativeObjects(database, { query, limit = 4, domainTypes = 
   if (!Number.isSafeInteger(boundedLimit) || boundedLimit < 1 || boundedLimit > 48) {
     throw new TypeError("Object search limit must be from 1 to 48.");
   }
-  const ranked = readCandidates(database, tokens, selectedTypes, query)
-    .map((candidate) => scoreCandidate(candidate, tokens)).filter(Boolean)
+  const ranked = readCandidates(database, tokens, selectedTypes, query, tolerateNameTypos)
+    .map((candidate) => scoreCandidate(candidate, tokens, tolerateNameTypos)).filter(Boolean)
     .sort((left, right) => right.score - left.score
       || (left.row?.exact_group_sequence && right.row?.exact_group_sequence
         ? Number(left.row.sequence) - Number(right.row.sequence) : 0)

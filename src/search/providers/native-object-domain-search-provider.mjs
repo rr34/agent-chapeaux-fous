@@ -9,7 +9,7 @@ export function nativeObjectHit(provider, object) {
     title: object.title,
     snippet: object.detail || null,
     matchedFields: object.matchedOn ?? [],
-    occurredAtUtc: object.row?.occurred_at_utc ?? null,
+    occurredAtUtc: object.fields?.occurred_at_utc ?? null,
     actionRef: {
       type: object.domainType,
       source: object.source,
@@ -36,6 +36,7 @@ export class NativeObjectDomainSearchProvider {
     const native = this.organizer.searchNativeObjects({
       query,
       limit: boundedLimit,
+      ...(options.tolerateNameTypos ? { tolerateNameTypos: true } : {}),
       ...(requestedDomainTypes ? { domainTypes: requestedDomainTypes } : {}),
     });
     const hasMore = native.objects.length === boundedLimit;

@@ -324,6 +324,7 @@ type GlobalSearchHit = {
   snippet: string | null;
   matchedFields: string[];
   occurredAtUtc: string | null;
+  actionRef?: { occurrence_starts_at_utc?: string };
 };
 
 type GlobalSearchResult = {
@@ -341,9 +342,10 @@ type GlobalSearchResult = {
 function GlobalSearchScreen() {
   const [query, setQuery] = useState("");
   const [serverQuery, setServerQuery] = useState("");
-  const searchUrl = serverQuery
-    ? `/api/global-search?q=${encodeURIComponent(serverQuery)}&mode=terms&limit=100`
-    : null;
+  const [searchPreset, setSearchPreset] = useState("all");
+  const searchUrl = !serverQuery ? null : searchPreset === "request"
+    ? `/api/global-search?q=${encodeURIComponent(serverQuery)}&preset=request`
+    : `/api/global-search?q=${encodeURIComponent(serverQuery)}&mode=terms&limit=100`;
   const { data, error, loading, reload } = useApi<GlobalSearchResult>(searchUrl);
   const search = () => {
     const next = query.trim();
@@ -358,6 +360,10 @@ function GlobalSearchScreen() {
       detail="Find matching records across every connected native search provider. Results retain their owning domain and stable reference."
     />
     <SectionFilter query={query} onChange={setQuery} onSearch={search} searching={loading} count={data?.count ?? 0} noun="result" />
+    <SectionSelectFilter label="Search mode" value={searchPreset} onChange={setSearchPreset}>
+      <option value="all">All records</option>
+      <option value="request">Agent request lookup</option>
+    </SectionSelectFilter>
     {loading && <Loading label="Searching native data" />}
     {error && <ErrorState error={error} retry={reload} />}
     {data?.partial && <section className="entity-card" role="status">
@@ -368,6 +374,7 @@ function GlobalSearchScreen() {
     {serverQuery && !loading && !error && !data?.hits.length && <Empty>No native data matches this search.</Empty>}
     <div className="card-grid">{data?.hits.map((hit) => {
       const numericId = Number(hit.id);
+      const occurrenceStartsAtUtc = hit.actionRef?.occurrence_starts_at_utc;
       const selectable = hit.ref && hit.objectType && hit.source
         && Number.isSafeInteger(numericId) && numericId > 0
         && hit.objectType !== "agent.exchange";
@@ -380,9 +387,10 @@ function GlobalSearchScreen() {
         display: hit.title,
         label: hit.kind.replaceAll("_", " "),
         detail: hit.snippet || "",
+        ...(occurrenceStartsAtUtc ? { occurrenceStartsAtUtc } : {}),
       } : null;
       return <ObjectCard
-        key={`${hit.provider}:${hit.kind}:${hit.id}`}
+        key={`${hit.provider}:${hit.kind}:${hit.id}:${occurrenceStartsAtUtc ?? ""}`}
         object={objectCardData({
           id: hit.id,
           type: hit.objectType || `search.${hit.kind}`,
@@ -635,6 +643,7 @@ function traceLabel(event: TraceEvent, index: number) {
     "tool.call": "Tool call",
     "tool.result": "Tool result",
     "completion.evidence.resolved": "Completion evidence resolved",
+    "search.shadow": "Shadow search",
     "assistant.response": "Final response",
   };
   const type = String(event.type || "event");
@@ -643,16 +652,24 @@ function traceLabel(event: TraceEvent, index: number) {
   const tokens = tokenUsage && typeof tokenUsage === "object"
     ? Number((tokenUsage as Entity).totalTokens)
     : Number.NaN;
-  const details = [event.status || event.phase, workflowStep, Number.isFinite(tokens) ? `${tokens.toLocaleString()} tokens` : null]
-    .filter(Boolean);
+  const searchCount = type === "search.shadow" && typeof event.payload?.count === "number"
+    ? `${event.payload.count} matches` : null;
+  const searchTime = type === "search.shadow" && typeof event.payload?.elapsedMs === "number"
+    ? `${event.payload.elapsedMs.toLocaleString()} ms` : null;
+  const details = [
+    event.status || event.phase, workflowStep,
+    Number.isFinite(tokens) ? `${tokens.toLocaleString()} tokens` : null,
+    searchCount, searchTime,
+  ].filter(Boolean);
   return `${index + 1}. ${labels[type] || type.replaceAll(".", " ")}${details.length ? ` · ${details.join(" · ")}` : ""}`;
 }
 
-function TracePanel({ requestId, trace, error, onClose }: {
+function TracePanel({ requestId, trace, error, onClose, onRefresh }: {
   requestId: string;
   trace: RequestTrace | null;
   error: unknown;
   onClose: () => void;
+  onRefresh: () => void;
 }) {
   const [copyLabel, setCopyLabel] = useState("Copy trace");
   useEffect(() => {
@@ -676,6 +693,7 @@ function TracePanel({ requestId, trace, error, onClose }: {
         <div><p className="eyebrow">Literal exchange</p><h2 id="trace-heading">Trace {requestId.slice(0, 8)}</h2></div>
         <div className="trace-actions">
           <CopyRequestIdButton requestId={requestId} />
+          <button className="button button--quiet" type="button" onClick={onRefresh}>Refresh</button>
           <button className="button button--quiet" type="button" onClick={() => void copyTrace()} disabled={!trace}>{copyLabel}</button>
           <button className="button button--quiet" type="button" onClick={onClose}>Close</button>
         </div>
@@ -3568,7 +3586,8 @@ function Workspace() {
       setOptimisticRequests((current) => [request, ...current.filter(({ requestId }) => requestId !== request.requestId)]);
       setRequestRefreshKey((current) => current + 1);
     }}
-  />}{traceRequestId && <TracePanel requestId={traceRequestId} trace={requestTrace} error={traceError} onClose={() => setTraceRequestId(null)} />}</div></ObjectSelectionProvider>;
+  />}{traceRequestId && <TracePanel requestId={traceRequestId} trace={requestTrace} error={traceError}
+    onRefresh={() => void showTrace(traceRequestId)} onClose={() => setTraceRequestId(null)} />}</div></ObjectSelectionProvider>;
 }
 
 export default function App() {

@@ -1,3 +1,5 @@
+import { nativeObjectHit } from "./native-object-domain-search-provider.mjs";
+
 function matchedFields(contact, matchedQueries) {
   const queries = matchedQueries.map((query) => query.toLocaleLowerCase());
   const fields = [
@@ -78,6 +80,17 @@ export class ContactSearchProvider {
   }
 
   search({ query, queries = null, mode, limit, options = {} }) {
+    if (options.namesFirst) {
+      const native = this.organizer.searchNativeObjects({
+        query, limit, domainTypes: ["contacts.contact", "contacts.method"], tolerateNameTypos: true,
+      });
+      return {
+        native,
+        exhaustive: native.objects.length < limit,
+        hasMore: native.objects.length === limit,
+        hits: native.objects.map((object) => nativeObjectHit(this.id, object)),
+      };
+    }
     const native = this.organizer.searchContacts({
       queries: queries ?? [query],
       includeInactive: options.includeInactive ?? false,

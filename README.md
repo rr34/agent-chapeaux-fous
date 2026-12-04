@@ -997,6 +997,28 @@ exact provider-facing schemas and serialized bytes actually sent, instruction
 character counts, and whether schemas were sent with a new thread or retained
 on a resumed thread.
 
+### Shadow search before orientation
+
+Ordinary typed requests and transcribed voice requests start the existing
+native search in a separate worker before orientation. The workflow never
+waits for the search or includes its results in model inputs, tool selection,
+bindings, or completion evidence. The worker uses the requesting person's
+database scope. Search's **Agent request lookup** mode runs the same lookup.
+
+The lookup keeps up to four candidates per source. Calendar searches concrete
+events and computed occurrences from seven days ago through 90 days ahead in
+the user's time zone. Journal searches active groups and trackers. Contacts
+use lexical matching across active contacts and contact methods without a
+recency preference. Synchronized correspondence is a separate source and
+surfaces linked contacts when available. Contacts, tracker names, and content
+titles support bounded single-typo matching in this mode.
+
+The **Shadow search** event in the request trace records the query, elapsed
+time, calendar window, per-source status, and candidate IDs and stable
+references. Computed calendar occurrences include their series ID and
+original start instant. A busy worker or timed-out search is recorded in the
+trace.
+
 ## Model usage
 
 OpenAI calls record literal input, cached-input, output, reasoning, and total

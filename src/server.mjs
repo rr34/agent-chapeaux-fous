@@ -31,6 +31,7 @@ import { loadHatCatalog } from "./hat-catalog.mjs";
 import { RequestQueue } from "./queue.mjs";
 import { capabilityForTool, RequestCompiler } from "./request-compiler.mjs";
 import { createNativeSearchCoordinator, registerEmailSearchProvider } from "./search/native-search.mjs";
+import { RequestSearchRunner } from "./search/request-search-runner.mjs";
 import { receiveRequestAttachment } from "./request-attachments.mjs";
 import { FileStorage, r2FromEnvironment, registerStoredFile } from "./file-storage.mjs";
 import { byteRange, writeStoredFile } from "./stored-file-http.mjs";
@@ -183,6 +184,8 @@ registerNativeCapabilities(registry, nativeCapabilities);
 const searchCoordinator = store.status.ready
   ? createNativeSearchCoordinator({ store, organizer, ledger })
   : null;
+const shadowRequestSearch = new RequestSearchRunner(config.databaseTarget, { traceOnly: true });
+const interactiveRequestSearch = new RequestSearchRunner(config.databaseTarget);
 const webPageClient = new WebPageClient({
   timeoutMs: config.webPageTimeoutMs,
   maximumBytes: config.webPageMaximumBytes,
@@ -281,6 +284,7 @@ const requestCompiler = new RequestCompiler({
 });
 const runtime = new SlayerRuntime({
   modelTransport, registry, contextBuilder, requestCompiler, ledger, config,
+  shadowRequestSearch,
   objectReferenceFilter: (groups) => organizer?.filterModelVisibleObjectReferences(groups) ?? groups,
 });
 const transcriber = new WhisperTranscriber({
@@ -1304,6 +1308,19 @@ const server = http.createServer(async (request, response) => {
       return;
     }
     if (request.method === "GET" && url.pathname === "/api/global-search") {
+      if (url.searchParams.get("preset") === "request") {
+        const query = url.searchParams.get("q")?.trim();
+        if (!query || query.length > 500) {
+          throw Object.assign(new Error("A search query must be from 1 to 500 characters."), { statusCode: 400 });
+        }
+        const result = await interactiveRequestSearch.search({ query, nowUtc: new Date().toISOString() });
+        if (result.unavailable || result.skipped) {
+          sendJson(response, 503, { error: result.unavailable ?? result.skipped });
+          return;
+        }
+        sendJson(response, 200, result);
+        return;
+      }
       const scopes = url.searchParams.getAll("scope");
       sendJson(response, 200, await searchCoordinator.search({
         query: url.searchParams.get("q") || "",
@@ -2366,6 +2383,7 @@ async function shutdown() {
   clearInterval(extractionTimer);
   server.close();
   await videoRenderWorker?.stop();
+  await Promise.all([shadowRequestSearch.close(), interactiveRequestSearch.close()]);
   await extractionRefresh;
   transcriber.close();
   await modelTransport.close();
