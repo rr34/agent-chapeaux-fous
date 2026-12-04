@@ -1,4 +1,64 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { uploadDirectorSource } from "../r2-multipart";
+
+function DirectorSourceUpload({ kind, onSelect }: {
+  kind: "recording" | "keyboard";
+  onSelect?: (file: File | null) => void;
+}) {
+  const [file, setFile] = useState<File | null>(null);
+  const [progress, setProgress] = useState<number | null>(null);
+  const [savedId, setSavedId] = useState<number | null>(null);
+  const [message, setMessage] = useState("");
+  const controller = useRef<AbortController | null>(null);
+  const busy = progress !== null;
+  useEffect(() => () => controller.current?.abort(), []);
+
+  async function upload() {
+    if (!file || controller.current) return;
+    const current = new AbortController();
+    controller.current = current;
+    setMessage("");
+    setProgress(0);
+    try {
+      const result = await uploadDirectorSource(file, kind, {
+        signal: current.signal,
+        onProgress: (bytes, total) => setProgress(bytes / total),
+      });
+      setSavedId(result.fileId);
+    } catch (error) {
+      setMessage(current.signal.aborted
+        ? "Upload paused. Select Resume upload to continue."
+        : error instanceof Error ? error.message : "Upload failed.");
+    } finally {
+      controller.current = null;
+      setProgress(null);
+    }
+  }
+
+  return <div className="coding-session-source">
+    <label>{kind === "recording" ? "OBS recording (MP4)" : "Keyboard log (JSONL)"}
+      <input type="file" disabled={busy}
+        accept={kind === "recording" ? ".mp4,video/mp4" : ".jsonl,.ndjson,application/x-ndjson"}
+        onChange={(event) => {
+          const selected = event.target.files?.[0] ?? null;
+          setFile(selected);
+          setSavedId(null);
+          setMessage("");
+          onSelect?.(selected);
+        }} />
+    </label>
+    {file && savedId === null && <div className="coding-session-source-actions">
+      {busy
+        ? <button className="button button--quiet" type="button" onClick={() => controller.current?.abort()}>Pause upload</button>
+        : <button className="button button--quiet" type="button" onClick={() => void upload()}>
+          {message ? "Resume upload" : kind === "recording" ? "Upload recording" : "Upload keyboard log"}
+        </button>}
+    </div>}
+    {busy && <progress value={progress} max={1} aria-label={`Uploading ${kind}`} />}
+    {message && <p className="object-editor-note" role="status">{message}</p>}
+    {savedId !== null && <p className="object-editor-note" role="status">Saved in Files as #{savedId}.</p>}
+  </div>;
+}
 
 export function CodingSessionEditor({ open, groups, selectedGroupId, onClose }: {
   open: boolean;
@@ -45,7 +105,7 @@ export function CodingSessionEditor({ open, groups, selectedGroupId, onClose }: 
       <button className="button button--quiet" type="button" onClick={onClose}>Close</button>
     </header>
     <div className="coding-session-fields">
-      <p className="object-editor-note">This draft stays in the editor while the Library is open. Uploads and rendering aren’t connected yet.</p>
+      <p className="object-editor-note">Upload source files to save them in Files. The remaining draft fields stay in this editor while the Library is open.</p>
       <div className="object-editor-grid">
         <label>Title<input ref={titleInput} maxLength={200} /></label>
         <label>Library group<select value={groupId} onChange={(event) => setGroupOverride(event.target.value)}>
@@ -60,9 +120,8 @@ export function CodingSessionEditor({ open, groups, selectedGroupId, onClose }: 
       <fieldset>
         <legend>Source files</legend>
         <div className="object-editor-grid">
-          <label>OBS recording (MP4)<input type="file" accept=".mp4,video/mp4"
-            onChange={(event) => { setRecording(event.target.files?.[0] ?? null); setPlaybackError(false); }} /></label>
-          <label>Keyboard log (JSONL)<input type="file" accept=".jsonl,.ndjson,application/x-ndjson" /></label>
+          <DirectorSourceUpload kind="recording" onSelect={(file) => { setRecording(file); setPlaybackError(false); }} />
+          <DirectorSourceUpload kind="keyboard" />
         </div>
         {recordingUrl && <video key={recordingUrl} ref={video} src={recordingUrl} controls playsInline
           preload="metadata" aria-label="Source recording preview" onError={() => setPlaybackError(true)} />}

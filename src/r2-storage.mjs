@@ -235,6 +235,16 @@ export function createR2Storage({
 
   return {
     bucket, beginMultipart, signPart, listParts, finishMultipart, abortMultipart, uploadLocalFile, verifySha256,
+    async completedMultipart(upload) {
+      uploadTarget(upload);
+      return completedObject(upload);
+    },
+    async open(key, range = null) {
+      const result = await s3.send(new GetObjectCommand({
+        ...target(key), ...(range ? { Range: `bytes=${range.start}-${range.end}` } : {}),
+      }));
+      return result.Body;
+    },
     async stat(key) {
       const result = await head(key);
       return result ? fileMetadata(bucket, key, result) : null;

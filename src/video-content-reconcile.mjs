@@ -98,6 +98,7 @@ export class VideoContentReconciler {
     if (!stored) throw Object.assign(new Error(`File ${input.file_id} was not found`), { statusCode: 404 });
     const verified = await readTextAttachment({
       mediaRoot: this.mediaRoot,
+      fileStorage: this.ledger.fileStorage,
       file: stored,
       maximumBytes: this.maximumBytes,
     });

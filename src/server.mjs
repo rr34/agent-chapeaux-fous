@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import fs from "node:fs";
 import fsp from "node:fs/promises";
 import http from "node:http";
+import { pipeline } from "node:stream/promises";
 import path from "node:path";
 import { loadConfig } from "./config.mjs";
 import { createStaticHandler } from "./static-files.mjs";
@@ -32,7 +32,9 @@ import { loadHatCatalog } from "./hat-catalog.mjs";
 import { RequestQueue } from "./queue.mjs";
 import { capabilityForTool, RequestCompiler } from "./request-compiler.mjs";
 import { createNativeSearchCoordinator, registerEmailSearchProvider } from "./search/native-search.mjs";
-import { receiveRequestAttachment, safeMediaPath } from "./request-attachments.mjs";
+import { receiveRequestAttachment } from "./request-attachments.mjs";
+import { FileStorage, r2FromEnvironment, registerStoredFile } from "./file-storage.mjs";
+import { DirectFileUploads } from "./direct-file-uploads.mjs";
 import { musicLibraryEntry, parseMusicMetadataDescription } from "./music-metadata.mjs";
 import { normalizeRunLimits } from "./run-limits.mjs";
 import { SlayerRuntime } from "./runtime.mjs";
@@ -96,6 +98,10 @@ const nativeCapabilities = validateNativeCapabilityPackages({
 });
 const identity = runtimeIdentity(config.repositoryRoot);
 const ledger = new Ledger(store);
+const fileStorage = new FileStorage({ mediaRoot: config.mediaRoot, r2: r2FromEnvironment() });
+ledger.fileStorage = fileStorage;
+const directFileUploads = fileStorage.r2
+  ? new DirectFileUploads({ r2: fileStorage.r2, ledger, secret: config.authChallengeSecret }) : null;
 const organizer = store.status.ready ? new OrganizerStore(config.databaseTarget, {
   resolveTimeV3Handle: (value) => {
     const numeric = Number(value);
@@ -367,10 +373,15 @@ function sendAudioBuffer(request, response, { bytes, mimeType, filename, aiGener
   response.end(bytes.subarray(start, end + 1));
 }
 
-async function sendStoredMusic(request, response, file, { missingMessage = "The stored music file is missing" } = {}) {
-  const filename = safeMediaPath(config.mediaRoot, file.storage_path);
-  const stat = await fsp.stat(filename).catch(() => null);
-  if (!stat?.isFile()) {
+async function sendStoredFile(request, response, file, {
+  missingMessage = "The stored file is missing", disposition = "attachment",
+  fallbackType = "application/octet-stream", fallbackName = `file-${file.file_id}`,
+} = {}) {
+  const stat = await fileStorage.stat(file).catch((error) => {
+    if (error.statusCode === 404 || error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (!stat) {
     sendJson(response, 404, { error: missingMessage });
     return;
   }
@@ -386,17 +397,27 @@ async function sendStoredMusic(request, response, file, { missingMessage = "The 
   }
   const start = range?.start ?? 0;
   const end = range?.end ?? stat.size - 1;
-  const downloadName = String(file.original_filename || `music-${file.file_id}.mp3`)
+  const downloadName = String(file.original_filename || fallbackName)
     .replace(/[^A-Za-z0-9._-]+/g, "-");
+  const stream = stat.size ? await fileStorage.open(file, range) : null;
   response.writeHead(range ? 206 : 200, {
-    "Content-Type": file.mime_type || "audio/mpeg",
+    "Content-Type": file.mime_type || fallbackType,
     "Content-Length": end - start + 1,
-    "Content-Disposition": `inline; filename="${downloadName}"`,
+    "Content-Disposition": `${disposition}; filename="${downloadName}"`,
     "Accept-Ranges": "bytes",
     ...(range ? { "Content-Range": `bytes ${start}-${end}/${stat.size}` } : {}),
     "Cache-Control": "private, no-store",
   });
-  fs.createReadStream(filename, { start, end }).pipe(response);
+  if (!stream) response.end();
+  else await pipeline(stream, response).catch((error) => {
+    if (!response.destroyed) throw error;
+  });
+}
+
+function sendStoredMusic(request, response, file, { missingMessage = "The stored music file is missing" } = {}) {
+  return sendStoredFile(request, response, file, {
+    missingMessage, disposition: "inline", fallbackType: "audio/mpeg", fallbackName: `music-${file.file_id}.mp3`,
+  });
 }
 
 function sendOAuthPage(response, statusCode, { title, message, redirect = false }) {
@@ -806,7 +827,7 @@ async function receiveAudio(request) {
     throw Object.assign(new Error("Audio upload was empty"), { statusCode: 400 });
   }
   const storagePath = path.posix.join("media", ...relativeDirectory.split(path.sep), storedName);
-  const file = ledger.registerFile({
+  const file = await registerStoredFile(ledger, filename, {
     storagePath,
     originalFilename: `recording.${extension}`,
     mimeType,
@@ -1513,21 +1534,10 @@ const server = http.createServer(async (request, response) => {
         sendJson(response, 404, { error: "Video was not found" });
         return;
       }
-      const filename = safeMediaPath(config.mediaRoot, file.storage_path);
-      const stat = await fsp.stat(filename).catch(() => null);
-      if (!stat?.isFile()) {
-        sendJson(response, 404, { error: "The stored video file is missing" });
-        return;
-      }
-      const downloadName = String(file.original_filename || `slayer-video-${file.file_id}.mp4`)
-        .replace(/[^A-Za-z0-9._-]+/g, "-");
-      response.writeHead(200, {
-        "Content-Type": "video/mp4",
-        "Content-Length": stat.size,
-        "Content-Disposition": `attachment; filename="${downloadName}"`,
-        "Cache-Control": "private, no-store",
+      await sendStoredFile(request, response, file, {
+        missingMessage: "The stored video file is missing", fallbackType: "video/mp4",
+        fallbackName: `slayer-video-${file.file_id}.mp4`,
       });
-      fs.createReadStream(filename).pipe(response);
       return;
     }
     if (request.method === "GET" && url.pathname === "/api/contacts") {
@@ -2052,21 +2062,7 @@ const server = http.createServer(async (request, response) => {
         sendJson(response, 404, { error: "File was not found" });
         return;
       }
-      const filename = safeMediaPath(config.mediaRoot, file.storage_path);
-      const stat = await fsp.stat(filename).catch(() => null);
-      if (!stat?.isFile()) {
-        sendJson(response, 404, { error: "The stored file is missing" });
-        return;
-      }
-      const downloadName = String(file.original_filename || `file-${file.file_id}`)
-        .replace(/[^A-Za-z0-9._-]+/g, "-");
-      response.writeHead(200, {
-        "Content-Type": file.mime_type || "application/octet-stream",
-        "Content-Length": stat.size,
-        "Content-Disposition": `attachment; filename="${downloadName}"`,
-        "Cache-Control": "private, no-store",
-      });
-      fs.createReadStream(filename).pipe(response);
+      await sendStoredFile(request, response, file);
       return;
     }
     if (request.method === "PATCH" && contentMatch) {
@@ -2176,6 +2172,34 @@ const server = http.createServer(async (request, response) => {
         payload: { fileId: file.fileId, titleSource: file.titleSource },
       });
       sendJson(response, 200, { file });
+      return;
+    }
+    const directFileUpload = /^\/api\/files\/r2-uploads\/(begin|parts|sign|finish)$/u.exec(url.pathname);
+    if (request.method === "POST" && directFileUpload) {
+      if (request.timev3Auth?.person.experience !== "full") {
+        throw Object.assign(new Error("R2 uploads require a full web account."), { statusCode: 403 });
+      }
+      requireRequestOrigin(request, new URL(config.publicUrl).origin);
+      if (!directFileUploads) {
+        throw Object.assign(new Error("R2 storage is not configured."), { statusCode: 503 });
+      }
+      const owner = currentPersonId();
+      const body = await readJson(request, 8192);
+      if (directFileUpload[1] === "begin") {
+        const rate = identityStore.rateLimit({
+          action: "r2_file_upload_begin", subject: String(owner), maximum: 30, windowSeconds: 3600,
+        });
+        if (!rate.allowed) throw Object.assign(new Error("Too many file uploads started. Try again later."), { statusCode: 429 });
+        sendJson(response, 201, await directFileUploads.begin(body, owner));
+      } else if (directFileUpload[1] === "parts") {
+        sendJson(response, 200, await directFileUploads.parts(body.session, owner));
+      } else if (directFileUpload[1] === "sign") {
+        sendJson(response, 200, await directFileUploads.sign(body.session, owner, body.partNumber));
+      } else {
+        const file = await directFileUploads.finish(body.session, owner);
+        const { storagePath: _internalLocator, duplicate: _duplicate, ...publicRecord } = file;
+        sendJson(response, 200, publicRecord);
+      }
       return;
     }
     if (request.method === "POST" && url.pathname === "/api/request-files") {

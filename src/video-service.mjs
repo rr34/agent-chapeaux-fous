@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { registerStoredFile } from "./file-storage.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { renderInteractionVideo } from "../video/src/render-interaction-video.mjs";
@@ -137,7 +138,7 @@ export class VideoService {
       const rendered = await this.render({ input, outputLocation: output, browserExecutable: this.browserExecutable });
       const bytes = await fs.readFile(output);
       const storagePath = relativeMediaPath(this.mediaRoot, output);
-      const registered = this.ledger.registerFile({
+      const registered = await registerStoredFile(this.ledger, output, {
         storagePath,
         originalFilename: `slayer-interaction-${source.requestId.slice(0, 8)}.mp4`,
         mimeType: "video/mp4",

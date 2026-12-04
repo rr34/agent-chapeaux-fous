@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
+import { FileStorage, registerStoredFile } from "./file-storage.mjs";
+export { safeMediaPath } from "./file-storage.mjs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { inspectMp3, mp3BytesMatch, musicMetadataFromMp3Tags } from "./mp3-metadata.mjs";
@@ -178,7 +180,7 @@ async function storeAttachment(bytes, {
   let file;
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   try {
-    file = ledger.registerFile({
+    file = await registerStoredFile(ledger, absoluteFilename, {
       storagePath,
       originalFilename,
       title,
@@ -227,16 +229,6 @@ function documentDescription(extension, text) {
   }
   const lines = text ? text.split(/\r\n|\n|\r/u).length : 0;
   return lines ? `Text document with ${lines} ${lines === 1 ? "line" : "lines"}.` : "Text document.";
-}
-
-export function safeMediaPath(mediaRoot, storagePath) {
-  const root = path.resolve(mediaRoot);
-  const relative = String(storagePath ?? "").replace(/^media\//, "");
-  const filename = path.resolve(root, relative);
-  if (!filename.startsWith(`${root}${path.sep}`)) {
-    throw new Error("Stored media path escapes the media directory");
-  }
-  return filename;
 }
 
 export async function receiveTextAttachment(request, {
@@ -345,7 +337,7 @@ export async function receiveRequestAttachment(request, options = {}) {
   });
 }
 
-export async function readTextAttachment({ mediaRoot, file, maximumBytes }) {
+export async function readTextAttachment({ mediaRoot, file, maximumBytes, fileStorage = new FileStorage({ mediaRoot }) }) {
   if (!file || file.media_kind !== "document") throw new Error("Request attachment is not a document");
   const originalFilename = normalizedFilename(file.original_filename);
   const extension = path.extname(originalFilename).toLowerCase();
@@ -353,7 +345,7 @@ export async function readTextAttachment({ mediaRoot, file, maximumBytes }) {
   if (!allowedExtensions.get(extension)?.has(mimeType)) {
     throw new Error("Stored request attachment is not a supported delimited text, JSON, text, or vCard file");
   }
-  const bytes = await fsp.readFile(safeMediaPath(mediaRoot, file.storage_path));
+  const bytes = await fileStorage.read(file, maximumBytes);
   if (bytes.length > maximumBytes) throw new Error("Stored request attachment exceeds the configured limit");
   if (file.byte_size != null && Number(file.byte_size) !== bytes.length) {
     throw new Error("Stored request attachment size does not match its file record");
@@ -375,13 +367,15 @@ export async function readTextAttachment({ mediaRoot, file, maximumBytes }) {
   };
 }
 
-export async function readRequestAttachment({ mediaRoot, file, maximumBytes, maximumTextBytes = maximumBytes }) {
+export async function readRequestAttachment({
+  mediaRoot, file, maximumBytes, maximumTextBytes = maximumBytes, fileStorage = new FileStorage({ mediaRoot }),
+}) {
   if (file?.media_kind === "document") {
     const originalFilename = normalizedFilename(file.original_filename);
     const extension = path.extname(originalFilename).toLowerCase();
     const mimeType = normalizedMimeType(file.mime_type);
     if (extension === ".pdf" && mimeType === "application/pdf") {
-      const bytes = await fsp.readFile(safeMediaPath(mediaRoot, file.storage_path));
+      const bytes = await fileStorage.read(file, maximumBytes);
       if (bytes.length > maximumBytes) throw new Error("Stored request PDF exceeds the configured operational safety ceiling");
       if (file.byte_size != null && Number(file.byte_size) !== bytes.length) {
         throw new Error("Stored request PDF size does not match its file record");
@@ -395,7 +389,7 @@ export async function readRequestAttachment({ mediaRoot, file, maximumBytes, max
         dataBase64: bytes.toString("base64"),
       };
     }
-    return readTextAttachment({ mediaRoot, file, maximumBytes: maximumTextBytes });
+    return readTextAttachment({ mediaRoot, file, maximumBytes: maximumTextBytes, fileStorage });
   }
   if (!file || file.media_kind !== "image") throw new Error("Request attachment is not a supported document or image");
   const originalFilename = normalizedFilename(file.original_filename);
@@ -404,7 +398,7 @@ export async function readRequestAttachment({ mediaRoot, file, maximumBytes, max
   if (!allowedImageExtensions.get(extension)?.has(mimeType)) {
     throw new Error("Stored request image is not a supported JPEG, PNG, WebP, or GIF file");
   }
-  const bytes = await fsp.readFile(safeMediaPath(mediaRoot, file.storage_path));
+  const bytes = await fileStorage.read(file, maximumBytes);
   if (bytes.length > maximumBytes) throw new Error("Stored request image exceeds the configured operational safety ceiling");
   if (file.byte_size != null && Number(file.byte_size) !== bytes.length) {
     throw new Error("Stored request image size does not match its file record");

@@ -241,12 +241,22 @@ export class CorrespondenceService {
       const recipientStoragePath = path.posix.join("media", relativeDirectory, recipientName);
       recipientFilename = path.join(this.mediaRoot, ...relativeDirectory.split("/"), recipientName);
       await fsp.copyFile(recording.absoluteFilename, recipientFilename);
-      return this.#deliverTimeV3({
+      const storage = this.ledger.fileStorage;
+      let sender = recording;
+      let recipient = { ...recording, absoluteFilename: recipientFilename, storagePath: recipientStoragePath };
+      if (storage?.r2) {
+        sender = await storage.stage(recording.absoluteFilename, sender);
+        recipient = await runWithPerson(delivery.recipientPersonId, () => storage.stage(recipientFilename, recipient));
+      }
+      const result = this.#deliverTimeV3({
         delivery, body: null,
         eventContent: `Voice message (${Math.ceil(recording.durationMs / 1000)} seconds)`,
         context,
-        recording: { sender: recording, recipient: { ...recording, absoluteFilename: recipientFilename, storagePath: recipientStoragePath } },
+        recording: { sender, recipient },
       });
+      if (storage?.r2) await Promise.all([recording.absoluteFilename, recipientFilename]
+        .map((filename) => fsp.unlink(filename).catch(() => {})));
+      return result;
     } catch (error) {
       await Promise.all([
         fsp.unlink(recording.absoluteFilename).catch(() => {}),
@@ -278,6 +288,8 @@ export class CorrespondenceService {
     try {
       if (recording) senderFile = this.ledger.registerFile({
         storagePath: recording.sender.storagePath,
+        storageProvider: recording.sender.storageProvider,
+        storageBucket: recording.sender.storageBucket,
         originalFilename: recording.sender.originalFilename,
         mimeType: recording.sender.mimeType,
         sha256: recording.sender.sha256,
@@ -327,6 +339,8 @@ export class CorrespondenceService {
         }
         if (recording) recipientFile = this.ledger.registerFile({
           storagePath: recording.recipient.storagePath,
+          storageProvider: recording.recipient.storageProvider,
+          storageBucket: recording.recipient.storageBucket,
           originalFilename: recording.recipient.originalFilename,
           mimeType: recording.recipient.mimeType,
           sha256: recording.recipient.sha256,
@@ -354,6 +368,11 @@ export class CorrespondenceService {
       database.exec("COMMIT");
       if (senderFile?.duplicate) void fsp.unlink(recording.sender.absoluteFilename).catch(() => {});
       if (recipientFile?.duplicate) void fsp.unlink(recording.recipient.absoluteFilename).catch(() => {});
+      for (const [file, staged] of [[senderFile, recording?.sender], [recipientFile, recording?.recipient]]) {
+        if (file?.duplicate && staged?.storageProvider === "r2" && file.storagePath !== staged.storagePath) {
+          void this.ledger.fileStorage.discard(staged).catch(() => {});
+        }
+      }
       return {
         external_id: externalId,
         sent_correspondence_id: sentId,

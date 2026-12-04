@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { registerStoredFile } from "../file-storage.mjs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import Ajv2020 from "ajv/dist/2020.js";
@@ -323,7 +324,7 @@ async function storeGeneratedJsonLines({
   const storagePath = path.posix.join("media", ...relativeDirectory.split(path.sep), storedName);
   let file;
   try {
-    file = ledger.registerFile({
+    file = await registerStoredFile(ledger, absoluteFilename, {
       storagePath,
       originalFilename,
       title,
@@ -361,7 +362,7 @@ async function storeGeneratedPdf({
   const storagePath = path.posix.join("media", ...relativeDirectory.split(path.sep), storedName);
   let file;
   try {
-    file = ledger.registerFile({
+    file = await registerStoredFile(ledger, absoluteFilename, {
       storagePath,
       originalFilename,
       title,
@@ -750,7 +751,7 @@ export function registerFileTools(registry, {
     async execute({ file_id: fileId }) {
       const stored = ledger.file(fileId);
       if (!stored) throw Object.assign(new Error(`File ${fileId} was not found`), { statusCode: 404 });
-      const verified = await readTextAttachment({ mediaRoot, file: stored, maximumBytes: maximumGeneratedBytes });
+      const verified = await readTextAttachment({ mediaRoot, fileStorage: ledger.fileStorage, file: stored, maximumBytes: maximumGeneratedBytes });
       return {
         file: requireFile(ledger, fileId), verified: true, encoding: verified.encoding,
         ...inspectTextStructure(verified.text, verified.filename),
@@ -776,6 +777,7 @@ export function registerFileTools(registry, {
       if (!stored) throw Object.assign(new Error(`File ${fileId} was not found`), { statusCode: 404 });
       const verified = await readTextAttachment({
         mediaRoot,
+        fileStorage: ledger.fileStorage,
         file: stored,
         maximumBytes: maximumTextBytes,
       });
@@ -832,7 +834,7 @@ export function registerFileTools(registry, {
       start_line: startLine = 1, limit }) {
       const stored = ledger.file(fileId);
       if (!stored) throw Object.assign(new Error(`File ${fileId} was not found`), { statusCode: 404 });
-      const verified = await readTextAttachment({ mediaRoot, file: stored, maximumBytes: maximumGeneratedBytes });
+      const verified = await readTextAttachment({ mediaRoot, fileStorage: ledger.fileStorage, file: stored, maximumBytes: maximumGeneratedBytes });
       let regex = null;
       if (matchMode === "regex") {
         try { regex = RE2JS.compile(query, caseSensitive ? 0 : RE2JS.CASE_INSENSITIVE); }
@@ -906,7 +908,7 @@ export function registerFileTools(registry, {
     async execute({ file_id: fileId, delimiter, header_row: headerRow, sample_size: sampleSize }) {
       const stored = ledger.file(fileId);
       if (!stored) throw Object.assign(new Error(`File ${fileId} was not found`), { statusCode: 404 });
-      const verified = await readTextAttachment({ mediaRoot, file: stored, maximumBytes: maximumGeneratedBytes });
+      const verified = await readTextAttachment({ mediaRoot, fileStorage: ledger.fileStorage, file: stored, maximumBytes: maximumGeneratedBytes });
       return {
         file: requireFile(ledger, fileId),
         verified: true,
@@ -952,7 +954,7 @@ export function registerFileTools(registry, {
       start_record: startRecord, limit }) {
       const stored = ledger.file(fileId);
       if (!stored) throw Object.assign(new Error(`File ${fileId} was not found`), { statusCode: 404 });
-      const verified = await readTextAttachment({ mediaRoot, file: stored, maximumBytes: maximumGeneratedBytes });
+      const verified = await readTextAttachment({ mediaRoot, fileStorage: ledger.fileStorage, file: stored, maximumBytes: maximumGeneratedBytes });
       return {
         file: requireFile(ledger, fileId), verified: true, encoding: verified.encoding,
         ...readDelimitedRecords(verified.text, { delimiter, headerRow, startRecord, limit }),
@@ -1000,7 +1002,7 @@ export function registerFileTools(registry, {
     }) {
       const stored = ledger.file(fileId);
       if (!stored) throw Object.assign(new Error(`File ${fileId} was not found`), { statusCode: 404 });
-      const verified = await readTextAttachment({ mediaRoot, file: stored, maximumBytes: maximumGeneratedBytes });
+      const verified = await readTextAttachment({ mediaRoot, fileStorage: ledger.fileStorage, file: stored, maximumBytes: maximumGeneratedBytes });
       const transformed = transformDelimitedText(verified.text, {
         delimiter, headerRow, mapping: { ...mapping, row_filter: rowFilter }, targetSchema,
       });
@@ -1082,7 +1084,7 @@ export function registerFileTools(registry, {
     }, context = {}) {
       const stored = ledger.file(fileId);
       if (!stored) throw Object.assign(new Error(`File ${fileId} was not found`), { statusCode: 404 });
-      const verified = await readTextAttachment({ mediaRoot, file: stored, maximumBytes: maximumGeneratedBytes });
+      const verified = await readTextAttachment({ mediaRoot, fileStorage: ledger.fileStorage, file: stored, maximumBytes: maximumGeneratedBytes });
       const transformed = transformDelimitedText(verified.text, {
         delimiter, headerRow, mapping: { ...mapping, row_filter: rowFilter }, targetSchema,
       });

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { registerStoredFile } from "./file-storage.mjs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { PDFDocument } from "pdf-lib";
@@ -381,7 +382,7 @@ export class PrintableReportService {
       if (pageCount < 1) throw Object.assign(new Error("The printable report PDF has no pages."), { statusCode: 502 });
       const storagePath = path.posix.join("media", ...relativeDirectory.split(path.sep), storedName);
       const originalFilename = `printable-${filenameSlug(model.title)}-${now.toISOString().slice(0, 10)}.pdf`;
-      const file = this.ledger.registerFile({
+      const file = await registerStoredFile(this.ledger, filename, {
         storagePath,
         originalFilename,
         title: model.title,

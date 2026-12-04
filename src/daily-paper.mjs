@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { registerStoredFile } from "./file-storage.mjs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { chromium } from "playwright-core";
@@ -363,7 +364,7 @@ export class DailyPaperService {
       const bytes = await fsp.readFile(filename);
       const storagePath = path.posix.join("media", ...relativeDirectory.split(path.sep), storedName);
       const title = `Weekly paper — ${model.weekHeading}`;
-      const file = this.ledger.registerFile({
+      const file = await registerStoredFile(this.ledger, filename, {
         storagePath,
         originalFilename: `cf-weekly-planner-${model.weekStartDate}.pdf`,
         title,

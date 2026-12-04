@@ -1759,6 +1759,7 @@ export class Ledger {
   registerFile({
     storagePath, originalFilename, mimeType, sha256, byteSize, mediaKind = "audio",
     durationMs = null, width = null, height = null, title = originalFilename, description = null,
+    storageProvider = "local", storageBucket = null,
   }) {
     const database = this.store.requireReady();
     const existing = database.prepare("SELECT * FROM files WHERE sha256 = ? AND byte_size = ? ORDER BY file_id LIMIT 1").get(sha256, byteSize);
@@ -1766,13 +1767,13 @@ export class Ledger {
     const row = database.prepare(`
       INSERT INTO files (
         storage_path, original_filename, title, description, title_source, media_kind, mime_type,
-        sha256, byte_size, duration_ms, width, height
-      ) VALUES (?, ?, ?, ?, 'original_filename', ?, ?, ?, ?, ?, ?, ?)
+        sha256, byte_size, duration_ms, width, height, storage_provider, storage_bucket
+      ) VALUES (?, ?, ?, ?, 'original_filename', ?, ?, ?, ?, ?, ?, ?, ?, ?)
       RETURNING *
     `).get(
       storagePath, originalFilename, String(title || originalFilename || "Stored file").trim(),
       description == null ? null : String(description).trim(), mediaKind, mimeType,
-      sha256, byteSize, durationMs, width, height,
+      sha256, byteSize, durationMs, width, height, storageProvider, storageBucket,
     );
     return { ...publicFile(row), duplicate: false, storagePath };
   }
@@ -1781,6 +1782,7 @@ export class Ledger {
     storagePath, filenamePrefix, filenameExtension, mimeType, sha256, byteSize,
     mediaKind = "audio", durationMs = null, width = null, height = null,
     title = null, description = null,
+    storageProvider = "local", storageBucket = null,
   }) {
     const prefix = String(filenamePrefix ?? "").trim();
     const extension = String(filenameExtension ?? "").trim();
@@ -1808,13 +1810,13 @@ export class Ledger {
       const inserted = database.prepare(`
         INSERT INTO files (
           storage_path, original_filename, title, description, title_source, media_kind, mime_type,
-          sha256, byte_size, duration_ms, width, height
-        ) VALUES (?, NULL, ?, ?, 'original_filename', ?, ?, ?, ?, ?, ?, ?)
+          sha256, byte_size, duration_ms, width, height, storage_provider, storage_bucket
+        ) VALUES (?, NULL, ?, ?, 'original_filename', ?, ?, ?, ?, ?, ?, ?, ?, ?)
         RETURNING *
       `).get(
         storagePath, String(title || "Stored file").trim(),
         description == null ? null : String(description).trim(), mediaKind, mimeType,
-        sha256, byteSize, durationMs, width, height,
+        sha256, byteSize, durationMs, width, height, storageProvider, storageBucket,
       );
       const originalFilename = `${prefix}${inserted.file_id}${extension}`;
       const row = database.prepare(`
@@ -1830,6 +1832,39 @@ export class Ledger {
       return { ...publicFile(row), duplicate: false, storagePath };
     } catch (error) {
       database.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  r2FileByKey(bucket, key) {
+    return publicFile(this.store.requireReady().prepare(`
+      SELECT * FROM files WHERE storage_provider = 'r2' AND storage_bucket = ?
+        AND storage_path_hash = UNHEX(SHA2(?, 256)) AND BINARY storage_path = BINARY ?
+    `).get(bucket, key, key));
+  }
+
+  registerDirectR2File({ storagePath, storageBucket, filename, mimeType, mediaKind, byteSize }) {
+    const database = this.store.requireReady();
+    const existing = this.r2FileByKey(storageBucket, storagePath);
+    if (existing) return existing;
+    database.exec("START TRANSACTION");
+    try {
+      const file = this.registerFile({
+        storagePath, storageProvider: "r2", storageBucket, originalFilename: filename,
+        sha256: null, mimeType, mediaKind, byteSize,
+      });
+      const eventId = this.append({
+        type: "file.uploaded", status: "complete", actorType: "user", actorName: "web",
+        name: `Uploaded ${filename}`, subjectType: "file", subjectId: String(file.fileId),
+        primaryFileId: file.fileId, payload: { fileId: file.fileId, byteSize },
+      });
+      database.prepare("UPDATE files SET source_event_id = ? WHERE file_id = ?").run(eventId, file.fileId);
+      database.exec("COMMIT");
+      return { ...file, sourceEventId: eventId };
+    } catch (error) {
+      database.exec("ROLLBACK");
+      const replay = this.r2FileByKey(storageBucket, storagePath);
+      if (replay) return replay;
       throw error;
     }
   }

@@ -71,7 +71,9 @@ export class RequestQueue {
           actorName: "faster-whisper", channel: "voice", turnId: request.turnId,
           operationId, name: "Voice transcription", primaryFileId: request.primaryFileId,
         });
-        const result = await this.transcriber.transcribe(safeMediaPath(this.mediaRoot, file.storage_path));
+        const result = this.ledger.fileStorage
+          ? await this.ledger.fileStorage.withFile(file, (filename) => this.transcriber.transcribe(filename))
+          : await this.transcriber.transcribe(safeMediaPath(this.mediaRoot, file.storage_path));
         text = result.text?.trim() || "";
         if (!text) throw new Error("Transcription returned no text");
         this.ledger.append({
@@ -129,6 +131,7 @@ export class RequestQueue {
       } else if (["document", "image"].includes(file?.media_kind)) {
         attachment = await readRequestAttachment({
           mediaRoot: this.mediaRoot,
+          fileStorage: this.ledger.fileStorage,
           file,
           maximumBytes: this.maxRequestAttachmentBytes,
           maximumTextBytes: this.maxTextAttachmentBytes,

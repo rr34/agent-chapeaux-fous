@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { registerStoredFile } from "./file-storage.mjs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { chromium } from "playwright-core";
@@ -204,7 +205,7 @@ export class TodoPdfService {
       });
       const bytes = await fsp.readFile(filename);
       const storagePath = path.posix.join("media", ...relativeDirectory.split(path.sep), storedName);
-      const file = this.ledger.registerFile({
+      const file = await registerStoredFile(this.ledger, filename, {
         storagePath,
         originalFilename: `todo-checklist-${now.toISOString().slice(0, 10)}.pdf`,
         title: "To-do checklist",

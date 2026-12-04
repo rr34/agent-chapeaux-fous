@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { registerStoredFile } from "./file-storage.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { renderScriptedInteractionVideo } from "../video/src/render-interaction-video.mjs";
@@ -145,7 +146,6 @@ export class VideoRenderWorker {
 
   async #sourceAudio(source, job, scene) {
     if (!source.audioFile) return null;
-    const audioPath = safeMediaPath(this.mediaRoot, source.audioFile.storage_path);
     const operationId = `video-audio:${job.id}:${scene.sceneNumber}`;
     this.ledger.append({
       type: "video.source.transcription.start", phase: "start", status: "processing",
@@ -154,12 +154,17 @@ export class VideoRenderWorker {
       subjectType: "video_job", subjectId: String(job.id),
       payload: { videoScriptId: job.videoScriptId, sourceRequestId: source.requestId, sceneNumber: scene.sceneNumber },
     });
-    const transcription = await this.transcriber.transcribe(audioPath, { wordTimestamps: true });
+    const readSourceAudio = async (audioPath) => ({
+      transcription: await this.transcriber.transcribe(audioPath, { wordTimestamps: true }),
+      bytes: await fs.readFile(audioPath),
+    });
+    const { transcription, bytes } = this.ledger.fileStorage
+      ? await this.ledger.fileStorage.withFile(source.audioFile, readSourceAudio)
+      : await readSourceAudio(safeMediaPath(this.mediaRoot, source.audioFile.storage_path));
     if (!transcription.text?.trim() || !transcription.words?.length) {
       throw new Error(`Timed transcription was unavailable for source ${source.requestId}`);
     }
     const endMs = Math.max(1_000, Number(transcription.durationMs) || 0);
-    const bytes = await fs.readFile(audioPath);
     this.ledger.append({
       type: "video.source.transcription.complete", phase: "end", status: "complete",
       actorType: "service", actorName: "faster-whisper", operationId,
@@ -362,7 +367,7 @@ export class VideoRenderWorker {
       });
       const rendered = await this.render({ input, outputLocation: output, browserExecutable: this.browserExecutable });
       const bytes = await fs.readFile(output);
-      const registered = this.ledger.registerFileWithIdFilename({
+      const registered = await registerStoredFile(this.ledger, output, {
         storagePath: relativeMediaPath(this.mediaRoot, output),
         filenamePrefix: "agent-story-",
         filenameExtension: ".mp4",
@@ -375,7 +380,7 @@ export class VideoRenderWorker {
         height: rendered.height,
         title: this.videoScripts.get(job.videoScriptId)?.title || `Video script ${job.videoScriptId}`,
         description: input.disclosure,
-      });
+      }, { numbered: true });
       outputRegistered = true;
       if (registered.duplicate && registered.storagePath !== relativeMediaPath(this.mediaRoot, output)) {
         await fs.unlink(output).catch(() => {});

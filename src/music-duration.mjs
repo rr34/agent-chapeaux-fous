@@ -17,7 +17,9 @@ export class MusicDurationResolver {
     try {
       const stored = this.ledger.file(file.fileId);
       if (stored?.storage_path && stored.media_kind === "audio" && stored.mime_type === "audio/mpeg") {
-        const bytes = await fsp.readFile(safeMediaPath(this.mediaRoot, stored.storage_path));
+        const bytes = this.ledger.fileStorage
+          ? await this.ledger.fileStorage.read(stored, 256 * 1024 ** 2)
+          : await fsp.readFile(safeMediaPath(this.mediaRoot, stored.storage_path));
         durationMs = inspectMp3(bytes).durationMs;
         if (durationMs && typeof this.ledger.cacheAudioDuration === "function") {
           this.ledger.cacheAudioDuration(Number(stored.file_id), stored.sha256, durationMs);

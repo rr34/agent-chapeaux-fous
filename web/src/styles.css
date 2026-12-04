@@ -513,6 +513,8 @@ button.editable-object-content:focus-visible, button.todo-item-content:focus-vis
 .coding-session-fields fieldset { min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: 9px; }
 .coding-session-fields legend { padding: 0 4px; font-weight: 700; font-size: 13px; }
 .coding-session-fields label, .coding-session-fields input { min-width: 0; }
+.coding-session-source { display: grid; align-content: start; gap: 8px; min-width: 0; }
+.coding-session-source progress { width: 100%; accent-color: var(--olive-dark); }
 .coding-session-fields video { display: block; width: 100%; max-height: 42dvh; border-radius: 8px; background: var(--ink); }
 .group-delete-confirmation { display: grid; gap: 11px; padding: 14px; border: 1px solid #d8aaa2; border-radius: 11px; background: #fff3ef; }
 .group-delete-confirmation p { margin: 0; color: var(--ink); font-size: 13px; line-height: 1.5; }

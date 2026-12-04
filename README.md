@@ -1406,28 +1406,43 @@ For R2, `storage_bucket` and `storage_path` are the bucket and object key.
 `purged_at_utc` records intentional removal of the bytes while preserving
 identity and references. Signed URLs are generated when needed.
 
-`src/r2-storage.mjs` provides the storage interface. Its configuration comes
-from the Cloudflare account ID, private bucket name, and a bucket-scoped
-Object Read & Write token. The corresponding server variables are listed in
-`.env.example` for the later integration. The adapter uses the default R2
-account endpoint, so use a bucket without a jurisdiction restriction.
+Supply the four server variables from `.env.example` to enable R2 for new
+durable files. The adapter uses the default R2 account endpoint, so use a
+bucket without a jurisdiction restriction. Existing local records remain
+readable alongside R2 records. Ordinary attachments and generated files may
+use bounded inputs or local working files during validation and processing.
+Authenticated application downloads preserve the existing access checks and
+support byte ranges for local and R2 records.
 
-Its multipart flow is
-begin, sign individual part URLs, verify the listed parts, and complete.
-Keep the upload descriptor in an authenticated, owner-bound upload session
-outside the file catalog. Expose just the upload plan and individual URLs to
-the browser. Confirm the browser resumes with the same file before reusing
-parts. Bind the session to one file-catalog finalization so repeat requests
-cannot create duplicate rows. Abandoned sessions should abort their pending
-multipart uploads. The optional browser helper is `web/src/r2-multipart.ts`.
-Configure the bucket CORS to allow browser PUTs from the Agent web origin.
+In the Content Library, Agent Director offers direct uploads for MP4
+recordings (up to 32 GiB) and keyboard JSONL files (up to 64 MiB). Configure
+the private bucket CORS policy to allow `PUT` from the exact Agent web origin
+and allow the `Content-Type` header. The app encrypts and authenticates each
+upload session, binds it to the owner and expected byte count, and expires it
+after one day. The browser retries and resumes the same file by part in the
+same tab. Completion verifies every part and registers one file per upload.
+Keep incomplete multipart upload expiration enabled in the bucket lifecycle
+policy to clean up abandoned uploads.
 
-Backfill can use `uploadLocalFile` and `verifySha256`. Copy and verify before
-changing each existing row to the R2 locator. Verify authenticated reads
-through the application before retiring local copies. Preserve the mapping
-from local paths to file IDs until cleanup is verified. Migrate every local
-reader and writer before switching any existing records. These helpers do not
-wire application routes, upload existing files, or delete originals.
+After deploying this version, test a small upload and download before
+backfilling. Run from the Agent checkout on the production server:
+
+```sh
+npm run files:backfill-r2
+(umask 077; npm run files:backfill-r2 -- --apply > r2-backfill.log)
+```
+
+The first command checks the catalog and local paths without changing them.
+The second copies existing local files and independently reads each R2 object
+to verify SHA-256 before switching its existing file row. Save the apply
+output to a private log so the original paths remain available for cleanup.
+Rerunning skips rows already switched to R2. Both commands preserve local
+copies. Once downloads from R2 are verified in the app, preview cleanup with
+`npm run files:backfill-r2 -- --cleanup-from r2-backfill.log`. Add `--apply`
+only when ready to delete the listed local copies. Cleanup checks that the
+catalog still points at the verified R2 object, the local file still matches
+it, and no file record still depends on the local path. These commands do not
+apply schema migrations.
 
 ## Video
 

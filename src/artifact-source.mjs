@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { registerStoredFile } from "./file-storage.mjs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { currentPersonId } from "./person-context.mjs";
@@ -123,7 +124,7 @@ export function createFileArtifactSource({ ledger, mediaRoot }) {
       const storagePath = path.posix.join("media", ...relativeDirectory.split(path.sep), storedName);
       let file;
       try {
-        file = ledger.registerFile({
+        file = await registerStoredFile(ledger, absoluteFilename, {
           storagePath,
           originalFilename: safeFilename,
           title: safeFilename,
@@ -178,12 +179,23 @@ export function createFileArtifactSource({ ledger, mediaRoot }) {
     async open(fileId) {
       const stored = ledger.file(fileId);
       if (!stored) throw inputError(`File ${fileId} was not found`, 404);
-      return openVerifiedArtifact(safeMediaPath(mediaRoot, stored.storage_path), {
-        file: { file_id: Number(stored.file_id) },
-        fileId: Number(stored.file_id),
-        filename: path.basename(String(stored.original_filename || `file-${fileId}`)),
-        mimeType: String(stored.mime_type || "application/octet-stream").toLowerCase(),
-      }, { byteSize: stored.byte_size, sha256: stored.sha256, label: `Stored artifact ${fileId}` });
+      const materialized = ledger.fileStorage
+        ? await ledger.fileStorage.materialize(stored)
+        : { filename: safeMediaPath(mediaRoot, stored.storage_path), dispose: async () => {} };
+      try {
+        const artifact = await openVerifiedArtifact(materialized.filename, {
+          file: { file_id: Number(stored.file_id) },
+          fileId: Number(stored.file_id),
+          filename: path.basename(String(stored.original_filename || `file-${fileId}`)),
+          mimeType: String(stored.mime_type || "application/octet-stream").toLowerCase(),
+        }, { byteSize: stored.byte_size, sha256: stored.sha256, label: `Stored artifact ${fileId}` });
+        return { ...artifact, async close() {
+          try { await artifact.close(); } finally { await materialized.dispose(); }
+        } };
+      } catch (error) {
+        await materialized.dispose();
+        throw error;
+      }
     },
   };
 }
