@@ -1,4 +1,43 @@
+import { formatDisplayDate, formatDisplayTime } from "./presentation-format.js";
+
 const timePattern = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+
+export function formatCalendarEventWhen(event, timeZone = event.timeZone || "UTC") {
+  const start = new Date(event.startsAtUtc);
+  const end = event.endsAtUtc ? new Date(event.endsAtUtc) : null;
+  if (!event.startsAtUtc || !Number.isFinite(start.getTime()) || (end && !Number.isFinite(end.getTime()))) {
+    return "";
+  }
+
+  const startDate = formatDisplayDate(start, { timeZone, includeTime: false });
+  if (event.isAllDay) {
+    const inclusiveEnd = end && end > start ? new Date(end.getTime() - 1) : null;
+    const endDate = inclusiveEnd ? formatDisplayDate(inclusiveEnd, { timeZone, includeTime: false }) : null;
+    return endDate && endDate !== startDate ? `${startDate} through ${endDate} (all day)` : `${startDate} (all day)`;
+  }
+
+  const startDateTime = formatDisplayDate(start, { timeZone });
+  if (!end) return startDateTime;
+  if (formatDisplayDate(end, { timeZone, includeTime: false }) === startDate) {
+    return `${startDateTime}–${formatDisplayTime(end, { timeZone })}`;
+  }
+  return `${startDateTime} through ${formatDisplayDate(end, { timeZone })}`;
+}
+
+export function calendarEventDetailsText(event, displayTimeZone) {
+  const contacts = new Map();
+  for (const contact of event.linkedContacts ?? []) {
+    const name = contact.displayName?.trim();
+    if (name) contacts.set(contact.contactId, name);
+  }
+  const details = [
+    ["What", event.title?.trim()],
+    ["When", formatCalendarEventWhen(event, event.timeZone || displayTimeZone || "UTC")],
+    ["Where", event.location?.trim()],
+    ["Who", [...contacts.values()].join(", ")],
+  ];
+  return details.filter(([, value]) => value).map(([label, value]) => `${label}: ${value}`).join("\n");
+}
 
 export function combineLocalDateTime(dateValue, timeValue) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateValue) || !timePattern.test(timeValue)) return "";

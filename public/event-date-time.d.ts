@@ -4,6 +4,20 @@ export interface EventTiming {
   duration: string;
 }
 
+interface CalendarEventDates {
+  startsAtUtc?: string | null;
+  endsAtUtc?: string | null;
+  timeZone?: string | null;
+  isAllDay: boolean;
+}
+
+export function formatCalendarEventWhen(event: CalendarEventDates, timeZone?: string): string;
+export function calendarEventDetailsText(event: CalendarEventDates & {
+  title?: string | null;
+  location?: string | null;
+  linkedContacts?: Array<{ contactId: number; displayName: string }>;
+}, displayTimeZone?: string): string;
+
 export function combineLocalDateTime(dateValue: string, timeValue: string): string;
 export function splitLocalDateTime(value: string | Date): { date: string; time: string };
 export function shiftLocalDateTime(dateValue: string, timeValue: string, minutes: number): { date: string; time: string } | null;

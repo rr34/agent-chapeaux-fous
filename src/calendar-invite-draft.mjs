@@ -1,4 +1,5 @@
-import { formatDisplayDate, formatDisplayTime } from "../public/presentation-format.js";
+import { formatCalendarEventWhen } from "../public/event-date-time.js";
+import { formatDisplayDate } from "../public/presentation-format.js";
 
 const weekdayNames = {
   MO: "Monday", TU: "Tuesday", WE: "Wednesday", TH: "Thursday",
@@ -7,36 +8,6 @@ const weekdayNames = {
 
 function inputError(message, statusCode = 400) {
   return Object.assign(new Error(message), { statusCode });
-}
-
-function calendarTime(date, timeZone) {
-  return formatDisplayTime(date, { timeZone });
-}
-
-function calendarDate(date, timeZone, { includeTime = false } = {}) {
-  return formatDisplayDate(date, { includeTime, timeZone });
-}
-
-function formattedWhen(event) {
-  const start = new Date(event.startsAtUtc);
-  const end = event.endsAtUtc ? new Date(event.endsAtUtc) : null;
-  const timeZone = event.timeZone || "UTC";
-  if (!Number.isFinite(start.getTime()) || (end && !Number.isFinite(end.getTime()))) {
-    throw inputError("The calendar event has an invalid date or time.", 409);
-  }
-  const startDate = calendarDate(start, timeZone);
-  if (event.isAllDay) {
-    const inclusiveEnd = end && end > start ? new Date(end.getTime() - 1) : null;
-    const endDate = inclusiveEnd ? calendarDate(inclusiveEnd, timeZone) : null;
-    return endDate && endDate !== startDate ? `${startDate} through ${endDate} (all day)` : `${startDate} (all day)`;
-  }
-  const startDateTime = calendarDate(start, timeZone, { includeTime: true });
-  if (!end) return startDateTime;
-  const endDate = calendarDate(end, timeZone);
-  if (endDate === startDate) {
-    return `${startDateTime}–${calendarTime(end, timeZone)}`;
-  }
-  return `${startDateTime} through ${calendarDate(end, timeZone, { includeTime: true })}`;
 }
 
 function recurrenceParts(rule) {
@@ -66,7 +37,7 @@ function formattedRecurrence(rule) {
   const until = /^(\d{4})(\d{2})(\d{2})/.exec(parts.UNTIL || "");
   if (until) {
     const date = new Date(`${until[1]}-${until[2]}-${until[3]}T12:00:00Z`);
-    description += ` through ${calendarDate(date, "UTC")}`;
+    description += ` through ${formatDisplayDate(date, { timeZone: "UTC", includeTime: false })}`;
   }
   return description;
 }
@@ -75,12 +46,14 @@ export function calendarInviteMessage(event) {
   if (!event || typeof event.title !== "string" || !event.title.trim()) {
     throw inputError("The calendar event is missing a title.", 409);
   }
+  const when = formatCalendarEventWhen(event);
+  if (!when) throw inputError("The calendar event has an invalid date or time.", 409);
   const lines = [
     "Hi,",
     "",
     `You're invited to ${event.title.trim()}.`,
     "",
-    `When: ${formattedWhen(event)}`,
+    `When: ${when}`,
   ];
   const recurrence = formattedRecurrence(event.recurrenceRule);
   if (recurrence) lines.push(`Repeats: ${recurrence}`);

@@ -1,3 +1,6 @@
+import { useState } from "react";
+import { calendarEventDetailsText } from "../../../../public/event-date-time.js";
+import { copyText } from "../../clipboard";
 import { formatDisplayTime } from "../../date-format";
 import { SimpleObjectCard } from "./SimpleObjectCard";
 import type { CalendarEvent } from "../../types";
@@ -67,6 +70,20 @@ export function CalendarEventCard(props: ObjectCardProps & {
   timeZone?: string;
 }) {
   const { event } = props;
+  const [copyStatus, setCopyStatus] = useState("");
+  const controls = event ? <>
+    {props.controls}
+    <button className="first-class-object-action" type="button" onClick={async () => {
+      setCopyStatus("");
+      try {
+        await copyText(calendarEventDetailsText(event, props.timeZone));
+        setCopyStatus("Copied");
+      } catch {
+        setCopyStatus("Copy failed");
+      }
+    }}>Copy details</button>
+    <span role="status">{copyStatus}</span>
+  </> : props.controls;
   const timing = event ? calendarEventTiming(event, props.timeZone) : null;
   const linkedContacts = event?.linkedContacts || [];
   const eventDetails = event && (linkedContacts.length || event.milestoneMode)
@@ -85,6 +102,7 @@ export function CalendarEventCard(props: ObjectCardProps & {
   return <SimpleObjectCard
     {...props}
     object={props.object}
+    controls={controls}
     className={`calendar-event-card${props.className ? ` ${props.className}` : ""}`}
     topEdge={timing ? <time className="calendar-event-time calendar-event-time--start" dateTime={event!.startsAtUtc}>
       <strong>{timing.start}</strong><span>{event!.isAllDay ? "All day" : !event!.endsAtUtc ? "Time" : "Start"}</span>

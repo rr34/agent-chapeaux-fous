@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  calendarEventDetailsText,
   combineLocalDateTime,
   durationMinutes,
   formatDurationClock,
@@ -11,6 +12,50 @@ import {
   splitLocalDateTime,
   updateEventTiming,
 } from "../public/event-date-time.js";
+
+test("copied calendar details use the standard time format and list each linked contact once", () => {
+  assert.equal(calendarEventDetailsText({
+    title: " Dinner ",
+    startsAtUtc: "2026-08-20T22:30:00Z",
+    endsAtUtc: "2026-08-21T00:00:00Z",
+    timeZone: "America/New_York",
+    location: " 394 Main Street ",
+    linkedContacts: [
+      { contactId: 1, displayName: "Alex Rivera", participantRole: "organizer" },
+      { contactId: 1, displayName: "Alex Rivera", participantRole: "attendee" },
+      { contactId: 2, displayName: "Sam Lee" },
+    ],
+  }), [
+    "What: Dinner",
+    "When: Thu, 20 Aug 2026 at 18:30–20:00",
+    "Where: 394 Main Street",
+    "Who: Alex Rivera, Sam Lee",
+  ].join("\n"));
+});
+
+test("copied all-day events show inclusive dates and omit missing details", () => {
+  const event = {
+    title: "Trip",
+    startsAtUtc: "2026-08-20T04:00:00Z",
+    endsAtUtc: "2026-08-22T04:00:00Z",
+    timeZone: "America/New_York",
+    location: " ",
+    isAllDay: true,
+  };
+  assert.equal(calendarEventDetailsText(event), "What: Trip\nWhen: Thu, 20 Aug 2026 through Fri, 21 Aug 2026 (all day)");
+  assert.equal(calendarEventDetailsText({ ...event, endsAtUtc: "2026-08-21T04:00:00Z" }),
+    "What: Trip\nWhen: Thu, 20 Aug 2026 (all day)");
+  assert.equal(calendarEventDetailsText({ title: "Trip" }), "What: Trip");
+});
+
+test("copied overnight events include both dates", () => {
+  assert.equal(calendarEventDetailsText({
+    title: "Overnight shift",
+    startsAtUtc: "2026-08-21T03:30:00Z",
+    endsAtUtc: "2026-08-21T11:00:00Z",
+  }, "America/New_York"),
+  "What: Overnight shift\nWhen: Thu, 20 Aug 2026 at 23:30 through Fri, 21 Aug 2026 at 07:00");
+});
 
 test("event date and 24-hour time fields combine and split", () => {
   assert.equal(combineLocalDateTime("2026-08-19", "17:45"), "2026-08-19T17:45");

@@ -2,6 +2,7 @@ import DOMPurify from "dompurify";
 import { marked } from "marked";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { downloadAuthenticated } from "../api";
+import { copyText } from "../clipboard";
 
 const markdownRenderer = new marked.Renderer();
 const phoneNumberPattern = /(?:\+\d{8,15}|(?:\+\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)|\d{2,4})[\s.-]\d{3,4}[\s.-]\d{4}|\d{10,11})/g;
@@ -132,26 +133,6 @@ function addCopyableFragments(container: HTMLElement) {
     replacement.append(document.createTextNode(source.slice(offset)));
     textNode.replaceWith(replacement);
   }
-}
-
-async function copyText(text: string) {
-  if (navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return;
-    } catch {
-      // Some browsers expose Clipboard in contexts where writes are blocked.
-    }
-  }
-  const textarea = document.createElement("textarea");
-  textarea.value = text;
-  textarea.style.position = "fixed";
-  textarea.style.opacity = "0";
-  document.body.append(textarea);
-  textarea.select();
-  const copied = document.execCommand("copy");
-  textarea.remove();
-  if (!copied) throw new Error("Clipboard is unavailable");
 }
 
 export function Markdown({
