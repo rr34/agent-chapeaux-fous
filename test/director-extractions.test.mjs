@@ -54,3 +54,19 @@ test("Agent Director recovers a verified receipt without a RunPod job ID", async
     { id: 25, submitted: input, receipt: result });
   await assert.rejects(service.receipt({ ...input, requestId: "wrong" }), /did not match the submitted job/u);
 });
+
+test("Agent Director routes a recovered transcript to transcription finalization", async () => {
+  const input = { requestId, keys: { receipt: "job/result.json" }, sourceFileId: 24 };
+  const receipt = { version: 1, requestId, durationMs: 1400, wordCount: 2,
+    transcript: { bytes: 450, sha256: "b".repeat(64) } };
+  const body = Buffer.from(JSON.stringify(receipt));
+  const service = new DirectorExtractions({ r2: {
+    async stat() { return { byte_size: body.length }; },
+    async open() { return [body]; },
+  } });
+  service.finishTranscription = async (id, submitted, result) => ({ id, submitted, result });
+  assert.deepEqual(await service.refresh({
+    template: "director-transcription-v1", video_job_id: "26", input_json: JSON.stringify(input),
+  }), { id: 26, submitted: input, result: receipt });
+  await assert.rejects(service.receipt({ ...input, requestId: "wrong" }, true), /did not match the submitted job/u);
+});

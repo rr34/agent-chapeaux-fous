@@ -1599,8 +1599,10 @@ Video production uses `SLAYER_VIDEO_OUTPUT_ROOT`, `SLAYER_TTS_MODEL`,
 
 ### Coding-session render worker
 
-On a video card in Content Library, **Upload content** opens Agent Director
-for that item. A recording, keyboard log, face crop, and extracted audio each
+On a video card in Content Library, **Manage content** opens the full-width
+Agent Director page for that item. The page URL uses the content item's
+primary key and loads its current group and sequence from the Library.
+A recording, keyboard log, face crop, and extracted audio each
 link to the same card in `content_files_join` with their production roles.
 The primary file still supplies the card's download. Earlier recording
 links survive replacement. Keyboard capture, transcript, and summary each
@@ -1622,6 +1624,18 @@ original pixel dimensions, and writes a silent H.264 MP4 and a 16 kHz mono
 WAV. Both assets appear in Files. The job keeps source track offsets for
 syncing later edits and shows download and extraction times. You can close
 Agent Director while the job runs.
+
+**Transcribe audio** runs faster-whisper on the same RunPod endpoint. Select
+extracted audio or upload a WAV, MP3, or M4A. The worker downloads its
+multilingual `small` model on first use and reuses it while warm. The
+versioned JSON contains the full text, ordered segments, each word's start
+and end in milliseconds on the audio playback timeline, and word
+probabilities. The audio duration includes leading and trailing silence.
+For audio extracted by Director, the JSON also identifies the original
+recording and the audio track's start offset in that recording. The latest
+successful transcription becomes the Library item's current transcript attachment.
+Earlier transcript files remain in Files. The job continues when you leave
+Director.
 
 See [RunPod worker deployment](#runpod-worker-deployment) for the publish
 command. Remote frame previews use `GET` from the Agent web origin in the
@@ -1805,7 +1819,8 @@ If a login is needed, use `sudo -H docker login registry.timev3tech.com --userna
 ```
 
 Set the existing RunPod endpoint's container image to the address printed by
-the script.
+the script. Publish and select the updated worker image to enable audio
+transcription on the existing endpoint.
 
 ## Journal scheduling
 

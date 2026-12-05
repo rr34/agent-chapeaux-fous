@@ -5,7 +5,7 @@ type UploadedPart = { partNumber: number; byteSize: number };
 type SignedPart = UploadedPart & { start: number; end: number; url: string };
 type UploadSession = UploadPlan & { session: string; expiresAt: number };
 
-export async function uploadDirectorSource(file: File, kind: "recording" | "keyboard", options: {
+export async function uploadDirectorSource(file: File, kind: "recording" | "keyboard" | "audio", options: {
   onProgress: (uploadedBytes: number, totalBytes: number) => void;
   signal: AbortSignal;
 }) {

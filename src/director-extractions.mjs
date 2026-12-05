@@ -2,6 +2,9 @@ import { currentPersonId } from "./person-context.mjs";
 import { linkContentFile } from "./content-files.mjs";
 
 const template = "director-extraction-v1";
+const transcriptTemplate = "director-transcription-v1";
+const maxAudioBytes = 4 * 1024 ** 3;
+const audioMimeTypes = ["audio/wav", "audio/x-wav", "audio/mpeg", "audio/mp3", "audio/mp4", "audio/x-m4a"];
 const maxSourceBytes = 32 * 1024 ** 3;
 const terminal = new Set(["complete", "error", "cancelled"]);
 const activeRemote = new Set(["IN_QUEUE", "IN_PROGRESS"]);
@@ -68,17 +71,23 @@ function data(row) {
 
 function publicJob(row) {
   const input = data(row);
-  return {
+  const common = {
     id: Number(row.video_job_id), status: row.status, sourceFileId: input.sourceFileId,
-    sourceFilename: input.sourceFilename, crop: input.crop, createdAt: row.created_at_utc,
-    error: row.error_text ?? null, faceFileId: row.output_file_id == null ? null : Number(row.output_file_id),
+    sourceFilename: input.sourceFilename, createdAt: row.created_at_utc, error: row.error_text ?? null,
+  };
+  const outputId = row.output_file_id == null ? null : Number(row.output_file_id);
+  if (row.template === transcriptTemplate) {
+    return { ...common, transcriptFileId: outputId, wordCount: input.wordCount ?? null };
+  }
+  return {
+    ...common, crop: input.crop, faceFileId: outputId,
     audioFileId: input.audioFileId ?? null, timing: input.timing ?? null,
   };
 }
 
-function errorSummary(error) {
-  return /https?:\/\//iu.test(error?.message ?? "") ? "The remote extraction failed." :
-    String(error?.message || "The remote extraction failed.").slice(0, 250);
+function errorSummary(error, label = "extraction") {
+  const fallback = `The remote ${label} failed.`;
+  return /https?:\/\//iu.test(error?.message ?? "") ? fallback : String(error?.message || fallback).slice(0, 250);
 }
 
 function validateReceipt(report, input) {
@@ -107,22 +116,22 @@ export class DirectorExtractions {
 
   get database() { return this.store.requireReady(); }
 
-  row(id) {
+  row(id, jobTemplate = template) {
     const row = this.database.prepare(`
       SELECT * FROM video_jobs WHERE video_job_id = ? AND renderer = 'other' AND template = ?
-    `).get(id, template);
-    if (!row) throw inputError("Extraction job was not found.", 404);
+    `).get(id, jobTemplate);
+    if (!row) throw inputError("Director job was not found.", 404);
     return row;
   }
 
-  list(contentId = null) {
+  list(contentId = null, transcription = false) {
     const id = contentId === null ? null : Number(contentId);
     if (id !== null && (!Number.isSafeInteger(id) || id < 1)) throw inputError("Invalid content ID.");
     return this.database.prepare(`
       SELECT * FROM video_jobs WHERE renderer = 'other' AND template = ?
       ${id === null ? "" : "AND content_id = ?"}
       ORDER BY video_job_id DESC LIMIT 30
-    `).all(...(id === null ? [template] : [template, id])).map(publicJob);
+    `).all(...(id === null ? [template] : [transcription ? transcriptTemplate : template, id])).map(publicJob);
   }
 
   sources() {
@@ -136,16 +145,33 @@ export class DirectorExtractions {
     }));
   }
 
-  pendingIds() {
+  audioSources(contentId) {
     return this.database.prepare(`
-      SELECT video_job_id FROM video_jobs WHERE renderer = 'other' AND template = ?
-        AND status IN ('preparing', 'rendering') ORDER BY video_job_id
-    `).all(template).map((row) => Number(row.video_job_id));
+      SELECT file.file_id, file.original_filename
+      FROM files AS file
+      WHERE file.media_kind = 'audio' AND file.mime_type IN (${audioMimeTypes.map(() => "?").join(", ")})
+        AND file.storage_provider = 'r2' AND file.storage_bucket = ?
+        AND file.purged_at_utc IS NULL AND file.byte_size BETWEEN 1 AND ?
+      ORDER BY EXISTS (SELECT 1 FROM content_files_join AS link WHERE link.content_id = ?
+        AND link.file_id = file.file_id AND link.file_role = 'extracted_audio') DESC, file.file_id DESC
+      LIMIT 100
+    `).all(...audioMimeTypes, this.r2.bucket, maxAudioBytes, contentId).map((file) => ({
+      fileId: Number(file.file_id), originalFilename: file.original_filename,
+    }));
   }
 
-  recordEvent(id, type, name, status, payload, primaryFileId = null) {
+  pendingIds() {
+    return this.database.prepare(`
+      SELECT video_job_id, template FROM video_jobs WHERE renderer = 'other' AND template IN (?, ?)
+        AND status IN ('preparing', 'rendering') ORDER BY video_job_id
+    `).all(template, transcriptTemplate).map((row) => ({
+      id: Number(row.video_job_id), transcription: row.template === transcriptTemplate,
+    }));
+  }
+
+  recordEvent(id, type, name, status, payload, primaryFileId = null, jobTemplate = template) {
     return this.ledger.append({
-      type: `video.extraction.${type}`, name, status,
+      type: `video.${jobTemplate === transcriptTemplate ? "transcription" : "extraction"}.${type}`, name, status,
       actorType: type === "requested" ? "user" : "service",
       actorName: type === "requested" ? "web" : "RunPod",
       channel: "web", subjectType: "video_job", subjectId: String(id),
@@ -217,27 +243,111 @@ export class DirectorExtractions {
       database.exec("ROLLBACK");
       throw error;
     }
+    return this.submit(id, input, {
+      version: 1, task: "session.extract", requestId, sourceBytes, sourceUrl, crop,
+      outputUrls: Object.fromEntries(Object.keys(keys).map((name, index) => [name, signed[index].url])),
+    }, template, now);
+  }
+
+  async transcribe({ requestId, contentId, sourceFileId } = {}) {
+    if (!requestIdPattern.test(requestId ?? "") || ![contentId, sourceFileId].every((id) => Number.isSafeInteger(id) && id > 0)) {
+      throw inputError("A Library video, audio file, and transcription request ID are required.");
+    }
+    const database = this.database;
+    const findJob = () => database.prepare(`
+      SELECT * FROM video_jobs WHERE renderer = 'other' AND template = ? AND content_id = ?
+        AND (JSON_UNQUOTE(JSON_EXTRACT(input_json, '$.requestId')) = ? OR status IN ('preparing', 'rendering'))
+      ORDER BY JSON_UNQUOTE(JSON_EXTRACT(input_json, '$.requestId')) = ? DESC, video_job_id DESC LIMIT 1
+    `).get(transcriptTemplate, contentId, requestId, requestId);
+    const replay = (row) => {
+      if (data(row).sourceFileId !== sourceFileId) throw inputError("An existing transcription uses a different audio file.", 409);
+      return publicJob(row);
+    };
+    const existing = findJob();
+    if (existing) return replay(existing);
+    const source = this.ledger.file(sourceFileId);
+    const sourceBytes = Number(source?.byte_size);
+    if (!source || source.media_kind !== "audio" || !audioMimeTypes.includes(source.mime_type)
+      || source.storage_provider !== "r2" || source.storage_bucket !== this.r2.bucket || source.purged_at_utc
+      || !Number.isSafeInteger(sourceBytes) || sourceBytes < 1 || sourceBytes > maxAudioBytes) {
+      throw inputError("Choose a WAV, MP3, or M4A audio file stored in R2.", 404);
+    }
+    const extraction = database.prepare(`
+      SELECT input_json FROM video_jobs WHERE renderer = 'other' AND template = ? AND status = 'complete'
+        AND CAST(JSON_UNQUOTE(JSON_EXTRACT(input_json, '$.audioFileId')) AS UNSIGNED) = ?
+      ORDER BY content_id = ? DESC, video_job_id DESC LIMIT 1
+    `).get(template, sourceFileId, contentId);
+    const extracted = extraction ? data(extraction) : null;
+    const recording = Number.isSafeInteger(extracted?.timing?.audioStartMs)
+      ? { fileId: extracted.sourceFileId, audioStartMs: extracted.timing.audioStartMs } : null;
+    if ((await this.r2.stat(source.storage_path))?.byte_size !== sourceBytes) {
+      throw inputError("R2 audio size disagrees with the file record.", 409);
+    }
+    const prefix = `director/${currentPersonId()}/${contentId}/transcriptions/${requestId}`;
+    const keys = { transcript: `${prefix}/transcript.json`, receipt: `${prefix}/result.json` };
+    const expiresInSeconds = 36 * 60 * 60;
+    const [sourceUrl, transcript, receipt] = await Promise.all([
+      this.r2.signDownload(source.storage_path, { expiresInSeconds }),
+      this.r2.signUpload(keys.transcript, { contentType: "application/json", expiresInSeconds }),
+      this.r2.signUpload(keys.receipt, { contentType: "application/json", expiresInSeconds }),
+    ]);
+    const input = { version: 1, requestId, sourceFileId, sourceFilename: source.original_filename || "audio", recording,
+      keys, requestedAtMs: this.now() };
+    const now = new Date(input.requestedAtMs).toISOString();
+    let id;
+    database.exec("START TRANSACTION");
+    try {
+      if (!database.prepare(`
+        SELECT content_id FROM content_items WHERE content_id = ?
+          AND content_type IN ('video_promo', 'video_personal', 'video_tutorial') FOR UPDATE
+      `).get(contentId)) throw inputError("Library video was not found.", 404);
+      const concurrent = findJob();
+      if (concurrent) {
+        const job = replay(concurrent);
+        database.exec("COMMIT");
+        return job;
+      }
+      id = Number(database.prepare(`
+        INSERT INTO video_jobs (renderer, template, status, input_json, started_at_utc, content_id)
+        VALUES ('other', ?, 'preparing', ?, ?, ?) RETURNING video_job_id
+      `).get(transcriptTemplate, JSON.stringify(input), now, contentId).video_job_id);
+      const event = this.recordEvent(id, "requested", "Audio transcription requested", "queued",
+        { sourceFileId }, sourceFileId, transcriptTemplate);
+      database.prepare("UPDATE video_jobs SET request_event_id = ? WHERE video_job_id = ?").run(event, id);
+      database.exec("COMMIT");
+    } catch (error) {
+      database.exec("ROLLBACK");
+      throw error;
+    }
+    return this.submit(id, input, {
+      version: 1, task: "session.transcribe", requestId, sourceBytes, sourceUrl, sourceFileId, recording,
+      outputUrls: { transcript: transcript.url, receipt: receipt.url },
+    }, transcriptTemplate, now);
+  }
+
+  async submit(id, input, spec, jobTemplate, now) {
+    const database = this.database;
+    const transcription = jobTemplate === transcriptTemplate;
     let accepted;
     try {
-      accepted = await this.runpod.submit({
-        version: 1, task: "session.extract", requestId, sourceBytes, sourceUrl, crop,
-        outputUrls: Object.fromEntries(Object.keys(keys).map((name, index) => [name, signed[index].url])),
-      });
+      accepted = await this.runpod.submit(spec);
     } catch (error) {
-      if (error.rejected) return this.fail(id, errorSummary(error));
+      const message = errorSummary(error, transcription ? "transcription" : "extraction");
+      if (error.rejected) return this.fail(id, message, jobTemplate);
       // A timed-out submit can still be accepted. Do not submit it twice.
       database.prepare("UPDATE video_jobs SET error_text = ?, updated_at_utc = ? WHERE video_job_id = ?")
-        .run(errorSummary(error), now, id);
-      return publicJob(this.row(id));
+        .run(message, now, id);
+      return publicJob(this.row(id, jobTemplate));
     }
     input.providerJobId = accepted.id;
     database.prepare("UPDATE video_jobs SET input_json = ?, status = 'rendering', updated_at_utc = ?, error_text = NULL WHERE video_job_id = ?")
       .run(JSON.stringify(input), now, id);
-    this.recordEvent(id, "submitted", "Extraction sent to RunPod", "processing", { providerJobId: accepted.id });
-    return publicJob(this.row(id));
+    this.recordEvent(id, "submitted", transcription ? "Transcription sent to RunPod" : "Extraction sent to RunPod",
+      "processing", { providerJobId: accepted.id }, null, jobTemplate);
+    return publicJob(this.row(id, jobTemplate));
   }
 
-  async receipt(input) {
+  async receipt(input, transcription = false) {
     const object = await this.r2.stat(input.keys.receipt);
     if (!object) return null;
     if (!Number.isInteger(object.byte_size) || object.byte_size < 1 || object.byte_size > 16_384) {
@@ -251,11 +361,20 @@ export class DirectorExtractions {
       chunks.push(chunk);
     }
     if (size !== object.byte_size) throw new Error("Incomplete extraction receipt.");
-    return validateReceipt(JSON.parse(Buffer.concat(chunks).toString("utf8")), input);
+    const report = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (!transcription) return validateReceipt(report, input);
+    if (report?.version !== 1 || report.requestId !== input.requestId
+      || !Number.isSafeInteger(report.durationMs) || report.durationMs < 1 || report.durationMs > ttlMs
+      || !Number.isSafeInteger(report.wordCount) || report.wordCount < 0
+      || !Number.isSafeInteger(report.transcript?.bytes) || report.transcript.bytes < 1
+      || report.transcript.bytes > 64 * 1024 ** 2 || !/^[a-f0-9]{64}$/u.test(report.transcript.sha256 ?? "")) {
+      throw new Error("The transcription receipt did not match the submitted job.");
+    }
+    return report;
   }
 
-  async status(id) {
-    const row = this.row(id);
+  async status(id, transcription = false) {
+    const row = this.row(id, transcription ? transcriptTemplate : template);
     if (terminal.has(row.status)) return publicJob(row);
     const running = this.refreshing.get(id);
     if (running) return running;
@@ -267,8 +386,13 @@ export class DirectorExtractions {
   async refresh(row) {
     const id = Number(row.video_job_id);
     const input = data(row);
-    const receipt = await this.receipt(input);
-    if (receipt) return this.finish(id, input, receipt);
+    const transcription = row.template === transcriptTemplate;
+    const label = transcription ? "transcription" : "extraction";
+    const verify = () => this.receipt(input, transcription);
+    const finish = (receipt) => transcription ? this.finishTranscription(id, input, receipt) : this.finish(id, input, receipt);
+    const fail = (message) => this.fail(id, message, row.template);
+    const receipt = await verify();
+    if (receipt) return finish(receipt);
     let result;
     if (input.providerJobId) {
       try { result = await this.runpod.status(input.providerJobId); }
@@ -277,28 +401,66 @@ export class DirectorExtractions {
     }
     if (result?.status === "COMPLETED") {
       // The upload can finish while the status request is in flight.
-      const completedReceipt = await this.receipt(input);
-      if (completedReceipt) return this.finish(id, input, completedReceipt);
-    }
-    if (result?.status === "COMPLETED") {
-      return this.fail(id, result.output?.error ? errorSummary({ message: result.output.error })
+      const completedReceipt = await verify();
+      if (completedReceipt) return finish(completedReceipt);
+      return fail(result.output?.error ? errorSummary({ message: result.output.error }, label)
         : "RunPod completed the job without a result receipt in R2.");
     }
     if (result) {
-      return this.fail(id, `RunPod ended the extraction (${result.status || "unknown"}).`);
+      return fail(`RunPod ended the ${label} (${result.status || "unknown"}).`);
     }
-    if (this.now() > input.requestedAtMs + ttlMs) return this.fail(id, "The extraction expired without a verified result.");
+    if (this.now() > input.requestedAtMs + ttlMs) return fail(`The ${label} expired without a verified result.`);
     return publicJob(row);
   }
 
-  fail(id, message) {
+  fail(id, message, jobTemplate = template) {
     const now = new Date(this.now()).toISOString();
     const changed = this.database.prepare(`
       UPDATE video_jobs SET status = 'error', error_text = ?, completed_at_utc = ?, updated_at_utc = ?
       WHERE video_job_id = ? AND status IN ('preparing', 'rendering')
     `).run(message, now, now, id);
-    if (changed.changes === 1) this.recordEvent(id, "failed", "Face and audio extraction failed", "error", { message });
-    return publicJob(this.row(id));
+    if (changed.changes === 1) this.recordEvent(id, "failed",
+      jobTemplate === transcriptTemplate ? "Audio transcription failed" : "Face and audio extraction failed",
+      "error", { message }, null, jobTemplate);
+    return publicJob(this.row(id, jobTemplate));
+  }
+
+  async finishTranscription(id, input, result) {
+    if ((await this.r2.stat(input.keys.transcript))?.byte_size !== result.transcript.bytes) {
+      throw inputError("The transcript could not be verified in R2.", 502);
+    }
+    const database = this.database;
+    database.exec("START TRANSACTION");
+    try {
+      const row = this.row(id, transcriptTemplate);
+      if (terminal.has(row.status)) {
+        database.exec("COMMIT");
+        return publicJob(row);
+      }
+      const filename = input.sourceFilename.replace(/\.[^.]+$/u, "").slice(0, 175) || "audio";
+      const file = this.ledger.r2FileByKey(this.r2.bucket, input.keys.transcript) ?? this.ledger.registerFile({
+        storagePath: input.keys.transcript, storageProvider: "r2", storageBucket: this.r2.bucket,
+        mimeType: "application/json", mediaKind: "document", originalFilename: `${filename}-transcript.json`,
+        sha256: result.transcript.sha256, byteSize: result.transcript.bytes,
+      });
+      if (row.content_id != null) {
+        database.prepare("DELETE FROM content_files_join WHERE content_id = ? AND file_role = 'transcript'").run(row.content_id);
+        linkContentFile(database, row.content_id, file.fileId, "transcript");
+      }
+      const now = new Date(this.now()).toISOString();
+      database.prepare(`
+        UPDATE video_jobs SET status = 'complete', output_file_id = ?, input_json = ?, error_text = NULL,
+          completed_at_utc = ?, updated_at_utc = ? WHERE video_job_id = ?
+      `).run(file.fileId, JSON.stringify({ ...data(row), wordCount: result.wordCount }), now, now, id);
+      this.recordEvent(id, "completed", "Word-timed transcript saved", "complete",
+        { sourceFileId: input.sourceFileId, transcriptFileId: file.fileId, wordCount: result.wordCount },
+        file.fileId, transcriptTemplate);
+      database.exec("COMMIT");
+      return publicJob(this.row(id, transcriptTemplate));
+    } catch (error) {
+      database.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   async finish(id, input, result) {

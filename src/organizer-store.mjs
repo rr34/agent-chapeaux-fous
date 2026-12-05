@@ -4061,6 +4061,16 @@ export class OrganizerStore {
     }
   }
 
+  directorContent(idValue) {
+    const id = identifier(idValue, "content id");
+    const item = this.getContent(id);
+    if (!item || item.groupArchivedAtUtc || !item.contentType.startsWith("video_")) {
+      throw new OrganizerInputError("Library video not found.", 404);
+    }
+    const { title, primaryFileId, groupName } = item;
+    return { id: Number(id), title, primaryFileId, groupName, sequence: item.sequence };
+  }
+
   directorFiles(idValue) {
     const id = identifier(idValue, "content id");
     const content = this.getContent(id);

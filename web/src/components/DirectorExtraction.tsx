@@ -129,9 +129,11 @@ function CropPicker({ src, remote, onChange }: { src: string; remote: boolean; o
   </div>;
 }
 
-export function DirectorExtraction({ open, localUrl, uploadedId, contentId, attachedId, onAttach }: {
+export function DirectorExtraction({ open, localUrl, uploadedId, contentId, attachedId, onAttach, onOutputsSaved, onUseAudio }: {
   open: boolean; localUrl: string; uploadedId: number | null;
   contentId?: number; attachedId: number | null; onAttach?: (fileId: number) => Promise<void>;
+  onOutputsSaved?: () => Promise<void>;
+  onUseAudio?: (file: { fileId: number; originalFilename: string }) => void;
 }) {
   const [files, setFiles] = useState<SourceFile[]>([]);
   const [selectedFile, setSelectedFile] = useState<number | null>(null);
@@ -179,11 +181,12 @@ export function DirectorExtraction({ open, localUrl, uploadedId, contentId, atta
       if (controller.signal.aborted) return;
       const fresh = results.flatMap((result) => result.status === "fulfilled" ? [result.value.job] : []);
       setJobs((previous) => previous.map((job) => fresh.find(({ id }) => id === job.id) ?? job));
+      if (fresh.some(({ status }) => status === "complete")) void onOutputsSaved?.();
       timer = window.setTimeout(() => void refresh(), 8000);
     };
     void refresh();
     return () => { controller.abort(); if (timer !== undefined) window.clearTimeout(timer); };
-  }, [open, pendingIds]);
+  }, [open, pendingIds, onOutputsSaved]);
 
   const sourceFileId = remoteFileId ?? uploadedId;
   const sourceUrl = remoteFileId ? (remotePreview?.fileId === remoteFileId ? remotePreview.url : "") : localUrl;
@@ -238,6 +241,10 @@ export function DirectorExtraction({ open, localUrl, uploadedId, contentId, atta
         {job.timing.width} × {job.timing.height} · R2 download {Math.round(job.timing.downloadMs / 1000)}s · extraction {Math.round(job.timing.extractMs / 1000)}s
       </p>}
       {job.faceFileId && job.audioFileId && <div className="director-actions">
+        {onUseAudio && <button type="button" className="button button--quiet" onClick={() =>
+          onUseAudio({ fileId: job.audioFileId!, originalFilename: job.sourceFilename.replace(/\.mp4$/iu, "") + "-audio.wav" })}>
+          Use audio for transcription
+        </button>}
         <button type="button" className="button button--quiet" onClick={() => setPreview(preview === job.id ? null : job.id)}>
           {preview === job.id ? "Hide outputs" : "Preview outputs"}
         </button>

@@ -11,7 +11,7 @@ import { TrackerSchedule } from "./components/TrackerSchedule";
 import { AccountScreen, CorrespondenceScreen, MusicScreen, useWebMusicPlayer } from "./components/AdditionalScreens";
 import AuthApp from "./AuthApp";
 import { SectionFilter } from "./components/SectionFilter";
-import { CodingSessionEditor } from "./components/CodingSessionEditor";
+import { CodingSessionEditor, type DirectorContent } from "./components/CodingSessionEditor";
 import { Markdown } from "./components/Markdown";
 import { ObjectSelectionProvider, objectSelectionKey, useObjectSelection } from "./components/ObjectSelectionContext";
 import { ContactCard } from "./components/object-cards/ContactCard";
@@ -2143,13 +2143,11 @@ function ThingsScreen() {
   </>;
 }
 
-function LibraryScreen() {
+function LibraryScreen({ openDirector }: { openDirector: (contentId?: number) => void }) {
   const [filterQuery, setFilterQuery] = useState("");
   const [serverQuery, setServerQuery] = useState("");
   const [selectedGroupId, setSelectedGroupId] = useState("all");
   const [addingContent, setAddingContent] = useState(false);
-  const [editingCodingSession, setEditingCodingSession] = useState(false);
-  const [uploadContent, setUploadContent] = useState<Entity | null>(null);
   const [addingGroup, setAddingGroup] = useState(false);
   const [editingContent, setEditingContent] = useState<Entity | null>(null);
   const [editingGroup, setEditingGroup] = useState<EditableGroup | null>(null);
@@ -2241,7 +2239,7 @@ function LibraryScreen() {
     <PageHeading eyebrow="Reference shelf" title="Content Library" detail="Reusable material and published content." groupFilter={<GroupButtonFilter value={selectedGroupId} onChange={setSelectedGroupId} options={libraryGroupOptions} totalCount={content.length} disabled={groupsLoading} />} actions={<>
       <button className="button button--quiet" type="button" onClick={() => setAddingGroup(true)}>Add group</button>
       <div className="library-content-actions">
-        <button className="button button--quiet" type="button" onClick={() => { setUploadContent(null); setEditingCodingSession(true); }}>Agent Director</button>
+        <button className="button button--quiet" type="button" onClick={() => openDirector()}>Agent Director</button>
         <button className="button" type="button" onClick={() => setAddingContent(true)}>Add content</button>
       </div>
     </>} />
@@ -2290,8 +2288,8 @@ function LibraryScreen() {
                 badges: [textKey(entity, "contentType").replaceAll("_", " "), textKey(entity, "contentStatus", "status").replaceAll("_", " ")],
               })}
               onEdit={() => setEditingContent(entity)}
-              actions={isVideo ? [{ key: "upload-content", label: "Upload content",
-                onClick: () => { setUploadContent(entity); setEditingCodingSession(true); } }] : undefined}
+              actions={isVideo ? [{ key: "manage-content", label: "Manage content",
+                onClick: () => openDirector(Number(entity.id)) }] : undefined}
               details={transcript ? <details className="library-transcript"><summary>Transcript</summary><p>{transcript}</p></details> : undefined}
               controls={<ObjectSelectionControls identity={genericEntityIdentity("content", entity)} subject={`library ${title}`} />}
             />;
@@ -2299,16 +2297,6 @@ function LibraryScreen() {
         </ul> : <p className="library-group-empty">No items in this group.</p>}
       </section>)}
     </div>}
-    <CodingSessionEditor
-      key={uploadContent?.id ?? "director"}
-      open={editingCodingSession}
-      groups={libraryGroupOptions}
-      selectedGroupId={selectedGroupId}
-      content={uploadContent ? { id: Number(uploadContent.id), title: textKey(uploadContent, "title"),
-        groupId: String(uploadContent.groupId), primaryFileId: Number(uploadContent.primaryFileId) || null } : undefined}
-      onRecordingAttached={reloadLibrary}
-      onClose={() => setEditingCodingSession(false)}
-    />
     {addingContent && <LibraryContentEditor
       groups={groupData?.groups || []}
       initialGroupId={selectedGroupId === "all" ? undefined : Number(selectedGroupId)}
@@ -2757,9 +2745,42 @@ function DailyPaperRoute() {
   return data ? <DailyPaper model={data} /> : null;
 }
 
+function directorRoute(view: string) {
+  return /^director(?:\/([1-9]\d*))?$/u.exec(view);
+}
+
+function workspaceView() {
+  const view = location.hash.slice(1);
+  return directorRoute(view) || navigation.some(([id]) => id === view) ? view : "agent";
+}
+
+function DirectorScreen({ contentId }: { contentId?: string }) {
+  const { data, error, loading, reload } = useApi<{ content: DirectorContent }>(
+    contentId ? `/api/director/content/${contentId}` : null,
+  );
+  const library = useApi<{ content: Entity[] }>(contentId ? null : "/api/content-items?limit=1000");
+  const content = data?.content;
+  const libraryVideos = library.data?.content.filter((item) => textKey(item, "contentType").startsWith("video_")) ?? [];
+  const currentError = contentId ? error : library.error;
+  return <>
+    <PageHeading eyebrow="Content Library" title="Agent Director"
+      detail={content ? `${content.groupName} · ${content.sequence == null ? "" : `#${content.sequence} · `}${content.title}` : undefined}
+      actions={<a className="button button--quiet" href="#content">Back to Content Library</a>} />
+    {(contentId ? loading : library.loading) && <Loading />}
+    {currentError != null && <ErrorState error={currentError} retry={contentId ? reload : library.reload} />}
+    {content && <CodingSessionEditor key={content.id} content={content} />}
+    {!contentId && library.data && <section className="coding-session-list">
+      <h2>Choose a video</h2>
+      {libraryVideos.length ? <ul>{libraryVideos.map((item) => <li key={item.id}>
+        <a href={`#director/${item.id}`}>{textKey(item, "groupName")} · {item.sequence != null && `#${item.sequence} · `}{item.title}</a>
+      </li>)}</ul> : <Empty>Add a video in Content Library to open it in Director.</Empty>}
+    </section>}
+  </>;
+}
+
 function Workspace() {
-  const fromHash = location.hash.slice(1);
-  const [view, setView] = useState(navigation.some(([id]) => id === fromHash) ? fromHash : "agent");
+  const [view, setView] = useState(workspaceView);
+  const director = directorRoute(view);
   const [experience, setExperience] = useState<"full" | "light" | null>(null);
   const musicPlayer = useWebMusicPlayer(view === "music");
   const [calendarGenerationNotice, setCalendarGenerationNotice] = useState<string | null>(null);
@@ -2773,6 +2794,11 @@ function Workspace() {
   const [traceRequestId, setTraceRequestId] = useState<string | null>(null);
   const [requestTrace, setRequestTrace] = useState<RequestTrace | null>(null);
   const [traceError, setTraceError] = useState<unknown>(null);
+  useEffect(() => {
+    const sync = () => setView(workspaceView());
+    window.addEventListener("hashchange", sync);
+    return () => window.removeEventListener("hashchange", sync);
+  }, []);
   useEffect(() => {
     let active = true;
     void fetch("/api/auth/session", { cache: "no-store" }).then(async (response) => {
@@ -2794,7 +2820,9 @@ function Workspace() {
     const nextUrl = new URL(location.href);
     nextUrl.searchParams.delete("managedPersonId");
     nextUrl.hash = next;
-    history.replaceState(null, "", `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`);
+    const path = `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`;
+    if (director || directorRoute(next)) history.pushState(null, "", path);
+    else history.replaceState(null, "", path);
     setView(next);
   };
   const changeObjectSelections = (identities: SelectedObjectCandidate[], selected: boolean) => {
@@ -2893,12 +2921,13 @@ function Workspace() {
   else if (view === "routine") screen = <RoutineScreen onGenerated={(message) => { setCalendarGenerationNotice(message); go("calendar"); }} />;
   else if (view === "journal") screen = <JournalScreen />;
   else if (view === "account") screen = <AccountScreen usage={<UsageScreen />} />;
-  else if (view === "content") screen = <LibraryScreen />;
+  else if (view === "content") screen = <LibraryScreen openDirector={(id) => go(id === undefined ? "director" : `director/${id}`)} />;
+  else if (director) screen = <DirectorScreen key={view} contentId={director[1]} />;
   else if (view === "files") screen = <FilesScreen />;
   else if (view === "music") screen = <MusicScreen player={musicPlayer} />;
   else if (view === "correspondence") screen = <CorrespondenceScreen />;
   else screen = <GenericScreen kind={view as keyof typeof genericScreens} />;
-  return <ObjectSelectionProvider selections={agentObjectSelections} toggleSelection={toggleObjectSelection} changeSelections={changeObjectSelections}><div className={`app-shell${musicPlayer.queue.length ? " has-music-player" : ""}`}><aside className="sidebar"><a className="brand" href="/app"><img src="/brand/icon-192-opaque.png" alt="" /><span>Time v3<br />Agent</span></a><nav>{visibleNavigation.map(([id, label]) => <button className={view === id ? "active" : ""} onClick={() => go(id)} key={id}><NavigationIcon id={id} label={label} />{label}</button>)}</nav></aside><main className="workspace">{screen}</main>{musicPlayer.element}{experience !== "light" && <AgentComposer
+  return <ObjectSelectionProvider selections={agentObjectSelections} toggleSelection={toggleObjectSelection} changeSelections={changeObjectSelections}><div className={`app-shell${musicPlayer.queue.length ? " has-music-player" : ""}${director ? " app-shell--director" : ""}`}><aside className="sidebar"><a className="brand" href="/app"><img src="/brand/icon-192-opaque.png" alt="" /><span>Time v3<br />Agent</span></a><nav>{visibleNavigation.map(([id, label]) => <button className={view === id || (director && id === "content") ? "active" : ""} onClick={() => go(id)} key={id}><NavigationIcon id={id} label={label} />{label}</button>)}</nav></aside><main className="workspace">{screen}</main>{musicPlayer.element}{experience !== "light" && <AgentComposer
     text={agentDraft}
     setText={setAgentDraft}
     selections={agentObjectSelections}

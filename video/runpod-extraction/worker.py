@@ -16,6 +16,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 MAX_SOURCE_BYTES = 32 * 1024 ** 3
 MAX_OUTPUT_BYTES = 5 * 1024 ** 3 - 1024 ** 2
 ALLOWED_OUTPUTS = {"face": "video/mp4", "audio": "audio/wav", "receipt": "application/json"}
+TRANSCRIPTION_OUTPUTS = {"transcript": "application/json", "receipt": "application/json"}
+TRANSCRIPTION_MODEL = "small"
 
 
 class ExtractionError(Exception):
@@ -200,14 +202,102 @@ def run_extraction(spec):
         return report
 
 
-def handler(event):
+def transcribe_audio(audio, spec):
+    from faster_whisper import WhisperModel
+
+    global whisper_model
+    if whisper_model is None:
+        whisper_model = WhisperModel(
+            TRANSCRIPTION_MODEL, device="cpu", compute_type="int8",
+            cpu_threads=len(os.sched_getaffinity(0)),
+        )
+    segments, info = whisper_model.transcribe(
+        str(audio), beam_size=5, vad_filter=True, word_timestamps=True,
+    )
+
+    def timed(entry):
+        return {"startMs": round(entry.start * 1000), "endMs": round(entry.end * 1000)}
+
+    transcript_segments = []
+    for segment in segments:
+        transcript_segments.append({
+            **timed(segment), "text": segment.text, "avgLogprob": segment.avg_logprob,
+            "noSpeechProbability": segment.no_speech_prob,
+            "words": [
+                {**timed(word), "word": word.word, "probability": word.probability}
+                for word in segment.words or []
+            ],
+        })
+    return {
+        "version": 1, "requestId": spec["requestId"], "sourceAudioFileId": spec["sourceFileId"],
+        "recording": spec.get("recording"), "timebase": "audio_elapsed_ms",
+        "durationMs": round(info.duration * 1000), "model": TRANSCRIPTION_MODEL,
+        "language": info.language, "languageProbability": info.language_probability,
+        "text": "".join(segment["text"] for segment in transcript_segments).strip(),
+        "segments": transcript_segments,
+    }
+
+
+whisper_model = None
+
+
+def decode_audio(source, pcm):
     try:
-        return run_extraction(event.get("input") or {})
+        subprocess.run([
+            os.environ.get("FFMPEG", "ffmpeg"), "-nostdin", "-hide_banner", "-v", "error",
+            "-protocol_whitelist", "file,pipe", "-i", str(source),
+            "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(pcm),
+        ], check=True, capture_output=True, timeout=15 * 60)
+    except (OSError, subprocess.SubprocessError):
+        raise ExtractionError("FFmpeg could not decode the audio clip.") from None
+
+
+def run_transcription(spec):
+    request_id = spec.get("requestId")
+    if spec.get("version") != 1 or not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9-]{36}", request_id):
+        raise ExtractionError("Invalid transcription request.")
+    size = spec.get("sourceBytes")
+    source_file_id = spec.get("sourceFileId")
+    if type(size) is not int or not 0 < size <= 4 * 1024 ** 3 or type(source_file_id) is not int or source_file_id < 1:
+        raise ExtractionError("Invalid audio file.")
+    source = r2_url(spec.get("sourceUrl"))
+    output = spec.get("outputUrls") or {}
+    urls = {name: r2_url(output.get(name)) for name in TRANSCRIPTION_OUTPUTS}
+    with TemporaryDirectory(prefix="director-audio-") as directory:
+        root = Path(directory)
+        audio, transcript, receipt = (root / name for name in ("audio", "transcript.json", "result.json"))
+        download(source, audio, size)
+        _, audio_track, duration, _ = media_probe(audio)
+        if not audio_track or not 0 < duration <= 24 * 60 * 60 * 1000:
+            raise ExtractionError("Choose audio with a known duration of up to 24 hours.")
+        pcm = root / "audio.wav"
+        decode_audio(audio, pcm)
+        result = transcribe_audio(pcm, spec)
+        transcript.write_text(json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":")), encoding="utf-8")
+        if transcript.stat().st_size > 64 * 1024 ** 2:
+            raise ExtractionError("The word-timed transcript exceeds 64 MiB.")
+        report = {
+            "version": 1, "requestId": request_id, "durationMs": result["durationMs"],
+            "wordCount": sum(len(segment["words"]) for segment in result["segments"]),
+            "transcript": {"bytes": transcript.stat().st_size, "sha256": digest(transcript)},
+        }
+        put(urls["transcript"], transcript, TRANSCRIPTION_OUTPUTS["transcript"])
+        receipt.write_text(json.dumps(report), encoding="utf-8")
+        put(urls["receipt"], receipt, TRANSCRIPTION_OUTPUTS["receipt"])
+        return report
+
+
+def handler(event):
+    spec = event.get("input") or {}
+    transcription = isinstance(spec, dict) and spec.get("task") == "session.transcribe"
+    try:
+        return run_transcription(spec) if transcription else run_extraction(spec)
     except ExtractionError as error:
         return {"error": str(error)}
     except Exception:
         # Do not echo provider input or signed URLs in external logs.
-        return {"error": "The extraction worker encountered an unexpected media or transfer error."}
+        task = "transcription" if transcription else "extraction"
+        return {"error": f"The {task} worker encountered an unexpected media or transfer error."}
 
 
 if __name__ == "__main__":

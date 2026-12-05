@@ -1840,6 +1840,14 @@ const server = http.createServer(async (request, response) => {
       return;
     }
     const contentMatch = /^\/api\/content-items\/(\d+)$/.exec(url.pathname);
+    const directorContentMatch = /^\/api\/director\/content\/(\d+)$/u.exec(url.pathname);
+    if (request.method === "GET" && directorContentMatch) {
+      if (request.timev3Auth?.person.experience !== "full") {
+        throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
+      }
+      sendJson(response, 200, { content: organizer.directorContent(directorContentMatch[1]) });
+      return;
+    }
     if (request.method === "GET" && url.pathname === "/api/music") {
       const result = ledger.listFiles({
         query: url.searchParams.get("query"),
@@ -1923,7 +1931,7 @@ const server = http.createServer(async (request, response) => {
         return;
       }
       const preview = fileDownloadMatch[2] === "preview";
-      if (preview && !["video/mp4", "audio/wav"].includes(file.mime_type)) {
+      if (preview && !["video/mp4", "audio/wav", "audio/x-wav", "audio/mpeg", "audio/mp3", "audio/mp4", "audio/x-m4a"].includes(file.mime_type)) {
         sendJson(response, 404, { error: "This file has no media preview." });
         return;
       }
@@ -2074,32 +2082,41 @@ const server = http.createServer(async (request, response) => {
       sendJson(response, 200, { file });
       return;
     }
-    const extractionRoute = /^\/api\/director\/extractions(?:\/(\d+))?$/u.exec(url.pathname);
-    if (extractionRoute && ["GET", "POST"].includes(request.method)) {
+    const directorJobRoute = /^\/api\/director\/(extractions|transcriptions)(?:\/(\d+))?$/u.exec(url.pathname);
+    if (directorJobRoute && ["GET", "POST"].includes(request.method)) {
       if (request.timev3Auth?.person.experience !== "full") {
         throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
       }
-      if (request.method === "GET" && !extractionRoute[1]) {
+      const [, jobType, jobId] = directorJobRoute;
+      const transcription = jobType === "transcriptions";
+      const label = transcription ? "transcription" : "extraction";
+      if (request.method === "GET" && !jobId) {
+        const contentId = url.searchParams.get("contentId");
+        if (transcription) organizer.directorContent(contentId);
         sendJson(response, 200, {
-          configured: Boolean(directorExtractions && runpodExtraction), jobs: directorExtractions?.list(url.searchParams.get("contentId")) ?? [],
-          sources: directorExtractions?.sources() ?? [],
+          configured: Boolean(directorExtractions && runpodExtraction),
+          jobs: directorExtractions?.list(contentId, transcription) ?? [],
+          sources: (transcription ? directorExtractions?.audioSources(contentId) : directorExtractions?.sources()) ?? [],
         });
         return;
       }
       if (!directorExtractions || !runpodExtraction) {
-        throw Object.assign(new Error("RunPod extraction needs a configured R2 bucket, endpoint ID, and API key."), { statusCode: 503 });
+        throw Object.assign(new Error(`RunPod ${label} needs a configured R2 bucket, endpoint ID, and API key.`), { statusCode: 503 });
       }
       if (request.method === "GET") {
-        sendJson(response, 200, { job: await directorExtractions.status(Number(extractionRoute[1])) });
-      } else if (!extractionRoute[1]) {
+        sendJson(response, 200, { job: await directorExtractions.status(Number(jobId), transcription) });
+      } else if (!jobId) {
         requireRequestOrigin(request, new URL(config.publicUrl).origin);
         const rate = identityStore.rateLimit({
-          action: "director_extraction", subject: String(currentPersonId()), maximum: 12, windowSeconds: 3600,
+          action: `director_${label}`, subject: String(currentPersonId()), maximum: 12, windowSeconds: 3600,
         });
-        if (!rate.allowed) throw Object.assign(new Error("Too many extractions started. Try again later."), { statusCode: 429 });
-        sendJson(response, 202, { job: await directorExtractions.create((await readJson(request, 8192)) ?? {}) });
+        if (!rate.allowed) throw Object.assign(new Error(`Too many ${jobType} started. Try again later.`), { statusCode: 429 });
+        const input = (await readJson(request, 8192)) ?? {};
+        if (transcription) organizer.directorContent(input.contentId);
+        const job = await (transcription ? directorExtractions.transcribe(input) : directorExtractions.create(input));
+        sendJson(response, 202, { job });
       } else {
-        sendJson(response, 405, { error: "Use the extraction collection to submit a job." });
+        sendJson(response, 405, { error: "Use the Director job collection to submit a job." });
       }
       return;
     }
@@ -2240,11 +2257,11 @@ function refreshExtractions() {
   if (!store.status.ready || extractionRefresh) return;
   const people = [...new Set([config.legacyPersonId, ...(identityStore?.activePersonIds() ?? [])])];
   extractionRefresh = Promise.all(people.map((personId) => runWithPerson(personId, async () => {
-    for (const id of directorExtractions.pendingIds()) {
+    for (const { id, transcription } of directorExtractions.pendingIds()) {
       try {
-        await directorExtractions.status(id);
+        await directorExtractions.status(id, transcription);
       } catch (error) {
-        console.error(`[agent-slayer] Could not verify extraction #${id} (${error.statusCode || error.name}).`);
+        console.error(`[agent-slayer] Could not verify Director job #${id} (${error.statusCode || error.name}).`);
       }
     }
   }))).catch(() => console.error("[agent-slayer] Could not list pending extractions."))
