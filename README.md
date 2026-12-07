@@ -1444,7 +1444,7 @@ fallback. Local files and ephemeral generated media continue to be served by
 the application.
 
 In the Content Library, Agent Director offers direct uploads for MP4
-recordings (up to 32 GiB) and keyboard JSONL files (up to 64 MiB). Configure
+recordings (up to 32 GiB) and WAV, MP3, or M4A audio (up to 4 GiB). Configure
 the private bucket CORS policy to allow `PUT` from the exact Agent web origin
 and allow the `Content-Type` header. The app encrypts and authenticates each
 upload session, binds it to the owner and expected byte count, and expires it
@@ -1602,15 +1602,30 @@ Video production uses `SLAYER_VIDEO_OUTPUT_ROOT`, `SLAYER_TTS_MODEL`,
 On a video card in Content Library, **Manage content** opens the full-width
 Agent Director page for that item. The page URL uses the content item's
 primary key and loads its current group and sequence from the Library.
-A recording, keyboard log, face crop, and extracted audio each
-link to the same card in `content_files_join` with their production roles.
-The primary file still supplies the card's download. Earlier recording
-links survive replacement. Keyboard capture, transcript, and summary each
-have one current file role. Use the original MP4's playback timeline to
-review their coverage. Images and short exports can cover a different range.
+The page flows through **Sources**, **Clean up**, and **Use in video**. Media,
+text sources, and processing actions use the same row layout. Recordings,
+face crops, and audio link to the item in `content_files_join`. The primary
+file supplies the card's download, and earlier recording links survive
+replacement. Existing keyboard files and transcript attachments remain
+available under Sources.
+
+`metadata_tracks` stores one row per track with an integer primary key and
+exactly one owner, either a Library item or a media file. When Director
+imports UTF-8 TXT, JSON, JSONL, NDJSON, or pasted text up to 4 MiB, it
+preserves the original text and filename in MariaDB. Text imports create
+no Files row or R2 object. `track_json` is application-validated `LONGTEXT`
+for corrections and source facts. The review UI loads a track's payload
+on demand and can download the original text. The indexed search in
+Director covers original text and the searchable projection of working
+text and transcripts.
 
 The Director plan is application-validated JSON text in
-`content_items.director_json`. Original plans can retain clip drafts without
+`content_items.director_json`. It stores selected tracks, two keyboard
+sync points, orientation, opening, credits, and the thumbnail hook. Sync
+points map the keyboard's elapsed microseconds onto the recording clock.
+Keyboard activity before the recording can have negative aligned times.
+The plan stores placement and presentation separately from the track data.
+Original plans can retain clip drafts without
 assigning sequence numbers. The promotion operation atomically moves one
 draft's plan to a numbered child and keeps its exact recording and time
 range. Both items can reference the same stored bytes. The child's
@@ -1632,10 +1647,12 @@ versioned JSON contains the full text, ordered segments, each word's start
 and end in milliseconds on the audio playback timeline, and word
 probabilities. The audio duration includes leading and trailing silence.
 For audio extracted by Director, the JSON also identifies the original
-recording and the audio track's start offset in that recording. The latest
-successful transcription becomes the Library item's current transcript attachment.
-Earlier transcript files remain in Files. The job continues when you leave
-Director.
+recording and the audio track's start offset in that recording. Agent verifies
+the worker's staged output and stores it as a track owned by the audio file.
+On success it removes the temporary R2 output and receipt. Review can play
+a segment excerpt and correct words without changing their source timings
+or confidence scores. Earlier transcript files remain in Files, and the
+job continues when you leave Director.
 
 See [RunPod worker deployment](#runpod-worker-deployment) for the publish
 command. Remote frame previews use `GET` from the Agent web origin in the

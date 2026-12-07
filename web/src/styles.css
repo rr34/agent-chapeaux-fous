@@ -509,6 +509,22 @@ button.editable-object-content:focus-visible, button.todo-item-content:focus-vis
 .coding-session-list ul { display: grid; gap: 10px; padding-left: 22px; }
 .coding-session-fields, .coding-session-fields fieldset { display: grid; gap: 14px; }
 .coding-session-fields { padding-top: 14px; }
+.director-stage { display: grid; gap: 14px; min-width: 0; margin-bottom: 20px; }
+.director-stage > h2 { margin: 0; font: 600 30px/1.1 "Newsreader", Georgia, serif; }
+.director-row {
+  display: grid; grid-template-columns: minmax(10rem, .32fr) minmax(0, 1fr); gap: 18px;
+  border: 1px solid var(--line); border-radius: 9px; padding: 14px; min-width: 0;
+}
+.director-row > header, .director-row-body, .director-operation { display: grid; gap: 8px; min-width: 0; align-content: start; }
+.director-row > header { overflow-wrap: anywhere; }
+.director-row > header h3 { margin: 0; font-size: 15px; }
+.director-row > header span { color: var(--muted); font-size: 12px; }
+.director-row-body label { display: grid; gap: 6px; color: var(--muted); font-size: 12px; font-weight: 700; }
+.director-words { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; }
+.director-words input { width: 100%; }
+@media (max-width: 700px) {
+  .director-row { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+}
 .coding-session-fields fieldset { min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: 9px; }
 .coding-session-fields legend { padding: 0 4px; font-weight: 700; font-size: 13px; }
 .coding-session-fields label, .coding-session-fields input, .coding-session-fields select { min-width: 0; }

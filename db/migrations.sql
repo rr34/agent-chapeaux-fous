@@ -16,6 +16,54 @@
 --   <schema and data SQL>
 --   -- end migration 0032
 
+-- migration 0079: director-metadata-tracks
+-- writer downtime: required while extending file roles and adding the track catalog.
+-- locking: the file link table and views take metadata locks. No files are read or copied.
+-- recovery: keep writers stopped and rerun this replayable block.
+
+ALTER TABLE p_content_files_join MODIFY COLUMN file_role
+  ENUM('primary', 'recording', 'keyboard_capture', 'transcript', 'summary', 'face_crop', 'extracted_audio', 'cover', 'export', 'source_audio') NOT NULL
+  COMMENT 'How the item uses the file.';
+
+CREATE TABLE IF NOT EXISTS p_metadata_tracks (
+  track_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  person_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  content_id BIGINT UNSIGNED NULL,
+  file_id BIGINT UNSIGNED NULL,
+  track_kind VARCHAR(40) NOT NULL,
+  label VARCHAR(255) NOT NULL,
+  original_filename VARCHAR(255) NULL,
+  original_text LONGTEXT NULL,
+  track_json LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+  search_text LONGTEXT NOT NULL,
+  import_key CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+  revision INT UNSIGNED NOT NULL DEFAULT 1,
+  created_at_utc DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at_utc DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (track_id),
+  UNIQUE KEY metadata_tracks_import (person_id, import_key),
+  KEY metadata_tracks_content (person_id, content_id, track_id),
+  KEY metadata_tracks_file (person_id, file_id, track_id),
+  FULLTEXT KEY metadata_tracks_fulltext (original_text, search_text),
+  CONSTRAINT metadata_tracks_one_owner CHECK ((content_id IS NULL) <> (file_id IS NULL)),
+  CONSTRAINT metadata_tracks_content_fk FOREIGN KEY (person_id, content_id)
+    REFERENCES p_content_items (person_id, content_id) ON DELETE CASCADE,
+  CONSTRAINT metadata_tracks_file_fk FOREIGN KEY (person_id, file_id)
+    REFERENCES p_files (person_id, file_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='Director source metadata. JSON payloads use source time. Usage and presentation live in the Library plan.';
+
+CREATE OR REPLACE ALGORITHM=MERGE SQL SECURITY INVOKER VIEW metadata_tracks AS
+SELECT track_id, content_id, file_id, track_kind, label, original_filename, original_text,
+       track_json, search_text, import_key, revision, created_at_utc, updated_at_utc
+FROM p_metadata_tracks WHERE person_id = timev3_current_person_id()
+WITH CASCADED CHECK OPTION;
+
+CREATE OR REPLACE TRIGGER t3_person_insert_metadata_tracks BEFORE INSERT ON p_metadata_tracks
+FOR EACH ROW SET NEW.person_id = timev3_current_person_id();
+
+-- end migration 0079
+
 -- migration 0078: retire-native-payments
 -- writer downtime: required while removing the native payments schema and replacing dependent views and triggers.
 -- locking: the view and table changes take metadata locks. Narrowing the Network enum may rebuild its index table.

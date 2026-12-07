@@ -3,12 +3,13 @@ import { uploadDirectorSource } from "../r2-multipart";
 import { DirectorExtraction } from "./DirectorExtraction";
 import { api } from "../api";
 import { useApi } from "../hooks";
+import { DirectorRow, DirectorTextImport, DirectorTrackRow, type DirectorTrackList } from "./DirectorMetadata";
+import { DirectorPlan } from "./DirectorPlan";
 
 type DirectorFile = { fileId: number; role: string; filename: string | null };
 export type DirectorContent = { id: number; title: string; groupName: string; sequence: number | null; primaryFileId: number | null };
 const sourceLabels = {
   recording: { name: "OBS recording (MP4)", button: "Upload recording", accept: ".mp4,video/mp4" },
-  keyboard: { name: "Keyboard log (JSONL)", button: "Upload keyboard log", accept: ".jsonl,.ndjson,application/x-ndjson" },
   audio: { name: "Audio clip (WAV, MP3, or M4A)", button: "Upload audio", accept: ".wav,.mp3,.m4a" },
 };
 
@@ -76,68 +77,58 @@ function DirectorSourceUpload({ kind, replacing = false, onSelect, onSaved }: {
 }
 
 export function CodingSessionEditor({ content }: { content: DirectorContent }) {
-  const [orientation, setOrientation] = useState("portrait");
   const [recording, setRecording] = useState<File | null>(null);
   const [recordingUrl, setRecordingUrl] = useState("");
   const [uploadedRecordingId, setUploadedRecordingId] = useState<number | null>(null);
+  const [attachedId, setAttachedId] = useState(content.primaryFileId);
   const attachedFile = useRef(content.primaryFileId);
-  const [attachedId, setAttachedId] = useState(attachedFile.current);
   const [attachError, setAttachError] = useState("");
   const attaching = useRef(false);
-  const [files, setFiles] = useState<DirectorFile[]>([]);
-  const [uploadedKeyboardId, setUploadedKeyboardId] = useState<number | null>(null);
-  const keyboardFile = useRef<number | null>(null);
-  const [keyboardBusy, setKeyboardBusy] = useState(false);
-  const [extractedAudio, setExtractedAudio] = useState<{ fileId: number; originalFilename: string } | null>(null);
+  const [selectedAudio, setSelectedAudio] = useState<AudioSource | null>(null);
+  const pendingAudio = useRef<File | null>(null);
+  const [unattachedAudio, setUnattachedAudio] = useState<number | null>(null);
+  const [search, setSearch] = useState("");
+  const [query, setQuery] = useState("");
   const contentId = content.id;
-  const filesUrl = `/api/content-items/${contentId}/director-files`;
-
-  const refreshFiles = useCallback(async (signal?: AbortSignal) => {
-    try {
-      const result = await api<{ files: DirectorFile[] }>(filesUrl, { signal });
-      if (signal?.aborted) return;
-      keyboardFile.current = result.files.find(({ role }) => role === "keyboard_capture")?.fileId ?? null;
-      setFiles(result.files);
-    } catch (error) {
-      if (!signal?.aborted) setAttachError(error instanceof Error ? error.message : "Could not load attached files.");
-    }
-  }, [filesUrl]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    void refreshFiles(controller.signal);
-    return () => controller.abort();
-  }, [refreshFiles]);
+  const tracksUrl = `/api/content-items/${contentId}/metadata-tracks`;
+  const sources = useApi<{ files: DirectorFile[] }>(`/api/content-items/${contentId}/director-files`);
+  const catalog = useApi<DirectorTrackList>(tracksUrl);
+  const searchResults = useApi<DirectorTrackList>(query ? `${tracksUrl}?q=${encodeURIComponent(query)}` : null);
+  const files = sources.data?.files ?? [];
+  const tracks = catalog.data?.tracks ?? [];
+  const results = query ? searchResults : catalog;
+  const visibleTracks = results.data?.tracks ?? [];
+  const refreshAll = useCallback(async () => {
+    await Promise.all([sources.reload(), catalog.reload(), searchResults.reload()]);
+  }, [sources.reload, catalog.reload, searchResults.reload]);
 
   async function attachRecording(fileId: number) {
     if (attaching.current) return;
     attaching.current = true;
     setAttachError("");
     try {
-      await api(`/api/content-items/${content.id}/recording`, {
+      await api(`/api/content-items/${contentId}/recording`, {
         method: "PUT", body: JSON.stringify({ fileId, previousFileId: attachedFile.current }),
       });
       attachedFile.current = fileId;
       setAttachedId(fileId);
-      await refreshFiles();
+      await sources.reload();
     } catch (error) {
       setAttachError(error instanceof Error ? error.message : "Could not attach the recording.");
     } finally { attaching.current = false; }
   }
 
-  async function attachKeyboard(fileId: number) {
-    if (keyboardBusy) return;
-    setKeyboardBusy(true);
+  async function attachAudio(fileId: number) {
+    setUnattachedAudio(null);
     setAttachError("");
     try {
-      await api(`/api/content-items/${contentId}/keyboard-capture`, {
-        method: "PUT", body: JSON.stringify({ fileId, previousFileId: keyboardFile.current }),
-      });
-      await refreshFiles();
-      setUploadedKeyboardId(null);
+      await api(`/api/content-items/${contentId}/director-audio`, { method: "PUT", body: JSON.stringify({ fileId }) });
+      setSelectedAudio({ fileId, originalFilename: pendingAudio.current?.name ?? null });
+      await refreshAll();
     } catch (error) {
-      setAttachError(error instanceof Error ? error.message : "Could not attach the keyboard log.");
-    } finally { setKeyboardBusy(false); }
+      setUnattachedAudio(fileId);
+      setAttachError(error instanceof Error ? error.message : "Could not attach the audio.");
+    }
   }
 
   useEffect(() => {
@@ -146,61 +137,70 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
     return () => { if (url) URL.revokeObjectURL(url); };
   }, [recording]);
 
+  const fileNames: Record<string, string> = { primary: "Primary file", recording: "Recording", keyboard_capture: "Keyboard log",
+    transcript: "Transcript file", face_crop: "Face crop", extracted_audio: "Extracted audio", source_audio: "Source audio",
+    cover: "Cover", export: "Export", summary: "Summary" };
+  const distinctFiles = new Map<number, DirectorFile>();
+  for (const file of files) {
+    if (!distinctFiles.has(file.fileId) || file.role !== "primary") distinctFiles.set(file.fileId, file);
+  }
+
   return <div className="coding-session-fields">
-      <div className="object-editor-grid">
-        <label>Output orientation<select value={orientation} onChange={(event) => setOrientation(event.target.value)}>
-          <option value="portrait">Portrait (2:3)</option>
-          <option value="landscape">Landscape (3:2)</option>
-        </select></label>
-      </div>
-      <fieldset>
-        <legend>Source files</legend>
-        <div className="object-editor-grid">
-          <DirectorSourceUpload kind="recording" replacing={attachedId !== null}
-            onSelect={(file) => { setRecording(file); setUploadedRecordingId(null); }}
-            onSaved={(id) => { setUploadedRecordingId(id); void attachRecording(id); }} />
-          <DirectorSourceUpload kind="keyboard" onSelect={() => setUploadedKeyboardId(null)}
-            onSaved={(id) => { setUploadedKeyboardId(id); void attachKeyboard(id); }} />
-        </div>
-        {uploadedKeyboardId !== null && !keyboardBusy && <div className="director-actions">
-          <button type="button" className="button button--quiet" onClick={() => void attachKeyboard(uploadedKeyboardId)}>Attach uploaded keyboard log</button>
-        </div>}
-        {files.length > 0 && <details className="library-transcript">
-          <summary>Attached files</summary>
-          <ul>{files.map((file) => <li key={`${file.role}:${file.fileId}`}>
-            {file.role.replaceAll("_", " ")} · <a href={`/api/files/${file.fileId}/download`}>{file.filename || `File #${file.fileId}`}</a>
-          </li>)}</ul>
-        </details>}
-      </fieldset>
-      <DirectorExtraction open localUrl={recordingUrl} uploadedId={uploadedRecordingId}
-        contentId={contentId} attachedId={attachedId} onAttach={attachRecording} onUseAudio={setExtractedAudio}
-        onOutputsSaved={refreshFiles} />
-      <DirectorTranscription contentId={contentId} extractedAudio={extractedAudio}
-        attachedAudio={files.filter(({ role }) => role === "extracted_audio")}
-        onSaved={refreshFiles} />
+    <section className="director-stage" aria-labelledby="director-sources">
+      <h2 id="director-sources">Sources</h2>
+      <DirectorRow title="Recording">
+        <DirectorSourceUpload kind="recording" replacing={attachedId !== null}
+          onSelect={(file) => { setRecording(file); setUploadedRecordingId(null); }}
+          onSaved={(id) => { setUploadedRecordingId(id); void attachRecording(id); }} />
+      </DirectorRow>
+      <DirectorRow title="Audio">
+        <DirectorSourceUpload kind="audio" onSelect={(file) => { pendingAudio.current = file; }}
+          onSaved={(id) => void attachAudio(id)} />
+        {unattachedAudio != null && <div><button type="button" className="button button--quiet"
+          onClick={() => void attachAudio(unattachedAudio)}>Attach uploaded audio</button></div>}
+      </DirectorRow>
+      <DirectorTextImport endpoint={tracksUrl} onSaved={refreshAll} />
       {attachError && <p className="inline-error" role="alert">{attachError}</p>}
-      <fieldset>
-        <legend>Codex chats</legend>
-        <div className="object-editor-grid">
-          <label>First chat<textarea rows={4} /></label>
-          <label>Second chat (optional)<textarea rows={4} /></label>
-        </div>
-      </fieldset>
-      <fieldset>
-        <legend>Opening, credits, and cover</legend>
-        <div className="object-editor-grid">
-          <label>Opening text<textarea rows={2} maxLength={300} /></label>
-          <label>Credits<textarea rows={2} maxLength={1200} /></label>
-          <label>Thumbnail hook<input maxLength={200} /></label>
-        </div>
-      </fieldset>
+      {sources.error != null && <p className="inline-error" role="alert">{String(sources.error)}</p>}
+      {[...distinctFiles.values()].map((file) => <DirectorRow key={file.fileId}
+        title={file.filename || `File #${file.fileId}`} detail={fileNames[file.role] ?? file.role}>
+        <a href={`/api/files/${file.fileId}/download`}>Download file</a>
+      </DirectorRow>)}
+    </section>
+
+    <DirectorPlan contentId={contentId} recordingId={attachedId} tracks={tracks} cleanup={<>
+      <DirectorRow title="Extract face and audio">
+        <DirectorExtraction open localUrl={recordingUrl} uploadedId={uploadedRecordingId}
+          contentId={contentId} attachedId={attachedId} onAttach={attachRecording} onUseAudio={setSelectedAudio}
+          onOutputsSaved={refreshAll} />
+      </DirectorRow>
+      <DirectorRow title="Transcribe audio">
+        <DirectorTranscription contentId={contentId} extractedAudio={selectedAudio}
+          attachedAudio={files.filter(({ role }) => role === "extracted_audio" || role === "source_audio")}
+          onSaved={refreshAll} />
+      </DirectorRow>
+      <form className="director-actions" role="search" onSubmit={(event) => {
+        event.preventDefault();
+        if (search.trim() === query) void results.reload(); else setQuery(search.trim());
+      }}>
+        <input aria-label="Search metadata tracks" value={search} maxLength={200} placeholder="Search transcripts and text tracks"
+          onChange={(event) => setSearch(event.target.value)} />
+        <button type="submit" className="button button--quiet">Search tracks</button>
+        {query && <button type="button" className="button button--quiet" onClick={() => { setSearch(""); setQuery(""); }}>Clear search</button>}
+      </form>
+      {results.loading && <p className="object-editor-note" role="status">Loading tracks…</p>}
+      {results.error != null && <p className="inline-error" role="alert">{String(results.error)}</p>}
+      {query && !results.loading && results.data && visibleTracks.length === 0 && <p>No matching tracks.</p>}
+      {visibleTracks.map((track) => <DirectorTrackRow key={track.id} endpoint={tracksUrl} track={track} onSaved={refreshAll} />)}
+      {results.data?.hasMore && <p className="object-editor-note">Showing the first 200 tracks. Search to narrow the list.</p>}
+    </>} />
   </div>;
 }
 
 type AudioSource = { fileId: number; originalFilename: string | null };
 type TranscriptJob = {
   id: number; status: "queued" | "preparing" | "rendering" | "complete" | "error" | "cancelled";
-  sourceFilename: string; transcriptFileId: number | null; wordCount: number | null; error: string | null;
+  sourceFilename: string; transcriptFileId: number | null; trackId: number | null; wordCount: number | null; error: string | null;
 };
 const transcriptionEndpoint = "/api/director/transcriptions";
 const transcriptionLabels = {
@@ -215,8 +215,6 @@ function DirectorTranscription({ contentId, extractedAudio, attachedAudio, onSav
     `${transcriptionEndpoint}?contentId=${contentId}`,
   );
   const [selectedId, setSelectedId] = useState<number | null>(null);
-  const [uploadedAudio, setUploadedAudio] = useState<AudioSource | null>(null);
-  const uploadSelection = useRef<File | null>(null);
   const submission = useRef<{ sourceFileId: number; requestId: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
@@ -227,7 +225,6 @@ function DirectorTranscription({ contentId, extractedAudio, attachedAudio, onSav
   for (const file of attachedAudio) sources.set(file.fileId, { fileId: file.fileId, originalFilename: file.filename });
   for (const file of data?.sources ?? []) sources.set(file.fileId, file);
   if (extractedAudio) sources.set(extractedAudio.fileId, extractedAudio);
-  if (uploadedAudio) sources.set(uploadedAudio.fileId, uploadedAudio);
   const sourceFileId = (selectedId ?? attachedAudio[0]?.fileId) || "";
 
   useEffect(() => {
@@ -272,8 +269,7 @@ function DirectorTranscription({ contentId, extractedAudio, attachedAudio, onSav
     } finally { setBusy(false); }
   }
 
-  return <fieldset>
-    <legend>Transcribe audio</legend>
+  return <div className="director-operation">
     <div className="object-editor-grid">
       <label>Audio source<select value={sourceFileId} onChange={(event) => setSelectedId(Number(event.target.value))}>
         <option value="">Choose stored audio</option>
@@ -281,10 +277,6 @@ function DirectorTranscription({ contentId, extractedAudio, attachedAudio, onSav
           #{file.fileId} {file.originalFilename || "Audio"}
         </option>)}
       </select></label>
-      <DirectorSourceUpload kind="audio" onSelect={(file) => { uploadSelection.current = file; }} onSaved={(fileId) => {
-        setUploadedAudio({ fileId, originalFilename: uploadSelection.current?.name ?? null });
-        setSelectedId(fileId);
-      }} />
     </div>
     {sourceFileId && <audio key={sourceFileId} controls preload="none" aria-label="Audio to transcribe" src={`/api/files/${sourceFileId}/preview`} />}
     {data?.configured === false && <p className="object-editor-note">Set up the RunPod endpoint to transcribe audio.</p>}
@@ -297,9 +289,10 @@ function DirectorTranscription({ contentId, extractedAudio, attachedAudio, onSav
       <strong>{job.sourceFilename}</strong>
       <span>{transcriptionLabels[job.status]}{job.wordCount != null && ` · ${job.wordCount.toLocaleString()} words`}</span>
       {job.error && <p className="object-editor-note">{job.error}</p>}
+      {job.trackId && <a href={`/api/content-items/${contentId}/metadata-tracks/${job.trackId}/data`}>Download timed transcript</a>}
       {job.transcriptFileId && <div className="director-actions">
         <a className="button button--quiet" href={`/api/files/${job.transcriptFileId}/download`}>Download transcript JSON</a>
       </div>}
     </section>)}</div>}
-  </fieldset>;
+  </div>;
 }

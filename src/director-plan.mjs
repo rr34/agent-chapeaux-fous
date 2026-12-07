@@ -9,6 +9,32 @@ export function directorSourceMatches(left, right) {
   return left.fileId === right.fileId && left.startMs === right.startMs && left.endMs === right.endMs;
 }
 
+export function validateDirectorStudio(input) {
+  if (!isObject(input) || !["portrait", "landscape"].includes(input.orientation)) {
+    throw invalid("Choose an output orientation.");
+  }
+  const { orientation, trackIds, keyboard } = input;
+  if (!Array.isArray(trackIds) || trackIds.length > 200 || new Set(trackIds).size !== trackIds.length
+    || !trackIds.every((id) => Number.isSafeInteger(id) && id > 0)) throw invalid("Choose valid metadata tracks.");
+  const studio = { orientation, trackIds };
+  for (const [key, maximum] of [["opening", 300], ["credits", 1200], ["hook", 200]]) {
+    if (typeof input[key] !== "string" || input[key].length > maximum) throw invalid(`Invalid ${key} text.`);
+    studio[key] = input[key];
+  }
+  if (keyboard != null) {
+    const { trackId, recordingFileId, first, last } = keyboard;
+    if (![trackId, recordingFileId].every((id) => Number.isSafeInteger(id) && id > 0)
+      || ![first?.keyboardUs, first?.sourceUs, last?.keyboardUs, last?.sourceUs]
+        .every((time) => Number.isSafeInteger(time) && time >= 0)
+      || last.keyboardUs <= first.keyboardUs || last.sourceUs <= first.sourceUs) {
+      throw invalid("Enter two sync points in chronological order for both clocks.");
+    }
+    studio.keyboard = { trackId, recordingFileId, first: { keyboardUs: first.keyboardUs, sourceUs: first.sourceUs },
+      last: { keyboardUs: last.keyboardUs, sourceUs: last.sourceUs } };
+  }
+  return studio;
+}
+
 export function validateDirectorPlan(plan, { child = false } = {}) {
   function validate(entry, isChild) {
     if (!isObject(entry) || entry.version !== 1) throw invalid("Director plan version must be 1.");

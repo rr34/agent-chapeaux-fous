@@ -390,6 +390,19 @@ export async function assertMigrationSpecificIntegrity(
   connection, migration, databaseName, schemaVersion = migration.version,
 ) {
   if (schemaVersion >= 70 && migration.version < 70) return;
+  if (migration.version === 79) {
+    const [fields] = await connection.query(`SELECT COLUMN_NAME FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'metadata_tracks' AND DATA_TYPE = 'longtext'
+        AND COLUMN_NAME IN ('original_text', 'track_json', 'search_text')`, [databaseName]);
+    const [indexes] = await connection.query(`SELECT COLUMN_NAME FROM information_schema.STATISTICS
+      WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'p_metadata_tracks'
+        AND INDEX_TYPE = 'FULLTEXT' AND INDEX_NAME = 'metadata_tracks_fulltext'
+      ORDER BY SEQ_IN_INDEX`, [databaseName]);
+    if (fields.length !== 3 || indexes.map((row) => row.COLUMN_NAME).join(",") !== "original_text,search_text") {
+      throw new Error("Migration 0079 is missing the track payloads or search index");
+    }
+    await connection.query("SELECT track_id FROM metadata_tracks LIMIT 0");
+  }
   if (migration.version === 78) {
     const retiredObjects = retiredPaymentTables.flatMap((table) => [table, `p_${table}`]);
     const placeholders = retiredObjects.map(() => "?").join(", ");

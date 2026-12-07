@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { createRunpodExtractionClient, DirectorExtractions, validateDirectorCrop } from "../src/director-extractions.mjs";
 
@@ -69,4 +70,49 @@ test("Agent Director routes a recovered transcript to transcription finalization
     template: "director-transcription-v1", video_job_id: "26", input_json: JSON.stringify(input),
   }), { id: 26, submitted: input, result: receipt });
   await assert.rejects(service.receipt({ ...input, requestId: "wrong" }, true), /did not match the submitted job/u);
+});
+
+test("transcription verifies the staged bytes and commits the track before removing R2 staging", async () => {
+  const input = { requestId, sourceFileId: 24, sourceFilename: "voice.wav",
+    keys: { transcript: "job/transcript.json", receipt: "job/result.json" } };
+  const payload = { version: 1, requestId, sourceAudioFileId: 24, timebase: "audio_elapsed_ms",
+    durationMs: 1200, text: "", segments: [] };
+  const bytes = Buffer.from(JSON.stringify(payload));
+  const receipt = { durationMs: 1200, wordCount: 0, transcript: {
+    bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"),
+  } };
+  let row = { video_job_id: 9, content_id: 4, template: "director-transcription-v1",
+    status: "rendering", input_json: JSON.stringify(input) };
+  let committed = false;
+  const removed = [];
+  const database = {
+    exec(sql) { if (sql === "COMMIT") committed = true; },
+    prepare() { return { run: (json) => { row = { ...row, status: "complete", input_json: json }; } }; },
+  };
+  const director = new DirectorExtractions({
+    store: { requireReady: () => database },
+    tracks: {
+      attachAudio: (contentId, fileId) => assert.deepEqual([contentId, fileId], [4, 24]),
+      saveTranscription: (fileId, _label, data) => {
+        assert.equal(fileId, 24);
+        assert.deepEqual(data, payload);
+        return { id: 19 };
+      },
+    },
+    r2: {
+      stat: async () => ({ byte_size: bytes.length }),
+      open: async () => [bytes],
+      remove: async (key) => { assert.ok(committed); removed.push(key); },
+    },
+  });
+  director.recordEvent = () => {};
+  director.row = () => row;
+  await assert.rejects(director.finishTranscription(9, input, {
+    ...receipt, transcript: { ...receipt.transcript, sha256: "f".repeat(64) },
+  }), /integrity/u);
+  assert.equal(committed, false);
+  const job = await director.finishTranscription(9, input, receipt);
+  assert.equal(job.trackId, 19);
+  assert.equal(job.transcriptFileId, null);
+  assert.deepEqual(removed, Object.values(input.keys));
 });

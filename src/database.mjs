@@ -1,7 +1,7 @@
 import { openApplicationDatabase } from "./database-connection.mjs";
 import { legacyPersonDataTablePrefix, personDataTablePrefix } from "./person-isolation.mjs";
 
-export const requiredDatabaseSchemaVersion = 78;
+export const requiredDatabaseSchemaVersion = 79;
 
 export const requiredDatabaseShape = {
   database_meta: ["singleton", "schema_version"],
@@ -71,6 +71,8 @@ export const requiredDatabaseShape = {
     "primary_file_id", "parent_content_id", "director_json",
   ],
   content_files_join: ["content_id", "file_id", "file_role", "created_at_utc"],
+  metadata_tracks: ["track_id", "content_id", "file_id", "track_kind", "label", "original_filename",
+    "original_text", "track_json", "search_text", "import_key", "revision", "created_at_utc", "updated_at_utc"],
   todo_content_join: ["personal_task_id", "content_id", "created_at_utc"],
   physical_item_groups: [
     "physical_item_group_id", "name", "sort_position", "archived_at_utc",
@@ -153,7 +155,7 @@ export const requiredEnumColumns = {
   },
   content_files_join: {
     file_role: ["primary", "recording", "keyboard_capture", "transcript", "summary",
-      "face_crop", "extracted_audio", "cover", "export"],
+      "face_crop", "extracted_audio", "cover", "export", "source_audio"],
   },
   files: {
     media_kind: ["audio", "video", "image", "document", "archive", "other"],

@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
 import { currentPersonId } from "./person-context.mjs";
 import { linkContentFile } from "./content-files.mjs";
+import { validateTranscription } from "./director-tracks.mjs";
 
 const template = "director-extraction-v1";
 const transcriptTemplate = "director-transcription-v1";
@@ -77,7 +79,7 @@ function publicJob(row) {
   };
   const outputId = row.output_file_id == null ? null : Number(row.output_file_id);
   if (row.template === transcriptTemplate) {
-    return { ...common, transcriptFileId: outputId, wordCount: input.wordCount ?? null };
+    return { ...common, transcriptFileId: outputId, trackId: input.trackId ?? null, wordCount: input.wordCount ?? null };
   }
   return {
     ...common, crop: input.crop, faceFileId: outputId,
@@ -105,9 +107,10 @@ function validateReceipt(report, input) {
 }
 
 export class DirectorExtractions {
-  constructor({ store, ledger, r2, runpod, now = Date.now }) {
+  constructor({ store, ledger, tracks, r2, runpod, now = Date.now }) {
     this.store = store;
     this.ledger = ledger;
+    this.tracks = tracks;
     this.r2 = r2;
     this.runpod = runpod;
     this.now = now;
@@ -116,9 +119,10 @@ export class DirectorExtractions {
 
   get database() { return this.store.requireReady(); }
 
-  row(id, jobTemplate = template) {
+  row(id, jobTemplate = template, lock = false) {
     const row = this.database.prepare(`
       SELECT * FROM video_jobs WHERE video_job_id = ? AND renderer = 'other' AND template = ?
+      ${lock ? "FOR UPDATE" : ""}
     `).get(id, jobTemplate);
     if (!row) throw inputError("Director job was not found.", 404);
     return row;
@@ -307,6 +311,7 @@ export class DirectorExtractions {
         database.exec("COMMIT");
         return job;
       }
+      this.tracks.attachAudio(contentId, sourceFileId);
       id = Number(database.prepare(`
         INSERT INTO video_jobs (renderer, template, status, input_json, started_at_utc, content_id)
         VALUES ('other', ?, 'preparing', ?, ?, ?) RETURNING video_job_id
@@ -340,10 +345,15 @@ export class DirectorExtractions {
       return publicJob(this.row(id, jobTemplate));
     }
     input.providerJobId = accepted.id;
-    database.prepare("UPDATE video_jobs SET input_json = ?, status = 'rendering', updated_at_utc = ?, error_text = NULL WHERE video_job_id = ?")
+    const changed = database.prepare(`
+      UPDATE video_jobs SET input_json = ?, status = 'rendering', updated_at_utc = ?, error_text = NULL
+      WHERE video_job_id = ? AND status = 'preparing'
+    `)
       .run(JSON.stringify(input), now, id);
-    this.recordEvent(id, "submitted", transcription ? "Transcription sent to RunPod" : "Extraction sent to RunPod",
-      "processing", { providerJobId: accepted.id }, null, jobTemplate);
+    if (changed.changes === 1) {
+      this.recordEvent(id, "submitted", transcription ? "Transcription sent to RunPod" : "Extraction sent to RunPod",
+        "processing", { providerJobId: accepted.id }, null, jobTemplate);
+    }
     return publicJob(this.row(id, jobTemplate));
   }
 
@@ -426,41 +436,54 @@ export class DirectorExtractions {
   }
 
   async finishTranscription(id, input, result) {
+    if (result.transcript.bytes > 8 * 1024 ** 2) {
+      return this.fail(id, "The word-timed transcript exceeds 8 MiB.", transcriptTemplate);
+    }
     if ((await this.r2.stat(input.keys.transcript))?.byte_size !== result.transcript.bytes) {
       throw inputError("The transcript could not be verified in R2.", 502);
     }
+    const chunks = [];
+    let size = 0;
+    const hash = createHash("sha256");
+    for await (const chunk of await this.r2.open(input.keys.transcript)) {
+      size += chunk.length;
+      if (size > result.transcript.bytes) throw inputError("The transcript size changed in R2.", 502);
+      hash.update(chunk);
+      chunks.push(chunk);
+    }
+    if (size !== result.transcript.bytes || hash.digest("hex") !== result.transcript.sha256) {
+      throw inputError("The transcript failed its integrity check.", 502);
+    }
+    let transcript;
+    try { transcript = validateTranscription(JSON.parse(Buffer.concat(chunks).toString("utf8")), input, result); }
+    catch { return this.fail(id, "The worker returned an invalid word-timed transcript.", transcriptTemplate); }
     const database = this.database;
     database.exec("START TRANSACTION");
+    let job;
     try {
-      const row = this.row(id, transcriptTemplate);
+      const row = this.row(id, transcriptTemplate, true);
       if (terminal.has(row.status)) {
         database.exec("COMMIT");
         return publicJob(row);
       }
-      const filename = input.sourceFilename.replace(/\.[^.]+$/u, "").slice(0, 175) || "audio";
-      const file = this.ledger.r2FileByKey(this.r2.bucket, input.keys.transcript) ?? this.ledger.registerFile({
-        storagePath: input.keys.transcript, storageProvider: "r2", storageBucket: this.r2.bucket,
-        mimeType: "application/json", mediaKind: "document", originalFilename: `${filename}-transcript.json`,
-        sha256: result.transcript.sha256, byteSize: result.transcript.bytes,
-      });
-      if (row.content_id != null) {
-        database.prepare("DELETE FROM content_files_join WHERE content_id = ? AND file_role = 'transcript'").run(row.content_id);
-        linkContentFile(database, row.content_id, file.fileId, "transcript");
-      }
+      if (row.content_id != null) this.tracks.attachAudio(Number(row.content_id), input.sourceFileId);
+      const track = this.tracks.saveTranscription(input.sourceFileId, `${input.sourceFilename.slice(0, 235)} · transcript`, transcript);
       const now = new Date(this.now()).toISOString();
       database.prepare(`
-        UPDATE video_jobs SET status = 'complete', output_file_id = ?, input_json = ?, error_text = NULL,
+        UPDATE video_jobs SET status = 'complete', input_json = ?, error_text = NULL,
           completed_at_utc = ?, updated_at_utc = ? WHERE video_job_id = ?
-      `).run(file.fileId, JSON.stringify({ ...data(row), wordCount: result.wordCount }), now, now, id);
+      `).run(JSON.stringify({ ...data(row), trackId: track.id, wordCount: result.wordCount }), now, now, id);
       this.recordEvent(id, "completed", "Word-timed transcript saved", "complete",
-        { sourceFileId: input.sourceFileId, transcriptFileId: file.fileId, wordCount: result.wordCount },
-        file.fileId, transcriptTemplate);
+        { sourceFileId: input.sourceFileId, trackId: track.id, wordCount: result.wordCount },
+        input.sourceFileId, transcriptTemplate);
+      job = publicJob(this.row(id, transcriptTemplate));
       database.exec("COMMIT");
-      return publicJob(this.row(id, transcriptTemplate));
     } catch (error) {
       database.exec("ROLLBACK");
       throw error;
     }
+    await Promise.allSettled(Object.values(input.keys).map((key) => this.r2.remove(key)));
+    return job;
   }
 
   async finish(id, input, result) {

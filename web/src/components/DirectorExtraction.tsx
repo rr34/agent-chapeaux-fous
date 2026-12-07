@@ -208,8 +208,7 @@ export function DirectorExtraction({ open, localUrl, uploadedId, contentId, atta
     } finally { setBusy(false); }
   }
 
-  return <fieldset>
-    <legend>Extract face and audio</legend>
+  return <div className="director-operation">
     {files.length > 0 && <label>Or use an uploaded recording<select value={selectedFile ?? ""}
       onChange={(event) => {
         setSelectedFile(Number(event.target.value) || null); setCrop(null); setError("");
@@ -262,5 +261,5 @@ export function DirectorExtraction({ open, localUrl, uploadedId, contentId, atta
         <audio controls preload="metadata" aria-label="Extracted audio" src={`/api/files/${job.audioFileId}/preview`} />
       </>}
     </section>)}</div>}
-  </fieldset>;
+  </div>;
 }

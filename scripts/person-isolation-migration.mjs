@@ -9,7 +9,7 @@ import { baselineFilename, retiredPaymentTables } from "./agent-schema.mjs";
 import { parseMariaDbScript } from "./mariadb-schema.mjs";
 
 export const schema69PersonTables = Object.freeze([
-  ...agentPersonTables.filter((table) => table !== "content_files_join"), ...retiredPaymentTables,
+  ...agentPersonTables.filter((table) => !["content_files_join", "metadata_tracks"].includes(table)), ...retiredPaymentTables,
 ]);
 
 function quote(name) {
@@ -489,7 +489,8 @@ export async function applyShortPersonTablePrefixMigration(connection, databaseN
 }
 
 export async function assertShortPersonTablePrefixMigration(connection, databaseName, schemaVersion = 72) {
-  const personTables = schemaVersion >= 78 ? agentPersonTables : schema69PersonTables;
+  const personTables = schemaVersion >= 79 ? agentPersonTables : schemaVersion === 78
+    ? agentPersonTables.filter((table) => table !== "metadata_tracks") : schema69PersonTables;
   const objects = await queryRows(connection, `
     SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES
      WHERE TABLE_SCHEMA = ?

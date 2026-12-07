@@ -12,6 +12,18 @@ integrity checks succeed. Applied blocks remain in the ledger and are skipped
 on later runs. Versions are immutable after application, and pending versions
 must be sequential with no gaps.
 
+## Version 79: Director metadata tracks
+
+Adds the person-scoped `metadata_tracks` catalog and search index and the
+`source_audio` Library file role. Each track belongs to exactly one Library
+item or stored file. Existing Files rows, objects, and attachments are
+preserved. The migration creates no tracks from existing files.
+
+Stop Agent writers and verify a recoverable backup before applying the
+migration. The file-role alteration and view replacement take metadata
+locks. Rerun the block after an interruption with writers still stopped.
+Run `npm run db:verify` before restarting the matching application.
+
 ## Version 78: Retire native payments
 
 Drops the four Agent payment and invoice tables and their person-scoped views.

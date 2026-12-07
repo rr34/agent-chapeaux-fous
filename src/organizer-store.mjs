@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { openApplicationDatabase } from "./database-connection.mjs";
 import { linkContentFile } from "./content-files.mjs";
-import { directorSourceMatches, validateDirectorPlan } from "./director-plan.mjs";
+import { directorSourceMatches, validateDirectorPlan, validateDirectorStudio } from "./director-plan.mjs";
 import rrulePackage from "rrule";
 import { searchCalendarEventRows } from "./calendar-search.mjs";
 import { resolveNativeObjectCandidates, searchNativeObjects } from "./native-object-search.mjs";
@@ -4106,6 +4106,55 @@ export class OrganizerStore {
     return { plan: row.director_json === null ? null : JSON.parse(row.director_json), version: row.version };
   }
 
+  saveDirectorStudio(idValue, input) {
+    const id = identifier(idValue, "content id");
+    const studio = validateDirectorStudio(input?.studio);
+    this.database.exec("START TRANSACTION");
+    try {
+      const row = this.#directorPlanRow(id, true);
+      if (row.version !== input?.version) throw new OrganizerInputError("The Director plan changed. Reload it before saving.", 409);
+      const available = this.database.prepare(`
+        SELECT track_id, track_kind, content_id FROM metadata_tracks AS track
+        WHERE track.content_id = ? OR track.file_id IN (
+          SELECT link.file_id FROM content_files_join AS link JOIN files AS file USING (file_id)
+          WHERE link.content_id = ? AND file.purged_at_utc IS NULL
+        )
+      `).all(id, id);
+      const tracks = new Map(available.map((track) => [Number(track.track_id), track]));
+      if (studio.trackIds.some((trackId) => !tracks.has(trackId))) {
+        throw new OrganizerInputError("Choose tracks attached to this Library item.");
+      }
+      if (studio.keyboard) {
+        const { trackId, recordingFileId } = studio.keyboard;
+        if (tracks.get(trackId)?.track_kind !== "keyboard" || !this.database.prepare(`
+          SELECT file.file_id FROM files AS file
+          JOIN content_files_join AS link USING (file_id)
+          WHERE link.content_id = ? AND file.file_id = ? AND link.file_role IN ('primary', 'recording')
+            AND file.mime_type = 'video/mp4' AND file.purged_at_utc IS NULL
+        `).get(id, recordingFileId)) {
+          throw new OrganizerInputError("Choose a keyboard track and an attached recording to align.");
+        }
+      }
+      const previous = row.director_json === null ? { version: 1 } : JSON.parse(row.director_json);
+      const text = JSON.stringify({ ...previous, studio });
+      if (Buffer.byteLength(text) > 250_000) throw new OrganizerInputError("Director plan exceeds the saved size limit.");
+      if (row.director_json !== text) {
+        this.database.prepare("UPDATE content_items SET director_json = ?, updated_at_utc = ? WHERE content_id = ?")
+          .run(text, new Date().toISOString(), id);
+        this.#activity({
+          eventType: "content.director.saved", status: "complete", name: "Director setup saved",
+          subjectType: "content_item", subjectId: id, contentText: null, payload: { trackIds: studio.trackIds },
+        });
+      }
+      const result = this.getDirectorPlan(id);
+      this.database.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
   saveDirectorPlan(idValue, input) {
     const id = identifier(idValue, "content id");
     this.database.exec("START TRANSACTION");
@@ -4113,7 +4162,8 @@ export class OrganizerStore {
       const row = this.#directorPlanRow(id, true);
       if (row.version !== input?.version) throw new OrganizerInputError("The Library video changed. Reload the Director plan.", 409);
       const child = row.parent_content_id !== null;
-      const text = validateDirectorPlan(input.plan, { child });
+      const savedStudio = row.director_json == null ? null : JSON.parse(row.director_json).studio;
+      const text = validateDirectorPlan(savedStudio ? { ...input.plan, studio: savedStudio } : input.plan, { child });
       const source = input.plan.source;
       if (child && row.director_json !== null) {
         const before = JSON.parse(row.director_json);

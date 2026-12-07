@@ -36,6 +36,7 @@ import { FileStorage, r2FromEnvironment, registerStoredFile } from "./file-stora
 import { byteRange, writeStoredFile } from "./stored-file-http.mjs";
 import { DirectFileUploads } from "./direct-file-uploads.mjs";
 import { createRunpodExtractionClient, DirectorExtractions } from "./director-extractions.mjs";
+import { DirectorTracks, maxDirectorTextBytes } from "./director-tracks.mjs";
 import { musicLibraryEntry, parseMusicMetadataDescription } from "./music-metadata.mjs";
 import { normalizeRunLimits } from "./run-limits.mjs";
 import { SlayerRuntime } from "./runtime.mjs";
@@ -102,13 +103,14 @@ const fileStorage = new FileStorage({ mediaRoot: config.mediaRoot, r2: r2FromEnv
 ledger.fileStorage = fileStorage;
 const directFileUploads = fileStorage.r2
   ? new DirectFileUploads({ r2: fileStorage.r2, ledger, secret: config.authChallengeSecret }) : null;
+const directorTracks = new DirectorTracks({ store, ledger });
 const runpodApiKey = process.env.RUNPOD_API_KEY?.trim();
 const runpodEndpointId = process.env.RUNPOD_ENDPOINT_ID?.trim();
 const runpodExtraction = runpodApiKey && runpodEndpointId
   ? createRunpodExtractionClient({ apiKey: runpodApiKey, endpointId: runpodEndpointId }) : null;
 const directorExtractions = fileStorage.r2
   ? new DirectorExtractions({
-      store, ledger, r2: fileStorage.r2, runpod: runpodExtraction,
+      store, ledger, tracks: directorTracks, r2: fileStorage.r2, runpod: runpodExtraction,
     })
   : null;
 const organizer = store.status.ready ? new OrganizerStore(config.databaseTarget, {
@@ -385,18 +387,23 @@ function sendOAuthPage(response, statusCode, { title, message, redirect = false 
   response.end(body);
 }
 
-async function readJson(request, maximumBytes = 64 * 1024) {
-  if (!String(request.headers["content-type"] || "").toLowerCase().startsWith("application/json")) {
-    throw Object.assign(new Error("Content-Type must be application/json"), { statusCode: 415 });
-  }
+async function readBody(request, maximumBytes, tooLarge) {
   const chunks = [];
   let size = 0;
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > maximumBytes) throw Object.assign(new Error("JSON body is too large"), { statusCode: 413 });
+    if (size > maximumBytes) throw Object.assign(new Error(tooLarge), { statusCode: 413 });
     chunks.push(chunk);
   }
-  try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); }
+  return Buffer.concat(chunks);
+}
+
+async function readJson(request, maximumBytes = 64 * 1024) {
+  if (!String(request.headers["content-type"] || "").toLowerCase().startsWith("application/json")) {
+    throw Object.assign(new Error("Content-Type must be application/json"), { statusCode: 415 });
+  }
+  const body = await readBody(request, maximumBytes, "JSON body is too large");
+  try { return JSON.parse(body.toString("utf8")); }
   catch { throw Object.assign(new Error("Body must be valid JSON"), { statusCode: 400 }); }
 }
 
@@ -1938,8 +1945,74 @@ const server = http.createServer(async (request, response) => {
       await sendStoredFile(request, response, file, { disposition: preview ? "inline" : "attachment" });
       return;
     }
-    const directorPlanMatch = /^\/api\/content-items\/(\d+)\/director-plan(\/promote)?$/u.exec(url.pathname);
-    if (directorPlanMatch && (directorPlanMatch[2] ? request.method === "POST" : ["GET", "PUT"].includes(request.method))) {
+    const trackRoute = /^\/api\/content-items\/(\d+)\/metadata-tracks(?:\/(\d+)(?:\/(original|data))?)?$/u.exec(url.pathname);
+    if (trackRoute) {
+      if (request.timev3Auth?.person.experience !== "full") {
+        throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
+      }
+      const [, id, rawTrackId, download] = trackRoute;
+      const { id: contentId } = organizer.directorContent(id);
+      const trackId = Number(rawTrackId);
+      if (request.method === "GET") {
+        if (!rawTrackId) {
+          sendJson(response, 200, directorTracks.list(contentId, url.searchParams.get("q")));
+          return;
+        }
+        const track = directorTracks.read(contentId, trackId);
+        if (!download) {
+          sendJson(response, 200, { track });
+          return;
+        }
+        const text = download === "original" ? track.originalText : JSON.stringify(track.data, null, 2);
+        if (text == null) {
+          sendJson(response, 404, { error: "This track has no imported original text." });
+          return;
+        }
+        const name = download === "original" ? track.originalFilename ?? `track-${trackId}.txt` : `track-${trackId}.json`;
+        response.writeHead(200, {
+          "Content-Type": download === "original" ? "text/plain; charset=utf-8" : "application/json; charset=utf-8",
+          "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(name).replace(/'/gu, "%27")}`,
+          "Cache-Control": "private, no-store",
+          "X-Content-Type-Options": "nosniff",
+        });
+        response.end(text);
+        return;
+      }
+      requireRequestOrigin(request, new URL(config.publicUrl).origin);
+      if (request.method === "POST" && !rawTrackId) {
+        const body = await readBody(request, maxDirectorTextBytes, "Director text imports are limited to 4 MiB.");
+        let text;
+        try { text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body); }
+        catch { throw Object.assign(new Error("The source text must be valid UTF-8."), { statusCode: 400 }); }
+        const track = directorTracks.importText(contentId, {
+          kind: url.searchParams.get("kind"), filename: url.searchParams.get("filename"), label: url.searchParams.get("label"), text,
+        });
+        sendJson(response, 201, { track });
+        return;
+      }
+      if (request.method === "PUT" && rawTrackId && !download) {
+        const track = directorTracks.edit(contentId, trackId, await readJson(request, maxDirectorTextBytes * 6 + 4096));
+        sendJson(response, 200, { track });
+        return;
+      }
+      sendJson(response, 405, { error: "Unsupported metadata track operation." });
+      return;
+    }
+    const directorAudio = /^\/api\/content-items\/(\d+)\/director-audio$/u.exec(url.pathname);
+    if (request.method === "PUT" && directorAudio) {
+      if (request.timev3Auth?.person.experience !== "full") {
+        throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
+      }
+      requireRequestOrigin(request, new URL(config.publicUrl).origin);
+      const { id } = organizer.directorContent(directorAudio[1]);
+      const { fileId } = (await readJson(request, 8192)) ?? {};
+      directorTracks.attachAudio(id, fileId);
+      sendJson(response, 200, { fileId });
+      return;
+    }
+    const directorPlanMatch = /^\/api\/content-items\/(\d+)\/director-plan(?:\/(promote|studio))?$/u.exec(url.pathname);
+    if (directorPlanMatch && (directorPlanMatch[2] === "promote" ? request.method === "POST"
+      : directorPlanMatch[2] === "studio" ? request.method === "PUT" : ["GET", "PUT"].includes(request.method))) {
       if (request.timev3Auth?.person.experience !== "full") {
         throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
       }
@@ -1949,8 +2022,10 @@ const server = http.createServer(async (request, response) => {
         return;
       }
       requireRequestOrigin(request, new URL(config.publicUrl).origin);
-      if (directorPlanMatch[2]) {
+      if (directorPlanMatch[2] === "promote") {
         sendJson(response, 200, { content: organizer.promoteDirectorClip(id, await readJson(request, 8192)) });
+      } else if (directorPlanMatch[2] === "studio") {
+        sendJson(response, 200, organizer.saveDirectorStudio(id, await readJson(request, 16 * 1024)));
       } else {
         sendJson(response, 200, organizer.saveDirectorPlan(id, await readJson(request, 256 * 1024)));
       }
