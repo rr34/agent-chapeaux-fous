@@ -12,6 +12,17 @@ integrity checks succeed. Applied blocks remain in the ledger and are skipped
 on later runs. Versions are immutable after application, and pending versions
 must be sequential with no gaps.
 
+## Version 80: Metadata track update ownership
+
+Adds the missing ownership trigger on updates to `p_metadata_tracks`.
+The trigger preserves the row's account owner. Existing rows and files
+are preserved.
+
+With Agent writers stopped and a verified backup, run
+`SLAYER_MIGRATION_BACKUP_CONFIRMED=1 SLAYER_MIGRATION_WRITERS_STOPPED=1 npm run db:migrate`
+and then `npm run db:verify`. If interrupted, keep writers stopped and rerun
+the migration. Trigger creation takes a metadata lock on the track table.
+
 ## Version 79: Director metadata tracks
 
 Adds the person-scoped `metadata_tracks` catalog and search index and the

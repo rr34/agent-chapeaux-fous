@@ -4,7 +4,7 @@ import { useApi } from "../hooks";
 
 export type DirectorTrack = {
   id: number;
-  kind: "keyboard" | "chat" | "text" | "speech";
+  kind: "keyboard" | "chat" | "terminal" | "text" | "speech";
   label: string;
   fileId: number | null;
   originalFilename: string | null;
@@ -20,7 +20,8 @@ type TrackDetails = DirectorTrack & {
   };
 };
 
-export const trackKinds = { keyboard: "Keyboard capture", chat: "Chat", text: "Source text", speech: "Transcript" };
+const textSourceKinds = { text: "Plain text", chat: "Chat transcript", terminal: "Terminal transcript", keyboard: "Keyboard capture" };
+export const trackKinds = { ...textSourceKinds, speech: "Audio transcript" };
 function errorMessage(error: unknown) { return error instanceof Error ? error.message : "The request failed."; }
 
 export function DirectorRow({ title, detail, children }: { title: string; detail?: ReactNode; children: ReactNode }) {
@@ -64,13 +65,13 @@ export function DirectorTextImport({ endpoint, onSaved }: { endpoint: string; on
 
   return <DirectorRow title="Text sources">
     <div className="object-editor-grid">
-      <label>Track type<select value={kind} onChange={(event) => setKind(event.target.value)} disabled={busy}>
-        <option value="text">Source text</option><option value="keyboard">Keyboard capture</option><option value="chat">Chat</option>
+      <label>Source type<select value={kind} onChange={(event) => setKind(event.target.value)} disabled={busy}>
+        {Object.entries(textSourceKinds).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
       </select></label>
       <label>Label<input value={label} onChange={(event) => setLabel(event.target.value)} maxLength={255} disabled={busy} /></label>
-      <label>Import text file<input ref={fileInput} type="file" accept=".txt,.json,.jsonl,.ndjson"
+      <label>Import text file<input ref={fileInput} type="file" accept=".txt,.log,.json,.jsonl,.ndjson"
         disabled={busy || Boolean(paste)} onChange={(event) => setFilename(event.target.files?.[0] ?? null)} /></label>
-      <label>Or paste text<textarea rows={4} value={paste} disabled={busy || Boolean(filename)}
+      <label>Paste text<textarea rows={4} value={paste} disabled={busy || Boolean(filename)}
         onChange={(event) => setPaste(event.target.value)} /></label>
     </div>
     <div><button type="button" className="button button--quiet" onClick={() => void save()}

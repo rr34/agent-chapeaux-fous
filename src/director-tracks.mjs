@@ -3,8 +3,13 @@ import { linkContentFile } from "./content-files.mjs";
 
 export const maxDirectorTextBytes = 4 * 1024 ** 2;
 const maxTrackBytes = 8 * 1024 ** 2;
-const textKinds = new Set(["keyboard", "chat", "text"]);
-const textExtensions = /\.(txt|json|jsonl|ndjson)$/iu;
+const textKinds = new Map([
+  ["text", "Text source"],
+  ["chat", "Chat transcript"],
+  ["terminal", "Terminal transcript"],
+  ["keyboard", "Keyboard capture"],
+]);
+const textExtensions = /\.(txt|log|json|jsonl|ndjson)$/iu;
 const trackColumns = "track_id, content_id, file_id, track_kind, label, original_filename, revision, updated_at_utc";
 const inContent = `(track.content_id = ? OR track.file_id IN (
   SELECT link.file_id FROM content_files_join AS link JOIN files AS file USING (file_id)
@@ -141,13 +146,14 @@ export class DirectorTracks {
   }
 
   importText(contentId, { kind, filename = null, label, text }) {
-    if (!textKinds.has(kind)) throw invalid("Choose a keyboard, chat, or text track.");
+    const defaultLabel = textKinds.get(kind);
+    if (!defaultLabel) throw invalid("Choose a supported source type.");
     if (filename != null && (typeof filename !== "string" || filename.length > 255
       || /[\\/\u0000-\u001f\u007f]/u.test(filename) || !textExtensions.test(filename))) {
-      throw invalid("Choose a TXT, JSON, JSONL, or NDJSON file.");
+      throw invalid("Choose a TXT, LOG, JSON, JSONL, or NDJSON file.");
     }
     const original = textValue(text);
-    const name = typeof label === "string" && label.trim() ? label.trim() : filename ?? (kind === "chat" ? "Pasted chat" : "Text source");
+    const name = typeof label === "string" && label.trim() ? label.trim() : filename ?? defaultLabel;
     if (name.length > 255) throw invalid("The track label is too long.");
     const data = textTrack(kind, original, filename);
     const key = createHash("sha256").update(JSON.stringify([contentId, kind, filename, name, original])).digest("hex");

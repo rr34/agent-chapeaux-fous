@@ -16,6 +16,16 @@
 --   <schema and data SQL>
 --   -- end migration 0032
 
+-- migration 0080: metadata-track-update-ownership
+-- writer downtime: required while installing the metadata track update trigger.
+-- locking: trigger creation takes a metadata lock on p_metadata_tracks.
+-- recovery: keep writers stopped and rerun this replayable block.
+
+CREATE OR REPLACE TRIGGER t3_person_update_metadata_tracks BEFORE UPDATE ON p_metadata_tracks
+FOR EACH ROW SET NEW.person_id = OLD.person_id;
+
+-- end migration 0080
+
 -- migration 0079: director-metadata-tracks
 -- writer downtime: required while extending file roles and adding the track catalog.
 -- locking: the file link table and views take metadata locks. No files are read or copied.

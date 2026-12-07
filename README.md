@@ -1611,13 +1611,15 @@ available under Sources.
 
 `metadata_tracks` stores one row per track with an integer primary key and
 exactly one owner, either a Library item or a media file. When Director
-imports UTF-8 TXT, JSON, JSONL, NDJSON, or pasted text up to 4 MiB, it
+imports UTF-8 TXT, LOG, JSON, JSONL, NDJSON, or pasted text up to 4 MiB, it
 preserves the original text and filename in MariaDB. Text imports create
 no Files row or R2 object. `track_json` is application-validated `LONGTEXT`
 for corrections and source facts. The review UI loads a track's payload
 on demand and can download the original text. The indexed search in
 Director covers original text and the searchable projection of working
 text and transcripts.
+Text source types include plain text, chat transcripts, terminal transcripts,
+and keyboard captures.
 
 The Director plan is application-validated JSON text in
 `content_items.director_json`. It stores selected tracks, two keyboard

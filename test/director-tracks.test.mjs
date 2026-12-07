@@ -1,8 +1,33 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { summarizeKeyboard, transcriptText, validateTranscription } from "../src/director-tracks.mjs";
+import { DirectorTracks, summarizeKeyboard, transcriptText, validateTranscription } from "../src/director-tracks.mjs";
 import { validateDirectorStudio } from "../src/director-plan.mjs";
 import { keyboardClockMapping } from "../video/src/session-timeline.mjs";
+
+test("terminal tracks preserve pasted text and imported log filenames", () => {
+  const inserts = [];
+  const database = {
+    exec() {},
+    prepare(sql) {
+      return { get(...values) {
+        if (sql.includes("FROM content_items")) return { content_id: 11 };
+        if (sql.includes("WHERE import_key")) return undefined;
+        inserts.push(values);
+        const [content_id, track_kind, label, original_filename] = values;
+        return { track_id: inserts.length, content_id, track_kind, label, original_filename, revision: 1 };
+      } };
+    },
+  };
+  const tracks = new DirectorTracks({ store: { requireReady: () => database }, ledger: { append() {} } });
+  const text = "$ pwd\r\n/home/nate\r\n";
+  const pasted = tracks.importText(11, { kind: "terminal", text });
+  assert.equal(pasted.label, "Terminal transcript");
+  assert.equal(pasted.originalFilename, null);
+  const uploaded = tracks.importText(11, { kind: "terminal", filename: "terminal.log", text });
+  assert.equal(uploaded.kind, "terminal");
+  assert.equal(uploaded.originalFilename, "terminal.log");
+  assert.deepEqual(inserts.map((values) => values[4]), [text, text]);
+});
 
 test("keyboard coverage keeps explicit boundaries and accepts delayed clipboard entries", () => {
   const raw = [

@@ -390,6 +390,17 @@ export async function assertMigrationSpecificIntegrity(
   connection, migration, databaseName, schemaVersion = migration.version,
 ) {
   if (schemaVersion >= 70 && migration.version < 70) return;
+  if (migration.version === 80) {
+    const [triggers] = await connection.query(`
+      SELECT TRIGGER_NAME, EVENT_MANIPULATION FROM information_schema.TRIGGERS
+      WHERE TRIGGER_SCHEMA = ? AND EVENT_OBJECT_TABLE = 'p_metadata_tracks' AND ACTION_TIMING = 'BEFORE'
+    `, [databaseName]);
+    const ownership = new Map(triggers.map((row) => [row.TRIGGER_NAME, row.EVENT_MANIPULATION]));
+    if (ownership.get("t3_person_insert_metadata_tracks") !== "INSERT"
+      || ownership.get("t3_person_update_metadata_tracks") !== "UPDATE") {
+      throw new Error("Migration 0080 is missing metadata track ownership triggers");
+    }
+  }
   if (migration.version === 79) {
     const [fields] = await connection.query(`SELECT COLUMN_NAME FROM information_schema.COLUMNS
       WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'metadata_tracks' AND DATA_TYPE = 'longtext'
