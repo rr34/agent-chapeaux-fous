@@ -22,15 +22,51 @@ export function validateDirectorStudio(input) {
     studio[key] = input[key];
   }
   if (keyboard != null) {
-    const { trackId, recordingFileId, first, last } = keyboard;
+    const { trackId, trackRevision, recordingFileId, first, last } = keyboard;
     if (![trackId, recordingFileId].every((id) => Number.isSafeInteger(id) && id > 0)
       || ![first?.keyboardUs, first?.sourceUs, last?.keyboardUs, last?.sourceUs]
         .every((time) => Number.isSafeInteger(time) && time >= 0)
       || last.keyboardUs <= first.keyboardUs || last.sourceUs <= first.sourceUs) {
       throw invalid("Enter two sync points in chronological order for both clocks.");
     }
-    studio.keyboard = { trackId, recordingFileId, first: { keyboardUs: first.keyboardUs, sourceUs: first.sourceUs },
+    if (trackRevision != null && (!Number.isSafeInteger(trackRevision) || trackRevision < 1)) throw invalid("Invalid keyboard revision.");
+    studio.keyboard = { trackId, recordingFileId, ...(trackRevision != null && { trackRevision }), first: { keyboardUs: first.keyboardUs, sourceUs: first.sourceUs },
       last: { keyboardUs: last.keyboardUs, sourceUs: last.sourceUs } };
+  }
+  if (input.cleanup != null) {
+    const { recordingFileId, durationUs, transcripts } = input.cleanup;
+    if (![recordingFileId, durationUs].every((value) => Number.isSafeInteger(value) && value > 0)
+      || durationUs > 86_400_000_000 || !Array.isArray(transcripts) || transcripts.length > 30
+      || new Set(transcripts.map((track) => track?.trackId)).size !== transcripts.length) {
+      throw invalid("Choose the recording and valid transcript tracks.");
+    }
+    studio.cleanup = { version: 1, recordingFileId, durationUs, transcripts: transcripts.map((track) => {
+      if (![track?.trackId, track?.revision].every((value) => Number.isSafeInteger(value) && value > 0)
+        || !Array.isArray(track.placements) || track.placements.length > 300) throw invalid("Invalid transcript placement.");
+      let lastLine = 0;
+      let lastTime = 0;
+      const placements = track.placements.map((entry) => {
+        const { line, endLine, sourceUs, reviewed, evidence } = entry ?? {};
+        if (!Number.isSafeInteger(line) || !Number.isSafeInteger(endLine) || line <= lastLine || endLine < line
+          || (sourceUs !== null && (!Number.isSafeInteger(sourceUs) || sourceUs < lastTime || sourceUs > durationUs))
+          || typeof reviewed !== "boolean" || (reviewed && sourceUs === null)) {
+          throw invalid("Transcript placements must follow source order and stay within the recording.");
+        }
+        lastLine = endLine;
+        if (sourceUs !== null) lastTime = sourceUs;
+        if (evidence != null && (!Number.isSafeInteger(evidence.trackId) || evidence.trackId <= 0
+          || (evidence.trackRevision != null && (!Number.isSafeInteger(evidence.trackRevision) || evidence.trackRevision < 1))
+          || !Number.isSafeInteger(evidence.sourceUs) || evidence.sourceUs < 0 || evidence.sourceUs > durationUs
+          || !["speech", "command", "submit", "typing", "history"].includes(evidence.kind)
+          || !["matched", "inferred"].includes(evidence.method) || evidence.sourceUs !== sourceUs)) {
+          throw invalid("Invalid transcript placement evidence.");
+        }
+        return { line, endLine, sourceUs, reviewed, evidence: evidence == null ? null : {
+          trackId: evidence.trackId, trackRevision: evidence.trackRevision, sourceUs: evidence.sourceUs, kind: evidence.kind, method: evidence.method,
+        } };
+      });
+      return { trackId: track.trackId, revision: track.revision, placements };
+    }) };
   }
   return studio;
 }

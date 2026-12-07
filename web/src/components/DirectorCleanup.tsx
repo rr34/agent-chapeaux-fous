@@ -1,0 +1,429 @@
+import { useEffect, useRef, useState } from "react";
+import { api } from "../api";
+import { useApi } from "../hooks";
+import { DirectorRow, type DirectorTrack } from "./DirectorMetadata";
+
+type Anchor = { keyboardUs: number; sourceUs: number };
+type KeyboardAlignment = { trackId: number; recordingFileId: number; trackRevision?: number; first: Anchor; last: Anchor };
+type Evidence = { trackId: number; trackRevision?: number; kind: string; method: "matched" | "inferred"; sourceUs: number };
+type Placement = { line: number; endLine: number; excerpt?: string; sourceUs: number | null; evidence: Evidence | null; reviewed: boolean };
+type Transcript = { trackId: number; revision: number; placements: Placement[] };
+export type CleanupState = {
+  keyboard?: KeyboardAlignment;
+  cleanup?: { version: 1; recordingFileId: number; durationUs: number; transcripts: Transcript[] };
+};
+export type TimelineFile = {
+  fileId: number; filename: string | null; sourceOffsetMs: number | null; durationMs: number | null;
+};
+type Range = [number, number];
+type Lane = { key: string; label: string; ranges: Range[]; aligned: boolean; coverage?: Range };
+type Activity = {
+  id: number; revision: number; ranges: Range[]; startUs: number | null; endUs: number | null; lastUs: number | null;
+  recording: { fileId: number; audioStartMs: number } | null;
+};
+type TrackView = {
+  activity: Activity; blocks: Pick<Placement, "line" | "endLine" | "excerpt">[];
+};
+type TapMatch = Anchor & { score: number };
+type SyncJob = {
+  id: number; status: string; error: string | null; trackId: number; trackRevision: number; sourceFileId: number;
+  sourceDurationMs: number | null; matches: { first: TapMatch[]; last: TapMatch[]; checks?: TapMatch[] } | null;
+};
+const syncUrl = "/api/director/keyboard-sync";
+const pendingStatus = new Set(["queued", "preparing", "rendering"]);
+const usPerSecond = 1_000_000;
+const anchorLabels = ["First tap in capture", "First tap in recording", "Last tap in capture", "Last tap in recording"];
+const seconds = (value: number) => `${(value / usPerSecond).toFixed(3)} s`;
+const failureMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+function mapped(us: number, { first, last }: KeyboardAlignment) {
+  return Math.round(first.sourceUs + (us - first.keyboardUs) *
+    (last.sourceUs - first.sourceUs) / (last.keyboardUs - first.keyboardUs));
+}
+
+function anchorInputs(alignment?: KeyboardAlignment) {
+  return alignment
+    ? [alignment.first.keyboardUs, alignment.first.sourceUs, alignment.last.keyboardUs, alignment.last.sourceUs].map((time) => String(time / usPerSecond))
+    : ["", "", "", ""];
+}
+
+export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, syncEnabled, extractionEnabled, keyboardId, onKeyboardChange, busy, onSave, onReload }: {
+  contentId: number; recordingId: number | null; files: TimelineFile[]; tracks: DirectorTrack[]; saved?: CleanupState;
+  syncEnabled: boolean; extractionEnabled: boolean; keyboardId: number | null;
+  onKeyboardChange: (value: number | null) => void; busy: boolean; onSave: (values: CleanupState, scope: "keyboard" | "cleanup") => Promise<void>; onReload: () => void;
+}) {
+  const alignment = saved?.keyboard?.recordingFileId === recordingId ? saved?.keyboard : undefined;
+  const keyboardTracks = tracks.filter((track) => track.kind === "keyboard");
+  const transcriptTracks = tracks.filter((track) => track.kind === "chat" || track.kind === "terminal");
+  const keyboard = keyboardTracks.find((track) => track.id === keyboardId);
+  const [anchors, setAnchors] = useState(anchorInputs(alignment));
+  const [detectedDuration, setDetectedDuration] = useState(0);
+  const [position, setPosition] = useState(0);
+  const video = useRef<HTMLVideoElement>(null);
+  const pendingSeek = useRef<number | null>(null);
+  const [activities, setActivities] = useState<Record<number, Activity>>({});
+  const [activityFailure, setActivityFailure] = useState("");
+  const [transcriptId, setTranscriptId] = useState(0);
+  const [drafts, setDrafts] = useState<Record<number, Transcript>>({});
+  const [failure, setFailure] = useState("");
+  const [message, setMessage] = useState("");
+  const [matching, setMatching] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const requestId = useRef<{ key: string; id: string } | null>(null);
+  const base = `/api/content-items/${contentId}/director-cleanup`;
+  const jobList = useApi<{ configured: boolean; jobs: SyncJob[] }>(
+    syncEnabled ? `${syncUrl}?contentId=${contentId}` : null, syncEnabled && extractionEnabled ? 8000 : 0,
+  );
+  const latest = jobList.data?.jobs.find((job) => job.sourceFileId === recordingId && job.trackId === keyboardId
+    && job.trackRevision === keyboard?.revision);
+  const pending = jobList.data?.jobs.find((job) => pendingStatus.has(job.status));
+  const pendingId = pending?.id;
+  const updateJobs = jobList.setData;
+  const transcript = transcriptTracks.find(({ id }) => id === transcriptId);
+  const transcriptRevision = transcript?.revision;
+  const view = useApi<TrackView>(transcript ? `${base}/${transcript.id}?revision=${transcriptRevision}` : null);
+  const active = files.find((file) => file.fileId === recordingId);
+  const duration = (active?.durationMs ?? (detectedDuration || latest?.sourceDurationMs || 0)) * 1000;
+  const savedTranscripts: Transcript[] = saved?.cleanup && saved.cleanup.recordingFileId === recordingId ? saved.cleanup.transcripts : [];
+  const stored = savedTranscripts.find(({ trackId, revision }) => trackId === transcriptId && revision === transcriptRevision);
+  const draft = drafts[transcriptId]?.revision === transcriptRevision ? drafts[transcriptId] : stored;
+  const activityKey = tracks.filter(({ kind }) => kind === "speech" || kind === "keyboard")
+    .map(({ id, revision }) => `${id}:${revision}`).join(",");
+  const [firstKeyboard, firstSource, lastKeyboard, lastSource] = anchors.map((time) => Math.round(Number(time) * usPerSecond));
+  const validAnchors = Boolean(keyboard && recordingId && anchors.every((time) => time.trim())
+    && [firstKeyboard, firstSource, lastKeyboard, lastSource].every((time) => Number.isSafeInteger(time) && time >= 0)
+    && lastKeyboard > firstKeyboard && lastSource > firstSource && (!duration || lastSource <= duration));
+  const draftAlignment: KeyboardAlignment | undefined = validAnchors && keyboard && recordingId ? {
+    trackId: keyboard.id, trackRevision: keyboard.timingRevision ?? keyboard.revision, recordingFileId: recordingId,
+    first: { keyboardUs: firstKeyboard, sourceUs: firstSource }, last: { keyboardUs: lastKeyboard, sourceUs: lastSource },
+  } : undefined;
+  const currentAlignment = alignment && (alignment.trackRevision == null
+    || keyboardTracks.some((track) => track.id === alignment.trackId && (track.timingRevision ?? track.revision) === alignment.trackRevision)) ? alignment : undefined;
+  const keyboardActivity = keyboardId == null ? undefined : activities[keyboardId];
+  const captureStart = draftAlignment && keyboardActivity?.startUs != null ? mapped(keyboardActivity.startUs, draftAlignment) : null;
+  const captureEnd = draftAlignment && keyboardActivity?.endUs != null ? mapped(keyboardActivity.endUs, draftAlignment) : null;
+  const drift = draftAlignment ? ((lastSource - firstSource) / (lastKeyboard - firstKeyboard) - 1) * 1e6 : null;
+
+  useEffect(() => {
+    if (!keyboardId && keyboardTracks.length) onKeyboardChange(alignment?.trackId ?? keyboardTracks[0].id);
+  }, [alignment?.trackId, keyboardId, keyboardTracks, onKeyboardChange]);
+  useEffect(() => {
+    if (!activityKey) return;
+    const controller = new AbortController();
+    // Limit simultaneous track reads while keeping each track's independent clock.
+    const load = async () => {
+      const ids = activityKey.split(",").map((entry) => entry.split(":")[0]);
+      for (let index = 0; index < ids.length && !controller.signal.aborted; index += 6) {
+        const batch = await Promise.allSettled(ids.slice(index, index + 6).map((id) =>
+          api<TrackView>(`${base}/${id}`, { signal: controller.signal })));
+        if (controller.signal.aborted) return;
+        setActivities((previous) => ({ ...previous, ...Object.fromEntries(batch.flatMap((result) =>
+          result.status === "fulfilled" ? [[result.value.activity.id, result.value.activity]] : [])) }));
+        if (batch.some((result) => result.status === "rejected")) setActivityFailure("Some track activity could not be loaded.");
+      }
+    };
+    setActivityFailure("");
+    void load();
+    return () => controller.abort();
+  }, [activityKey, base]);
+
+  useEffect(() => {
+    if (!pendingId) return;
+    const controller = new AbortController();
+    let timer: number;
+    const poll = async () => {
+      try {
+        const { job } = await api<{ job: SyncJob }>(`${syncUrl}/${pendingId}`, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        updateJobs((data) => data && { ...data, jobs: data.jobs.map((old) => old.id === job.id ? job : old) });
+        if (!pendingStatus.has(job.status)) return;
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        setFailure(failureMessage(error));
+      }
+      timer = window.setTimeout(() => void poll(), 6000);
+    };
+    timer = window.setTimeout(() => void poll(), 2500);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [pendingId, updateJobs]);
+
+  function seek(us: number) {
+    if (!video.current || !duration) return;
+    const time = Math.max(0, Math.min(duration, us)) / usPerSecond;
+    if (video.current.readyState > 0) video.current.currentTime = time;
+    else { pendingSeek.current = time; video.current.load(); }
+    setPosition(time * usPerSecond);
+  }
+
+  function seekForReview(us: number) {
+    seek(us);
+    const player = video.current;
+    if (player) {
+      const rect = player.getBoundingClientRect();
+      if (rect.top < 0 || rect.bottom > window.innerHeight) player.scrollIntoView({ block: "center" });
+    }
+  }
+
+  async function detect() {
+    if (!keyboard || !recordingId || pending || submitting) return;
+    setFailure("");
+    setMessage("");
+    setSubmitting(true);
+    const key = `${recordingId}:${keyboard.id}:${keyboard.revision}`;
+    if (requestId.current?.key !== key) requestId.current = { key, id: crypto.randomUUID() };
+    try {
+      const { job } = await api<{ job: SyncJob }>(syncUrl, {
+        method: "POST", body: JSON.stringify({ requestId: requestId.current.id, contentId, sourceFileId: recordingId, trackId: keyboard.id }),
+      });
+      requestId.current = null;
+      updateJobs((data) => data && { ...data, jobs: [job, ...data.jobs.filter(({ id }) => id !== job.id)] });
+    } catch (error) { setFailure(failureMessage(error)); }
+    finally { setSubmitting(false); }
+  }
+
+  function draftFor(blocks: TrackView["blocks"], previous = draft): Placement[] {
+    return blocks.map((entry) => ({
+      ...entry, sourceUs: null, evidence: null, reviewed: false,
+      ...previous?.placements.find(({ line }) => line === entry.line),
+    }));
+  }
+
+  const placements = view.data?.activity.id === transcriptId && view.data.activity.revision === transcriptRevision
+    ? draftFor(view.data.blocks) : [];
+
+  async function suggest(ai: boolean) {
+    if (!transcript || !duration || matching) return;
+    setFailure("");
+    setMessage("");
+    setMatching(true);
+    try {
+      const result = await api<{ revision: number; placements: Placement[] }>(`${base}/${transcript.id}`, {
+        method: "POST", body: JSON.stringify({ ai, durationMs: Math.round(duration / 1000) }),
+      });
+      if (result.revision !== transcript.revision) throw new Error("The source text changed. Reload the track before matching.");
+      const revised = result.placements.map((entry) => {
+        const approved = draft?.placements.find(({ line, reviewed, evidence }) => line === entry.line && reviewed
+          && (evidence?.trackRevision == null || tracks.some((track) => track.id === evidence.trackId && track.revision === evidence.trackRevision)));
+        return approved ? { ...entry, ...approved } : entry;
+      });
+      let floor = 0;
+      for (const [index, entry] of revised.entries()) {
+        const ceiling = revised.slice(index + 1).find(({ reviewed }) => reviewed)?.sourceUs ?? duration;
+        if (entry.sourceUs == null) continue;
+        if (!entry.reviewed && (entry.sourceUs < floor || entry.sourceUs > ceiling)) {
+          entry.sourceUs = null;
+          entry.evidence = null;
+        } else floor = entry.sourceUs;
+      }
+      setDrafts((current) => ({ ...current, [transcript.id]: { trackId: transcript.id, revision: result.revision, placements: revised } }));
+      setMessage(`${revised.filter((entry) => entry.sourceUs != null).length} of ${revised.length} blocks placed. Review the suggested times before saving.`);
+    } catch (error) { setFailure(failureMessage(error)); }
+    finally { setMatching(false); }
+  }
+
+  function editPlacement(line: number, changes: Partial<Placement>) {
+    if (!transcript) return;
+    const updated = placements.map((entry) => entry.line === line ? { ...entry, ...changes } : entry);
+    setDrafts((current) => ({ ...current, [transcript.id]: { trackId: transcript.id, revision: transcript.revision, placements: updated } }));
+  }
+
+  async function save(keyboardOnly: boolean) {
+    if (!duration || !recordingId || busy) return;
+    setFailure("");
+    setMessage("");
+    const current = Object.fromEntries(transcriptTracks.map(({ id, revision }) => [id, revision]));
+    try {
+      if (keyboardOnly) {
+        await onSave({ keyboard: draftAlignment }, "keyboard");
+        setMessage("Keyboard alignment saved.");
+        return;
+      }
+      const transcripts = Object.values(shownTranscripts).filter(({ trackId, revision }) => current[trackId] === revision).map((track) => ({
+        ...track, placements: track.placements.map(({ line, endLine, sourceUs, evidence, reviewed }) =>
+          ({ line, endLine, sourceUs, evidence, reviewed })),
+      }));
+      await onSave({ cleanup: { version: 1, recordingFileId: recordingId, durationUs: duration, transcripts } }, "cleanup");
+      setDrafts({});
+      setMessage("Cleanup timeline saved.");
+    } catch (error) { setFailure(failureMessage(error)); }
+  }
+
+  const lanes: Lane[] = files.map((file) => {
+    const offset = file.fileId === recordingId ? 0 : file.sourceOffsetMs == null ? null : file.sourceOffsetMs * 1000;
+    const length = file.fileId === recordingId ? duration : (file.durationMs ?? 0) * 1000;
+    return { key: `file:${file.fileId}`, label: file.filename ?? `File #${file.fileId}`,
+      ranges: offset != null && length > 0 ? [[offset, offset + length] as Range] : [], aligned: offset != null };
+  });
+  const shownTranscripts: Record<number, Transcript> = { ...Object.fromEntries(savedTranscripts.map((track) => [track.trackId, track])), ...drafts };
+  for (const track of tracks) {
+    const storedActivity = activities[track.id];
+    const activity = storedActivity?.revision === track.revision ? storedActivity : undefined;
+    const placements = shownTranscripts[track.id];
+    let offset: ((time: number) => number) | null = null;
+    let ranges: Range[] = [];
+    let coverage: Range | undefined;
+    if (track.kind === "keyboard" && currentAlignment?.trackId === track.id) offset = (time) => mapped(time, currentAlignment);
+    const audio = files.find((file) => file.fileId === track.fileId);
+    const audioOffset = activity?.recording?.fileId === recordingId ? activity?.recording?.audioStartMs : audio?.sourceOffsetMs;
+    if (track.kind === "speech" && audioOffset != null) offset = (time) => time + audioOffset * 1000;
+    if (offset && activity) {
+      const align = offset;
+      ranges = activity.ranges.map(([start, end]) => [align(start), align(end)]);
+      if (activity.startUs != null && activity.endUs != null) coverage = [align(activity.startUs), align(activity.endUs)];
+    }
+    if (placements?.revision === track.revision) {
+      ranges = placements.placements.flatMap(({ sourceUs }) => sourceUs == null ? [] : [[sourceUs, sourceUs] as Range]);
+    }
+    lanes.push({ key: `track:${track.id}`, label: track.label, ranges, coverage, aligned: Boolean(offset || ranges.length) });
+  }
+
+  return <>
+    {syncEnabled && <DirectorRow title="Keyboard synchronization">
+      <label>Keyboard capture<select value={keyboardId || ""} onChange={(event) => {
+        const id = Number(event.target.value);
+        onKeyboardChange(id || null);
+        setAnchors(anchorInputs(alignment?.trackId === id ? alignment : undefined));
+      }}>
+        <option value="">Choose a keyboard capture</option>
+        {keyboardTracks.map((track) => <option key={track.id} value={track.id}>{track.label}</option>)}
+      </select></label>
+      <div className="director-actions">
+        {!extractionEnabled && <button className="button" type="button" disabled={!recordingId || !keyboard || jobList.data?.configured !== true || Boolean(pending) || submitting}
+          onClick={() => void detect()}>{pending ? "Finding tap patterns…" : "Find tap patterns on RunPod"}</button>}
+        {extractionEnabled && <span>Run media extraction above to find tap patterns in the same pass.</span>}
+        {jobList.data?.configured === false && <span>RunPod is unavailable. Enter the tap times manually.</span>}
+      </div>
+      {jobList.error != null && <p className="inline-error" role="alert">{String(jobList.error)}</p>}
+      {latest?.error && <p className="inline-error" role="alert">{latest.error}</p>}
+      {latest?.matches && (["first", "last"] as const).map((edge, index) => <div key={edge}>
+        <strong>{index === 0 ? "Start" : "End"} candidates</strong>
+        {!latest.matches?.[edge].length && <p>No match found. Enter the tap times manually.</p>}
+        {latest.matches?.[edge].map((match) => <div className="director-actions" key={`${match.keyboardUs}:${match.sourceUs}`}>
+          <button className="button button--quiet" type="button" onClick={() => seekForReview(match.sourceUs)}>Seek to {seconds(match.sourceUs)}</button>
+          <button className="button button--quiet" type="button" onClick={() => setAnchors((values) =>
+            values.map((value, slot) => slot === index * 2 ? String(match.keyboardUs / usPerSecond)
+              : slot === index * 2 + 1 ? String(match.sourceUs / usPerSecond) : value))}>
+            Use tap from {seconds(match.keyboardUs)} in capture (match score {Math.round(match.score * 100)}%)
+          </button>
+        </div>)}
+      </div>)}
+      {latest?.matches?.checks?.map((match) => <div className="director-actions" key={match.keyboardUs}>
+        <button className="button button--quiet" type="button" onClick={() => seekForReview(match.sourceUs)}>
+          Review intermediate candidate at {seconds(match.sourceUs)}
+        </button>
+        <small>{draftAlignment && `Difference from current alignment ${seconds(match.sourceUs - mapped(match.keyboardUs, draftAlignment))}`}</small>
+      </div>)}
+      {keyboard && <>
+        <div className="object-editor-grid">{anchorLabels.map((label, index) => <label key={label}>{label} (seconds)
+          <input type="number" min="0" step="any" value={anchors[index]}
+            onChange={(event) => setAnchors(anchors.map((value, slot) => slot === index ? event.target.value : value))} />
+        </label>)}</div>
+        <div className="director-actions">
+          {draftAlignment && <button className="button button--quiet" type="button" onClick={() => seekForReview((firstSource + lastSource) / 2)}>Review midpoint</button>}
+          <button type="button" className="button" disabled={!draftAlignment || !duration || busy} onClick={() => void save(true)}>Save keyboard alignment</button>
+        </div>
+        {draftAlignment && <p role="status">
+          Capture starts {captureStart == null ? "at an unknown time" : `at ${seconds(captureStart)}`} and ends {captureEnd == null ? "without a stop marker" : `at ${seconds(captureEnd)}`} on the recording clock.
+          {captureStart != null && captureStart > 0 ? " The recording starts before keyboard capture." : ""}
+          {captureEnd != null && duration && captureEnd < duration ? " The recording ends after keyboard capture." : ""}
+          {drift != null && ` Clock correction ${drift.toFixed(1)} ppm.`}
+        </p>}
+      </>}
+    </DirectorRow>}
+    {transcriptTracks.length > 0 && <DirectorRow title="Transcript placement">
+      <label>Transcript<select value={transcriptId || ""} onChange={(event) => setTranscriptId(Number(event.target.value))}>
+        <option value="">Choose a transcript</option>
+        {transcriptTracks.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+      </select></label>
+      {transcript && <>
+        <div className="director-actions">
+          <button type="button" className="button button--quiet" disabled={!duration || matching} onClick={() => void suggest(false)}>Match recording evidence</button>
+          <button type="button" className="button button--quiet" disabled={!duration || matching} onClick={() => void suggest(true)}>Suggest placements with AI</button>
+          {matching && <span role="status">Finding placements…</span>}
+        </div>
+        <p>Save keyboard alignment first to include typed text and submit keystrokes as evidence.</p>
+        {view.error != null && <p className="inline-error" role="alert">{String(view.error)}</p>}
+        {placements.map((entry) => <div key={entry.line} className="director-placement">
+          <pre>{entry.excerpt}</pre>
+          <div className="director-actions">
+            <label>Recording time (seconds)<input type="number" step="0.001" min="0" max={duration / usPerSecond}
+              value={entry.sourceUs == null ? "" : entry.sourceUs / usPerSecond} onChange={(event) => {
+                const value = event.target.valueAsNumber;
+                editPlacement(entry.line, { sourceUs: Number.isFinite(value) ? Math.round(value * usPerSecond) : null,
+                  reviewed: false, evidence: null });
+              }} /></label>
+            <button type="button" className="button button--quiet" onClick={() =>
+              editPlacement(entry.line, { sourceUs: Math.round(position), reviewed: true, evidence: null })}>Use playhead</button>
+            {entry.sourceUs != null && <button type="button" className="button button--quiet" onClick={() => seekForReview(entry.sourceUs!)}>Seek</button>}
+            <label className="object-editor-check"><input type="checkbox" checked={entry.reviewed} disabled={entry.sourceUs == null}
+              onChange={(event) => editPlacement(entry.line, { reviewed: event.target.checked })} />Reviewed</label>
+          </div>
+          <small>{entry.sourceUs == null ? "Awaiting placement" : entry.evidence
+            ? `Approximate · ${entry.evidence.method} from ${entry.evidence.kind} in track #${entry.evidence.trackId}`
+            : "Manually placed"}</small>
+        </div>)}
+      </>}
+    </DirectorRow>}
+    <DirectorRow title="Cleanup timeline">
+      {recordingId ? <>
+        <video ref={video} controls preload="metadata" aria-label="Original recording" src={`/api/files/${recordingId}/preview`}
+          onLoadedMetadata={(event) => {
+            const player = event.currentTarget;
+            if (Number.isFinite(player.duration)) setDetectedDuration(Math.round(player.duration * 1000));
+            if (pendingSeek.current != null) { player.currentTime = pendingSeek.current; pendingSeek.current = null; }
+          }} onTimeUpdate={(event) => setPosition(Math.round(event.currentTarget.currentTime * usPerSecond))} />
+        {duration > 0 && <Timeline duration={duration} position={position} lanes={lanes} seek={seek} />}
+        {activityFailure && <p className="object-editor-note" role="status">{activityFailure}</p>}
+        <button type="button" className="button" disabled={busy || !duration || matching} onClick={() => void save(false)}>Save cleanup timeline</button>
+      </> : <p>Attach a video source to establish the recording clock.</p>}
+      {message && <p role="status">{message}</p>}
+      {failure && <p className="inline-error" role="alert">{failure} <button className="button button--quiet" type="button"
+        onClick={() => { onReload(); setFailure(""); }}>Reload saved timeline</button></p>}
+    </DirectorRow>
+  </>;
+}
+
+function Timeline({ duration, position, lanes, seek }: {
+  duration: number; position: number; lanes: Lane[];
+  seek: (time: number) => void;
+}) {
+  const margin = Math.min(30 * usPerSecond, Math.max(usPerSecond, duration * 0.04));
+  let earliest = 0;
+  let latest = duration;
+  for (const lane of lanes) {
+    for (const [start, end] of lane.coverage ? [lane.coverage, ...lane.ranges] : lane.ranges) {
+      earliest = Math.min(earliest, start);
+      latest = Math.max(latest, end);
+    }
+  }
+  const left = Math.max(-margin, earliest);
+  const right = Math.min(duration + margin, latest);
+  const percent = (time: number) => (time - left) / (right - left) * 100;
+  return <div className="director-timeline">
+    <label>Recording playhead · {seconds(position)}
+      <input type="range" min={0} max={duration} step={1000} value={Math.min(position, duration)}
+        onChange={(event) => seek(Number(event.target.value))} />
+    </label>
+    <div className="director-timeline-labels"><span>{seconds(left)}</span><span>{seconds(right)}</span></div>
+    {lanes.map(({ key, label, ranges, aligned, coverage }) => <div className="director-timeline-lane" key={key}>
+      <span title={label}>{label}{!aligned && <small>Awaiting alignment</small>}</span>
+      <button type="button" className="director-timeline-bar" aria-label={`Seek in ${label}`}
+        onClick={(event) => {
+          const rect = event.currentTarget.getBoundingClientRect();
+          seek(event.detail ? left + (event.clientX - rect.left) / rect.width * (right - left) : ranges[0]?.[0] ?? position);
+        }}>
+        <i className="director-timeline-source" style={{ left: `${percent(0)}%`, width: `${percent(duration) - percent(0)}%` }} />
+        {coverage && coverage[0] < right && coverage[1] > left && <i className="director-timeline-coverage" style={{
+          left: `${percent(Math.max(left, coverage[0]))}%`,
+          width: `${percent(Math.min(right, coverage[1])) - percent(Math.max(left, coverage[0]))}%`,
+        }} />}
+        {ranges.filter(([start, end]) => start <= right && end >= left).map(([start, end], index) => <i
+          key={index} className="director-timeline-activity" style={{
+            left: `${percent(Math.max(left, start))}%`,
+            width: `${Math.max(0.15, percent(Math.min(right, end)) - percent(Math.max(left, start)))}%`,
+          }} />)}
+        <i className="director-timeline-position" style={{ left: `${percent(position)}%` }} />
+      </button>
+    </div>)}
+  </div>;
+}

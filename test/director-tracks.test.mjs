@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { DirectorTracks, summarizeKeyboard, transcriptText, validateTranscription } from "../src/director-tracks.mjs";
 import { validateDirectorStudio } from "../src/director-plan.mjs";
 import { keyboardClockMapping } from "../video/src/session-timeline.mjs";
+import { downloadableKeyboardTrack } from "../src/director-keyboard-privacy.mjs";
 import { reconstructKeyboardText } from "../src/director-keyboard-text.mjs";
 
 test("terminal tracks preserve pasted text and imported log filenames", () => {
@@ -177,4 +178,59 @@ test("Director saves source sync points in the plan and can map pre-roll to nega
   )(0), -7_000_000);
   assert.throws(() => validateDirectorStudio({ ...settings, trackIds: [7, 7] }), /tracks/u);
   assert.throws(() => validateDirectorStudio({ ...settings, keyboard: { ...settings.keyboard, last: settings.keyboard.first } }), /chronological/u);
+});
+
+
+test("saved keyboard exclusions remove private typing, ranges, and clipboard carryover from the transcript", async () => {
+  const events = [
+    [0, "session_start"],
+    [0, "window_initial", { app: "chrome.exe", title: "Work" }],
+    [1, "key_down", { vk: 0x41 }], [2, "key_down", { vk: 0x0d }],
+    [3, "window_title_change", { app: "chrome.exe", title: "Google Messages" }],
+    [4, "key_down", { vk: 0x51 }], [5, "clipboard_change", { text: "PRIVATE MESSAGE" }],
+    [6, "window_change", { app: "chrome.exe", title: "Work" }],
+    [7, "key_down", { vk: 0x11 }], [8, "key_down", { vk: 0x56 }],
+    [9, "key_up", { vk: 0x11 }], [10, "key_down", { vk: 0x0d }],
+    [11, "window_focus_change", { app: "private.exe", title: "Personal window" }],
+    [12, "key_down", { vk: 0x52 }],
+    [13, "window_change", { app: "chrome.exe", title: "Work" }],
+    [14, "key_down", { vk: 0x53 }], [15, "key_down", { vk: 0x0d }],
+    [16, "key_down", { vk: 0x42 }], [17, "key_down", { vk: 0x0d }],
+    [18, "session_end"],
+  ].map(([elapsedUs, type, data]) => ({ elapsedUs, type, data }));
+  const track = { kind: "keyboard", revision: 4, timingRevision: 2, originalText: events.map(JSON.stringify).join("\n"),
+    data: { events } };
+  const service = new DirectorTracks({});
+  service.read = () => track;
+  service.saveCorrection = (_contentId, _trackId, revision, data, search) => ({ revision, data, search });
+  const result = await service.setKeyboardPrivacy(1, 9, { revision: 4, privacy: {
+    excludeMessaging: true, windows: [{ app: "private.exe", title: "Personal window" }],
+    ranges: [{ startUs: 14, endUs: 15 }],
+  } });
+  assert.equal(result.search, "a\nb");
+  assert.equal(result.data.timingRevision, 2);
+  assert.equal(result.data.endUs, 18);
+  assert.deepEqual(result.data.events, events);
+  assert.match(track.originalText, /PRIVATE MESSAGE/u);
+  const clean = downloadableKeyboardTrack(result.data);
+  assert.equal(clean.events, undefined);
+  assert.equal(clean.windows, undefined);
+  assert.equal(clean.privacy, undefined);
+  assert.doesNotMatch(JSON.stringify(clean), /PRIVATE MESSAGE|Google Messages|Personal window/u);
+  assert.deepEqual(clean.textEntries.filter(({ text }) => text).map(({ text }) => text), ["a", "b"]);
+  await assert.rejects(service.setKeyboardPrivacy(1, 9, { revision: 3, privacy: {} }), { statusCode: 409 });
+});
+
+test("saving raw keyboard corrections retains the exclusions", () => {
+  const service = new DirectorTracks({});
+  const privacy = { excludeMessaging: true, windows: [], ranges: [] };
+  service.read = () => ({ kind: "keyboard", revision: 3, timingRevision: 2, data: { privacy } });
+  service.saveCorrection = (_contentId, _trackId, _revision, data, search) => ({ data, search });
+  const result = service.edit(1, 9, { revision: 3, events: [
+    { elapsedUs: 0, type: "window_initial", data: { app: "WhatsApp.Root.exe", title: "Messages" } },
+    { elapsedUs: 1, type: "key_down", data: { vk: 0x41 } },
+  ] });
+  assert.deepEqual(result.data.privacy, privacy);
+  assert.equal(result.data.timingRevision, undefined);
+  assert.equal(result.search, "");
 });

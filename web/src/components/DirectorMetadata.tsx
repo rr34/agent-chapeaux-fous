@@ -11,16 +11,25 @@ export type DirectorTrack = {
   byteSize: number | null;
   durationMs: number | null;
   revision: number;
+  timingRevision?: number | null;
 };
 export type DirectorTrackList = { tracks: DirectorTrack[]; hasMore: boolean };
+type KeyboardWindow = { app: string | null; title: string | null };
+type PrivacyRange = { startUs: number; endUs: number };
+type KeyboardPrivacy = { excludeMessaging: boolean; windows: KeyboardWindow[]; ranges: PrivacyRange[] };
+const emptyPrivacy: KeyboardPrivacy = { excludeMessaging: false, windows: [], ranges: [] };
+const windowName = ({ app, title }: KeyboardWindow) => title && app && title !== app ? `${title} · ${app}` : title || app || "Untitled window";
+const windowKey = ({ app, title }: KeyboardWindow) => JSON.stringify([app, title]);
+const keyboardSeconds = (us: number) => (us / 1_000_000).toFixed(3);
+
 type Word = { word: string; corrected?: string; startMs: number; endMs: number; probability: number };
 type TrackDetails = DirectorTrack & {
   originalText: string | null;
   data: {
-    text?: string; startUs?: number | null; endUs?: number | null; eventCount?: number;
-    events?: unknown[];
+    text?: string; startUs?: number | null; endUs?: number | null; lastUs?: number; eventCount?: number;
+    windows?: KeyboardWindow[]; privacy?: KeyboardPrivacy;
     textEntries?: { id: number; startUs: number; endUs: number; text: string; boundary: string;
-      issues: string[]; window: { app: string | null; title: string | null } | null }[];
+      issues: string[]; window: KeyboardWindow | null }[];
     terminalHistory?: { id: number; enterUs: number | null }[];
     segments?: { text: string; startMs: number; endMs: number; words: Word[] }[];
   };
@@ -28,7 +37,7 @@ type TrackDetails = DirectorTrack & {
 
 const textSourceKinds = { text: "Plain text", chat: "Chat transcript", terminal: "Terminal transcript", keyboard: "Keyboard capture" };
 type TextSourceKind = keyof typeof textSourceKinds;
-const importKinds = Object.keys(textSourceKinds) as TextSourceKind[];
+const importKinds = ["text", "keyboard"] as const;
 export const trackKinds = { ...textSourceKinds, speech: "Audio transcript" };
 function errorMessage(error: unknown) { return error instanceof Error ? error.message : "The request failed."; }
 
@@ -39,10 +48,11 @@ export function DirectorRow({ title, detail, children }: { title: string; detail
   </section>;
 }
 
-export function DirectorTextImport({ endpoint, onSaved, children }: {
-  endpoint: string; onSaved: () => Promise<void>; children?: ReactNode;
+export function DirectorTextImport({ endpoint, onSaved, sourceKind, children }: {
+  endpoint: string; onSaved: () => Promise<void>; sourceKind?: "chat" | "terminal"; children?: ReactNode;
 }) {
-  const [kind, setKind] = useState<TextSourceKind>("text");
+  const [selectedKind, setKind] = useState<TextSourceKind>("text");
+  const kind = sourceKind ?? selectedKind;
   const sourceTypeName = useId();
   const [filename, setFilename] = useState<File | null>(null);
   const [label, setLabel] = useState("");
@@ -78,16 +88,15 @@ export function DirectorTextImport({ endpoint, onSaved, children }: {
     finally { setBusy(false); }
   }
 
-  return <DirectorRow title="Text sources">
-    {children}
-    <form className="director-text-import" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+  return <form className="director-text-import" onSubmit={(event) => { event.preventDefault(); void save(); }}>
       <header>
-        <h4>New text source</h4>
+        <h4>{sourceKind ? textSourceKinds[sourceKind] : "New text source"}</h4>
         <button type="submit" className="button" disabled={busy}>
           {busy ? "Saving…" : `Save ${textSourceKinds[kind].toLowerCase()}`}
         </button>
       </header>
-      <fieldset disabled={busy}>
+      {children}
+      {!sourceKind && <fieldset disabled={busy}>
         <legend>Source type</legend>
         <div className="director-source-types">
           {importKinds.map((value) => <label className="object-editor-check" key={value}>
@@ -96,7 +105,7 @@ export function DirectorTextImport({ endpoint, onSaved, children }: {
             {textSourceKinds[value]}
           </label>)}
         </div>
-      </fieldset>
+      </fieldset>}
       {saved && <p className="object-editor-note" role="status">{saved}</p>}
       {failure && <p className="inline-error" role="alert">{failure}</p>}
       <div className="object-editor-grid">
@@ -106,8 +115,7 @@ export function DirectorTextImport({ endpoint, onSaved, children }: {
         <label>Paste text<textarea rows={4} value={paste} disabled={busy || Boolean(filename)}
           onChange={(event) => setPaste(event.target.value)} /></label>
       </div>
-    </form>
-  </DirectorRow>;
+    </form>;
 }
 
 export function DirectorTrackRow({ endpoint, track, onSaved, keyboardTextEndpoint }: {
@@ -141,8 +149,8 @@ export function DirectorTrackRow({ endpoint, track, onSaved, keyboardTextEndpoin
       </button>
       {track.kind === "speech"
         ? <a href={`${path}/data`}>Download timed transcript</a>
-        : <a href={`${path}/original`}>Download original text</a>}
-      {track.kind === "keyboard" && <a href={`${path}/data`}>Download keyboard track JSON</a>}
+        : <a href={`${path}/original`}>{track.kind === "keyboard" ? "Download raw capture" : "Download original text"}</a>}
+      {track.kind === "keyboard" && <a href={`${path}/data`}>Download keyboard transcript JSON</a>}
     </div>
     {open && loading && <p role="status">Loading track…</p>}
     {open && error != null && <p className="inline-error" role="alert">{errorMessage(error)}</p>}
@@ -198,23 +206,30 @@ function KeyboardReview({ track, path, busy, save, extract }: {
   const [starting, setStarting] = useState("");
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState("");
+  const savedPrivacy = track.data.privacy ?? emptyPrivacy;
+  const [privacy, setPrivacy] = useState(savedPrivacy);
+  const [windowSelection, setWindowSelection] = useState("");
+  const [start, setStart] = useState("");
+  const [end, setEnd] = useState("");
+  const [page, setPage] = useState(0);
   const entries = track.data.textEntries;
+  const windows = new Map((track.data.windows ?? entries?.flatMap(({ window }) => window ? [window] : []) ?? [])
+    .filter(({ app, title }) => app || title).map((window) => [windowKey(window), window]));
+  const selections = new Set(privacy.windows.map(windowKey));
+  const availableWindows = [...windows.entries()].filter(([key]) => !selections.has(key));
+  const selectedWindow = windows.get(windowSelection);
+  const changed = JSON.stringify(privacy) !== JSON.stringify(savedPrivacy);
+  const rangeStart = Math.round(Number(start) * 1_000_000);
+  const rangeEnd = Math.round(Number(end) * 1_000_000);
+  const validRange = start.trim() && end.trim() && Number.isSafeInteger(rangeStart) && Number.isSafeInteger(rangeEnd)
+    && rangeStart >= 0 && rangeEnd >= rangeStart && (track.data.lastUs == null || rangeEnd <= track.data.lastUs);
   const terminalSubmissions = track.data.terminalHistory?.filter(({ enterUs }) => enterUs !== null);
 
   async function openEditor() {
     setPending(true);
     setFailure("");
     try {
-      let events = track.data.events;
-      if (!events) {
-        let source = track.data.text ?? track.originalText;
-        if (source === null) {
-          const reply = await fetch(`${path}/original`);
-          if (!reply.ok) throw new Error("Could not read the original keyboard capture.");
-          source = await reply.text();
-        }
-        events = source.replace(/^\uFEFF/u, "").split(/\r?\n/u).filter((line) => line.trim()).map((line) => JSON.parse(line));
-      }
+      const { events } = await api<{ events: unknown[] }>(`${path}/events`);
       const json = JSON.stringify(events, null, 2);
       setStarting(json);
       setWorking(json);
@@ -243,23 +258,76 @@ function KeyboardReview({ track, path, busy, save, extract }: {
     <p className="object-editor-note">
       {track.data.eventCount?.toLocaleString()} events · {track.data.endUs == null ? "No capture stop marker" : "Capture stop recorded"}
     </p>
-    {track.data.terminalHistory === undefined && <div><button type="button" className="button button--quiet" disabled={pending || busy}
-      onClick={() => void regenerate()}>{entries === undefined ? "Extract typed text" : "Refresh keyboard extraction"}</button></div>}
+    {track.data.windows === undefined && <div><button type="button" className="button button--quiet" disabled={pending || busy}
+      onClick={() => void regenerate()}>{entries === undefined ? "Extract typed text" : "Load captured windows"}</button></div>}
+    <fieldset disabled={pending || busy}>
+      <legend>Keyboard transcript exclusions</legend>
+      <label className="object-editor-check">
+        <input type="checkbox" checked={privacy.excludeMessaging}
+          onChange={(event) => setPrivacy({ ...privacy, excludeMessaging: event.target.checked })} />
+        Hide WhatsApp and Google Messages typing
+      </label>
+      <div className="director-actions">
+        <label>Captured window<select value={windowSelection} onChange={(event) => setWindowSelection(event.target.value)}>
+          <option value="">Choose a personal window</option>
+          {availableWindows.map(([key, window]) => <option key={key} value={key}>{windowName(window)}</option>)}
+        </select></label>
+        <button className="button button--quiet" type="button" disabled={!selectedWindow || privacy.windows.length >= 200}
+          onClick={() => {
+            if (!selectedWindow) return;
+            setPrivacy({ ...privacy, windows: [...privacy.windows, selectedWindow] });
+            setWindowSelection("");
+          }}>Mark personal</button>
+      </div>
+      {privacy.windows.map((window) => <div className="director-actions" key={windowKey(window)}>
+        <span>{windowName(window)}</span>
+        <button type="button" className="button button--quiet" aria-label={`Include ${windowName(window)} again`} onClick={() =>
+          setPrivacy({ ...privacy, windows: privacy.windows.filter((entry) => windowKey(entry) !== windowKey(window)) })}>Include again</button>
+      </div>)}
+      <div className="director-actions">
+        <label>Start (capture seconds)<input type="number" min="0" step="any" value={start}
+          onChange={(event) => setStart(event.target.value)} /></label>
+        <label>End (capture seconds)<input type="number" min="0" step="any" value={end}
+          onChange={(event) => setEnd(event.target.value)} /></label>
+        <button type="button" className="button button--quiet" disabled={!validRange || privacy.ranges.length >= 200}
+          onClick={() => {
+            setPrivacy({ ...privacy, ranges: [...privacy.ranges, { startUs: rangeStart, endUs: rangeEnd }] });
+            setStart("");
+            setEnd("");
+          }}>Add exclusion range</button>
+      </div>
+      {privacy.ranges.map((range, index) => <div className="director-actions" key={index}>
+        <span>{keyboardSeconds(range.startUs)}–{keyboardSeconds(range.endUs)} s</span>
+        <button type="button" className="button button--quiet" onClick={() =>
+          setPrivacy({ ...privacy, ranges: privacy.ranges.filter((_, position) => position !== index) })}>Remove range</button>
+      </div>)}
+      <div><button type="button" className="button" disabled={!changed}
+        onClick={() => void save({ privacy })}>Save exclusions</button></div>
+      <p className="object-editor-note">Exclusions apply to the keyboard transcript and its use in AI matching. The raw capture still contains the original events.</p>
+    </fieldset>
     {entries !== undefined && <>
       <p className="object-editor-note">{entries.length.toLocaleString()} reconstructed text entries · US layout assumed</p>
-      {entries.length > 0 && <ol className="director-keyboard-entries">{entries.slice(0, 25).map((entry) => <li key={entry.id}>
+      {entries.length > 0 && <ol className="director-keyboard-entries">{entries.slice(page * 25, (page + 1) * 25).map((entry) => <li key={entry.id}>
         <small>{(entry.startUs / 1_000_000).toFixed(3)}–{(entry.endUs / 1_000_000).toFixed(3)} s
           {entry.window?.title && ` · ${entry.window.title}`}{entry.issues.length > 0 && " · Incomplete"}</small>
         {entry.text && <pre>{entry.text}</pre>}
+        <button type="button" className="button button--quiet" disabled={pending || busy || privacy.ranges.length >= 200}
+          onClick={() => void save({ privacy: { ...privacy, ranges: [...privacy.ranges,
+            { startUs: entry.startUs, endUs: entry.endUs }] } })}>Omit this entry</button>
       </li>)}</ol>}
-      {entries.length > 25 && <p className="object-editor-note">Download the keyboard track JSON for all entries.</p>}
+      {entries.length > 25 && <div className="director-actions">
+        <button type="button" className="button button--quiet" disabled={!page || busy} onClick={() => setPage(page - 1)}>Previous entries</button>
+        <span>{page * 25 + 1}–{Math.min(entries.length, (page + 1) * 25)} of {entries.length}</span>
+        <button type="button" className="button button--quiet" disabled={(page + 1) * 25 >= entries.length || busy}
+          onClick={() => setPage(page + 1)}>Next entries</button>
+      </div>}
     </>}
     {terminalSubmissions && terminalSubmissions.length > 0 && <p className="object-editor-note">
       {terminalSubmissions.length.toLocaleString()} terminal history submissions. Enter times are in the keyboard track JSON.
     </p>}
     {working === null ? <div><button type="button" className="button button--quiet"
-      disabled={pending || busy} onClick={() => void openEditor()}>Edit keyboard event JSON</button></div> : <>
-      <label>Working keyboard events (JSON)<textarea rows={10} value={working} disabled={busy}
+      disabled={pending || busy} onClick={() => void openEditor()}>Edit raw keyboard events</button></div> : <>
+      <label>Raw keyboard events (JSON)<textarea rows={10} value={working} disabled={busy}
         onChange={(event) => setWorking(event.target.value)} /></label>
       <div><button type="button" className="button button--quiet" disabled={busy || starting === working}
         onClick={saveEvents}>Save event JSON</button></div>
@@ -272,12 +340,19 @@ function SpeechReview({ track, busy, save }: { track: TrackDetails; busy: boolea
   const [index, setIndex] = useState(0);
   const segments = track.data.segments ?? [];
   if (!segments.length) return <p>No speech was detected.</p>;
+  const needsReview = (segment: typeof segments[number]) => segment.words.some(
+    (word) => word.probability < 0.65 && word.corrected == null,
+  );
+  const nextReview = segments.findIndex((segment, position) => position > index && needsReview(segment));
+  const reviewIndex = nextReview >= 0 ? nextReview : segments.findIndex((segment, position) => position !== index && needsReview(segment));
   return <>
     <div className="director-actions">
       <button className="button button--quiet" type="button" disabled={!index || busy} onClick={() => setIndex(index - 1)}>Previous segment</button>
       <span>Segment {index + 1} of {segments.length}</span>
       <button className="button button--quiet" type="button" disabled={index + 1 === segments.length || busy}
         onClick={() => setIndex(index + 1)}>Next segment</button>
+      <button className="button button--quiet" type="button" disabled={busy || reviewIndex < 0}
+        onClick={() => setIndex(reviewIndex)}>Next low-confidence passage</button>
     </div>
     <SpeechSegment key={`${index}:${track.revision}`} segment={segments[index]} fileId={track.fileId} busy={busy}
       save={(words) => save({ segment: index, words })} />

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useMemo, useEffect, useRef, useState } from "react";
 import { uploadDirectorSource } from "../r2-multipart";
 import { DirectorExtraction } from "./DirectorExtraction";
 import { api } from "../api";
@@ -7,7 +7,7 @@ import { DirectorKeyboardFileExtraction, DirectorRow, DirectorTextImport, Direct
 import { DirectorPlan } from "./DirectorPlan";
 
 type DirectorFile = {
-  fileId: number; role: string; filename: string | null; mediaKind: string; byteSize: number | null; durationMs: number | null;
+  fileId: number; role: string; filename: string | null; mediaKind: string; byteSize: number | null; durationMs: number | null; sourceOffsetMs: number | null;
 };
 export type DirectorContent = { id: number; title: string; groupName: string; sequence: number | null; primaryFileId: number | null };
 const sourceLabels = {
@@ -128,12 +128,21 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
   const [query, setQuery] = useState("");
   const [extractVideo, setExtractVideo] = useState(false);
   const [transcribeAudio, setTranscribeAudio] = useState(false);
+  const [syncKeyboard, setSyncKeyboard] = useState(false);
+  const [syncTrackId, setSyncTrackId] = useState<number | null>(null);
+  const [preferredTerms, setPreferredTerms] = useState("");
+  const vocabulary = useMemo(() => preferredTerms.split(/[\n,]/).map((term) => term.trim()).filter(Boolean), [preferredTerms]);
   const contentId = content.id;
   const tracksUrl = `/api/content-items/${contentId}/metadata-tracks`;
   const keyboardTextUrl = `/api/content-items/${contentId}/keyboard-text`;
-  const sources = useApi<{ files: DirectorFile[] }>(`/api/content-items/${contentId}/director-files`);
+  const sources = useApi<{ files: DirectorFile[]; personId: number }>(`/api/content-items/${contentId}/director-files`);
   const catalog = useApi<DirectorTrackList>(tracksUrl);
   const searchResults = useApi<DirectorTrackList>(query ? `${tracksUrl}?q=${encodeURIComponent(query)}` : null);
+  const personId = sources.data?.personId;
+  const vocabularyKey = personId == null ? null : `director-preferred-terms:${personId}`;
+  useEffect(() => {
+    if (vocabularyKey) setPreferredTerms(localStorage.getItem(vocabularyKey) ?? "");
+  }, [vocabularyKey]);
   const files = sources.data?.files ?? [];
   const tracks = catalog.data?.tracks ?? [];
   const results = query ? searchResults : catalog;
@@ -193,6 +202,15 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
     && !tracks.some((track) => track.kind === "keyboard" && track.fileId === fileId));
   const otherFiles = attachedFiles.filter((file) => !videoSources.includes(file) && !audioSources.includes(file) && !textFiles.includes(file));
 
+  function sourceTextLink(track: typeof tracks[number]) {
+    return <div key={track.id} className="director-actions director-source-facts">
+      <a href={`${tracksUrl}/${track.id}/original`}>{track.originalFilename ?? track.label}</a>
+      <span>{trackKinds[track.kind]}</span>
+      <span>{sourceSize(track.byteSize)}</span>
+      {track.durationMs != null && <span>{sourceDuration(track.durationMs)}</span>}
+    </div>;
+  }
+
   return <div className="coding-session-fields">
     <section className="director-stage" aria-labelledby="director-sources">
       <h2 id="director-sources">Sources</h2>
@@ -210,15 +228,21 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
         {unattachedAudio != null && <div><button type="button" className="button button--quiet"
           onClick={() => void attachAudio(unattachedAudio)}>Attach uploaded audio</button></div>}
       </DirectorRow>
-      <DirectorTextImport endpoint={tracksUrl} onSaved={refreshAll}>
-        {textFiles.map((file) => <SourceFileDetails key={file.fileId} file={file} status={fileNames[file.role]} />)}
-        {tracks.filter((track) => track.kind !== "speech" && track.fileId == null).map((track) => <div key={track.id} className="director-actions director-source-facts">
-          <a href={`${tracksUrl}/${track.id}/original`}>{track.originalFilename ?? track.label}</a>
-          <span>{trackKinds[track.kind]}</span>
-          <span>{sourceSize(track.byteSize)}</span>
-          {track.durationMs != null && <span>{sourceDuration(track.durationMs)}</span>}
-        </div>)}
-      </DirectorTextImport>
+      <DirectorRow title="Text sources">
+        {textFiles.filter((file) => file.role !== "transcript").map((file) =>
+          <SourceFileDetails key={file.fileId} file={file} status={fileNames[file.role]} />)}
+        <DirectorTextImport endpoint={tracksUrl} onSaved={refreshAll}>
+          {tracks.filter((track) => track.kind === "text" || track.kind === "keyboard").filter((track) => track.fileId == null).map(sourceTextLink)}
+        </DirectorTextImport>
+      </DirectorRow>
+      <DirectorRow title="Transcripts">
+        {textFiles.filter((file) => file.role === "transcript").map((file) =>
+          <SourceFileDetails key={file.fileId} file={file} status={fileNames[file.role]} />)}
+        {(["chat", "terminal"] as const).map((kind) => <DirectorTextImport key={kind} sourceKind={kind}
+          endpoint={tracksUrl} onSaved={refreshAll}>
+          {tracks.filter((track) => track.kind === kind).map(sourceTextLink)}
+        </DirectorTextImport>)}
+      </DirectorRow>
       {attachError && <p className="inline-error" role="alert">{attachError}</p>}
       {sources.error != null && <p className="inline-error" role="alert">{String(sources.error)}</p>}
       {otherFiles.map((file) => <DirectorRow key={file.fileId}
@@ -227,18 +251,31 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
       </DirectorRow>)}
     </section>
 
-    <DirectorPlan contentId={contentId} recordingId={attachedId} tracks={tracks} cleanup={<>
+    <DirectorPlan contentId={contentId} recordingId={attachedId} tracks={tracks} files={attachedFiles} syncEnabled={syncKeyboard} extractionEnabled={extractVideo}
+      syncTrackId={syncTrackId} onSyncTrackChange={setSyncTrackId} cleanup={<>
       <DirectorRow title="Metadata extraction">
         <label className="object-editor-check"><input type="checkbox" checked={extractVideo}
           onChange={(event) => setExtractVideo(event.target.checked)} />Extract face video and audio</label>
         <label className="object-editor-check"><input type="checkbox" checked={transcribeAudio}
           onChange={(event) => setTranscribeAudio(event.target.checked)} />Transcribe audio with word timestamps</label>
-        {extractVideo && transcribeAudio && <p className="object-editor-note">The pass transcribes the audio extracted from this video.</p>}
-        <DirectorExtraction open enabled={extractVideo} transcribe={transcribeAudio}
+        <label className="object-editor-check"><input type="checkbox" checked={syncKeyboard}
+          onChange={(event) => setSyncKeyboard(event.target.checked)} />Synchronize keyboard capture against recording audio</label>
+        {transcribeAudio && <label>Preferred spellings (comma separated)
+          <input value={preferredTerms} maxLength={500} disabled={!vocabularyKey} placeholder="Time v3, JSON"
+            onChange={(event) => {
+              setPreferredTerms(event.target.value);
+              if (vocabularyKey) localStorage.setItem(vocabularyKey, event.target.value);
+            }} />
+        </label>}
+        {extractVideo && (transcribeAudio || syncKeyboard) && <p className="object-editor-note">
+          The pass uses the extracted audio for {transcribeAudio && syncKeyboard ? "transcription and keyboard sync" : transcribeAudio ? "transcription" : "keyboard sync"}.
+        </p>}
+        <DirectorExtraction open enabled={extractVideo} transcribe={transcribeAudio} vocabulary={vocabulary}
+          syncEnabled={syncKeyboard} keyboardTrackId={syncTrackId}
           localUrl={recordingUrl} uploadedId={uploadedRecordingId}
           contentId={contentId} attachedId={attachedId} onAttach={attachRecording}
           onOutputsSaved={refreshAll} />
-        <DirectorTranscription enabled={transcribeAudio && !extractVideo} contentId={contentId} extractedAudio={selectedAudio}
+        <DirectorTranscription enabled={transcribeAudio && !extractVideo} vocabulary={vocabulary} contentId={contentId} extractedAudio={selectedAudio}
           attachedAudio={audioSources}
           onSaved={refreshAll} />
       </DirectorRow>
@@ -274,15 +311,15 @@ const transcriptionLabels = {
   complete: "Transcript saved", error: "Failed", cancelled: "Cancelled",
 };
 
-function DirectorTranscription({ enabled, contentId, extractedAudio, attachedAudio, onSaved }: {
-  enabled: boolean;
+function DirectorTranscription({ enabled, contentId, extractedAudio, attachedAudio, vocabulary, onSaved }: {
+  enabled: boolean; vocabulary: string[];
   contentId: number; extractedAudio: AudioSource | null; attachedAudio: DirectorFile[]; onSaved: () => Promise<void>;
 }) {
   const { data, error, loading, setData } = useApi<{ configured: boolean; sources: AudioSource[]; jobs: TranscriptJob[] }>(
     `${transcriptionEndpoint}?contentId=${contentId}`,
   );
   const [selectedId, setSelectedId] = useState<number | null>(null);
-  const submission = useRef<{ sourceFileId: number; requestId: string } | null>(null);
+  const submission = useRef<{ key: string; requestId: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
   const jobs = data?.jobs ?? [];
@@ -324,9 +361,10 @@ function DirectorTranscription({ enabled, contentId, extractedAudio, attachedAud
     setBusy(true);
     setFailure("");
     try {
-      if (submission.current?.sourceFileId !== sourceFileId) submission.current = { sourceFileId, requestId: crypto.randomUUID() };
+      const key = JSON.stringify({ sourceFileId, vocabulary });
+      if (submission.current?.key !== key) submission.current = { key, requestId: crypto.randomUUID() };
       const { job } = await api<{ job: TranscriptJob }>(transcriptionEndpoint, {
-        method: "POST", body: JSON.stringify({ contentId, sourceFileId, requestId: submission.current.requestId }),
+        method: "POST", body: JSON.stringify({ contentId, sourceFileId, vocabulary, requestId: submission.current.requestId }),
       });
       setData((current) => current && { ...current, jobs: [job, ...current.jobs.filter(({ id }) => id !== job.id)] });
       submission.current = null;

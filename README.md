@@ -1618,8 +1618,9 @@ for corrections and source facts. The review UI loads a track's payload
 on demand and can download the original text. The indexed search in
 Director covers original text and the searchable projection of working
 text and transcripts.
-Text source types include plain text, chat transcripts, terminal transcripts,
-and keyboard captures.
+Sources groups chat and terminal imports under **Transcripts**. Both accept
+pasted text or a text file. Plain text and keyboard captures appear under
+**Text sources**.
 
 The Director plan is application-validated JSON text in
 `content_items.director_json`. It stores selected tracks, two keyboard
@@ -1653,6 +1654,13 @@ For recognized terminal windows, `terminalHistory` records Up and Down
 navigation and the timestamp of a subsequent Enter when present. These
 are keyboard-clock anchors for matching a pasted terminal transcript.
 
+In a keyboard track's review, **Keyboard transcript exclusions** can hide
+typing from WhatsApp and Google Messages, any selected captured window, or
+a range on the keyboard clock. Exclusions apply to reconstruction, keyboard
+search, transcript JSON downloads, and keyboard evidence used for placement.
+The original capture remains available for deliberate review and correction.
+An exclusion does not change the original audio or video.
+
 The **Metadata extraction** pass takes an MP4 video source up to 32 GiB
 from R2. Choose the operations you want and draw the face-camera rectangle
 on a local or R2 preview when extracting video.
@@ -1676,7 +1684,31 @@ the worker's staged output and stores it as a track owned by the audio file.
 On success it removes the temporary R2 output and receipt. Review can play
 a segment excerpt and correct words without changing their source timings
 or confidence scores. Earlier transcript files remain in Files, and the
-job continues when you leave Director.
+job continues when you leave Director. Preferred spellings are stored on
+this browser for the signed-in person and passed as Whisper vocabulary hints.
+Review can jump to the next passage containing a word below 65% confidence.
+
+**Synchronize keyboard capture against recording audio** uses the Space
+key-downs between matching `sync_start` and `sync_end` records. The first
+and last usable sequences provide the end anchors, and additional marked
+sequences can check the drift correction. Older captures without markers
+use inferred keyboard tap patterns. RunPod searches the first and last
+three minutes of audio for the end anchors. When selected with media
+extraction, sync shares the same RunPod job.
+Run on its own, it uses the extracted WAV when available, or reads the
+recording audio. Seek to compare candidates, enter two anchor pairs, and
+save the linear clock correction. The start and stop markers show
+capture coverage, and intermediate candidates help check drift.
+
+**Transcript placement** matches chat and terminal blocks to speech,
+reconstructed typing, and likely submits. **Suggest placements with AI**
+uses the configured model for a bounded set of unresolved blocks and
+their evidence excerpts. Each transcript retains its own order. Review
+suggestions or set their position with the original recording’s playhead.
+**Save cleanup timeline** stores the recording duration and source track
+revisions with placements and review status. The timeline shows media
+coverage and track activity, with short extensions outside the recording
+for aligned activity.
 
 See [RunPod worker deployment](#runpod-worker-deployment) for the publish
 command. Remote frame previews use `GET` from the Agent web origin in the
@@ -1861,7 +1893,7 @@ If a login is needed, use `sudo -H docker login registry.timev3tech.com --userna
 
 Set the existing RunPod endpoint's container image to the address printed by
 the script. Publish and select the updated worker image to enable the
-combined video extraction and transcription pass on the existing endpoint.
+combined video extraction, transcription, and keyboard sync pass on the existing endpoint.
 
 ## Journal scheduling
 

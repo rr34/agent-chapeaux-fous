@@ -130,9 +130,9 @@ function CropPicker({ src, remote, onChange }: { src: string; remote: boolean; o
   </div>;
 }
 
-export function DirectorExtraction({ open, enabled, transcribe, localUrl, uploadedId, contentId, attachedId, onAttach, onOutputsSaved }: {
+export function DirectorExtraction({ open, enabled, transcribe, vocabulary, syncEnabled, keyboardTrackId, localUrl, uploadedId, contentId, attachedId, onAttach, onOutputsSaved }: {
   open: boolean; localUrl: string; uploadedId: number | null;
-  enabled: boolean; transcribe: boolean;
+  enabled: boolean; transcribe: boolean; vocabulary: string[]; syncEnabled: boolean; keyboardTrackId: number | null;
   contentId?: number; attachedId: number | null; onAttach?: (fileId: number) => Promise<void>;
   onOutputsSaved?: () => Promise<void>;
 }) {
@@ -192,15 +192,16 @@ export function DirectorExtraction({ open, enabled, transcribe, localUrl, upload
   const sourceFileId = remoteFileId ?? uploadedId;
   const sourceUrl = remoteFileId ? (remotePreview?.fileId === remoteFileId ? remotePreview.url : "") : localUrl;
   const needsAttachment = Boolean(contentId && sourceFileId && sourceFileId !== attachedId);
+  const syncTrack = syncEnabled ? keyboardTrackId : null;
   async function start() {
-    if (!crop || !sourceFileId || busy || needsAttachment) return;
+    if ((syncEnabled && !syncTrack) || !crop || !sourceFileId || busy || needsAttachment) return;
     setBusy(true);
     setError("");
-    const key = JSON.stringify({ sourceFileId, crop, transcribe });
+    const key = JSON.stringify({ sourceFileId, crop, transcribe, keyboardTrackId: syncTrack, vocabulary: transcribe ? vocabulary : [] });
     if (submission.current?.key !== key) submission.current = { key, requestId: crypto.randomUUID() };
     try {
       const result = await api<{ job: Extraction }>(endpoint, {
-        method: "POST", body: JSON.stringify({ requestId: submission.current.requestId, sourceFileId, contentId, crop, transcribe }),
+        method: "POST", body: JSON.stringify({ requestId: submission.current.requestId, sourceFileId, contentId, crop, transcribe, keyboardTrackId: syncTrack, vocabulary: transcribe ? vocabulary : [] }),
       });
       setJobs((previous) => [result.job, ...previous.filter(({ id }) => id !== result.job.id)]);
       submission.current = null;
@@ -228,9 +229,10 @@ export function DirectorExtraction({ open, enabled, transcribe, localUrl, upload
     </div>}
     {open && sourceUrl && <CropPicker key={sourceUrl} src={sourceUrl} remote={Boolean(remoteFileId)} onChange={setCrop} />}
     {configured === false && <p className="object-editor-note">Set up the RunPod extraction endpoint to run jobs.</p>}
+    {syncEnabled && !syncTrack && <p className="object-editor-note">Choose a keyboard capture under Keyboard synchronization.</p>}
     {crop && !sourceFileId && <p className="object-editor-note">Upload the selected MP4 before extracting.</p>}
     <div className="director-actions"><button className="button" type="button"
-      disabled={!configured || !crop || !sourceFileId || busy || Boolean(pendingIds) || needsAttachment} onClick={() => void start()}>
+      disabled={(syncEnabled && !syncTrack) || !configured || !crop || !sourceFileId || busy || Boolean(pendingIds) || needsAttachment} onClick={() => void start()}>
       {busy ? "Submitting…" : "Run extraction pass"}
     </button></div>
     </>}

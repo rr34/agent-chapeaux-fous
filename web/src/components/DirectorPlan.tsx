@@ -1,54 +1,43 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { api } from "../api";
 import { useApi } from "../hooks";
 import { DirectorRow, type DirectorTrack } from "./DirectorMetadata";
 
-type Anchor = { keyboardUs: number; sourceUs: number };
-type KeyboardAlignment = { trackId: number; recordingFileId: number; first: Anchor; last: Anchor };
+import { DirectorCleanup, type CleanupState, type TimelineFile } from "./DirectorCleanup";
+
 type Studio = {
-  orientation: "portrait" | "landscape"; opening: string; credits: string; hook: string;
-  trackIds: number[]; keyboard?: KeyboardAlignment;
-};
+  orientation: "portrait" | "landscape"; opening: string; credits: string; hook: string; trackIds: number[];
+} & CleanupState;
 type Plan = { plan: { studio?: Studio } | null; version: string };
 const empty: Studio = { orientation: "portrait", opening: "", credits: "", hook: "", trackIds: [] };
-const anchorFields = ["firstKeyboard", "firstRecording", "lastKeyboard", "lastRecording"] as const;
-const anchorLabels = ["First tap in capture (seconds)", "First tap in recording (seconds)",
-  "Last tap in capture (seconds)", "Last tap in recording (seconds)"];
 
-export function DirectorPlan({ contentId, recordingId, tracks, cleanup }: {
-  contentId: number; recordingId: number | null; tracks: DirectorTrack[]; cleanup: ReactNode;
+export function DirectorPlan({ contentId, recordingId, tracks, files, syncEnabled, extractionEnabled, syncTrackId, onSyncTrackChange, cleanup }: {
+  contentId: number; recordingId: number | null; tracks: DirectorTrack[]; files: TimelineFile[]; syncEnabled: boolean; extractionEnabled: boolean;
+  syncTrackId: number | null; onSyncTrackChange: (value: number | null) => void; cleanup: ReactNode;
 }) {
   const path = `/api/content-items/${contentId}/director-plan`;
   const { data, error, reload, setData } = useApi<Plan>(path);
   const [studio, setStudio] = useState(empty);
-  const [syncTrack, setSyncTrack] = useState<number | null>(null);
-  const [anchors, setAnchors] = useState(["", "", "", ""]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [failure, setFailure] = useState("");
   const [loaded, setLoaded] = useState(false);
-  const previousRecording = useRef(recordingId);
-  const keyboardTracks = tracks.filter((track) => track.kind === "keyboard");
-
   useEffect(() => {
     if (!data || loaded) return;
-    const value = data.plan?.studio ?? empty;
-    setStudio(value);
-    if (value.keyboard && value.keyboard.recordingFileId === recordingId) {
-      const { trackId, first, last } = value.keyboard;
-      setSyncTrack(trackId);
-      setAnchors([first.keyboardUs, first.sourceUs, last.keyboardUs, last.sourceUs].map((time) => String(time / 1_000_000)));
-    }
+    setStudio(data.plan?.studio ?? empty);
     setLoaded(true);
-  }, [data, loaded, recordingId]);
+  }, [data, loaded]);
 
-  useEffect(() => {
-    if (previousRecording.current === recordingId) return;
-    previousRecording.current = recordingId;
-    setSyncTrack(null);
-    setAnchors(["", "", "", ""]);
-    void reload();
-  }, [recordingId, reload]);
+  async function saveCleanup(values: CleanupState, scope: "keyboard" | "cleanup") {
+    if (!data || busy) throw new Error("Director setup is still loading or saving.");
+    setBusy(true);
+    try {
+      const result = await api<Plan>(`${path}/studio`, {
+        method: "PUT", body: JSON.stringify({ version: data.version, scope, studio: values }),
+      });
+      setData(result);
+    } finally { setBusy(false); }
+  }
 
   async function save() {
     if (!data || busy) return;
@@ -56,16 +45,10 @@ export function DirectorPlan({ contentId, recordingId, tracks, cleanup }: {
     setMessage("");
     setBusy(true);
     try {
-      const selected: Studio = { ...studio, keyboard: undefined };
-      if (syncTrack != null) {
-        if (!recordingId || anchors.some((value) => value.trim() === "")) throw new Error("Select a recording and enter all four sync times.");
-        const [firstKeyboard, firstRecording, lastKeyboard, lastRecording] = anchors.map((value) => Math.round(Number(value) * 1_000_000));
-        selected.keyboard = { trackId: syncTrack, recordingFileId: recordingId,
-          first: { keyboardUs: firstKeyboard, sourceUs: firstRecording },
-          last: { keyboardUs: lastKeyboard, sourceUs: lastRecording } };
-      }
       const result = await api<Plan>(`${path}/studio`, {
-        method: "PUT", body: JSON.stringify({ version: data.version, studio: selected }),
+        method: "PUT", body: JSON.stringify({ version: data.version, studio: {
+          orientation: studio.orientation, opening: studio.opening, credits: studio.credits, hook: studio.hook, trackIds: studio.trackIds,
+        } }),
       });
       setData(result);
       setMessage("Director setup saved.");
@@ -77,25 +60,10 @@ export function DirectorPlan({ contentId, recordingId, tracks, cleanup }: {
     <section className="director-stage" aria-labelledby="director-cleanup">
     <h2 id="director-cleanup">Clean up</h2>
     {cleanup}
-    <DirectorRow title="Keyboard alignment">
-      <label>Keyboard track<select value={syncTrack ?? ""} disabled={!loaded || busy || !recordingId}
-        onChange={(event) => setSyncTrack(Number(event.target.value) || null)}>
-        <option value="">No alignment selected</option>
-        {keyboardTracks.map((track) => <option key={track.id} value={track.id}>{track.label}</option>)}
-      </select></label>
-      {syncTrack != null && <div className="object-editor-grid">{anchorFields.map((field, index) => <label key={field}>
-        {anchorLabels[index]}<input type="number" step="any" min="0" value={anchors[index]} disabled={busy}
-          onChange={(event) => {
-            const value = event.target.value;
-            setAnchors((current) => current.map((time, position) => position === index ? value : time));
-          }} />
-      </label>)}</div>}
-      {syncTrack != null && anchors.every((time) => time.trim() !== "") && Number(anchors[2]) > Number(anchors[0])
-        && Number(anchors[3]) > Number(anchors[1]) && <p className="object-editor-note">
-        Capture start on recording clock: {(Number(anchors[1]) - Number(anchors[0]) *
-          (Number(anchors[3]) - Number(anchors[1])) / (Number(anchors[2]) - Number(anchors[0]))).toFixed(3)} s
-      </p>}
-    </DirectorRow>
+    {data && <DirectorCleanup key={recordingId} contentId={contentId} recordingId={recordingId}
+      files={files} tracks={tracks} syncEnabled={syncEnabled} extractionEnabled={extractionEnabled}
+      keyboardId={syncTrackId} onKeyboardChange={onSyncTrackChange} saved={data.plan?.studio}
+      busy={busy} onSave={saveCleanup} onReload={() => void reload()} />}
     </section>
     <section className="director-stage" aria-labelledby="director-use">
     <h2 id="director-use">Use in video</h2>

@@ -117,8 +117,12 @@ test("transcription verifies the staged bytes and commits the track before remov
   assert.deepEqual(removed, Object.values(input.keys));
 });
 
-test("the combined pass attaches a transcript to the extracted WAV and keeps both media outputs", async () => {
+test("the combined pass saves both media outputs, the transcript, and keyboard candidates", async () => {
   const input = { requestId, sourceFileId: 42, sourceFilename: "source.mp4", transcribe: true,
+    keyboardSync: {
+      trackId: 78, trackRevision: 2,
+      patterns: { first: [{ keyboardUs: 10_000, offsetsMs: [0, 150, 360] }], last: [] },
+    },
     keys: { face: "face.mp4", audio: "audio.wav", transcript: "transcript.json", receipt: "result.json" } };
   const payload = { version: 1, requestId, sourceAudioFileId: 42, timebase: "audio_elapsed_ms",
     durationMs: 7900, text: "", segments: [] };
@@ -126,6 +130,7 @@ test("the combined pass attaches a transcript to the extracted WAV and keeps bot
   const result = {
     face: { bytes: 80 }, audio: { bytes: 90 }, sourceDurationMs: 8000, faceDurationMs: 8000,
     audioDurationMs: 7900, audioStartMs: 100, width: 4, height: 4,
+    syncMatches: { first: [{ keyboardUs: 10_000, sourceUs: 190_000, score: 0.8 }], last: [], checks: [] },
     transcription: { version: 1, requestId, durationMs: 7900, wordCount: 0,
       transcript: { bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") } },
   };
@@ -163,6 +168,7 @@ test("the combined pass attaches a transcript to the extracted WAV and keeps bot
   director.row = () => row;
   const job = await director.finish(9, input, result);
   assert.equal(job.trackId, 19);
+  assert.deepEqual(JSON.parse(row.input_json).keyboardSync.matches, result.syncMatches);
   assert.deepEqual(links, [[4, 42, "recording"], [4, 44, "face_crop"], [4, 45, "extracted_audio"]]);
   assert.deepEqual(removed, ["transcript.json"]);
 });

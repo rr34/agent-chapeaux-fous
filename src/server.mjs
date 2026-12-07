@@ -2,6 +2,8 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import fsp from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
+import { downloadableKeyboardTrack } from "./director-keyboard-privacy.mjs";
+import { directorActivity, inferDirectorPlacements, splitDirectorTranscript, suggestDirectorPlacements } from "./director-cleanup.mjs";
 import { loadConfig } from "./config.mjs";
 import { createStaticHandler } from "./static-files.mjs";
 import { createGoogleMessagesExtensionArchive } from "./extension-archive.mjs";
@@ -1953,10 +1955,11 @@ const server = http.createServer(async (request, response) => {
       requireRequestOrigin(request, new URL(config.publicUrl).origin);
       const { id } = organizer.directorContent(keyboardTextRoute[1]);
       const track = await directorTracks.extractKeyboardText(id, (await readJson(request, 8192)) ?? {});
-      sendJson(response, 200, { track });
+      const { originalText, data, ...summary } = track;
+      sendJson(response, 200, { track: summary });
       return;
     }
-    const trackRoute = /^\/api\/content-items\/(\d+)\/metadata-tracks(?:\/(\d+)(?:\/(original|data))?)?$/u.exec(url.pathname);
+    const trackRoute = /^\/api\/content-items\/(\d+)\/metadata-tracks(?:\/(\d+)(?:\/(original|data|events))?)?$/u.exec(url.pathname);
     if (trackRoute) {
       if (request.timev3Auth?.person.experience !== "full") {
         throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
@@ -1964,6 +1967,9 @@ const server = http.createServer(async (request, response) => {
       const [, id, rawTrackId, download] = trackRoute;
       const { id: contentId } = organizer.directorContent(id);
       const trackId = Number(rawTrackId);
+      const review = (track) => track.kind === "keyboard"
+        ? { ...track, originalText: null, data: { ...downloadableKeyboardTrack(track.data), windows: track.data.windows, privacy: track.data.privacy } }
+        : track;
       if (request.method === "GET") {
         if (!rawTrackId) {
           sendJson(response, 200, directorTracks.list(contentId, url.searchParams.get("q")));
@@ -1971,11 +1977,20 @@ const server = http.createServer(async (request, response) => {
         }
         const track = directorTracks.read(contentId, trackId);
         if (!download) {
-          sendJson(response, 200, { track });
+          sendJson(response, 200, { track: review(track) });
+          return;
+        }
+        if (download === "events") {
+          if (track.kind !== "keyboard") {
+            sendJson(response, 404, { error: "This track has no keyboard events." });
+            return;
+          }
+          sendJson(response, 200, { events: await directorTracks.keyboardWorkingEvents(track) });
           return;
         }
         const text = download === "original" ? (track.kind === "keyboard"
-          ? await directorTracks.keyboardOriginal(track) : track.originalText) : JSON.stringify(track.data, null, 2);
+          ? await directorTracks.keyboardOriginal(track) : track.originalText)
+          : JSON.stringify(track.kind === "keyboard" ? downloadableKeyboardTrack(track.data) : track.data, null, 2);
         if (text == null) {
           sendJson(response, 404, { error: "This track has no imported original text." });
           return;
@@ -2003,8 +2018,10 @@ const server = http.createServer(async (request, response) => {
         return;
       }
       if (request.method === "PUT" && rawTrackId && !download) {
-        const track = directorTracks.edit(contentId, trackId, await readJson(request, maxDirectorTextBytes * 6 + 4096));
-        sendJson(response, 200, { track });
+        const input = await readJson(request, maxDirectorTextBytes * 6 + 4096);
+        const track = Object.hasOwn(input ?? {}, "privacy")
+          ? await directorTracks.setKeyboardPrivacy(contentId, trackId, input) : directorTracks.edit(contentId, trackId, input);
+        sendJson(response, 200, { track: review(track) });
         return;
       }
       sendJson(response, 405, { error: "Unsupported metadata track operation." });
@@ -2022,6 +2039,46 @@ const server = http.createServer(async (request, response) => {
       sendJson(response, 200, { fileId });
       return;
     }
+    const directorCleanup = /^\/api\/content-items\/(\d+)\/director-cleanup\/(\d+)$/u.exec(url.pathname);
+    if (directorCleanup && ["GET", "POST"].includes(request.method)) {
+      if (request.timev3Auth?.person.experience !== "full") {
+        throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
+      }
+      const { id, primaryFileId } = organizer.directorContent(directorCleanup[1]);
+      const track = directorTracks.read(id, Number(directorCleanup[2]));
+      const transcript = ["chat", "terminal"].includes(track.kind);
+      if (request.method === "GET") {
+        sendJson(response, 200, { activity: directorActivity(track), blocks: transcript ? splitDirectorTranscript(track) : [] });
+        return;
+      }
+      requireRequestOrigin(request, new URL(config.publicUrl).origin);
+      const { durationMs: observedDuration, ai } = (await readJson(request, 1024)) ?? {};
+      const file = primaryFileId && ledger.file(primaryFileId);
+      const durationMs = file?.duration_ms == null ? observedDuration : Number(file.duration_ms);
+      if (!transcript || !file || !Number.isSafeInteger(durationMs) || durationMs <= 0 || durationMs > 86_400_000) {
+        throw Object.assign(new Error("Choose a transcript and a recording with a known duration."), { statusCode: 400 });
+      }
+      if (ai) {
+        const rate = identityStore.rateLimit({
+          action: "director_transcript_alignment", subject: String(currentPersonId()), maximum: 12, windowSeconds: 3600,
+        });
+        if (!rate.allowed) throw Object.assign(new Error("Too many AI placement requests. Try again later."), { statusCode: 429 });
+      }
+      const studio = organizer.getDirectorPlan(id).plan?.studio;
+      const alignedAudio = new Set(organizer.directorFiles(id).filter(({ mediaKind, sourceOffsetMs }) =>
+        mediaKind === "audio" && sourceOffsetMs != null).map(({ fileId }) => fileId));
+      const sources = directorTracks.list(id).tracks.filter(({ kind, id: trackId, fileId }) =>
+        (kind === "speech" && alignedAudio.has(fileId)) || (kind === "keyboard" && trackId === studio?.keyboard?.trackId));
+      const infer = ai ? (items) => inferDirectorPlacements({
+        transport: modelTransport, model: config.model, items, ledger, contentId: id, trackId: track.id,
+      }) : null;
+      const placements = await suggestDirectorPlacements({
+        track, sources: sources.map(({ id: trackId }) => directorTracks.read(id, trackId)), recordingId: primaryFileId,
+        durationMs, studio, infer,
+      });
+      sendJson(response, 200, { revision: track.revision, placements });
+      return;
+    }
     const directorPlanMatch = /^\/api\/content-items\/(\d+)\/director-plan(?:\/(promote|studio))?$/u.exec(url.pathname);
     if (directorPlanMatch && (directorPlanMatch[2] === "promote" ? request.method === "POST"
       : directorPlanMatch[2] === "studio" ? request.method === "PUT" : ["GET", "PUT"].includes(request.method))) {
@@ -2037,7 +2094,7 @@ const server = http.createServer(async (request, response) => {
       if (directorPlanMatch[2] === "promote") {
         sendJson(response, 200, { content: organizer.promoteDirectorClip(id, await readJson(request, 8192)) });
       } else if (directorPlanMatch[2] === "studio") {
-        sendJson(response, 200, organizer.saveDirectorStudio(id, await readJson(request, 16 * 1024)));
+        sendJson(response, 200, organizer.saveDirectorStudio(id, await readJson(request, 256 * 1024)));
       } else {
         sendJson(response, 200, organizer.saveDirectorPlan(id, await readJson(request, 256 * 1024)));
       }
@@ -2052,7 +2109,7 @@ const server = http.createServer(async (request, response) => {
       const [, contentId, source] = contentSourceMatch;
       if (request.method === "GET") {
         const files = await Promise.all(organizer.directorFiles(contentId).map((file) => directorTracks.describeLinkedFile(file)));
-        sendJson(response, 200, { files });
+        sendJson(response, 200, { files, personId: currentPersonId() });
         return;
       }
       requireRequestOrigin(request, new URL(config.publicUrl).origin);
@@ -2170,21 +2227,21 @@ const server = http.createServer(async (request, response) => {
       sendJson(response, 200, { file });
       return;
     }
-    const directorJobRoute = /^\/api\/director\/(extractions|transcriptions)(?:\/(\d+))?$/u.exec(url.pathname);
+    const directorJobRoute = /^\/api\/director\/(extractions|transcriptions|keyboard-sync)(?:\/(\d+))?$/u.exec(url.pathname);
     if (directorJobRoute && ["GET", "POST"].includes(request.method)) {
       if (request.timev3Auth?.person.experience !== "full") {
         throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
       }
       const [, jobType, jobId] = directorJobRoute;
-      const transcription = jobType === "transcriptions";
-      const label = transcription ? "transcription" : "extraction";
+      const transcription = jobType === "keyboard-sync" ? "sync" : jobType === "transcriptions";
+      const label = transcription === "sync" ? "keyboard sync" : transcription ? "transcription" : "extraction";
       if (request.method === "GET" && !jobId) {
         const contentId = url.searchParams.get("contentId");
         if (transcription) organizer.directorContent(contentId);
         sendJson(response, 200, {
           configured: Boolean(directorExtractions && runpodExtraction),
           jobs: directorExtractions?.list(contentId, transcription) ?? [],
-          sources: (transcription ? directorExtractions?.audioSources(contentId) : directorExtractions?.sources()) ?? [],
+          sources: (transcription === "sync" ? [] : transcription ? directorExtractions?.audioSources(contentId) : directorExtractions?.sources()) ?? [],
         });
         return;
       }
@@ -2201,7 +2258,8 @@ const server = http.createServer(async (request, response) => {
         if (!rate.allowed) throw Object.assign(new Error(`Too many ${jobType} started. Try again later.`), { statusCode: 429 });
         const input = (await readJson(request, 8192)) ?? {};
         if (transcription) organizer.directorContent(input.contentId);
-        const job = await (transcription ? directorExtractions.transcribe(input) : directorExtractions.create(input));
+        const job = await (transcription === "sync" ? directorExtractions.sync(input)
+          : transcription ? directorExtractions.transcribe(input) : directorExtractions.create(input));
         sendJson(response, 202, { job });
       } else {
         sendJson(response, 405, { error: "Use the Director job collection to submit a job." });

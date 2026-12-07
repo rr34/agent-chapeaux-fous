@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { linkContentFile } from "./content-files.mjs";
-import { reconstructKeyboardText } from "./director-keyboard-text.mjs";
+import { activityBins } from "./director-cleanup.mjs";
+import { filterKeyboardEvents, keyboardWindowOptions, validateKeyboardPrivacy } from "./director-keyboard-privacy.mjs";
+import { keyboardWindowEvents, reconstructKeyboardText } from "./director-keyboard-text.mjs";
 
 export const maxDirectorTextBytes = 4 * 1024 ** 2;
 const maxTrackBytes = 8 * 1024 ** 2;
@@ -36,12 +38,13 @@ function publicTrack(row) {
     fileId: row.file_id == null ? null : Number(row.file_id), kind: row.track_kind,
     label: row.label, originalFilename: row.original_filename, revision: Number(row.revision),
     updatedAt: row.updated_at_utc,
+    timingRevision: row.timing_revision == null ? null : Number(row.timing_revision),
     byteSize: row.source_bytes == null ? null : Number(row.source_bytes),
     durationMs: row.source_duration_ms == null ? null : Number(row.source_duration_ms),
   };
 }
 
-function keyboardCapture(events, { derive = false, edited = false } = {}) {
+function keyboardCapture(events, { derive = false, edited = false, privacy, timingRevision } = {}) {
   if (!Array.isArray(events)) throw invalid("The working keyboard capture needs a JSON array of events.");
   let startUs = null;
   let endUs = null;
@@ -58,10 +61,53 @@ function keyboardCapture(events, { derive = false, edited = false } = {}) {
   }
   if (!eventCount) throw invalid("The keyboard capture contains no events.");
   if (endUs != null && endUs < lastUs) throw invalid("The keyboard capture end precedes its last event.");
+  const activityTypes = new Set(["key_down", "key_repeat", "clipboard_change", ...keyboardWindowEvents]);
+  const working = derive ? filterKeyboardEvents(events.map((event, index) => ({ ...event, line: index + 1 })), privacy) : [];
+  const activityRanges = derive ? activityBins(working.flatMap(({ type, elapsedUs }) =>
+    activityTypes.has(type) ? [[elapsedUs, elapsedUs]] : []), lastUs) : [];
   return {
     version: 1, timebase: "keyboard_elapsed_us", startUs, endUs, lastUs, eventCount,
-    ...(derive && reconstructKeyboardText(events.map((event, index) => ({ ...event, line: index + 1 })))),
+    ...(derive && { ...reconstructKeyboardText(working), activityRanges, windows: keyboardWindowOptions(events) }),
+    ...(privacy && { privacy }),
+    ...(timingRevision != null && { timingRevision }),
     ...(edited && { events }),
+  };
+}
+
+function markedKeyboardPatterns(events) {
+  const completed = [];
+  let active;
+  for (const { type, elapsedUs, data } of events) {
+    if (type === "sync_start") {
+      active = { sequence: data?.sequence, startUs: elapsedUs, taps: [] };
+    } else if (type === "sync_end") {
+      if (active && Number.isSafeInteger(active.sequence) && active.sequence > 0
+        && active.sequence === data?.sequence && data.completed === true && data.tapCount === active.taps.length
+        && active.taps[0] === active.startUs && active.taps.at(-1) <= elapsedUs) {
+        const offsetsMs = [];
+        for (const timestamp of active.taps) {
+          const offset = Math.round((timestamp - active.startUs) / 1000);
+          const previous = offsetsMs.at(-1);
+          if (previous != null && offset - previous < 65) continue;
+          if (previous != null && offset - previous > 5000) break;
+          offsetsMs.push(offset);
+          if (offsetsMs.length === 8) break;
+        }
+        if (offsetsMs.length >= 3) completed.push({ keyboardUs: active.startUs, offsetsMs, marked: true });
+      }
+      active = undefined;
+    } else if (type === "privacy_boundary") {
+      active = undefined;
+    } else if (active && type === "key_down" && data?.vk === 0x20) {
+      active.taps.push(elapsedUs);
+    }
+  }
+  const middle = completed.slice(1, -1);
+  return {
+    first: completed.slice(0, 1),
+    last: completed.length > 1 ? completed.slice(-1) : [],
+    checks: middle.length <= 3 ? middle : [middle[0], middle[Math.floor(middle.length / 2)], middle.at(-1)],
+    marked: true,
   };
 }
 
@@ -187,20 +233,22 @@ export class DirectorTracks {
     if (search.length > 200) throw invalid("Search text is too long.");
     const rows = this.database.prepare(`
       SELECT ${trackColumns}, OCTET_LENGTH(track.original_text) AS source_bytes,
+        JSON_VALUE(track.track_json, '$.timingRevision') AS timing_revision,
         CASE WHEN track.track_kind = 'keyboard' THEN
           (CAST(JSON_VALUE(track.track_json, '$.endUs') AS SIGNED)
             - CAST(JSON_VALUE(track.track_json, '$.startUs') AS SIGNED)) DIV 1000
         END AS source_duration_ms
       FROM metadata_tracks AS track WHERE ${inContent}
-      ${search ? "AND MATCH(track.original_text, track.search_text) AGAINST (? IN NATURAL LANGUAGE MODE)" : ""}
+      ${search ? `AND ((track.track_kind = 'keyboard' AND INSTR(LOWER(track.search_text), LOWER(?)) > 0)
+        OR (track.track_kind <> 'keyboard' AND MATCH(track.original_text, track.search_text) AGAINST (? IN NATURAL LANGUAGE MODE)))` : ""}
       ORDER BY track.track_id LIMIT 201
-    `).all(contentId, contentId, ...(search ? [search] : []));
+    `).all(contentId, contentId, ...(search ? [search, search] : []));
     return { tracks: rows.slice(0, 200).map(publicTrack), hasMore: rows.length > 200 };
   }
 
   read(contentId, trackId) {
     const row = this.database.prepare(`
-      SELECT ${trackColumns}, original_text, track_json
+      SELECT ${trackColumns}, original_text, track_json, JSON_VALUE(track.track_json, '$.timingRevision') AS timing_revision
       FROM metadata_tracks AS track WHERE track.track_id = ? AND ${inContent}
     `).get(trackId, contentId, contentId);
     if (!row) throw invalid("Metadata track not found.", 404);
@@ -256,14 +304,81 @@ export class DirectorTracks {
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   }
 
+  async keyboardWorkingEvents(track) {
+    return track.data.events ?? readKeyboardLines(track.data.text ?? await this.keyboardOriginal(track));
+  }
+
+  async keyboardSyncPatterns(track) {
+    const captured = await this.keyboardWorkingEvents(track);
+    const events = filterKeyboardEvents(captured, track.data.privacy);
+    if (captured.some(({ type }) => type === "sync_start" || type === "sync_end")) return markedKeyboardPatterns(events);
+    const lastUs = track.data.endUs ?? track.data.lastUs;
+    const candidates = { first: [], last: [] };
+    const checkTargets = [0.25, 0.5, 0.75].map((fraction) => lastUs * fraction);
+    const checks = [null, null, null];
+    let repeated = [];
+    let burst = [];
+    let key = null;
+    const sampled = new Set();
+    function addSequence(sequence) {
+      if (sequence.length < 3 || sequence.length > 8 || sampled.has(sequence[0])) return;
+      const first = sequence[0];
+      sampled.add(first);
+      const offsetsMs = sequence.map((time) => Math.round((time - first) / 1000));
+      const candidate = { keyboardUs: first, offsetsMs };
+      if (first < 180_000_000) candidates.first.push(candidate);
+      if (lastUs - first < 180_000_000) candidates.last.push(candidate);
+      if (first > lastUs * 0.1 && first < lastUs * 0.9) {
+        for (const [index, target] of checkTargets.entries()) {
+          if (!checks[index] || Math.abs(first - target) < Math.abs(checks[index].keyboardUs - target)) checks[index] = candidate;
+        }
+      }
+    }
+    const held = new Set();
+    for (const event of events) {
+      if (event.type === "privacy_boundary") {
+        addSequence(repeated);
+        addSequence(burst);
+        repeated = [];
+        burst = [];
+        held.clear();
+        continue;
+      }
+      if (event.type === "key_up") held.delete(event.data?.vk);
+      if (event.type !== "key_down" || !Number.isSafeInteger(event.data?.vk) || held.has(event.data.vk)) continue;
+      const vk = event.data.vk;
+      held.add(vk);
+      if ([0x10, 0x11, 0x12, 0x5b, 0x5c, 0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5].includes(vk)) continue;
+      const gap = event.elapsedUs - burst.at(-1);
+      if (gap < 65_000 || gap > 800_000) {
+        addSequence(burst);
+        burst = [];
+      }
+      if (key !== vk || gap < 65_000 || gap > 800_000) {
+        addSequence(repeated);
+        repeated = [];
+      }
+      key = vk;
+      repeated.push(event.elapsedUs);
+      burst.push(event.elapsedUs);
+    }
+    addSequence(repeated);
+    addSequence(burst);
+    return {
+      first: candidates.first.sort((a, b) => a.keyboardUs - b.keyboardUs).slice(0, 24),
+      last: candidates.last.sort((a, b) => a.keyboardUs - b.keyboardUs).slice(-24),
+      checks: [...new Set(checks.filter(Boolean))],
+    };
+  }
+
   async extractKeyboardText(contentId, { trackId, fileId } = {}) {
     if (Number.isSafeInteger(trackId) && trackId > 0 && fileId == null) {
       const track = this.read(contentId, trackId);
       if (track.kind !== "keyboard") throw invalid("Choose a keyboard capture.");
-      if (Array.isArray(track.data.terminalHistory) && track.data.text == null) return track;
-      const original = track.data.events == null ? track.data.text ?? await this.keyboardOriginal(track) : null;
-      const events = track.data.events ?? readKeyboardLines(original);
-      const data = keyboardCapture(events, { derive: true, edited: track.data.events != null || track.data.text != null });
+      if (Array.isArray(track.data.terminalHistory) && track.data.text == null && Array.isArray(track.data.windows)) return track;
+      const events = await this.keyboardWorkingEvents(track);
+      const data = keyboardCapture(events, { derive: true, edited: track.data.events != null || track.data.text != null,
+        privacy: track.data.privacy, timingRevision: track.timingRevision ?? track.revision });
       return this.saveCorrection(contentId, trackId, track.revision, data, keyboardSearchText(data),
         "text_extracted", "Typed text extracted from keyboard capture");
     }
@@ -334,7 +449,7 @@ export class DirectorTracks {
       search = transcriptText(data);
     } else if (track.kind === "keyboard") {
       const events = input.events ?? readKeyboardLines(textValue(input.text));
-      data = keyboardCapture(events, { derive: true, edited: true });
+      data = keyboardCapture(events, { derive: true, edited: true, privacy: track.data.privacy });
       search = keyboardSearchText(data);
     } else {
       const text = textValue(input.text);
@@ -343,6 +458,19 @@ export class DirectorTracks {
     }
 
     return this.saveCorrection(contentId, trackId, input.revision, data, search, "corrected", "Metadata track corrected");
+  }
+
+  async setKeyboardPrivacy(contentId, trackId, input) {
+    const track = this.read(contentId, trackId);
+    if (track.kind !== "keyboard") throw invalid("Choose a keyboard capture.");
+    if (input.revision !== track.revision) throw invalid("The track changed. Reopen it before saving.", 409);
+    const events = await this.keyboardWorkingEvents(track);
+    const { lastUs } = keyboardCapture(events);
+    const privacy = validateKeyboardPrivacy(input.privacy, lastUs);
+    const data = keyboardCapture(events, { derive: true, edited: track.data.events != null || track.data.text != null,
+      privacy, timingRevision: track.timingRevision ?? track.revision });
+    return this.saveCorrection(contentId, trackId, track.revision, data, keyboardSearchText(data),
+      "privacy_updated", "Keyboard transcript exclusions saved");
   }
 
   saveCorrection(contentId, trackId, revision, data, search, action, name) {

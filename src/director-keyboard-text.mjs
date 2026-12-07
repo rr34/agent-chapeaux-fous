@@ -1,3 +1,5 @@
+export const keyboardWindowEvents = new Set(["window_initial", "window_change", "window_focus_change", "window_title_change"]);
+
 const shiftKeys = new Set([0x10, 0xa0, 0xa1]);
 const controlKeys = new Set([0x11, 0xa2, 0xa3]);
 const altKeys = new Set([0x12, 0xa4, 0xa5]);
@@ -98,7 +100,20 @@ export function reconstructKeyboardText(events) {
 
   for (const event of events) {
     const { type, data } = event;
-    if (type === "window_initial" || type === "window_change") {
+    if (type === "privacy_boundary") {
+      finish("privacy_boundary");
+      finishHistory();
+      held.clear();
+      caps = false;
+      window = null;
+      windowHandle = null;
+      terminal = false;
+      clipboard = null;
+      overlap = false;
+      incomplete = false;
+      continue;
+    }
+    if (keyboardWindowEvents.has(type)) {
       finish("window_change");
       const handle = data?.handle ?? null;
       if (handle == null || handle !== windowHandle) finishHistory();

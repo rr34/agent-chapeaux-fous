@@ -537,6 +537,7 @@ button.editable-object-content:focus-visible, button.todo-item-content:focus-vis
 .director-source-facts { column-gap: 14px; overflow-wrap: anywhere; }
 .director-source-facts span { color: var(--muted); font-size: 12px; }
 .director-source-facts [hidden] { display: none; }
+.director-text-import + .director-text-import { border-top: 1px solid var(--line); padding-top: 12px; }
 .director-text-import { display: grid; gap: 12px; }
 .director-text-import > header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .director-text-import > header h4 { margin: 0; font-size: 13px; }
@@ -1197,3 +1198,17 @@ button.request-object-reference { display: inline; margin: 0; padding: 0; appear
   .music-mini-player { left: .75rem; right: .75rem; grid-template-columns: 1fr auto; }
   .music-player-transport { grid-column: 1 / -1; }
 }
+
+.director-placement { display: grid; gap: 6px; padding-block: 8px; border-bottom: 1px solid var(--line); }
+.director-placement pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.director-timeline { display: grid; gap: 7px; }
+.director-timeline-lane { display: grid; grid-template-columns: minmax(7rem, 25%) minmax(0, 1fr); align-items: center; gap: 10px; }
+.director-timeline-lane > span { overflow-wrap: anywhere; }
+.director-timeline-lane small { display: block; color: var(--muted); }
+.director-timeline-labels { display: flex; justify-content: space-between; margin-left: calc(25% + 10px); color: var(--muted); }
+.director-timeline-bar { position: relative; cursor: pointer; padding: 0; min-height: 24px; overflow: hidden; }
+.director-timeline-bar i { position: absolute; pointer-events: none; top: 0; bottom: 0; }
+.director-timeline-coverage { background: currentColor; opacity: .20; }
+.director-timeline-source { background: currentColor; opacity: .10; }
+.director-timeline-bar .director-timeline-activity { top: 6px; bottom: 6px; min-width: 2px; background: var(--accent); }
+.director-timeline-position { width: 2px; background: currentColor; }

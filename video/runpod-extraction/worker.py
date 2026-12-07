@@ -1,5 +1,7 @@
 """RunPod adapter for the Agent Director extraction job."""
 
+from array import array
+from bisect import bisect_left
 import hashlib
 from http.client import IncompleteRead
 import json
@@ -7,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import time
 from urllib.error import HTTPError, URLError
@@ -210,6 +213,16 @@ def run_extraction(spec):
                 report["transcriptionError"] = str(error)
             except Exception:
                 report["transcriptionError"] = "Could not transcribe the extracted audio."
+        if spec.get("syncPatterns"):
+            try:
+                report["syncMatches"] = analyze_keyboard_sync(
+                    audio, validate_patterns(spec["syncPatterns"]), metadata["audioStartMs"],
+                    metadata["sourceDurationMs"], metadata["audioDurationMs"],
+                )
+            except ExtractionError as error:
+                report["syncError"] = str(error)
+            except Exception:
+                report["syncError"] = "Could not match tap patterns against the extracted audio."
         receipt.write_text(json.dumps(report), encoding="utf-8")
         put(urls["receipt"], receipt, ALLOWED_OUTPUTS["receipt"])
         return report
@@ -224,8 +237,14 @@ def transcribe_audio(audio, spec):
             TRANSCRIPTION_MODEL, device="cpu", compute_type="int8",
             cpu_threads=len(os.sched_getaffinity(0)),
         )
+    vocabulary = spec.get("vocabulary") or []
+    if (not isinstance(vocabulary, list) or len(vocabulary) > 40
+            or any(not isinstance(term, str) or len(term) > 100 for term in vocabulary)
+            or len(", ".join(vocabulary)) > 500):
+        raise ExtractionError("Invalid preferred spellings.")
+    hints = {"hotwords": ", ".join(vocabulary)} if vocabulary else {}
     segments, info = whisper_model.transcribe(
-        str(audio), beam_size=5, vad_filter=True, word_timestamps=True,
+        str(audio), beam_size=5, vad_filter=True, word_timestamps=True, **hints,
     )
 
     def timed(entry):
@@ -305,17 +324,164 @@ def run_transcription(spec):
         return report
 
 
+def audio_transients(source, start_ms, end_ms):
+    try:
+        result = subprocess.run([
+            os.environ.get("FFMPEG", "ffmpeg"), "-nostdin", "-hide_banner", "-v", "error",
+            "-protocol_whitelist", "file,pipe", "-ss", str(start_ms / 1000), "-i", str(source),
+            "-t", str((end_ms - start_ms) / 1000), "-map", "0:a:0", "-vn", "-ac", "1",
+            "-ar", "8000", "-f", "s16le", "pipe:1",
+        ], check=True, capture_output=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        raise ExtractionError("Could not read recording audio for keyboard sync.") from None
+    samples = array("h", result.stdout)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    # Measure short high-frequency bursts. Speech raises the local floor.
+    frames = [sum(abs(right - left) for left, right in zip(frame, frame[1:]))
+              for index in range(0, len(samples), 40) if (frame := samples[index:index + 40])]
+    peaks = []
+    for index in range(8, len(frames) - 3):
+        value = frames[index]
+        floor = sum(frames[index - 8:index - 2]) / 6
+        if value >= 400 and value >= floor * 3 and value == max(frames[index - 3:index + 4]):
+            timestamp = start_ms + index * 5
+            strength = min(1, value / max(floor, 150) / 12)
+            if peaks and timestamp - peaks[-1][0] < 45:
+                if strength > peaks[-1][1]:
+                    peaks[-1] = (timestamp, strength)
+            else:
+                peaks.append((timestamp, strength))
+    return peaks
+
+
+def match_taps(patterns, peaks, audio_offset, source_duration):
+    times = [peak[0] for peak in peaks]
+    ranked = []
+    for pattern in patterns:
+        offsets = pattern["offsetsMs"]
+        for index, (start, strength) in enumerate(peaks):
+            errors = []
+            strengths = [strength]
+            prior = index
+            for offset in offsets[1:]:
+                expected = start + offset
+                position = bisect_left(times, expected, lo=prior + 1)
+                choices = [i for i in (position - 1, position) if prior < i < len(times)]
+                if not choices:
+                    break
+                match = min(choices, key=lambda i: abs(times[i] - expected))
+                error = abs(times[match] - expected)
+                if error > 38:
+                    break
+                errors.append(error)
+                strengths.append(peaks[match][1])
+                prior = match
+            source_ms = start + audio_offset
+            if len(strengths) == len(offsets) and 0 <= source_ms <= source_duration:
+                timing = 1 - sum(errors) / len(errors) / 38
+                score = round(0.63 * timing + 0.23 * sum(strengths) / len(strengths)
+                              + 0.14 * min(1, (len(offsets) - 2) / 4), 3)
+                if score >= 0.55:
+                    ranked.append({"keyboardUs": pattern["keyboardUs"], "sourceUs": source_ms * 1000, "score": score})
+    matches = []
+    for match in sorted(ranked, key=lambda row: row["score"], reverse=True):
+        if any(abs(match["sourceUs"] - other["sourceUs"]) < 600_000
+               and abs(match["keyboardUs"] - other["keyboardUs"]) < 600_000 for other in matches):
+            continue
+        matches.append(match)
+        if len(matches) == 5:
+            break
+    return matches
+
+
+def validate_patterns(patterns):
+    for edge in ("first", "last", "checks"):
+        candidates = patterns.get(edge, [])
+        minimum, maximum = (0, 3) if edge == "checks" else (1, 24)
+        if not isinstance(candidates, list) or not minimum <= len(candidates) <= maximum:
+            raise ExtractionError("Missing keyboard tap patterns.")
+        for pattern in candidates:
+            offsets = pattern.get("offsetsMs")
+            max_gap = 5000 if pattern.get("marked") is True else 800
+            if (type(pattern.get("keyboardUs")) is not int or not isinstance(offsets, list) or not 3 <= len(offsets) <= 8
+                    or any(type(offset) is not int for offset in offsets) or offsets[0] != 0
+                    or any(not 65 <= end - start <= max_gap for start, end in zip(offsets, offsets[1:]))):
+                raise ExtractionError("Invalid keyboard tap pattern.")
+    return patterns
+
+
+def analyze_keyboard_sync(source, patterns, audio_offset, source_duration, audio_duration):
+    first_end = min(180_000, audio_duration)
+    last_start = max(0, audio_duration - 180_000)
+    first = audio_transients(source, 0, first_end)
+    last = audio_transients(source, last_start, audio_duration) if last_start else first
+    matches = {
+        "first": match_taps(patterns["first"], first, audio_offset, source_duration),
+        "last": match_taps(patterns["last"], last, audio_offset, source_duration),
+        "checks": [],
+    }
+    if not matches["first"] or not matches["last"]:
+        return matches
+    start, end = matches["first"][0], matches["last"][0]
+    capture_span = end["keyboardUs"] - start["keyboardUs"]
+    recording_span = end["sourceUs"] - start["sourceUs"]
+    if capture_span <= 0 or not 0.97 < recording_span / capture_span < 1.03:
+        return matches
+    for pattern in patterns.get("checks", []):
+        if start["keyboardUs"] < pattern["keyboardUs"] < end["keyboardUs"]:
+            estimate = round((start["sourceUs"] + (pattern["keyboardUs"] - start["keyboardUs"])
+                              * recording_span / capture_span) / 1000) - audio_offset
+            low = max(0, estimate - 3500)
+            high = min(audio_duration, estimate + 3500 + pattern["offsetsMs"][-1])
+            if low < high:
+                peaks = audio_transients(source, low, high)
+                matches["checks"].extend(match_taps([pattern], peaks, audio_offset, source_duration)[:1])
+    return matches
+
+
+def run_keyboard_sync(spec):
+    request_id = spec.get("requestId")
+    size = spec.get("sourceBytes")
+    patterns = spec.get("patterns") or {}
+    if (spec.get("version") != 1 or not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9-]{36}", request_id)
+            or type(size) is not int or not 0 < size <= MAX_SOURCE_BYTES):
+        raise ExtractionError("Invalid keyboard sync request.")
+    patterns = validate_patterns(patterns)
+    source_url = r2_url(spec.get("sourceUrl"))
+    receipt_url = r2_url((spec.get("outputUrls") or {}).get("receipt"))
+    with TemporaryDirectory(prefix="director-sync-") as directory:
+        source = Path(directory) / "source"
+        download(source_url, source, size)
+        _, audio, duration, _ = media_probe(source)
+        if not audio or not 0 < duration <= 86_400_000:
+            raise ExtractionError("The recording needs an audio track and a known duration.")
+        audio_offset = spec.get("audioOffsetMs")
+        if audio_offset is None:
+            audio_offset = 0
+        source_duration = spec.get("sourceDurationMs") or duration
+        report = {
+            "version": 1, "requestId": request_id, "sourceDurationMs": source_duration,
+            "matches": analyze_keyboard_sync(source, patterns, audio_offset, source_duration, duration),
+        }
+        receipt = Path(directory) / "result.json"
+        receipt.write_text(json.dumps(report), encoding="utf-8")
+        put(receipt_url, receipt, "application/json")
+        return report
+
+
 def handler(event):
     spec = event.get("input") or {}
-    transcription = isinstance(spec, dict) and spec.get("task") == "session.transcribe"
+    task = spec.get("task") if isinstance(spec, dict) else None
     try:
-        return run_transcription(spec) if transcription else run_extraction(spec)
+        if task == "session.keyboard-sync":
+            return run_keyboard_sync(spec)
+        return run_transcription(spec) if task == "session.transcribe" else run_extraction(spec)
     except ExtractionError as error:
         return {"error": str(error)}
     except Exception:
         # Do not echo provider input or signed URLs in external logs.
-        task = "transcription" if transcription else "extraction"
-        return {"error": f"The {task} worker encountered an unexpected media or transfer error."}
+        return {"error": "The Director worker encountered an unexpected media or transfer error."}
 
 
 if __name__ == "__main__":

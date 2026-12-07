@@ -4077,6 +4077,16 @@ export class OrganizerStore {
     if (!content || content.groupArchivedAtUtc || !content.contentType.startsWith("video_")) {
       throw new OrganizerInputError("Library video not found.", 404);
     }
+    const offsets = new Map();
+    for (const job of this.database.prepare(`
+      SELECT output_file_id, input_json FROM video_jobs WHERE content_id = ? AND status = 'complete'
+        AND template = 'director-extraction-v1' ORDER BY video_job_id
+    `).all(id)) {
+      const extraction = JSON.parse(job.input_json);
+      if (extraction.sourceFileId !== content.primaryFileId || !extraction.timing) continue;
+      offsets.set(Number(job.output_file_id), extraction.timing.videoStartMs);
+      offsets.set(extraction.audioFileId, extraction.timing.audioStartMs);
+    }
     return this.database.prepare(`
       SELECT link.file_id, link.file_role, file.original_filename, file.media_kind, file.byte_size, file.duration_ms
       FROM content_files_join AS link JOIN files AS file USING (file_id)
@@ -4086,6 +4096,7 @@ export class OrganizerStore {
       fileId: Number(row.file_id), role: row.file_role, filename: row.original_filename,
       mediaKind: row.media_kind, byteSize: row.byte_size == null ? null : Number(row.byte_size),
       durationMs: row.duration_ms == null ? null : Number(row.duration_ms),
+      sourceOffsetMs: Number(row.file_id) === content.primaryFileId ? 0 : offsets.get(Number(row.file_id)) ?? null,
     }));
   }
 
@@ -4109,13 +4120,21 @@ export class OrganizerStore {
 
   saveDirectorStudio(idValue, input) {
     const id = identifier(idValue, "content id");
-    const studio = validateDirectorStudio(input?.studio);
     this.database.exec("START TRANSACTION");
     try {
       const row = this.#directorPlanRow(id, true);
       if (row.version !== input?.version) throw new OrganizerInputError("The Director plan changed. Reload it before saving.", 409);
+      const previous = row.director_json === null ? { version: 1 } : JSON.parse(row.director_json);
+      const priorStudio = previous.studio ?? { orientation: "portrait", opening: "", credits: "", hook: "", trackIds: [] };
+      const scope = input?.scope;
+      const studio = validateDirectorStudio(scope === "cleanup"
+        ? { ...priorStudio, cleanup: input.studio?.cleanup }
+        : scope === "keyboard" ? { ...priorStudio, keyboard: input.studio?.keyboard }
+          : { ...input?.studio, keyboard: input?.studio?.keyboard ?? priorStudio.keyboard, cleanup: priorStudio.cleanup });
       const available = this.database.prepare(`
-        SELECT track_id, track_kind, content_id FROM metadata_tracks AS track
+        SELECT track_id, track_kind, content_id, revision,
+          COALESCE(JSON_VALUE(track_json, '$.timingRevision'), revision) AS timing_revision
+        FROM metadata_tracks AS track
         WHERE track.content_id = ? OR track.file_id IN (
           SELECT link.file_id FROM content_files_join AS link JOIN files AS file USING (file_id)
           WHERE link.content_id = ? AND file.purged_at_utc IS NULL
@@ -4127,7 +4146,10 @@ export class OrganizerStore {
       }
       if (studio.keyboard) {
         const { trackId, recordingFileId } = studio.keyboard;
-        if (tracks.get(trackId)?.track_kind !== "keyboard" || !this.database.prepare(`
+        if (tracks.get(trackId)?.track_kind !== "keyboard"
+          || (scope === "keyboard" && (recordingFileId !== Number(row.primary_file_id)
+            || (studio.keyboard.trackRevision != null && Number(tracks.get(trackId)?.timing_revision) !== studio.keyboard.trackRevision)))
+          || !this.database.prepare(`
           SELECT file.file_id FROM files AS file
           JOIN content_files_join AS link USING (file_id)
           WHERE link.content_id = ? AND file.file_id = ? AND link.file_role IN ('primary', 'recording')
@@ -4136,14 +4158,33 @@ export class OrganizerStore {
           throw new OrganizerInputError("Choose a keyboard track and an attached recording to align.");
         }
       }
-      const previous = row.director_json === null ? { version: 1 } : JSON.parse(row.director_json);
+      if (input?.scope === "cleanup" && studio.cleanup) {
+        if (studio.cleanup.recordingFileId !== Number(row.primary_file_id)) {
+          throw new OrganizerInputError("The recording changed. Reload before saving cleanup.", 409);
+        }
+        const source = this.database.prepare("SELECT duration_ms FROM files WHERE file_id = ?").get(row.primary_file_id);
+        if (source?.duration_ms != null && Math.abs(Number(source.duration_ms) * 1000 - studio.cleanup.durationUs) > 1_000_000) {
+          throw new OrganizerInputError("The recording duration changed. Reload before saving cleanup.", 409);
+        }
+        for (const track of studio.cleanup.transcripts) {
+          const current = tracks.get(track.trackId);
+          if (!["chat", "terminal"].includes(current?.track_kind) || Number(current.revision) !== track.revision
+            || track.placements.some(({ evidence }) => {
+              if (!evidence) return false;
+              const sourceTrack = tracks.get(evidence.trackId);
+              return !sourceTrack || (evidence.trackRevision != null && Number(sourceTrack.revision) !== evidence.trackRevision);
+            })) {
+            throw new OrganizerInputError("A transcript or its evidence changed. Refresh its placements before saving.", 409);
+          }
+        }
+      }
       const text = JSON.stringify({ ...previous, studio });
       if (Buffer.byteLength(text) > 250_000) throw new OrganizerInputError("Director plan exceeds the saved size limit.");
       if (row.director_json !== text) {
         this.database.prepare("UPDATE content_items SET director_json = ?, updated_at_utc = ? WHERE content_id = ?")
           .run(text, new Date().toISOString(), id);
         this.#activity({
-          eventType: "content.director.saved", status: "complete", name: "Director setup saved",
+          eventType: "content.director.saved", status: "complete", name: scope === "keyboard" ? "Keyboard alignment saved" : scope === "cleanup" ? "Director cleanup saved" : "Director setup saved",
           subjectType: "content_item", subjectId: id, contentText: null, payload: { trackIds: studio.trackIds },
         });
       }
