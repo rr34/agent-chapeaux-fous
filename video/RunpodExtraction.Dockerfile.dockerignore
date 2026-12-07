@@ -2,5 +2,3 @@
 !video/
 !video/runpod-extraction/
 !video/runpod-extraction/worker.py
-!voice/
-!voice/requirements.txt

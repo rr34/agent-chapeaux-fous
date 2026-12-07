@@ -151,10 +151,12 @@ Nginx reads bcrypt password hashes from `/etc/nginx/runpod-registry/`.
 `push.htpasswd` contains only `publisher` for writes. Both files are owned
 by `root:www-data` with mode `0640`.
 
-RunPod pulls images with the `runpod` credential. The extraction endpoint uses
-a CPU worker and a 50 GB container disk. Worker environment variables
-`R2_ACCOUNT_ID` and `R2_BUCKET` identify the R2 storage. The Agent server's
-`.env` holds `RUNPOD_API_KEY` and `RUNPOD_ENDPOINT_ID` for job submission.
+RunPod pulls images with the `runpod` credential. The CPU endpoint uses the
+`agent-director-extraction` image and a 50 GB container disk. The GPU endpoint
+uses `agent-director-transcription` for Whisper and combined extraction.
+Both workers use `R2_ACCOUNT_ID` and `R2_BUCKET` to verify signed media URLs.
+The Agent server's `.env` holds `RUNPOD_API_KEY`, the CPU ID in
+`RUNPOD_ENDPOINT_ID`, and the GPU ID in `RUNPOD_GPU_ENDPOINT_ID`.
 
 ## PM2 applications
 

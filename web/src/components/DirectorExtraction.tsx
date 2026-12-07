@@ -141,7 +141,7 @@ export function DirectorExtraction({ open, enabled, transcribe, vocabulary, sync
   const [remotePreview, setRemotePreview] = useState<{ fileId: number; url: string } | null>(null);
   const [crop, setCrop] = useState<Crop | null>(null);
   const [jobs, setJobs] = useState<Extraction[]>([]);
-  const [configured, setConfigured] = useState<boolean | null>(null);
+  const [configured, setConfigured] = useState<{ cpu: boolean; gpu: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [attaching, setAttaching] = useState(false);
   const [error, setError] = useState("");
@@ -152,9 +152,9 @@ export function DirectorExtraction({ open, enabled, transcribe, vocabulary, sync
     if (!open) return;
     const controller = new AbortController();
     const options = { signal: controller.signal };
-    void api<{ configured: boolean; jobs: Extraction[]; sources: SourceFile[] }>(
+    void api<{ configured: boolean; transcriptionConfigured: boolean; jobs: Extraction[]; sources: SourceFile[] }>(
       contentId ? `${endpoint}?contentId=${contentId}` : endpoint, options)
-      .then((result) => { setConfigured(result.configured); setJobs(result.jobs); setFiles(result.sources); })
+      .then((result) => { setConfigured({ cpu: result.configured, gpu: result.transcriptionConfigured }); setJobs(result.jobs); setFiles(result.sources); })
       .catch((caught) => { if (!controller.signal.aborted) setError(String(caught.message || caught)); });
     return () => controller.abort();
   }, [open, contentId]);
@@ -193,8 +193,9 @@ export function DirectorExtraction({ open, enabled, transcribe, vocabulary, sync
   const sourceUrl = remoteFileId ? (remotePreview?.fileId === remoteFileId ? remotePreview.url : "") : localUrl;
   const needsAttachment = Boolean(contentId && sourceFileId && sourceFileId !== attachedId);
   const syncTrack = syncEnabled ? keyboardTrackId : null;
+  const workerReady = transcribe ? configured?.gpu : configured?.cpu;
   async function start() {
-    if ((syncEnabled && !syncTrack) || !crop || !sourceFileId || busy || needsAttachment) return;
+    if (!workerReady || (syncEnabled && !syncTrack) || !crop || !sourceFileId || busy || needsAttachment) return;
     setBusy(true);
     setError("");
     const key = JSON.stringify({ sourceFileId, crop, transcribe, keyboardTrackId: syncTrack, vocabulary: transcribe ? vocabulary : [] });
@@ -228,40 +229,49 @@ export function DirectorExtraction({ open, enabled, transcribe, vocabulary, sync
       }}>{attachedId ? "Set as current video" : "Attach video"}</button>
     </div>}
     {open && sourceUrl && <CropPicker key={sourceUrl} src={sourceUrl} remote={Boolean(remoteFileId)} onChange={setCrop} />}
-    {configured === false && <p className="object-editor-note">Set up the RunPod extraction endpoint to run jobs.</p>}
+    {workerReady === false && <p className="object-editor-note">
+      Set up the RunPod {transcribe ? "GPU transcription" : "CPU extraction"} endpoint to run this pass.
+    </p>}
     {syncEnabled && !syncTrack && <p className="object-editor-note">Choose a keyboard capture under Keyboard synchronization.</p>}
     {crop && !sourceFileId && <p className="object-editor-note">Upload the selected MP4 before extracting.</p>}
     <div className="director-actions"><button className="button" type="button"
-      disabled={(syncEnabled && !syncTrack) || !configured || !crop || !sourceFileId || busy || Boolean(pendingIds) || needsAttachment} onClick={() => void start()}>
+      disabled={(syncEnabled && !syncTrack) || !workerReady || !crop || !sourceFileId || busy || Boolean(pendingIds) || needsAttachment} onClick={() => void start()}>
       {busy ? "Submitting…" : "Run extraction pass"}
     </button></div>
     </>}
     {error && <p className="inline-error" role="alert">{error}</p>}
-    {jobs.length > 0 && <div className="director-jobs" aria-live="polite">{jobs.map((job) => <section key={job.id}>
-      <strong>#{job.id} {job.sourceFilename}</strong> <span>{labels[job.status]}</span>
-      {job.error && <p className="object-editor-note">{job.error}</p>}
-      {job.transcriptionError && <p className="object-editor-note">Transcription failed. {job.transcriptionError}</p>}
-      {job.timing && <p className="object-editor-note">
-        {job.timing.width} × {job.timing.height} · R2 download {Math.round(job.timing.downloadMs / 1000)}s · extraction {Math.round(job.timing.extractMs / 1000)}s
-      </p>}
-      {job.faceFileId && job.audioFileId && <div className="director-actions">
-        {job.trackId && contentId && <a href={`/api/content-items/${contentId}/metadata-tracks/${job.trackId}/data`}>Download timed transcript</a>}
-        <button type="button" className="button button--quiet" onClick={() => setPreview(preview === job.id ? null : job.id)}>
-          {preview === job.id ? "Hide outputs" : "Preview outputs"}
-        </button>
-        <button type="button" className="button button--quiet" onClick={() =>
-          void downloadAuthenticated(`/api/files/${job.faceFileId}/download`, "face.mp4").catch((caught) => setError(String(caught.message || caught)))}>
-          Download face video
-        </button>
-        <button type="button" className="button button--quiet" onClick={() =>
-          void downloadAuthenticated(`/api/files/${job.audioFileId}/download`, "audio.wav").catch((caught) => setError(String(caught.message || caught)))}>
-          Download audio
-        </button>
-      </div>}
-      {open && preview === job.id && job.faceFileId && job.audioFileId && <>
-        <video controls playsInline preload="metadata" aria-label="Cropped face video" src={`/api/files/${job.faceFileId}/preview`} />
-        <audio controls preload="metadata" aria-label="Extracted audio" src={`/api/files/${job.audioFileId}/preview`} />
-      </>}
-    </section>)}</div>}
+    {jobs.length > 0 && <ul className="director-jobs" aria-label="Media extraction jobs" aria-live="polite">{jobs.map((job) => {
+      const hasOutputs = job.faceFileId != null && job.audioFileId != null;
+      const expanded = open && preview === job.id;
+      const message = job.error || (job.transcriptionError ? `Transcription failed. ${job.transcriptionError}` : "");
+      return <li key={job.id}>
+        <div className="director-job-row">
+          <strong className="director-job-source" title={job.sourceFilename}>#{job.id} {job.sourceFilename}</strong>
+          <span className="director-job-status" data-status={job.status}>{labels[job.status]}</span>
+          <div className="director-job-detail">
+            {message ? <span className="director-job-note" title={message}>{message}</span> : job.timing && <span className="director-job-note">
+              {job.timing.width} × {job.timing.height} · R2 download {Math.round(job.timing.downloadMs / 1000)}s · extraction {Math.round(job.timing.extractMs / 1000)}s
+            </span>}
+            {open && hasOutputs && <button type="button" className="director-job-toggle" aria-expanded={expanded}
+              onClick={() => setPreview(expanded ? null : job.id)}>{expanded ? "Hide outputs" : "Preview outputs"}</button>}
+          </div>
+        </div>
+        {expanded && hasOutputs && <div className="director-job-outputs">
+          <div className="director-actions">
+            {job.trackId && contentId && <a href={`/api/content-items/${contentId}/metadata-tracks/${job.trackId}/data`}>Download timed transcript</a>}
+            <button type="button" className="button button--quiet" onClick={() =>
+              void downloadAuthenticated(`/api/files/${job.faceFileId}/download`, "face.mp4").catch((caught) => setError(String(caught.message || caught)))}>
+              Download face video
+            </button>
+            <button type="button" className="button button--quiet" onClick={() =>
+              void downloadAuthenticated(`/api/files/${job.audioFileId}/download`, "audio.wav").catch((caught) => setError(String(caught.message || caught)))}>
+              Download audio
+            </button>
+          </div>
+          <video controls playsInline preload="metadata" aria-label="Cropped face video" src={`/api/files/${job.faceFileId}/preview`} />
+          <audio controls preload="metadata" aria-label="Extracted audio" src={`/api/files/${job.audioFileId}/preview`} />
+        </div>}
+      </li>;
+    })}</ul>}
   </div>;
 }

@@ -108,11 +108,15 @@ const directFileUploads = fileStorage.r2
 const directorTracks = new DirectorTracks({ store, ledger });
 const runpodApiKey = process.env.RUNPOD_API_KEY?.trim();
 const runpodEndpointId = process.env.RUNPOD_ENDPOINT_ID?.trim();
-const runpodExtraction = runpodApiKey && runpodEndpointId
-  ? createRunpodExtractionClient({ apiKey: runpodApiKey, endpointId: runpodEndpointId }) : null;
+const runpodGpuEndpointId = process.env.RUNPOD_GPU_ENDPOINT_ID?.trim();
+const runpodForEndpoint = (endpointId) => runpodApiKey && endpointId
+  ? createRunpodExtractionClient({ apiKey: runpodApiKey, endpointId }) : null;
+const runpodExtraction = runpodForEndpoint(runpodEndpointId);
+const runpodTranscription = runpodForEndpoint(runpodGpuEndpointId);
 const directorExtractions = fileStorage.r2
   ? new DirectorExtractions({
-      store, ledger, tracks: directorTracks, r2: fileStorage.r2, runpod: runpodExtraction,
+      store, ledger, tracks: directorTracks, r2: fileStorage.r2,
+      runpod: runpodExtraction, runpodGpu: runpodTranscription, runpodForEndpoint,
     })
   : null;
 const organizer = store.status.ready ? new OrganizerStore(config.databaseTarget, {
@@ -2239,14 +2243,15 @@ const server = http.createServer(async (request, response) => {
         const contentId = url.searchParams.get("contentId");
         if (transcription) organizer.directorContent(contentId);
         sendJson(response, 200, {
-          configured: Boolean(directorExtractions && runpodExtraction),
+          configured: Boolean(directorExtractions && (transcription === true ? runpodTranscription : runpodExtraction)),
+          transcriptionConfigured: Boolean(directorExtractions && runpodTranscription),
           jobs: directorExtractions?.list(contentId, transcription) ?? [],
           sources: (transcription === "sync" ? [] : transcription ? directorExtractions?.audioSources(contentId) : directorExtractions?.sources()) ?? [],
         });
         return;
       }
-      if (!directorExtractions || !runpodExtraction) {
-        throw Object.assign(new Error(`RunPod ${label} needs a configured R2 bucket, endpoint ID, and API key.`), { statusCode: 503 });
+      if (!directorExtractions) {
+        throw Object.assign(new Error(`RunPod ${label} needs a configured R2 bucket.`), { statusCode: 503 });
       }
       if (request.method === "GET") {
         sendJson(response, 200, { job: await directorExtractions.status(Number(jobId), transcription) });
@@ -2422,7 +2427,7 @@ server.listen(config.port, config.host, () => {
   ])];
   if (store.status.ready) for (const personId of startupPersonIds) queue.notify(personId);
   videoRenderWorker?.start(startupPersonIds);
-  if (directorExtractions && runpodExtraction) {
+  if (directorExtractions && runpodApiKey) {
     extractionTimer = setInterval(refreshExtractions, 30_000).unref();
     refreshExtractions();
   }

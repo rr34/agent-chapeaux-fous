@@ -65,6 +65,7 @@ export function createRunpodExtractionClient({ apiKey, endpointId, fetchImpl = f
     throw error;
   }
   return {
+    endpointId,
     async submit(input) {
       const result = await request("/run", { input, policy: { executionTimeout: executionTimeoutMs, ttl: ttlMs } });
       if (!runIdPattern.test(result?.id ?? "")) throw inputError("RunPod did not return a job ID.", 502);
@@ -155,17 +156,34 @@ function validateTranscriptionReceipt(report, { requestId }) {
 }
 
 export class DirectorExtractions {
-  constructor({ store, ledger, tracks, r2, runpod, now = Date.now }) {
+  constructor({ store, ledger, tracks, r2, runpod, runpodGpu, runpodForEndpoint, now = Date.now }) {
     this.store = store;
     this.ledger = ledger;
     this.tracks = tracks;
     this.r2 = r2;
     this.runpod = runpod;
+    this.runpodGpu = runpodGpu;
+    this.runpodForEndpoint = runpodForEndpoint;
     this.now = now;
     this.refreshing = new Map();
   }
 
   get database() { return this.store.requireReady(); }
+
+  workerForSubmission(transcribe) {
+    const worker = transcribe ? this.runpodGpu : this.runpod;
+    if (!worker) {
+      throw inputError(`Configure the RunPod ${transcribe ? "GPU" : "CPU"} endpoint and API key to start this job.`, 503);
+    }
+    return worker;
+  }
+
+  workerForStatus({ providerEndpointId }) {
+    if (!providerEndpointId) return this.runpod;
+    if (this.runpod?.endpointId === providerEndpointId) return this.runpod;
+    if (this.runpodGpu?.endpointId === providerEndpointId) return this.runpodGpu;
+    return this.runpodForEndpoint?.(providerEndpointId);
+  }
 
   row(id, jobTemplate = template, lock = false) {
     const row = this.database.prepare(`
@@ -266,6 +284,7 @@ export class DirectorExtractions {
     };
     const existing = find();
     if (existing) return replay(existing);
+    const worker = this.workerForSubmission(transcribe);
     const keyboardSync = keyboardTrackId == null ? null : await this.syncPatterns(contentId, keyboardTrackId);
     const source = this.ledger.file(sourceFileId);
     if (!source || source.media_kind !== "video" || source.mime_type !== "video/mp4"
@@ -289,7 +308,7 @@ export class DirectorExtractions {
     const alreadyCreated = find();
     if (alreadyCreated) return replay(alreadyCreated);
     const input = { version: 1, requestId, sourceFileId, sourceFilename: source.original_filename || `recording-${sourceFileId}.mp4`,
-      crop, keys, transcribe, vocabulary, ...(keyboardSync && { keyboardSync }), requestedAtMs: this.now() };
+      crop, keys, transcribe, vocabulary, providerEndpointId: worker.endpointId, ...(keyboardSync && { keyboardSync }), requestedAtMs: this.now() };
     const database = this.database;
     const now = new Date(this.now()).toISOString();
     let id;
@@ -315,7 +334,7 @@ export class DirectorExtractions {
       version: 1, task: transcribe ? "session.extract-and-transcribe" : "session.extract", requestId, sourceFileId, sourceBytes, sourceUrl, crop, vocabulary,
       ...(keyboardSync && { syncPatterns: keyboardSync.patterns }),
       outputUrls: Object.fromEntries(Object.keys(keys).map((name, index) => [name, signed[index].url])),
-    }, template, now);
+    }, template, now, worker);
   }
 
   async transcribe({ requestId, contentId, sourceFileId, vocabulary: rawVocabulary = [] } = {}) {
@@ -338,6 +357,7 @@ export class DirectorExtractions {
     };
     const existing = findJob();
     if (existing) return replay(existing);
+    const worker = this.workerForSubmission(true);
     const source = this.ledger.file(sourceFileId);
     const sourceBytes = Number(source?.byte_size);
     if (!source || source.media_kind !== "audio" || !audioMimeTypes.includes(source.mime_type)
@@ -365,7 +385,7 @@ export class DirectorExtractions {
       this.r2.signUpload(keys.receipt, { contentType: "application/json", expiresInSeconds }),
     ]);
     const input = { version: 1, requestId, sourceFileId, sourceFilename: source.original_filename || "audio", recording,
-      keys, vocabulary, requestedAtMs: this.now() };
+      keys, vocabulary, providerEndpointId: worker.endpointId, requestedAtMs: this.now() };
     const now = new Date(input.requestedAtMs).toISOString();
     let id;
     database.exec("START TRANSACTION");
@@ -396,7 +416,7 @@ export class DirectorExtractions {
     return this.submit(id, input, {
       version: 1, task: "session.transcribe", requestId, sourceBytes, sourceUrl, sourceFileId, recording, vocabulary,
       outputUrls: { transcript: transcript.url, receipt: receipt.url },
-    }, transcriptTemplate, now);
+    }, transcriptTemplate, now, worker);
   }
 
   async syncPatterns(contentId, trackId) {
@@ -415,6 +435,7 @@ export class DirectorExtractions {
     if (!requestIdPattern.test(requestId ?? "") || ![contentId, sourceFileId, trackId].every((id) => Number.isSafeInteger(id) && id > 0)) {
       throw inputError("Choose a recording and keyboard track.");
     }
+    const worker = this.workerForSubmission(false);
     const content = this.database.prepare("SELECT primary_file_id FROM content_items WHERE content_id = ?").get(contentId);
     if (Number(content?.primary_file_id) !== sourceFileId) throw inputError("Select the current recording.", 409);
     const { patterns, trackRevision } = await this.syncPatterns(contentId, trackId);
@@ -439,7 +460,7 @@ export class DirectorExtractions {
       this.r2.signUpload(key, { contentType: "application/json", expiresInSeconds }),
     ]);
     const input = { version: 1, requestId, sourceFileId, sourceFilename: this.ledger.file(sourceFileId)?.original_filename,
-      trackId, trackRevision, patterns, keys: { receipt: key }, requestedAtMs: this.now() };
+      trackId, trackRevision, patterns, providerEndpointId: worker.endpointId, keys: { receipt: key }, requestedAtMs: this.now() };
     const now = new Date(input.requestedAtMs).toISOString();
     const database = this.database;
     let id;
@@ -473,7 +494,7 @@ export class DirectorExtractions {
     }
     return this.submit(id, input, { version: 1, task: "session.keyboard-sync", requestId, sourceUrl, sourceBytes,
       audioOffsetMs, sourceDurationMs: extracted?.timing?.sourceDurationMs ?? null, patterns,
-      outputUrls: { receipt: receipt.url } }, syncTemplate, now);
+      outputUrls: { receipt: receipt.url } }, syncTemplate, now, worker);
   }
 
   finishSync(id, input, report) {
@@ -488,12 +509,12 @@ export class DirectorExtractions {
     return publicJob(this.row(id, syncTemplate));
   }
 
-  async submit(id, input, spec, jobTemplate, now) {
+  async submit(id, input, spec, jobTemplate, now, worker) {
     const database = this.database;
     const label = jobKinds[jobTemplate];
     let accepted;
     try {
-      accepted = await this.runpod.submit(spec);
+      accepted = await worker.submit(spec);
     } catch (error) {
       const message = errorSummary(error, label);
       if (error.rejected) return this.fail(id, message, jobTemplate);
@@ -577,7 +598,7 @@ export class DirectorExtractions {
     if (receipt) return finish(receipt);
     let result;
     if (input.providerJobId) {
-      try { result = await this.runpod.status(input.providerJobId); }
+      try { result = await this.workerForStatus(input)?.status(input.providerJobId); }
       catch (error) { if (error.statusCode !== 404) throw error; }
       if (activeRemote.has(result?.status)) return publicJob(row);
     }

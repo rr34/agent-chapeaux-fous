@@ -172,3 +172,91 @@ test("the combined pass saves both media outputs, the transcript, and keyboard c
   assert.deepEqual(links, [[4, 42, "recording"], [4, 44, "face_crop"], [4, 45, "extracted_audio"]]);
   assert.deepEqual(removed, ["transcript.json"]);
 });
+
+test("new jobs route to CPU or GPU and persist the endpoint selected at submission", async () => {
+  const submissions = [];
+  const rows = new Map();
+  const makeWorker = (endpointId) => ({
+    endpointId,
+    async submit(spec) {
+      submissions.push([endpointId, spec.task]);
+      return { id: `run-${submissions.length}` };
+    },
+  });
+  const service = new DirectorExtractions({
+    runpod: makeWorker("cpu-endpoint"),
+    runpodGpu: makeWorker("gpu-endpoint"),
+    ledger: {
+      file(id) {
+        return {
+          media_kind: id === 13 ? "video" : "audio", mime_type: id === 13 ? "video/mp4" : "audio/wav",
+          storage_provider: "r2", storage_bucket: "test", storage_path: String(id), byte_size: 1000,
+        };
+      },
+    },
+    tracks: { attachAudio() {} },
+    r2: {
+      bucket: "test", stat: async () => ({ byte_size: 1000 }), signDownload: async () => "signed-input",
+      signUpload: async (key) => ({ url: key }),
+    },
+    store: { requireReady: () => ({
+      exec() {},
+      prepare(sql) {
+        return {
+          get(...args) {
+            if (sql.includes("INSERT INTO video_jobs")) {
+              const id = rows.size + 1;
+              const [template, input_json] = args;
+              const row = { video_job_id: id, template, input_json, status: "preparing" };
+              rows.set(id, row);
+              return row;
+            }
+            if (sql.includes("FROM content_items")) return { content_id: 4 };
+          },
+          run(...args) {
+            if (sql.includes("SET input_json = ?")) Object.assign(rows.get(args[2]), { input_json: args[0], status: "rendering" });
+            return { changes: 1 };
+          },
+        };
+      },
+    }) },
+  });
+  service.row = (id) => rows.get(id);
+  service.recordEvent = () => {};
+  const video = { requestId, sourceFileId: 13, contentId: 4, crop };
+  await service.create(video);
+  await service.create({ ...video, transcribe: true });
+  await service.transcribe({ requestId, sourceFileId: 14, contentId: 4 });
+  assert.deepEqual(submissions, [
+    ["cpu-endpoint", "session.extract"],
+    ["gpu-endpoint", "session.extract-and-transcribe"],
+    ["gpu-endpoint", "session.transcribe"],
+  ]);
+  assert.deepEqual([...rows.values()].map((row) => JSON.parse(row.input_json).providerEndpointId),
+    ["cpu-endpoint", "gpu-endpoint", "gpu-endpoint"]);
+  service.runpodGpu = null;
+  await assert.rejects(service.create({ ...video, transcribe: true }), /Configure the RunPod GPU endpoint/u);
+  assert.equal(submissions.length, 3);
+});
+
+test("status polls the submission endpoint after an endpoint change and keeps legacy CPU routing", async () => {
+  const polled = [];
+  function makeWorker(endpointId) {
+    return {
+      endpointId, async status(jobId) {
+        polled.push([endpointId, jobId]);
+        return { status: "IN_PROGRESS" };
+      },
+    };
+  }
+  const director = new DirectorExtractions({
+    runpod: makeWorker("cpu-endpoint"), runpodGpu: makeWorker("new-gpu-endpoint"),
+    runpodForEndpoint: makeWorker, r2: { stat: async () => null },
+  });
+  const input = { providerJobId: "run-1", keys: { receipt: "job/result.json" } };
+  const row = { template: "director-transcription-v1", video_job_id: 99, status: "rendering" };
+  await director.refresh({ ...row, input_json: JSON.stringify(input) });
+  await director.refresh({ ...row, input_json: JSON.stringify({ ...input, providerEndpointId: "previous-gpu-endpoint" }) });
+  await director.refresh({ ...row, input_json: JSON.stringify({ ...input, providerEndpointId: "new-gpu-endpoint" }) });
+  assert.deepEqual(polled, [["cpu-endpoint", "run-1"], ["previous-gpu-endpoint", "run-1"], ["new-gpu-endpoint", "run-1"]]);
+});

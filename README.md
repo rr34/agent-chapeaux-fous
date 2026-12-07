@@ -1670,12 +1670,15 @@ WAV. Both assets appear in Files. The job keeps source track offsets for
 syncing later edits and shows download and extraction times. You can close
 Agent Director while the job runs.
 
-**Transcribe audio with word timestamps** runs faster-whisper on the same
-RunPod endpoint. Choose an audio source when running transcription alone.
-When face/audio extraction and transcription are both selected, the same
-worker transcribes the extracted WAV in a single RunPod job. The worker downloads its
-multilingual `small` model on first use and reuses it while warm. The
-versioned JSON contains the full text, ordered segments, each word's start
+**Transcribe audio with word timestamps** runs multilingual Whisper
+`large-v3` in FP16 on the GPU RunPod endpoint. Choose an audio source when
+running transcription alone. When face/audio extraction and transcription
+are both selected, the GPU worker downloads the MP4 once, runs FFmpeg, and
+transcribes the extracted WAV in the same job. It loads the model from the
+RunPod cache when available and otherwise downloads the model on first use.
+Face/audio extraction and keyboard sync run on the CPU endpoint when
+transcription is left unchecked. The versioned JSON contains the full text,
+ordered segments, each word's start
 and end in milliseconds on the audio playback timeline, and word
 probabilities. The audio duration includes leading and trailing silence.
 For audio extracted by Director, the JSON also identifies the original
@@ -1883,17 +1886,28 @@ Publish from the production Agent checkout. Docker reuses the publisher login.
 If a login is needed, use `sudo -H docker login registry.timev3tech.com --username publisher`.
 
 ```bash
-(
-  set -e
-  cd /srv/agent-timev3tech
-  worker_tag="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short=12 HEAD)"
-  sudo -H bash scripts/publish-runpod-worker.sh registry.timev3tech.com "$worker_tag"
-)
+cd /srv/agent-timev3tech
+sudo -H bash scripts/publish-runpod-worker.sh --gpu registry.timev3tech.com
+sudo -H bash scripts/publish-runpod-worker.sh registry.timev3tech.com
 ```
 
-Set the existing RunPod endpoint's container image to the address printed by
-the script. Publish and select the updated worker image to enable the
-combined video extraction, transcription, and keyboard sync pass on the existing endpoint.
+Each command prints its tagged image address. Use
+`agent-director-transcription` on the **gpu** Queue endpoint and
+`agent-director-extraction` on **cpu**. The GPU image uses CUDA 12.9 and
+cuDNN 9. For cached model weights, set the GPU endpoint’s **Model** field
+to `https://huggingface.co/Systran/faster-whisper-large-v3`. The image can
+also download the public model at runtime.
+
+Set `R2_ACCOUNT_ID` and `R2_BUCKET` on both workers. Their image pulls use
+the same registry reader credential. Size the container disk for the
+original MP4 and its staged outputs. The GPU worker also needs room for
+model weights when downloading them locally.
+
+Set `RUNPOD_GPU_ENDPOINT_ID` in the Agent server’s `.env` to the GPU
+endpoint ID. Keep the CPU ID in `RUNPOD_ENDPOINT_ID` and use a
+`RUNPOD_API_KEY` with access to both endpoints. Let any transcription
+already queued on the CPU finish before switching that endpoint to the
+new CPU-only image.
 
 ## Journal scheduling
 

@@ -19,8 +19,6 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 MAX_SOURCE_BYTES = 32 * 1024 ** 3
 MAX_OUTPUT_BYTES = 5 * 1024 ** 3 - 1024 ** 2
 ALLOWED_OUTPUTS = {"face": "video/mp4", "audio": "audio/wav", "receipt": "application/json"}
-TRANSCRIPTION_OUTPUTS = {"transcript": "application/json", "receipt": "application/json"}
-TRANSCRIPTION_MODEL = "small"
 
 
 class ExtractionError(Exception):
@@ -171,9 +169,9 @@ def digest(filename):
     return digest.hexdigest()
 
 
-def run_extraction(spec):
-    task = spec.get("task")
-    if spec.get("version") != 1 or task not in {"session.extract", "session.extract-and-transcribe"}:
+def run_extraction(spec, write_transcription=None):
+    task = "session.extract-and-transcribe" if write_transcription else "session.extract"
+    if spec.get("version") != 1 or spec.get("task") != task:
         raise ExtractionError("Unsupported worker job.")
     request_id = spec.get("requestId")
     if not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9-]{36}", request_id):
@@ -186,7 +184,7 @@ def run_extraction(spec):
     source = r2_url(spec.get("sourceUrl"))
     output = spec.get("outputUrls") or {}
     urls = {name: r2_url(output.get(name)) for name in ALLOWED_OUTPUTS}
-    if task == "session.extract-and-transcribe":
+    if write_transcription:
         if type(spec.get("sourceFileId")) is not int or spec["sourceFileId"] < 1:
             raise ExtractionError("Invalid video source ID.")
         urls["transcript"] = r2_url(output.get("transcript"))
@@ -225,102 +223,6 @@ def run_extraction(spec):
                 report["syncError"] = "Could not match tap patterns against the extracted audio."
         receipt.write_text(json.dumps(report), encoding="utf-8")
         put(urls["receipt"], receipt, ALLOWED_OUTPUTS["receipt"])
-        return report
-
-
-def transcribe_audio(audio, spec):
-    from faster_whisper import WhisperModel
-
-    global whisper_model
-    if whisper_model is None:
-        whisper_model = WhisperModel(
-            TRANSCRIPTION_MODEL, device="cpu", compute_type="int8",
-            cpu_threads=len(os.sched_getaffinity(0)),
-        )
-    vocabulary = spec.get("vocabulary") or []
-    if (not isinstance(vocabulary, list) or len(vocabulary) > 40
-            or any(not isinstance(term, str) or len(term) > 100 for term in vocabulary)
-            or len(", ".join(vocabulary)) > 500):
-        raise ExtractionError("Invalid preferred spellings.")
-    hints = {"hotwords": ", ".join(vocabulary)} if vocabulary else {}
-    segments, info = whisper_model.transcribe(
-        str(audio), beam_size=5, vad_filter=True, word_timestamps=True, **hints,
-    )
-
-    def timed(entry):
-        return {"startMs": round(entry.start * 1000), "endMs": round(entry.end * 1000)}
-
-    transcript_segments = []
-    for segment in segments:
-        transcript_segments.append({
-            **timed(segment), "text": segment.text, "avgLogprob": segment.avg_logprob,
-            "noSpeechProbability": segment.no_speech_prob,
-            "words": [
-                {**timed(word), "word": word.word, "probability": word.probability}
-                for word in segment.words or []
-            ],
-        })
-    return {
-        "version": 1, "requestId": spec["requestId"], "sourceAudioFileId": spec["sourceFileId"],
-        "recording": spec.get("recording"), "timebase": "audio_elapsed_ms",
-        "durationMs": round(info.duration * 1000), "model": TRANSCRIPTION_MODEL,
-        "language": info.language, "languageProbability": info.language_probability,
-        "text": "".join(segment["text"] for segment in transcript_segments).strip(),
-        "segments": transcript_segments,
-    }
-
-
-whisper_model = None
-
-
-def decode_audio(source, pcm):
-    try:
-        subprocess.run([
-            os.environ.get("FFMPEG", "ffmpeg"), "-nostdin", "-hide_banner", "-v", "error",
-            "-protocol_whitelist", "file,pipe", "-i", str(source),
-            "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(pcm),
-        ], check=True, capture_output=True, timeout=15 * 60)
-    except (OSError, subprocess.SubprocessError):
-        raise ExtractionError("FFmpeg could not decode the audio clip.") from None
-
-
-def write_transcription(audio, spec, transcript, url):
-    result = transcribe_audio(audio, spec)
-    transcript.write_text(json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":")), encoding="utf-8")
-    if transcript.stat().st_size > 8 * 1024 ** 2:
-        raise ExtractionError("The word-timed transcript exceeds 8 MiB.")
-    report = {
-        "version": 1, "requestId": spec["requestId"], "durationMs": result["durationMs"],
-        "wordCount": sum(len(segment["words"]) for segment in result["segments"]),
-        "transcript": {"bytes": transcript.stat().st_size, "sha256": digest(transcript)},
-    }
-    put(url, transcript, TRANSCRIPTION_OUTPUTS["transcript"])
-    return report
-
-
-def run_transcription(spec):
-    request_id = spec.get("requestId")
-    if spec.get("version") != 1 or not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9-]{36}", request_id):
-        raise ExtractionError("Invalid transcription request.")
-    size = spec.get("sourceBytes")
-    source_file_id = spec.get("sourceFileId")
-    if type(size) is not int or not 0 < size <= 4 * 1024 ** 3 or type(source_file_id) is not int or source_file_id < 1:
-        raise ExtractionError("Invalid audio file.")
-    source = r2_url(spec.get("sourceUrl"))
-    output = spec.get("outputUrls") or {}
-    urls = {name: r2_url(output.get(name)) for name in TRANSCRIPTION_OUTPUTS}
-    with TemporaryDirectory(prefix="director-audio-") as directory:
-        root = Path(directory)
-        audio, transcript, receipt = (root / name for name in ("audio", "transcript.json", "result.json"))
-        download(source, audio, size)
-        _, audio_track, duration, _ = media_probe(audio)
-        if not audio_track or not 0 < duration <= 24 * 60 * 60 * 1000:
-            raise ExtractionError("Choose audio with a known duration of up to 24 hours.")
-        pcm = root / "audio.wav"
-        decode_audio(audio, pcm)
-        report = write_transcription(pcm, spec, transcript, urls["transcript"])
-        receipt.write_text(json.dumps(report), encoding="utf-8")
-        put(urls["receipt"], receipt, TRANSCRIPTION_OUTPUTS["receipt"])
         return report
 
 
@@ -476,7 +378,9 @@ def handler(event):
     try:
         if task == "session.keyboard-sync":
             return run_keyboard_sync(spec)
-        return run_transcription(spec) if task == "session.transcribe" else run_extraction(spec)
+        if task == "session.extract":
+            return run_extraction(spec)
+        raise ExtractionError("Unsupported CPU worker job.")
     except ExtractionError as error:
         return {"error": str(error)}
     except Exception:

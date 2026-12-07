@@ -1,8 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+worker_image=agent-director-extraction
+dockerfile=RunpodExtraction.Dockerfile
+if [[ ${1:-} == --gpu ]]; then
+    worker_image=agent-director-transcription
+    dockerfile=RunpodTranscription.Dockerfile
+    shift
+fi
+
 if [[ $# -lt 1 || $# -gt 2 ]]; then
-    printf 'Usage: %s REGISTRY_HOST [IMAGE_TAG]\n' "$0" >&2
+    printf 'Usage: %s [--gpu] REGISTRY_HOST [IMAGE_TAG]\n' "$0" >&2
     exit 2
 fi
 
@@ -19,7 +27,7 @@ if [[ ! $image_tag =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ || $image_tag == lates
     exit 2
 fi
 
-image="$registry_host/agent-director-extraction:$image_tag"
-docker build --platform linux/amd64 --file "$repo_root/video/RunpodExtraction.Dockerfile" --tag "$image" "$repo_root" >&2
+image="$registry_host/$worker_image:$image_tag"
+docker build --platform linux/amd64 --file "$repo_root/video/$dockerfile" --tag "$image" "$repo_root" >&2
 docker push "$image" >&2
 printf '%s\n' "$image"

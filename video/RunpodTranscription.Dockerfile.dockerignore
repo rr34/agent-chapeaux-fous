@@ -1,0 +1,7 @@
+**
+!video/
+!video/runpod-extraction/
+!video/runpod-extraction/worker.py
+!video/runpod-extraction/gpu_worker.py
+!voice/
+!voice/requirements.txt
