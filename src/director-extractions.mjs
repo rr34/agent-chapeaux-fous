@@ -10,7 +10,7 @@ const audioMimeTypes = ["audio/wav", "audio/x-wav", "audio/mpeg", "audio/mp3", "
 const maxSourceBytes = 32 * 1024 ** 3;
 const terminal = new Set(["complete", "error", "cancelled"]);
 const activeRemote = new Set(["IN_QUEUE", "IN_PROGRESS"]);
-const outputTypes = { face: "video/mp4", audio: "audio/wav", receipt: "application/json" };
+const outputTypes = { face: "video/mp4", audio: "audio/wav", receipt: "application/json", transcript: "application/json" };
 const requestIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 const runIdPattern = /^[a-z0-9_-]{1,160}$/iu;
 const executionTimeoutMs = 60 * 60 * 1000;
@@ -83,7 +83,8 @@ function publicJob(row) {
   }
   return {
     ...common, crop: input.crop, faceFileId: outputId,
-    audioFileId: input.audioFileId ?? null, timing: input.timing ?? null,
+    audioFileId: input.audioFileId ?? null, timing: input.timing ?? null, trackId: input.trackId ?? null,
+    transcriptionError: input.transcriptionError ?? null,
   };
 }
 
@@ -102,6 +103,17 @@ function validateReceipt(report, input) {
       && report[field].bytes > 0 && report[field].bytes < 5 * 1024 ** 3
       && /^[a-f0-9]{64}$/u.test(report[field].sha256 ?? ""))) {
     throw new Error("The extraction receipt did not match the submitted job.");
+  }
+  return report;
+}
+
+function validateTranscriptionReceipt(report, { requestId }) {
+  if (report?.version !== 1 || report.requestId !== requestId
+    || !Number.isSafeInteger(report.durationMs) || report.durationMs < 1 || report.durationMs > ttlMs
+    || !Number.isSafeInteger(report.wordCount) || report.wordCount < 0
+    || !Number.isSafeInteger(report.transcript?.bytes) || report.transcript.bytes < 1
+    || report.transcript.bytes > 64 * 1024 ** 2 || !/^[a-f0-9]{64}$/u.test(report.transcript.sha256 ?? "")) {
+    throw new Error("The transcription receipt did not match the submitted job.");
   }
   return report;
 }
@@ -183,10 +195,13 @@ export class DirectorExtractions {
     });
   }
 
-  async create({ requestId, sourceFileId, contentId = null, crop: rawCrop } = {}) {
+  async create({ requestId, sourceFileId, contentId = null, crop: rawCrop, transcribe = false } = {}) {
     if (!requestIdPattern.test(requestId ?? "") || !Number.isSafeInteger(sourceFileId) || sourceFileId < 1
       || (contentId !== null && (!Number.isSafeInteger(contentId) || contentId < 1))) {
       throw inputError("A source file and extraction request ID are required.");
+    }
+    if (typeof transcribe !== "boolean" || (transcribe && contentId === null)) {
+      throw inputError("Choose a Library video to extract a transcript.");
     }
     const crop = validateDirectorCrop(rawCrop);
     const find = () => this.database.prepare(`
@@ -197,7 +212,7 @@ export class DirectorExtractions {
     const replay = (existing) => {
       const input = data(existing);
       if (input.sourceFileId !== sourceFileId || (existing.content_id == null ? null : Number(existing.content_id)) !== contentId
-        || JSON.stringify(input.crop) !== JSON.stringify(crop)) {
+        || JSON.stringify(input.crop) !== JSON.stringify(crop) || Boolean(input.transcribe) !== transcribe) {
         throw inputError("This extraction request ID belongs to another crop.", 409);
       }
       return publicJob(existing);
@@ -217,6 +232,7 @@ export class DirectorExtractions {
     if (remote?.byte_size !== sourceBytes) throw inputError("R2 recording size disagrees with the file record.", 409);
     const prefix = `director/${currentPersonId()}/${requestId}`;
     const keys = { face: `${prefix}/face.mp4`, audio: `${prefix}/audio.wav`, receipt: `${prefix}/result.json` };
+    if (transcribe) keys.transcript = `${prefix}/transcript.json`;
     const expiresInSeconds = 36 * 60 * 60;
     const [sourceUrl, ...signed] = await Promise.all([
       this.r2.signDownload(source.storage_path, { expiresInSeconds }),
@@ -225,7 +241,7 @@ export class DirectorExtractions {
     const alreadyCreated = find();
     if (alreadyCreated) return replay(alreadyCreated);
     const input = { version: 1, requestId, sourceFileId, sourceFilename: source.original_filename || `recording-${sourceFileId}.mp4`,
-      crop, keys, requestedAtMs: this.now() };
+      crop, keys, transcribe, requestedAtMs: this.now() };
     const database = this.database;
     const now = new Date(this.now()).toISOString();
     let id;
@@ -240,7 +256,7 @@ export class DirectorExtractions {
         VALUES ('other', ?, 'preparing', ?, ?, ?) RETURNING video_job_id
       `).get(template, JSON.stringify(input), now, contentId);
       id = Number(row.video_job_id);
-      const event = this.recordEvent(id, "requested", "Face and audio extraction requested", "queued", { sourceFileId, crop }, sourceFileId);
+      const event = this.recordEvent(id, "requested", "Media extraction requested", "queued", { sourceFileId, crop, transcribe }, sourceFileId);
       database.prepare("UPDATE video_jobs SET request_event_id = ? WHERE video_job_id = ?").run(event, id);
       database.exec("COMMIT");
     } catch (error) {
@@ -248,7 +264,7 @@ export class DirectorExtractions {
       throw error;
     }
     return this.submit(id, input, {
-      version: 1, task: "session.extract", requestId, sourceBytes, sourceUrl, crop,
+      version: 1, task: transcribe ? "session.extract-and-transcribe" : "session.extract", requestId, sourceFileId, sourceBytes, sourceUrl, crop,
       outputUrls: Object.fromEntries(Object.keys(keys).map((name, index) => [name, signed[index].url])),
     }, template, now);
   }
@@ -372,15 +388,7 @@ export class DirectorExtractions {
     }
     if (size !== object.byte_size) throw new Error("Incomplete extraction receipt.");
     const report = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    if (!transcription) return validateReceipt(report, input);
-    if (report?.version !== 1 || report.requestId !== input.requestId
-      || !Number.isSafeInteger(report.durationMs) || report.durationMs < 1 || report.durationMs > ttlMs
-      || !Number.isSafeInteger(report.wordCount) || report.wordCount < 0
-      || !Number.isSafeInteger(report.transcript?.bytes) || report.transcript.bytes < 1
-      || report.transcript.bytes > 64 * 1024 ** 2 || !/^[a-f0-9]{64}$/u.test(report.transcript.sha256 ?? "")) {
-      throw new Error("The transcription receipt did not match the submitted job.");
-    }
-    return report;
+    return transcription ? validateTranscriptionReceipt(report, input) : validateReceipt(report, input);
   }
 
   async status(id, transcription = false) {
@@ -435,9 +443,9 @@ export class DirectorExtractions {
     return publicJob(this.row(id, jobTemplate));
   }
 
-  async finishTranscription(id, input, result) {
+  async readTranscript(input, result) {
     if (result.transcript.bytes > 8 * 1024 ** 2) {
-      return this.fail(id, "The word-timed transcript exceeds 8 MiB.", transcriptTemplate);
+      throw inputError("The word-timed transcript exceeds 8 MiB.", 413);
     }
     if ((await this.r2.stat(input.keys.transcript))?.byte_size !== result.transcript.bytes) {
       throw inputError("The transcript could not be verified in R2.", 502);
@@ -454,9 +462,17 @@ export class DirectorExtractions {
     if (size !== result.transcript.bytes || hash.digest("hex") !== result.transcript.sha256) {
       throw inputError("The transcript failed its integrity check.", 502);
     }
+    try { return validateTranscription(JSON.parse(Buffer.concat(chunks).toString("utf8")), input, result); }
+    catch { throw inputError("The worker returned an invalid word-timed transcript."); }
+  }
+
+  async finishTranscription(id, input, result) {
     let transcript;
-    try { transcript = validateTranscription(JSON.parse(Buffer.concat(chunks).toString("utf8")), input, result); }
-    catch { return this.fail(id, "The worker returned an invalid word-timed transcript.", transcriptTemplate); }
+    try { transcript = await this.readTranscript(input, result); }
+    catch (error) {
+      if (error.statusCode >= 400 && error.statusCode < 500) return this.fail(id, error.message, transcriptTemplate);
+      throw error;
+    }
     const database = this.database;
     database.exec("START TRANSACTION");
     let job;
@@ -468,6 +484,8 @@ export class DirectorExtractions {
       }
       if (row.content_id != null) this.tracks.attachAudio(Number(row.content_id), input.sourceFileId);
       const track = this.tracks.saveTranscription(input.sourceFileId, `${input.sourceFilename.slice(0, 235)} · transcript`, transcript);
+      database.prepare("UPDATE files SET duration_ms = ? WHERE file_id = ? AND duration_ms IS NULL")
+        .run(result.durationMs, input.sourceFileId);
       const now = new Date(this.now()).toISOString();
       database.prepare(`
         UPDATE video_jobs SET status = 'complete', input_json = ?, error_text = NULL,
@@ -491,11 +509,28 @@ export class DirectorExtractions {
     if (face?.byte_size !== result.face.bytes || audio?.byte_size !== result.audio.bytes) {
       throw inputError("The extraction outputs could not be verified in R2.", 502);
     }
+    let transcript;
+    let transcriptionError = null;
+    if (input.transcribe) {
+      if (result.transcription) {
+        validateTranscriptionReceipt(result.transcription, input);
+        try { transcript = await this.readTranscript(input, result.transcription); }
+        catch (error) {
+          if (!(error.statusCode >= 400 && error.statusCode < 500)) throw error;
+          transcriptionError = errorSummary(error, "transcription");
+        }
+      } else {
+        transcriptionError = typeof result.transcriptionError === "string"
+          ? errorSummary({ message: result.transcriptionError }, "transcription")
+          : "The worker did not return a transcript.";
+      }
+    }
     const filename = input.sourceFilename.replace(/\.mp4$/iu, "").slice(0, 175) || "recording";
     const database = this.database;
     database.exec("START TRANSACTION");
+    let job;
     try {
-      const row = this.row(id);
+      const row = this.row(id, template, true);
       if (terminal.has(row.status)) { database.exec("COMMIT"); return publicJob(row); }
       const register = (role, details) => this.ledger.r2FileByKey(this.r2.bucket, input.keys[role])
         ?? this.ledger.registerFile({
@@ -509,6 +544,12 @@ export class DirectorExtractions {
       const audioFile = register("audio", {
         originalFilename: `${filename}-audio.wav`, mediaKind: "audio", durationMs: result.audioDurationMs,
       });
+      const track = transcript ? this.tracks.saveTranscription(audioFile.fileId, `${filename} · transcript`, {
+        ...transcript, sourceAudioFileId: audioFile.fileId,
+        recording: { fileId: input.sourceFileId, audioStartMs: result.audioStartMs },
+      }) : null;
+      database.prepare("UPDATE files SET duration_ms = ? WHERE file_id = ? AND duration_ms IS NULL")
+        .run(result.sourceDurationMs, input.sourceFileId);
       if (row.content_id != null) {
         linkContentFile(database, row.content_id, input.sourceFileId, "recording");
         linkContentFile(database, row.content_id, faceFile.fileId, "face_crop");
@@ -520,15 +561,20 @@ export class DirectorExtractions {
       database.prepare(`
         UPDATE video_jobs SET status = 'complete', output_file_id = ?, input_json = ?, error_text = NULL,
           completed_at_utc = ?, updated_at_utc = ? WHERE video_job_id = ?
-      `).run(faceFile.fileId, JSON.stringify({ ...data(row), audioFileId: audioFile.fileId, timing }), now, now, id);
+      `).run(faceFile.fileId, JSON.stringify({
+        ...data(row), audioFileId: audioFile.fileId, timing, trackId: track?.id, transcriptionError,
+      }), now, now, id);
       this.recordEvent(id, "completed", "Face video and audio saved", "complete", {
         sourceFileId: input.sourceFileId, faceFileId: faceFile.fileId, audioFileId: audioFile.fileId, timing,
+        trackId: track?.id ?? null, transcriptionError,
       }, faceFile.fileId);
+      job = publicJob(this.row(id));
       database.exec("COMMIT");
-      return publicJob(this.row(id));
     } catch (error) {
       database.exec("ROLLBACK");
       throw error;
     }
+    if (input.keys.transcript) await this.r2.remove(input.keys.transcript).catch(() => {});
+    return job;
   }
 }

@@ -9,6 +9,7 @@ type SourceFile = { fileId: number; originalFilename: string | null };
 type Extraction = {
   id: number; status: "queued" | "preparing" | "rendering" | "complete" | "error" | "cancelled";
   sourceFilename: string; error: string | null; faceFileId: number | null; audioFileId: number | null;
+  trackId: number | null; transcriptionError: string | null;
   timing: { width: number; height: number; downloadMs: number; extractMs: number } | null;
 };
 const endpoint = "/api/director/extractions";
@@ -129,11 +130,11 @@ function CropPicker({ src, remote, onChange }: { src: string; remote: boolean; o
   </div>;
 }
 
-export function DirectorExtraction({ open, localUrl, uploadedId, contentId, attachedId, onAttach, onOutputsSaved, onUseAudio }: {
+export function DirectorExtraction({ open, enabled, transcribe, localUrl, uploadedId, contentId, attachedId, onAttach, onOutputsSaved }: {
   open: boolean; localUrl: string; uploadedId: number | null;
+  enabled: boolean; transcribe: boolean;
   contentId?: number; attachedId: number | null; onAttach?: (fileId: number) => Promise<void>;
   onOutputsSaved?: () => Promise<void>;
-  onUseAudio?: (file: { fileId: number; originalFilename: string }) => void;
 }) {
   const [files, setFiles] = useState<SourceFile[]>([]);
   const [selectedFile, setSelectedFile] = useState<number | null>(null);
@@ -159,16 +160,16 @@ export function DirectorExtraction({ open, localUrl, uploadedId, contentId, atta
   }, [open, contentId]);
 
   useEffect(() => { setSelectedFile(null); setCrop(null); }, [localUrl]);
-  useEffect(() => { if (!open) setCrop(null); }, [open]);
+  useEffect(() => { if (!open || !enabled) setCrop(null); }, [open, enabled]);
   const remoteFileId = selectedFile ?? (localUrl ? null : attachedId);
   useEffect(() => {
-    if (!open || !remoteFileId) return;
+    if (!open || !enabled || !remoteFileId) return;
     const controller = new AbortController();
     void api<{ url: string }>(`/api/files/${remoteFileId}/preview?delivery=url`, { signal: controller.signal })
       .then((result) => setRemotePreview({ fileId: remoteFileId, url: result.url }))
       .catch((caught) => { if (!controller.signal.aborted) setError(String(caught.message || caught)); });
     return () => controller.abort();
-  }, [open, remoteFileId]);
+  }, [open, enabled, remoteFileId]);
 
   const pendingIds = jobs.filter(pending).map(({ id }) => id).join(",");
   useEffect(() => {
@@ -195,11 +196,11 @@ export function DirectorExtraction({ open, localUrl, uploadedId, contentId, atta
     if (!crop || !sourceFileId || busy || needsAttachment) return;
     setBusy(true);
     setError("");
-    const key = JSON.stringify({ sourceFileId, crop });
+    const key = JSON.stringify({ sourceFileId, crop, transcribe });
     if (submission.current?.key !== key) submission.current = { key, requestId: crypto.randomUUID() };
     try {
       const result = await api<{ job: Extraction }>(endpoint, {
-        method: "POST", body: JSON.stringify({ requestId: submission.current.requestId, sourceFileId, contentId, crop }),
+        method: "POST", body: JSON.stringify({ requestId: submission.current.requestId, sourceFileId, contentId, crop, transcribe }),
       });
       setJobs((previous) => [result.job, ...previous.filter(({ id }) => id !== result.job.id)]);
       submission.current = null;
@@ -209,41 +210,40 @@ export function DirectorExtraction({ open, localUrl, uploadedId, contentId, atta
   }
 
   return <div className="director-operation">
-    {files.length > 0 && <label>Or use an uploaded recording<select value={selectedFile ?? ""}
+    {enabled && <>
+    {files.length > 0 && <label>Video source<select value={selectedFile ?? ""}
       onChange={(event) => {
         setSelectedFile(Number(event.target.value) || null); setCrop(null); setError("");
       }}>
-      <option value="">{localUrl ? "Use the recording selected above" : attachedId ? "Use attached recording" : "Choose an uploaded recording"}</option>
+      <option value="">{localUrl ? "Use selected video" : attachedId ? "Use current video" : "Choose an uploaded video"}</option>
       {files.map((file) => <option key={file.fileId} value={file.fileId}>
-        #{file.fileId} {file.originalFilename || "Recording"}
+        #{file.fileId} {file.originalFilename || "Video"}
       </option>)}
     </select></label>}
-    {attachedId && <p className="object-editor-note">Recording #{attachedId} is attached to this video.</p>}
     {needsAttachment && sourceFileId && onAttach && <div className="director-actions">
       <button type="button" className="button button--quiet" disabled={attaching} onClick={async () => {
         setAttaching(true);
         try { await onAttach(sourceFileId); } finally { setAttaching(false); }
-      }}>{attachedId ? "Replace attached recording" : "Attach recording"}</button>
+      }}>{attachedId ? "Set as current video" : "Attach video"}</button>
     </div>}
     {open && sourceUrl && <CropPicker key={sourceUrl} src={sourceUrl} remote={Boolean(remoteFileId)} onChange={setCrop} />}
     {configured === false && <p className="object-editor-note">Set up the RunPod extraction endpoint to run jobs.</p>}
     {crop && !sourceFileId && <p className="object-editor-note">Upload the selected MP4 before extracting.</p>}
     <div className="director-actions"><button className="button" type="button"
-      disabled={!configured || !crop || !sourceFileId || busy || needsAttachment} onClick={() => void start()}>
-      {busy ? "Submitting…" : "Extract face and audio"}
+      disabled={!configured || !crop || !sourceFileId || busy || Boolean(pendingIds) || needsAttachment} onClick={() => void start()}>
+      {busy ? "Submitting…" : "Run extraction pass"}
     </button></div>
+    </>}
     {error && <p className="inline-error" role="alert">{error}</p>}
     {jobs.length > 0 && <div className="director-jobs" aria-live="polite">{jobs.map((job) => <section key={job.id}>
       <strong>#{job.id} {job.sourceFilename}</strong> <span>{labels[job.status]}</span>
       {job.error && <p className="object-editor-note">{job.error}</p>}
+      {job.transcriptionError && <p className="object-editor-note">Transcription failed. {job.transcriptionError}</p>}
       {job.timing && <p className="object-editor-note">
         {job.timing.width} × {job.timing.height} · R2 download {Math.round(job.timing.downloadMs / 1000)}s · extraction {Math.round(job.timing.extractMs / 1000)}s
       </p>}
       {job.faceFileId && job.audioFileId && <div className="director-actions">
-        {onUseAudio && <button type="button" className="button button--quiet" onClick={() =>
-          onUseAudio({ fileId: job.audioFileId!, originalFilename: job.sourceFilename.replace(/\.mp4$/iu, "") + "-audio.wav" })}>
-          Use audio for transcription
-        </button>}
+        {job.trackId && contentId && <a href={`/api/content-items/${contentId}/metadata-tracks/${job.trackId}/data`}>Download timed transcript</a>}
         <button type="button" className="button button--quiet" onClick={() => setPreview(preview === job.id ? null : job.id)}>
           {preview === job.id ? "Hide outputs" : "Preview outputs"}
         </button>

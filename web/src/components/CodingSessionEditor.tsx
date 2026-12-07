@@ -6,12 +6,48 @@ import { useApi } from "../hooks";
 import { DirectorRow, DirectorTextImport, DirectorTrackRow, type DirectorTrackList } from "./DirectorMetadata";
 import { DirectorPlan } from "./DirectorPlan";
 
-type DirectorFile = { fileId: number; role: string; filename: string | null };
+type DirectorFile = {
+  fileId: number; role: string; filename: string | null; mediaKind: string; byteSize: number | null; durationMs: number | null;
+};
 export type DirectorContent = { id: number; title: string; groupName: string; sequence: number | null; primaryFileId: number | null };
 const sourceLabels = {
-  recording: { name: "OBS recording (MP4)", button: "Upload recording", accept: ".mp4,video/mp4" },
-  audio: { name: "Audio clip (WAV, MP3, or M4A)", button: "Upload audio", accept: ".wav,.mp3,.m4a" },
+  recording: { name: "Video file (MP4)", button: "Upload video", accept: ".mp4,video/mp4" },
+  audio: { name: "Audio file (WAV, MP3, or M4A)", button: "Add audio", accept: ".wav,.mp3,.m4a" },
 };
+
+function sourceSize(bytes: number | null) {
+  if (bytes == null) return "Size unavailable";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KiB`;
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MiB`;
+  return `${(bytes / 1024 ** 3).toFixed(2)} GiB`;
+}
+
+function sourceDuration(milliseconds: number) {
+  const seconds = Math.floor(milliseconds / 1000);
+  const fields = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60];
+  return (fields[0] ? fields : fields.slice(1)).map((field) => String(field).padStart(2, "0")).join(":");
+}
+
+function SourceFileDetails({ file, status }: { file: DirectorFile; status?: string }) {
+  const [detected, setDetected] = useState<number | null>(null);
+  const [failed, setFailed] = useState(false);
+  const duration = file.durationMs ?? detected;
+  const Media = file.mediaKind === "video" ? "video" : file.mediaKind === "audio" ? "audio" : null;
+  return <div className="director-actions director-source-facts">
+    <a href={`/api/files/${file.fileId}/download`}>{file.filename || `File #${file.fileId}`}</a>
+    {status && <span>{status}</span>}
+    <span>{sourceSize(file.byteSize)}</span>
+    {duration != null ? <span>{sourceDuration(duration)}</span>
+      : Media && <span>{failed ? "Duration unavailable" : "Reading duration…"}</span>}
+    {Media && duration == null && !failed && <Media hidden preload="metadata" src={`/api/files/${file.fileId}/preview`}
+      onError={() => setFailed(true)} onLoadedMetadata={(event) => {
+        const length = event.currentTarget.duration;
+        if (Number.isFinite(length) && length > 0) setDetected(Math.round(length * 1000));
+        else setFailed(true);
+      }} />}
+  </div>;
+}
 
 function DirectorSourceUpload({ kind, replacing = false, onSelect, onSaved }: {
   kind: keyof typeof sourceLabels;
@@ -67,7 +103,7 @@ function DirectorSourceUpload({ kind, replacing = false, onSelect, onSaved }: {
       {busy
         ? <button className="button button--quiet" type="button" onClick={() => controller.current?.abort()}>Pause upload</button>
         : <button className="button button--quiet" type="button" onClick={() => void upload()}>
-          {message ? "Resume upload" : replacing ? "Upload replacement recording" : labels.button}
+          {message ? "Resume upload" : replacing ? "Replace current video" : labels.button}
         </button>}
     </div>}
     {busy && <progress value={progress} max={1} aria-label={`Uploading ${kind}`} />}
@@ -89,6 +125,8 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
   const [unattachedAudio, setUnattachedAudio] = useState<number | null>(null);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
+  const [extractVideo, setExtractVideo] = useState(false);
+  const [transcribeAudio, setTranscribeAudio] = useState(false);
   const contentId = content.id;
   const tracksUrl = `/api/content-items/${contentId}/metadata-tracks`;
   const sources = useApi<{ files: DirectorFile[] }>(`/api/content-items/${contentId}/director-files`);
@@ -137,46 +175,66 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
     return () => { if (url) URL.revokeObjectURL(url); };
   }, [recording]);
 
-  const fileNames: Record<string, string> = { primary: "Primary file", recording: "Recording", keyboard_capture: "Keyboard log",
+  const fileNames: Record<string, string> = { primary: "Primary file", recording: "Video source", keyboard_capture: "Keyboard log",
     transcript: "Transcript file", face_crop: "Face crop", extracted_audio: "Extracted audio", source_audio: "Source audio",
     cover: "Cover", export: "Export", summary: "Summary" };
   const distinctFiles = new Map<number, DirectorFile>();
   for (const file of files) {
     if (!distinctFiles.has(file.fileId) || file.role !== "primary") distinctFiles.set(file.fileId, file);
   }
+  const attachedFiles = [...distinctFiles.values()];
+  const videoSources = attachedFiles.filter((file) =>
+    file.mediaKind === "video" && (file.role === "recording" || file.fileId === attachedId));
+  const audioSources = attachedFiles.filter((file) => file.mediaKind === "audio");
+  const textFiles = attachedFiles.filter((file) => ["keyboard_capture", "transcript", "summary"].includes(file.role));
+  const otherFiles = attachedFiles.filter((file) => !videoSources.includes(file) && !audioSources.includes(file) && !textFiles.includes(file));
 
   return <div className="coding-session-fields">
     <section className="director-stage" aria-labelledby="director-sources">
       <h2 id="director-sources">Sources</h2>
-      <DirectorRow title="Recording">
+      <DirectorRow title="Video source">
+        {videoSources.map((file) => <SourceFileDetails key={file.fileId} file={file}
+          status={file.fileId === attachedId ? "Current video" : "Previous video"} />)}
         <DirectorSourceUpload kind="recording" replacing={attachedId !== null}
           onSelect={(file) => { setRecording(file); setUploadedRecordingId(null); }}
           onSaved={(id) => { setUploadedRecordingId(id); void attachRecording(id); }} />
       </DirectorRow>
-      <DirectorRow title="Audio">
+      <DirectorRow title="Audio sources">
+        {audioSources.map((file) => <SourceFileDetails key={file.fileId} file={file} status={fileNames[file.role]} />)}
         <DirectorSourceUpload kind="audio" onSelect={(file) => { pendingAudio.current = file; }}
           onSaved={(id) => void attachAudio(id)} />
         {unattachedAudio != null && <div><button type="button" className="button button--quiet"
           onClick={() => void attachAudio(unattachedAudio)}>Attach uploaded audio</button></div>}
       </DirectorRow>
-      <DirectorTextImport endpoint={tracksUrl} onSaved={refreshAll} />
+      <DirectorTextImport endpoint={tracksUrl} onSaved={refreshAll}>
+        {textFiles.map((file) => <SourceFileDetails key={file.fileId} file={file} status={fileNames[file.role]} />)}
+        {tracks.filter((track) => track.kind !== "speech").map((track) => <div key={track.id} className="director-actions director-source-facts">
+          <a href={`${tracksUrl}/${track.id}/original`}>{track.originalFilename ?? track.label}</a>
+          <span>{sourceSize(track.byteSize)}</span>
+          {track.durationMs != null && <span>{sourceDuration(track.durationMs)}</span>}
+        </div>)}
+      </DirectorTextImport>
       {attachError && <p className="inline-error" role="alert">{attachError}</p>}
       {sources.error != null && <p className="inline-error" role="alert">{String(sources.error)}</p>}
-      {[...distinctFiles.values()].map((file) => <DirectorRow key={file.fileId}
+      {otherFiles.map((file) => <DirectorRow key={file.fileId}
         title={file.filename || `File #${file.fileId}`} detail={fileNames[file.role] ?? file.role}>
-        <a href={`/api/files/${file.fileId}/download`}>Download file</a>
+        <SourceFileDetails file={file} />
       </DirectorRow>)}
     </section>
 
     <DirectorPlan contentId={contentId} recordingId={attachedId} tracks={tracks} cleanup={<>
-      <DirectorRow title="Extract face and audio">
-        <DirectorExtraction open localUrl={recordingUrl} uploadedId={uploadedRecordingId}
-          contentId={contentId} attachedId={attachedId} onAttach={attachRecording} onUseAudio={setSelectedAudio}
+      <DirectorRow title="Metadata extraction">
+        <label className="object-editor-check"><input type="checkbox" checked={extractVideo}
+          onChange={(event) => setExtractVideo(event.target.checked)} />Extract face video and audio</label>
+        <label className="object-editor-check"><input type="checkbox" checked={transcribeAudio}
+          onChange={(event) => setTranscribeAudio(event.target.checked)} />Transcribe audio with word timestamps</label>
+        {extractVideo && transcribeAudio && <p className="object-editor-note">The pass transcribes the audio extracted from this video.</p>}
+        <DirectorExtraction open enabled={extractVideo} transcribe={transcribeAudio}
+          localUrl={recordingUrl} uploadedId={uploadedRecordingId}
+          contentId={contentId} attachedId={attachedId} onAttach={attachRecording}
           onOutputsSaved={refreshAll} />
-      </DirectorRow>
-      <DirectorRow title="Transcribe audio">
-        <DirectorTranscription contentId={contentId} extractedAudio={selectedAudio}
-          attachedAudio={files.filter(({ role }) => role === "extracted_audio" || role === "source_audio")}
+        <DirectorTranscription enabled={transcribeAudio && !extractVideo} contentId={contentId} extractedAudio={selectedAudio}
+          attachedAudio={audioSources}
           onSaved={refreshAll} />
       </DirectorRow>
       <form className="director-actions" role="search" onSubmit={(event) => {
@@ -208,7 +266,8 @@ const transcriptionLabels = {
   complete: "Transcript saved", error: "Failed", cancelled: "Cancelled",
 };
 
-function DirectorTranscription({ contentId, extractedAudio, attachedAudio, onSaved }: {
+function DirectorTranscription({ enabled, contentId, extractedAudio, attachedAudio, onSaved }: {
+  enabled: boolean;
   contentId: number; extractedAudio: AudioSource | null; attachedAudio: DirectorFile[]; onSaved: () => Promise<void>;
 }) {
   const { data, error, loading, setData } = useApi<{ configured: boolean; sources: AudioSource[]; jobs: TranscriptJob[] }>(
@@ -270,6 +329,7 @@ function DirectorTranscription({ contentId, extractedAudio, attachedAudio, onSav
   }
 
   return <div className="director-operation">
+    {enabled && <>
     <div className="object-editor-grid">
       <label>Audio source<select value={sourceFileId} onChange={(event) => setSelectedId(Number(event.target.value))}>
         <option value="">Choose stored audio</option>
@@ -282,8 +342,9 @@ function DirectorTranscription({ contentId, extractedAudio, attachedAudio, onSav
     {data?.configured === false && <p className="object-editor-note">Set up the RunPod endpoint to transcribe audio.</p>}
     <div className="director-actions">
       <button type="button" className="button" disabled={loading || !data?.configured || !sourceFileId || !!pending || busy}
-        onClick={() => void start()}>{busy ? "Submitting…" : "Generate word timestamps"}</button>
+        onClick={() => void start()}>{busy ? "Submitting…" : "Run extraction pass"}</button>
     </div>
+    </>}
     {(failure || error instanceof Error) && <p className="inline-error" role="alert">{failure || (error as Error).message}</p>}
     {jobs.length > 0 && <div className="director-jobs" aria-live="polite">{jobs.map((job) => <section key={job.id}>
       <strong>{job.sourceFilename}</strong>

@@ -4078,12 +4078,13 @@ export class OrganizerStore {
       throw new OrganizerInputError("Library video not found.", 404);
     }
     return this.database.prepare(`
-      SELECT link.file_id, link.file_role, file.original_filename, file.duration_ms
+      SELECT link.file_id, link.file_role, file.original_filename, file.media_kind, file.byte_size, file.duration_ms
       FROM content_files_join AS link JOIN files AS file USING (file_id)
       WHERE link.content_id = ? AND file.purged_at_utc IS NULL
       ORDER BY link.created_at_utc DESC, link.file_id DESC
     `).all(id).map((row) => ({
       fileId: Number(row.file_id), role: row.file_role, filename: row.original_filename,
+      mediaKind: row.media_kind, byteSize: row.byte_size == null ? null : Number(row.byte_size),
       durationMs: row.duration_ms == null ? null : Number(row.duration_ms),
     }));
   }

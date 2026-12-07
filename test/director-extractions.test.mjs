@@ -116,3 +116,53 @@ test("transcription verifies the staged bytes and commits the track before remov
   assert.equal(job.transcriptFileId, null);
   assert.deepEqual(removed, Object.values(input.keys));
 });
+
+test("the combined pass attaches a transcript to the extracted WAV and keeps both media outputs", async () => {
+  const input = { requestId, sourceFileId: 42, sourceFilename: "source.mp4", transcribe: true,
+    keys: { face: "face.mp4", audio: "audio.wav", transcript: "transcript.json", receipt: "result.json" } };
+  const payload = { version: 1, requestId, sourceAudioFileId: 42, timebase: "audio_elapsed_ms",
+    durationMs: 7900, text: "", segments: [] };
+  const bytes = Buffer.from(JSON.stringify(payload));
+  const result = {
+    face: { bytes: 80 }, audio: { bytes: 90 }, sourceDurationMs: 8000, faceDurationMs: 8000,
+    audioDurationMs: 7900, audioStartMs: 100, width: 4, height: 4,
+    transcription: { version: 1, requestId, durationMs: 7900, wordCount: 0,
+      transcript: { bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") } },
+  };
+  let row = { video_job_id: 9, content_id: 4, status: "rendering", input_json: JSON.stringify(input) };
+  const links = [];
+  const removed = [];
+  const database = {
+    exec() {},
+    prepare(sql) {
+      return { run(...args) {
+        if (sql.includes("UPDATE video_jobs")) row = { ...row, status: "complete", output_file_id: args[0], input_json: args[1] };
+        if (sql.includes("INSERT INTO content_files_join")) links.push(args);
+      } };
+    },
+  };
+  const director = new DirectorExtractions({
+    store: { requireReady: () => database },
+    ledger: {
+      r2FileByKey: () => null,
+      registerFile: ({ mediaKind }) => ({ fileId: mediaKind === "audio" ? 45 : 44 }),
+    },
+    tracks: { saveTranscription: (fileId, _label, transcript) => {
+      assert.equal(fileId, 45);
+      assert.equal(transcript.sourceAudioFileId, 45);
+      assert.deepEqual(transcript.recording, { fileId: 42, audioStartMs: 100 });
+      return { id: 19 };
+    } },
+    r2: {
+      stat: async (key) => ({ byte_size: { "face.mp4": 80, "audio.wav": 90, "transcript.json": bytes.length }[key] }),
+      open: async () => [bytes],
+      remove: async (key) => { removed.push(key); },
+    },
+  });
+  director.recordEvent = () => {};
+  director.row = () => row;
+  const job = await director.finish(9, input, result);
+  assert.equal(job.trackId, 19);
+  assert.deepEqual(links, [[4, 42, "recording"], [4, 44, "face_crop"], [4, 45, "extracted_audio"]]);
+  assert.deepEqual(removed, ["transcript.json"]);
+});

@@ -169,7 +169,8 @@ def digest(filename):
 
 
 def run_extraction(spec):
-    if spec.get("version") != 1 or spec.get("task") != "session.extract":
+    task = spec.get("task")
+    if spec.get("version") != 1 or task not in {"session.extract", "session.extract-and-transcribe"}:
         raise ExtractionError("Unsupported worker job.")
     request_id = spec.get("requestId")
     if not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9-]{36}", request_id):
@@ -182,6 +183,10 @@ def run_extraction(spec):
     source = r2_url(spec.get("sourceUrl"))
     output = spec.get("outputUrls") or {}
     urls = {name: r2_url(output.get(name)) for name in ALLOWED_OUTPUTS}
+    if task == "session.extract-and-transcribe":
+        if type(spec.get("sourceFileId")) is not int or spec["sourceFileId"] < 1:
+            raise ExtractionError("Invalid video source ID.")
+        urls["transcript"] = r2_url(output.get("transcript"))
     with TemporaryDirectory(prefix="director-") as directory:
         root = Path(directory)
         recording, face, audio, receipt = (root / name for name in ("source.mp4", "face.mp4", "audio.wav", "result.json"))
@@ -197,6 +202,14 @@ def run_extraction(spec):
         report = {"version": 1, "requestId": request_id, **metadata, **tracks,
                   "downloadMs": round((downloaded - started) * 1000),
                   "extractMs": round((extracted - downloaded) * 1000)}
+        if "transcript" in urls:
+            try:
+                context = {**spec, "recording": {"fileId": spec["sourceFileId"], "audioStartMs": metadata["audioStartMs"]}}
+                report["transcription"] = write_transcription(audio, context, root / "transcript.json", urls["transcript"])
+            except ExtractionError as error:
+                report["transcriptionError"] = str(error)
+            except Exception:
+                report["transcriptionError"] = "Could not transcribe the extracted audio."
         receipt.write_text(json.dumps(report), encoding="utf-8")
         put(urls["receipt"], receipt, ALLOWED_OUTPUTS["receipt"])
         return report
@@ -252,6 +265,20 @@ def decode_audio(source, pcm):
         raise ExtractionError("FFmpeg could not decode the audio clip.") from None
 
 
+def write_transcription(audio, spec, transcript, url):
+    result = transcribe_audio(audio, spec)
+    transcript.write_text(json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":")), encoding="utf-8")
+    if transcript.stat().st_size > 8 * 1024 ** 2:
+        raise ExtractionError("The word-timed transcript exceeds 8 MiB.")
+    report = {
+        "version": 1, "requestId": spec["requestId"], "durationMs": result["durationMs"],
+        "wordCount": sum(len(segment["words"]) for segment in result["segments"]),
+        "transcript": {"bytes": transcript.stat().st_size, "sha256": digest(transcript)},
+    }
+    put(url, transcript, TRANSCRIPTION_OUTPUTS["transcript"])
+    return report
+
+
 def run_transcription(spec):
     request_id = spec.get("requestId")
     if spec.get("version") != 1 or not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9-]{36}", request_id):
@@ -272,16 +299,7 @@ def run_transcription(spec):
             raise ExtractionError("Choose audio with a known duration of up to 24 hours.")
         pcm = root / "audio.wav"
         decode_audio(audio, pcm)
-        result = transcribe_audio(pcm, spec)
-        transcript.write_text(json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":")), encoding="utf-8")
-        if transcript.stat().st_size > 64 * 1024 ** 2:
-            raise ExtractionError("The word-timed transcript exceeds 64 MiB.")
-        report = {
-            "version": 1, "requestId": request_id, "durationMs": result["durationMs"],
-            "wordCount": sum(len(segment["words"]) for segment in result["segments"]),
-            "transcript": {"bytes": transcript.stat().st_size, "sha256": digest(transcript)},
-        }
-        put(urls["transcript"], transcript, TRANSCRIPTION_OUTPUTS["transcript"])
+        report = write_transcription(pcm, spec, transcript, urls["transcript"])
         receipt.write_text(json.dumps(report), encoding="utf-8")
         put(urls["receipt"], receipt, TRANSCRIPTION_OUTPUTS["receipt"])
         return report

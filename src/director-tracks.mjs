@@ -34,6 +34,8 @@ function publicTrack(row) {
     fileId: row.file_id == null ? null : Number(row.file_id), kind: row.track_kind,
     label: row.label, originalFilename: row.original_filename, revision: Number(row.revision),
     updatedAt: row.updated_at_utc,
+    byteSize: row.source_bytes == null ? null : Number(row.source_bytes),
+    durationMs: row.source_duration_ms == null ? null : Number(row.source_duration_ms),
   };
 }
 
@@ -129,7 +131,12 @@ export class DirectorTracks {
     const search = String(query ?? "").trim();
     if (search.length > 200) throw invalid("Search text is too long.");
     const rows = this.database.prepare(`
-      SELECT ${trackColumns} FROM metadata_tracks AS track WHERE ${inContent}
+      SELECT ${trackColumns}, OCTET_LENGTH(track.original_text) AS source_bytes,
+        CASE WHEN track.track_kind = 'keyboard' THEN
+          (CAST(JSON_VALUE(track.track_json, '$.endUs') AS SIGNED)
+            - CAST(JSON_VALUE(track.track_json, '$.startUs') AS SIGNED)) DIV 1000
+        END AS source_duration_ms
+      FROM metadata_tracks AS track WHERE ${inContent}
       ${search ? "AND MATCH(track.original_text, track.search_text) AGAINST (? IN NATURAL LANGUAGE MODE)" : ""}
       ORDER BY track.track_id LIMIT 201
     `).all(contentId, contentId, ...(search ? [search] : []));

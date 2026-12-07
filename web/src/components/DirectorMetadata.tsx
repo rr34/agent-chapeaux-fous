@@ -8,6 +8,8 @@ export type DirectorTrack = {
   label: string;
   fileId: number | null;
   originalFilename: string | null;
+  byteSize: number | null;
+  durationMs: number | null;
   revision: number;
 };
 export type DirectorTrackList = { tracks: DirectorTrack[]; hasMore: boolean };
@@ -31,7 +33,9 @@ export function DirectorRow({ title, detail, children }: { title: string; detail
   </section>;
 }
 
-export function DirectorTextImport({ endpoint, onSaved }: { endpoint: string; onSaved: () => Promise<void> }) {
+export function DirectorTextImport({ endpoint, onSaved, children }: {
+  endpoint: string; onSaved: () => Promise<void>; children?: ReactNode;
+}) {
   const [kind, setKind] = useState("text");
   const [filename, setFilename] = useState<File | null>(null);
   const [label, setLabel] = useState("");
@@ -64,6 +68,7 @@ export function DirectorTextImport({ endpoint, onSaved }: { endpoint: string; on
   }
 
   return <DirectorRow title="Text sources">
+    {children}
     <div className="object-editor-grid">
       <label>Source type<select value={kind} onChange={(event) => setKind(event.target.value)} disabled={busy}>
         {Object.entries(textSourceKinds).map(([value, name]) => <option key={value} value={value}>{name}</option>)}

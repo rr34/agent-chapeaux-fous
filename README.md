@@ -1633,17 +1633,24 @@ draft's plan to a numbered child and keeps its exact recording and time
 range. Both items can reference the same stored bytes. The child's
 `parent_content_id` exposes the relationship in both directions in Network.
 
-Agent Director's **Extract face and audio** tool accepts an OBS MP4 up to
-32 GiB. Upload it directly to R2 or choose an existing upload. Use the local
-recording or a frame from the R2 preview to draw the face-camera rectangle.
+Under **Sources**, each upload row lists the attached media with its size
+and duration. The video row marks the current MP4 and retains previous video
+links. An audio upload adds a separate source. Director reads the media
+header in the browser when a stored duration is unavailable.
+
+The **Metadata extraction** pass takes an MP4 video source up to 32 GiB
+from R2. Choose the operations you want and draw the face-camera rectangle
+on a local or R2 preview when extracting video.
 The RunPod worker downloads the source once, applies the rectangle at the
 original pixel dimensions, and writes a silent H.264 MP4 and a 16 kHz mono
 WAV. Both assets appear in Files. The job keeps source track offsets for
 syncing later edits and shows download and extraction times. You can close
 Agent Director while the job runs.
 
-**Transcribe audio** runs faster-whisper on the same RunPod endpoint. Select
-extracted audio or upload a WAV, MP3, or M4A. The worker downloads its
+**Transcribe audio with word timestamps** runs faster-whisper on the same
+RunPod endpoint. Choose an audio source when running transcription alone.
+When face/audio extraction and transcription are both selected, the same
+worker transcribes the extracted WAV in a single RunPod job. The worker downloads its
 multilingual `small` model on first use and reuses it while warm. The
 versioned JSON contains the full text, ordered segments, each word's start
 and end in milliseconds on the audio playback timeline, and word
@@ -1838,8 +1845,8 @@ If a login is needed, use `sudo -H docker login registry.timev3tech.com --userna
 ```
 
 Set the existing RunPod endpoint's container image to the address printed by
-the script. Publish and select the updated worker image to enable audio
-transcription on the existing endpoint.
+the script. Publish and select the updated worker image to enable the
+combined video extraction and transcription pass on the existing endpoint.
 
 ## Journal scheduling
 

@@ -534,6 +534,9 @@ button.editable-object-content:focus-visible, button.todo-item-content:focus-vis
 .coding-session-fields video { display: block; width: 100%; max-height: 42dvh; border-radius: 8px; background: var(--ink); }
 .director-crop, .director-jobs, .director-jobs section { display: grid; gap: 10px; min-width: 0; }
 .director-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.director-source-facts { column-gap: 14px; overflow-wrap: anywhere; }
+.director-source-facts span { color: var(--muted); font-size: 12px; }
+.director-source-facts [hidden] { display: none; }
 .director-crop-frame { position: relative; overflow: hidden; border-radius: 8px; touch-action: none; cursor: crosshair; user-select: none; }
 .director-crop-frame img { display: block; width: 100%; height: auto; }
 .director-crop-selection { position: absolute; outline: 2px solid white; box-shadow: 0 0 0 200vw rgb(0 0 0 / .55); pointer-events: none; }
