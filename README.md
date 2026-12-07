@@ -1649,6 +1649,9 @@ edits. Reconstruction assumes a US keyboard layout because the capture does
 not record layout or field contents. The original JSONL stays intact.
 Working event edits are stored as a JSON array in `track_json.events`,
 alongside the derived `textEntries`. RunPod is used for media processing.
+For recognized terminal windows, `terminalHistory` records Up and Down
+navigation and the timestamp of a subsequent Enter when present. These
+are keyboard-clock anchors for matching a pasted terminal transcript.
 
 The **Metadata extraction** pass takes an MP4 video source up to 32 GiB
 from R2. Choose the operations you want and draw the face-camera rectangle

@@ -21,6 +21,7 @@ type TrackDetails = DirectorTrack & {
     events?: unknown[];
     textEntries?: { id: number; startUs: number; endUs: number; text: string; boundary: string;
       issues: string[]; window: { app: string | null; title: string | null } | null }[];
+    terminalHistory?: { id: number; enterUs: number | null }[];
     segments?: { text: string; startMs: number; endMs: number; words: Word[] }[];
   };
 };
@@ -52,7 +53,11 @@ export function DirectorTextImport({ endpoint, onSaved, children }: {
   const fileInput = useRef<HTMLInputElement>(null);
 
   async function save() {
-    if (busy || (!filename && !paste.trim())) return;
+    if (busy) return;
+    if (!filename && !paste.trim()) {
+      setFailure("Paste text or choose a text file to save this source.");
+      return;
+    }
     const params = new URLSearchParams({ kind });
     if (filename) params.set("filename", filename.name);
     if (label.trim()) params.set("label", label.trim());
@@ -67,7 +72,7 @@ export function DirectorTextImport({ endpoint, onSaved, children }: {
       setFilename(null);
       setPaste("");
       setLabel("");
-      setSaved(`Saved ${track.label} as track #${track.id}.`);
+      setSaved(`Saved ${trackKinds[track.kind].toLowerCase()} “${track.label}” as track #${track.id}.`);
       void onSaved().catch((error) => setFailure(errorMessage(error)));
     } catch (error) { setFailure(errorMessage(error)); }
     finally { setBusy(false); }
@@ -75,26 +80,33 @@ export function DirectorTextImport({ endpoint, onSaved, children }: {
 
   return <DirectorRow title="Text sources">
     {children}
-    <fieldset disabled={busy}>
-      <legend>Source type for new import</legend>
-      <div className="director-source-types">
-        {importKinds.map((value) => <label className="object-editor-check" key={value}>
-          <input type="radio" name={sourceTypeName} value={value} checked={kind === value} onChange={() => setKind(value)} />
-          {textSourceKinds[value]}
-        </label>)}
+    <form className="director-text-import" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+      <header>
+        <h4>New text source</h4>
+        <button type="submit" className="button" disabled={busy}>
+          {busy ? "Saving…" : `Save ${textSourceKinds[kind].toLowerCase()}`}
+        </button>
+      </header>
+      <fieldset disabled={busy}>
+        <legend>Source type</legend>
+        <div className="director-source-types">
+          {importKinds.map((value) => <label className="object-editor-check" key={value}>
+            <input type="radio" name={sourceTypeName} value={value} checked={kind === value}
+              onChange={() => { setKind(value); setFailure(""); setSaved(""); }} />
+            {textSourceKinds[value]}
+          </label>)}
+        </div>
+      </fieldset>
+      {saved && <p className="object-editor-note" role="status">{saved}</p>}
+      {failure && <p className="inline-error" role="alert">{failure}</p>}
+      <div className="object-editor-grid">
+        <label>Name (optional)<input value={label} onChange={(event) => setLabel(event.target.value)} maxLength={255} disabled={busy} /></label>
+        <label>Import text file<input ref={fileInput} type="file" accept=".txt,.log,.json,.jsonl,.ndjson"
+          disabled={busy || Boolean(paste)} onChange={(event) => setFilename(event.target.files?.[0] ?? null)} /></label>
+        <label>Paste text<textarea rows={4} value={paste} disabled={busy || Boolean(filename)}
+          onChange={(event) => setPaste(event.target.value)} /></label>
       </div>
-    </fieldset>
-    <div className="object-editor-grid">
-      <label>Label<input value={label} onChange={(event) => setLabel(event.target.value)} maxLength={255} disabled={busy} /></label>
-      <label>Import text file<input ref={fileInput} type="file" accept=".txt,.log,.json,.jsonl,.ndjson"
-        disabled={busy || Boolean(paste)} onChange={(event) => setFilename(event.target.files?.[0] ?? null)} /></label>
-      <label>Paste text<textarea rows={4} value={paste} disabled={busy || Boolean(filename)}
-        onChange={(event) => setPaste(event.target.value)} /></label>
-    </div>
-    <div><button type="button" className="button button--quiet" onClick={() => void save()}
-      disabled={busy || (!filename && !paste.trim())}>{busy ? "Saving…" : kind === "keyboard" ? "Save keyboard capture" : "Save text source"}</button></div>
-    {saved && <p className="object-editor-note" role="status">{saved}</p>}
-    {failure && <p className="inline-error" role="alert">{failure}</p>}
+    </form>
   </DirectorRow>;
 }
 
@@ -187,6 +199,7 @@ function KeyboardReview({ track, path, busy, save, extract }: {
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState("");
   const entries = track.data.textEntries;
+  const terminalSubmissions = track.data.terminalHistory?.filter(({ enterUs }) => enterUs !== null);
 
   async function openEditor() {
     setPending(true);
@@ -230,8 +243,9 @@ function KeyboardReview({ track, path, busy, save, extract }: {
     <p className="object-editor-note">
       {track.data.eventCount?.toLocaleString()} events · {track.data.endUs == null ? "No capture stop marker" : "Capture stop recorded"}
     </p>
-    {entries === undefined ? <div><button type="button" className="button button--quiet" disabled={pending || busy}
-      onClick={() => void regenerate()}>Extract typed text</button></div> : <>
+    {track.data.terminalHistory === undefined && <div><button type="button" className="button button--quiet" disabled={pending || busy}
+      onClick={() => void regenerate()}>{entries === undefined ? "Extract typed text" : "Refresh keyboard extraction"}</button></div>}
+    {entries !== undefined && <>
       <p className="object-editor-note">{entries.length.toLocaleString()} reconstructed text entries · US layout assumed</p>
       {entries.length > 0 && <ol className="director-keyboard-entries">{entries.slice(0, 25).map((entry) => <li key={entry.id}>
         <small>{(entry.startUs / 1_000_000).toFixed(3)}–{(entry.endUs / 1_000_000).toFixed(3)} s
@@ -240,6 +254,9 @@ function KeyboardReview({ track, path, busy, save, extract }: {
       </li>)}</ol>}
       {entries.length > 25 && <p className="object-editor-note">Download the keyboard track JSON for all entries.</p>}
     </>}
+    {terminalSubmissions && terminalSubmissions.length > 0 && <p className="object-editor-note">
+      {terminalSubmissions.length.toLocaleString()} terminal history submissions. Enter times are in the keyboard track JSON.
+    </p>}
     {working === null ? <div><button type="button" className="button button--quiet"
       disabled={pending || busy} onClick={() => void openEditor()}>Edit keyboard event JSON</button></div> : <>
       <label>Working keyboard events (JSON)<textarea rows={10} value={working} disabled={busy}

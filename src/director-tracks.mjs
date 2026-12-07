@@ -260,7 +260,7 @@ export class DirectorTracks {
     if (Number.isSafeInteger(trackId) && trackId > 0 && fileId == null) {
       const track = this.read(contentId, trackId);
       if (track.kind !== "keyboard") throw invalid("Choose a keyboard capture.");
-      if (Array.isArray(track.data.textEntries) && track.data.text == null) return track;
+      if (Array.isArray(track.data.terminalHistory) && track.data.text == null) return track;
       const original = track.data.events == null ? track.data.text ?? await this.keyboardOriginal(track) : null;
       const events = track.data.events ?? readKeyboardLines(original);
       const data = keyboardCapture(events, { derive: true, edited: track.data.events != null || track.data.text != null });

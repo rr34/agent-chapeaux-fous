@@ -102,6 +102,25 @@ test("keyboard replay moves by words and lets recorded window changes handle Alt
   assert.deepEqual(textEntries[0].issues, []);
 });
 
+test("terminal history preserves navigation and Enter times without reconstructing commands", () => {
+  const events = [
+    ["window_initial", { app: "WindowsTerminal", title: "PowerShell", handle: 123 }],
+    ["key_down", { vk: 0x26 }], ["key_repeat", { vk: 0x26 }],
+    ["window_change", { app: "WindowsTerminal", title: "Updated terminal title", handle: 123 }],
+    ["key_down", { vk: 0x28 }], ["key_down", { vk: 0x58 }], ["key_down", { vk: 0x0d }],
+    ["key_down", { vk: 0x26 }],
+    ["window_change", { app: "chrome", title: "Chat", handle: 345 }],
+    ["key_down", { vk: 0x28 }], ["key_down", { vk: 0x0d }],
+  ].map(([type, data], index) => ({ type, data, elapsedUs: index * 100, line: index + 1 }));
+  const { textEntries, terminalHistory } = reconstructKeyboardText(events);
+  assert.deepEqual(textEntries, []);
+  assert.deepEqual(terminalHistory.map(({ navigation, enterUs }) => ({ navigation, enterUs })), [
+    { navigation: [{ timeUs: 100, direction: "up" }, { timeUs: 200, direction: "up" },
+      { timeUs: 400, direction: "down" }], enterUs: 600 },
+    { navigation: [{ timeUs: 700, direction: "up" }], enterUs: null },
+  ]);
+});
+
 test("Director measures existing keyboard files without creating a new track or file", async () => {
   const source = Buffer.from([
     '{"type":"session_start","elapsedUs":0}',

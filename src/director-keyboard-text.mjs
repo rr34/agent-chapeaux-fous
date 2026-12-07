@@ -31,13 +31,23 @@ function wordCaret(text, caret, left) {
   return caret;
 }
 
+function terminalWindow(window) {
+  return /^(windowsterminal|openconsole|conhost|wt|cmd|powershell|pwsh|mintty|bash|wsl|wezterm-gui|alacritty)(\.exe)?$/iu
+    .test(window.app ?? "") || (!window.app
+      && /^(windows terminal|windows powershell|command prompt|git bash)$/iu.test(window.title ?? ""));
+}
+
 export function reconstructKeyboardText(events) {
   // Clipboard reads may have reached disk after newer keys. Keep source order for ties.
   events.sort((left, right) => left.elapsedUs - right.elapsedUs || left.line - right.line);
   const entries = [];
+  const terminalHistory = [];
   const held = new Set();
   let caps = false;
   let window = null;
+  let windowHandle = null;
+  let terminal = false;
+  let history = null;
   let clipboard = null;
   let overlap = false;
   const clipboardTimes = new Set(events.filter(({ type }) => type === "clipboard_initial" || type === "clipboard_change")
@@ -80,14 +90,24 @@ export function reconstructKeyboardText(events) {
     caret += inserted.length;
   }
 
+  function finishHistory(enterUs = null) {
+    if (!history) return;
+    terminalHistory.push({ ...history, enterUs });
+    history = null;
+  }
+
   for (const event of events) {
     const { type, data } = event;
     if (type === "window_initial" || type === "window_change") {
       finish("window_change");
+      const handle = data?.handle ?? null;
+      if (handle == null || handle !== windowHandle) finishHistory();
+      windowHandle = handle;
       window = {
         app: typeof data?.app === "string" ? data.app : null,
         title: typeof data?.title === "string" ? data.title : null,
       };
+      terminal = terminalWindow(window);
       incomplete = false;
       continue;
     }
@@ -115,6 +135,18 @@ export function reconstructKeyboardText(events) {
     const windows = held.has(0x5b) || held.has(0x5c);
     // The capture reports which window actually took focus after Alt+Tab.
     if (alt && key === 0x09) continue;
+    if (terminal && !shifted && !controlled && !alt && !windows && (key === 0x26 || key === 0x28)) {
+      finish("terminal_history", event);
+      history ??= { id: event.line, window, navigation: [] };
+      history.navigation.push({ timeUs: event.elapsedUs, direction: key === 0x26 ? "up" : "down" });
+      continue;
+    }
+    if (history) {
+      if (!shifted && !controlled && !alt && !windows && key === 0x0d) finishHistory(event.elapsedUs);
+      else if (key === 0x1b || (controlled && !shifted && !alt && !windows && key === 0x43)) finishHistory();
+      // Keystrokes inside a recalled command cannot reconstruct its unseen text.
+      continue;
+    }
     if (!alt && !windows && ((controlled && key === 0x56) || (shifted && key === 0x2d))) {
       const current = touch(event);
       if (clipboard?.text != null && clipboard.elapsedUs < event.elapsedUs && !overlap && !clipboardTimes.has(event.elapsedUs)) {
@@ -181,5 +213,6 @@ export function reconstructKeyboardText(events) {
     }
   }
   finish("end_of_capture");
-  return { keyLayout: "us_assumed", textEntries: entries };
+  finishHistory();
+  return { keyLayout: "us_assumed", textEntries: entries, terminalHistory };
 }

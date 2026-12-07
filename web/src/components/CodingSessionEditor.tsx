@@ -3,7 +3,7 @@ import { uploadDirectorSource } from "../r2-multipart";
 import { DirectorExtraction } from "./DirectorExtraction";
 import { api } from "../api";
 import { useApi } from "../hooks";
-import { DirectorKeyboardFileExtraction, DirectorRow, DirectorTextImport, DirectorTrackRow, type DirectorTrackList } from "./DirectorMetadata";
+import { DirectorKeyboardFileExtraction, DirectorRow, DirectorTextImport, DirectorTrackRow, trackKinds, type DirectorTrackList } from "./DirectorMetadata";
 import { DirectorPlan } from "./DirectorPlan";
 
 type DirectorFile = {
@@ -214,6 +214,7 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
         {textFiles.map((file) => <SourceFileDetails key={file.fileId} file={file} status={fileNames[file.role]} />)}
         {tracks.filter((track) => track.kind !== "speech" && track.fileId == null).map((track) => <div key={track.id} className="director-actions director-source-facts">
           <a href={`${tracksUrl}/${track.id}/original`}>{track.originalFilename ?? track.label}</a>
+          <span>{trackKinds[track.kind]}</span>
           <span>{sourceSize(track.byteSize)}</span>
           {track.durationMs != null && <span>{sourceDuration(track.durationMs)}</span>}
         </div>)}
