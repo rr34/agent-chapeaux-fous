@@ -1711,7 +1711,10 @@ suggestions or set their position with the original recording’s playhead.
 **Save cleanup timeline** stores the recording duration and source track
 revisions with placements and review status. The timeline shows media
 coverage and track activity, with short extensions outside the recording
-for aligned activity.
+for aligned activity. Under the timeline, **Speech transcript** follows
+the original recording and highlights the timed word during playback.
+Select a word to pause at its recording time, edit it, and save the
+same metadata track with its original timings and confidence scores.
 
 See [RunPod worker deployment](#runpod-worker-deployment) for the publish
 command. Remote frame previews use `GET` from the Agent web origin in the

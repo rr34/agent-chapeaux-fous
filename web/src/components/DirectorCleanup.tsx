@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { useApi } from "../hooks";
 import { DirectorRow, type DirectorTrack } from "./DirectorMetadata";
+import { DirectorSpeechTranscript } from "./DirectorSpeechTranscript";
 
 type Anchor = { keyboardUs: number; sourceUs: number };
 type KeyboardAlignment = { trackId: number; recordingFileId: number; trackRevision?: number; first: Anchor; last: Anchor };
@@ -47,10 +48,10 @@ function anchorInputs(alignment?: KeyboardAlignment) {
     : ["", "", "", ""];
 }
 
-export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, syncEnabled, extractionEnabled, keyboardId, onKeyboardChange, busy, onSave, onReload }: {
+export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, syncEnabled, extractionEnabled, keyboardId, onKeyboardChange, busy, onSave, onReload, onTracksSaved }: {
   contentId: number; recordingId: number | null; files: TimelineFile[]; tracks: DirectorTrack[]; saved?: CleanupState;
   syncEnabled: boolean; extractionEnabled: boolean; keyboardId: number | null;
-  onKeyboardChange: (value: number | null) => void; busy: boolean; onSave: (values: CleanupState, scope: "keyboard" | "cleanup") => Promise<void>; onReload: () => void;
+  onKeyboardChange: (value: number | null) => void; busy: boolean; onSave: (values: CleanupState, scope: "keyboard" | "cleanup") => Promise<void>; onReload: () => void; onTracksSaved: () => Promise<void>;
 }) {
   const alignment = saved?.keyboard?.recordingFileId === recordingId ? saved?.keyboard : undefined;
   const keyboardTracks = tracks.filter((track) => track.kind === "keyboard");
@@ -148,8 +149,8 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
   }, [pendingId, updateJobs]);
 
   function seek(us: number) {
-    if (!video.current || !duration) return;
-    const time = Math.max(0, Math.min(duration, us)) / usPerSecond;
+    if (!video.current) return;
+    const time = Math.max(0, duration > 0 ? Math.min(duration, us) : us) / usPerSecond;
     if (video.current.readyState > 0) video.current.currentTime = time;
     else { pendingSeek.current = time; video.current.load(); }
     setPosition(time * usPerSecond);
@@ -255,6 +256,7 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
       ranges: offset != null && length > 0 ? [[offset, offset + length] as Range] : [], aligned: offset != null };
   });
   const shownTranscripts: Record<number, Transcript> = { ...Object.fromEntries(savedTranscripts.map((track) => [track.trackId, track])), ...drafts };
+  const speechTracks: { track: DirectorTrack; offsetMs: number }[] = [];
   for (const track of tracks) {
     const storedActivity = activities[track.id];
     const activity = storedActivity?.revision === track.revision ? storedActivity : undefined;
@@ -264,8 +266,14 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
     let coverage: Range | undefined;
     if (track.kind === "keyboard" && currentAlignment?.trackId === track.id) offset = (time) => mapped(time, currentAlignment);
     const audio = files.find((file) => file.fileId === track.fileId);
-    const audioOffset = activity?.recording?.fileId === recordingId ? activity?.recording?.audioStartMs : audio?.sourceOffsetMs;
-    if (track.kind === "speech" && audioOffset != null) offset = (time) => time + audioOffset * 1000;
+    const provenance = storedActivity?.recording;
+    const audioOffset = provenance
+      ? (provenance.fileId === recordingId ? provenance.audioStartMs : null)
+      : audio?.sourceOffsetMs;
+    if (track.kind === "speech" && audioOffset != null) {
+      offset = (time) => time + audioOffset * 1000;
+      speechTracks.push({ track, offsetMs: audioOffset });
+    }
     if (offset && activity) {
       const align = offset;
       ranges = activity.ranges.map(([start, end]) => [align(start), align(end)]);
@@ -370,9 +378,16 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
           onLoadedMetadata={(event) => {
             const player = event.currentTarget;
             if (Number.isFinite(player.duration)) setDetectedDuration(Math.round(player.duration * 1000));
-            if (pendingSeek.current != null) { player.currentTime = pendingSeek.current; pendingSeek.current = null; }
+            if (pendingSeek.current != null) {
+              player.currentTime = Number.isFinite(player.duration) ? Math.min(player.duration, pendingSeek.current) : pendingSeek.current;
+              pendingSeek.current = null;
+            }
           }} onTimeUpdate={(event) => setPosition(Math.round(event.currentTarget.currentTime * usPerSecond))} />
         {duration > 0 && <Timeline duration={duration} position={position} lanes={lanes} seek={seek} />}
+        {speechTracks.length > 0 && <DirectorSpeechTranscript contentId={contentId} sources={speechTracks}
+          player={video} seek={seek} onSaved={onTracksSaved} />}
+        {speechTracks.length === 0 && tracks.some(({ id, kind }) => kind === "speech" && activities[id]) &&
+          <p className="object-editor-note">Transcribe the recording’s extracted audio to review words in sync with the video.</p>}
         {activityFailure && <p className="object-editor-note" role="status">{activityFailure}</p>}
         <button type="button" className="button" disabled={busy || !duration || matching} onClick={() => void save(false)}>Save cleanup timeline</button>
       </> : <p>Attach a video source to establish the recording clock.</p>}

@@ -1237,3 +1237,29 @@ button.request-object-reference { display: inline; margin: 0; padding: 0; appear
 .director-timeline-source { background: currentColor; opacity: .10; }
 .director-timeline-bar .director-timeline-activity { top: 6px; bottom: 6px; min-width: 2px; background: var(--accent); }
 .director-timeline-position { width: 2px; background: currentColor; }
+
+.director-speech-transcript { display: grid; gap: 8px; min-width: 0; }
+.director-speech-transcript h4 { margin: 0; font-size: 14px; }
+.director-speech-transcript small { color: var(--muted); }
+.director-speech-pages { margin-inline-start: auto; }
+.director-speech-text {
+  max-height: 17rem; overflow: auto; padding: 10px 12px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--surface); line-height: 1.8; overflow-wrap: anywhere;
+}
+.director-speech-text p { margin: 0 0 4px; }
+.director-speech-text p:last-child { margin: 0; }
+.director-speech-time {
+  display: inline-block; min-width: 3.25em; margin-inline-end: 6px;
+  color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums;
+}
+.director-speech-word {
+  display: inline; margin: 0; padding: 0; border: 0; border-radius: 3px;
+  background: transparent; color: inherit; font: inherit; vertical-align: baseline; cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.director-speech-word:hover, .director-speech-word[aria-pressed="true"] { background: var(--olive-soft); }
+.director-speech-word[aria-current="true"] { background: #ffdf8b; color: #2e2210; }
+.director-speech-edit { align-items: end; }
+@media (max-width: 700px) {
+  .director-speech-pages { margin-inline-start: 0; }
+}

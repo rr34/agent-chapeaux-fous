@@ -260,7 +260,7 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
     </section>
 
     <DirectorPlan contentId={contentId} recordingId={attachedId} tracks={tracks} files={attachedFiles} syncEnabled={syncKeyboard} extractionEnabled={extractVideo}
-      syncTrackId={syncTrackId} onSyncTrackChange={setSyncTrackId} cleanup={<>
+      syncTrackId={syncTrackId} onSyncTrackChange={setSyncTrackId} onTracksSaved={refreshAll} cleanup={<>
       <DirectorRow title="Metadata extraction">
         <label className="object-editor-check"><input type="checkbox" checked={extractVideo}
           onChange={(event) => setExtractVideo(event.target.checked)} />Extract face video and audio</label>

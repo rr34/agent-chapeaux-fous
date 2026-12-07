@@ -1,6 +1,7 @@
 import { useId, useRef, useState, type ReactNode } from "react";
 import { api } from "../api";
 import { useApi } from "../hooks";
+import type { SpeechSegment as TimedSpeechSegment } from "../director-speech-time";
 
 export type DirectorTrack = {
   id: number;
@@ -22,8 +23,7 @@ const windowName = ({ app, title }: KeyboardWindow) => title && app && title !==
 const windowKey = ({ app, title }: KeyboardWindow) => JSON.stringify([app, title]);
 const keyboardSeconds = (us: number) => (us / 1_000_000).toFixed(3);
 
-type Word = { word: string; corrected?: string; startMs: number; endMs: number; probability: number };
-type TrackDetails = DirectorTrack & {
+export type TrackDetails = DirectorTrack & {
   originalText: string | null;
   data: {
     text?: string; startUs?: number | null; endUs?: number | null; lastUs?: number; eventCount?: number;
@@ -31,7 +31,7 @@ type TrackDetails = DirectorTrack & {
     textEntries?: { id: number; startUs: number; endUs: number; text: string; boundary: string;
       issues: string[]; window: KeyboardWindow | null }[];
     terminalHistory?: { id: number; enterUs: number | null }[];
-    segments?: { text: string; startMs: number; endMs: number; words: Word[] }[];
+    segments?: TimedSpeechSegment[];
   };
 };
 
@@ -123,7 +123,7 @@ export function DirectorTrackRow({ endpoint, track, onSaved, keyboardTextEndpoin
 }) {
   const [open, setOpen] = useState(false);
   const path = `${endpoint}/${track.id}`;
-  const { data, loading, error, setData } = useApi<{ track: TrackDetails }>(open ? path : null);
+  const { data, loading, error, setData } = useApi<{ track: TrackDetails }>(open ? `${path}?revision=${track.revision}` : null);
   const [failure, setFailure] = useState("");
   const [busy, setBusy] = useState(false);
   const details = data?.track;
