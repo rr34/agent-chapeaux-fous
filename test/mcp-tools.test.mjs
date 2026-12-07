@@ -9,6 +9,7 @@ import { createFileArtifactSource } from "../src/artifact-source.mjs";
 import { FileOAuthClientProvider } from "../src/mcp-oauth.mjs";
 import { objectDescriptionMetadataKey } from "../src/object-description.mjs";
 import { objectInputBindingsMetadataKey } from "../src/object-input-bindings.mjs";
+import { openAITools } from "../src/openai-responses-client.mjs";
 import {
   defineOutcomeEvidenceBindings, outcomeEvidenceBindingsMetadataKey,
 } from "../src/outcome-evidence-bindings.mjs";
@@ -486,8 +487,15 @@ test("an advertised HTTP artifact receiver becomes one resumable file-upload app
   const partition = await registry.execute("file_jsonl_partition", args);
   const part = partition.parts[0].temporaryPart;
   const temporaryArgs = { temporary_part: part.temporary_part };
-  await assert.rejects(registry.execute(wrapperName, {}), /exactly one/);
-  await assert.rejects(registry.execute(wrapperName, { file_id: 218, ...temporaryArgs }), /exactly one/);
+  const [{ parameters: modelSchema }] = openAITools([definition]);
+  assert.equal(schemaProblem({ file_id: 218 }, modelSchema), null);
+  assert.equal(schemaProblem(temporaryArgs, modelSchema), null);
+  const requestCount = requests.length;
+  for (const invalidArgs of [{}, { file_id: 218, ...temporaryArgs }]) {
+    assert.match(schemaProblem(invalidArgs, modelSchema), /does not match any allowed schema/);
+    await assert.rejects(registry.execute(wrapperName, invalidArgs), /does not match any allowed schema/);
+  }
+  assert.equal(requests.length, requestCount);
 
   expectedFilename = "records-part-0001.jsonl";
   const identityDigest = createHash("sha256").update(JSON.stringify([expectedFilename, digest])).digest("hex");

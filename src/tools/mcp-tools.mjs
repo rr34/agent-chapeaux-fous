@@ -1153,8 +1153,9 @@ export class McpToolManager {
     const maximumDescription = upload.maximumBytes == null ? "provider-enforced" : upload.maximumBytes;
     const acceptsTemporaryParts = typeof this.artifactSource.openTemporaryPart === "function"
       && mimeTypeAccepted("application/x-ndjson", upload.acceptedMediaTypes);
+    const fileIdSchema = { type: "integer", minimum: 1 };
     const sourceDescription = acceptsTemporaryParts
-      ? " Supply file_id for a library file or temporary_part for a handle returned by file_jsonl_partition."
+      ? " Supply exactly one source. Use only file_id for an existing library file. Use only temporary_part if file_jsonl_partition returned that handle for the part you are uploading."
       : " Supply the library file ID.";
     this.registry.register({
       name: modelName,
@@ -1164,10 +1165,25 @@ export class McpToolManager {
         type: "object",
         additionalProperties: false,
         properties: {
-          file_id: { type: "integer", minimum: 1 },
+          file_id: fileIdSchema,
           ...(acceptsTemporaryParts ? { temporary_part: temporaryPartHandleSchema } : {}),
         },
-        ...(acceptsTemporaryParts ? {} : { required: ["file_id"] }),
+        ...(acceptsTemporaryParts ? {
+          anyOf: [
+            {
+              type: "object",
+              additionalProperties: false,
+              properties: { file_id: fileIdSchema },
+              required: ["file_id"],
+            },
+            {
+              type: "object",
+              additionalProperties: false,
+              properties: { temporary_part: temporaryPartHandleSchema },
+              required: ["temporary_part"],
+            },
+          ],
+        } : { required: ["file_id"] }),
       },
       outputSchema: artifactUploadOutputSchema,
       annotations: {
@@ -1200,12 +1216,9 @@ export class McpToolManager {
       strict: true,
       validateArguments: true,
       source: `mcp:${serverName}`,
-      execute: ({ file_id: fileId, temporary_part: temporaryPart }, context) => {
-        if ((fileId == null) === (temporaryPart == null)) {
-          throw requestError("Supply exactly one of file_id or temporary_part", 400);
-        }
-        return this.uploadArtifact(serverName, upload, { fileId, temporaryPart }, context);
-      },
+      execute: ({ file_id: fileId, temporary_part: temporaryPart }, context) => (
+        this.uploadArtifact(serverName, upload, { fileId, temporaryPart }, context)
+      ),
     });
     this.rememberRegisteredTool(serverName, modelName);
     return { transportId: upload.transportId, tool: modelName };
