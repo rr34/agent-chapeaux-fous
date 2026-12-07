@@ -130,11 +130,11 @@ function CropPicker({ src, remote, onChange }: { src: string; remote: boolean; o
   </div>;
 }
 
-export function DirectorExtraction({ open, enabled, transcribe, vocabulary, syncEnabled, keyboardTrackId, localUrl, uploadedId, contentId, attachedId, onAttach, onOutputsSaved }: {
+export function DirectorExtraction({ open, enabled, transcribe, vocabulary, syncEnabled, keyboardTrackId, localUrl, uploadedId, contentId, attachedId, onAttach, onOutputsSaved, deletedTrackId }: {
   open: boolean; localUrl: string; uploadedId: number | null;
   enabled: boolean; transcribe: boolean; vocabulary: string[]; syncEnabled: boolean; keyboardTrackId: number | null;
   contentId?: number; attachedId: number | null; onAttach?: (fileId: number) => Promise<void>;
-  onOutputsSaved?: () => Promise<void>;
+  onOutputsSaved?: () => Promise<void>; deletedTrackId: number | null;
 }) {
   const [files, setFiles] = useState<SourceFile[]>([]);
   const [selectedFile, setSelectedFile] = useState<number | null>(null);
@@ -157,7 +157,7 @@ export function DirectorExtraction({ open, enabled, transcribe, vocabulary, sync
       .then((result) => { setConfigured({ cpu: result.configured, gpu: result.transcriptionConfigured }); setJobs(result.jobs); setFiles(result.sources); })
       .catch((caught) => { if (!controller.signal.aborted) setError(String(caught.message || caught)); });
     return () => controller.abort();
-  }, [open, contentId]);
+  }, [open, contentId, deletedTrackId]);
 
   useEffect(() => { setSelectedFile(null); setCrop(null); }, [localUrl]);
   useEffect(() => { if (!open || !enabled) setCrop(null); }, [open, enabled]);
@@ -258,7 +258,7 @@ export function DirectorExtraction({ open, enabled, transcribe, vocabulary, sync
         </div>
         {expanded && hasOutputs && <div className="director-job-outputs">
           <div className="director-actions">
-            {job.trackId && contentId && <a href={`/api/content-items/${contentId}/metadata-tracks/${job.trackId}/data`}>Download timed transcript</a>}
+            {job.trackId && job.trackId !== deletedTrackId && contentId && <a href={`/api/content-items/${contentId}/metadata-tracks/${job.trackId}/data`}>Download timed transcript</a>}
             <button type="button" className="button button--quiet" onClick={() =>
               void downloadAuthenticated(`/api/files/${job.faceFileId}/download`, "face.mp4").catch((caught) => setError(String(caught.message || caught)))}>
               Download face video

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { recordingTime, splitDirectorTranscript, suggestDirectorPlacements } from "../src/director-cleanup.mjs";
+import { splitDirectorTranscript, suggestDirectorPlacements } from "../src/director-cleanup.mjs";
+import { keyboardClock } from "../src/director-keyboard-clock.mjs";
 import { validateDirectorStudio } from "../src/director-plan.mjs";
 import { DirectorTracks } from "../src/director-tracks.mjs";
 
@@ -18,9 +19,25 @@ const chat = {
 };
 
 test("keyboard alignment preserves signed preroll and corrects drift across both anchors", () => {
-  assert.equal(recordingTime(0, studio.keyboard), -8_010_000);
-  assert.equal(recordingTime(20_000_000, studio.keyboard), 12_010_000);
-  assert.equal(recordingTime(30_000_000, studio.keyboard), 22_020_000);
+  const { at } = keyboardClock(studio.keyboard);
+  assert.equal(at(0), -8_010_000);
+  assert.equal(at(20_000_000), 12_010_000);
+  assert.equal(at(30_000_000), 22_020_000);
+});
+
+test("intermediate sync points contribute to one clock fit and must be ordered on both clocks", () => {
+  const point = { keyboardUs: 20_000_000, sourceUs: 12_310_000 };
+  const keyboard = { ...studio.keyboard, intermediate: [point] };
+  const saved = validateDirectorStudio({ ...studio, keyboard });
+  assert.deepEqual(saved.keyboard, keyboard);
+  const { at, rate } = keyboardClock(saved.keyboard);
+  assert.equal(rate, 1.001);
+  assert.equal(at(0), -7_910_000);
+  assert.equal(at(20_000_000), 12_110_000);
+  assert.throws(() => validateDirectorStudio({ ...studio, keyboard: { ...keyboard, intermediate: [point, point] } }), /chronological/u);
+  assert.throws(() => validateDirectorStudio({ ...studio, keyboard: {
+    ...keyboard, intermediate: [{ ...point, sourceUs: 1_900_000 }],
+  } }), /chronological/u);
 });
 
 test("keyboard sync sends only bounded tap timings, including repeat and mixed-key bursts", async () => {
@@ -88,6 +105,10 @@ test("placement matches submitted text first and bounds AI choices to evidence a
   } });
   assert.deepEqual(placements.map(({ sourceUs, evidence, reviewed }) => [sourceUs, evidence.method, evidence.trackRevision, reviewed]),
     [[7_005_000, "matched", 3, false], [10_200_000, "inferred", 2, false]]);
+  const fitted = await suggestDirectorPlacements({ ...input, studio: { ...studio, keyboard: {
+    ...studio.keyboard, intermediate: [{ keyboardUs: 20_000_000, sourceUs: 12_310_000 }],
+  } } });
+  assert.equal(fitted[0].sourceUs, 7_105_000);
   const hallucinated = await suggestDirectorPlacements({ ...input, infer: async () => [{ line: 4, candidate: 200 }] });
   assert.equal(hallucinated[1].sourceUs, null);
   const stale = await suggestDirectorPlacements({ ...input, sources: [{ ...keyboard, revision: 4 }] });

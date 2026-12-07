@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { keyboardClock, type Anchor } from "../../../src/director-keyboard-clock.mjs";
 import { api } from "../api";
 import { useApi } from "../hooks";
 import { DirectorRow, type DirectorTrack } from "./DirectorMetadata";
 import { DirectorSpeechTranscript } from "./DirectorSpeechTranscript";
 
-type Anchor = { keyboardUs: number; sourceUs: number };
-type KeyboardAlignment = { trackId: number; recordingFileId: number; trackRevision?: number; first: Anchor; last: Anchor };
+type KeyboardAlignment = { trackId: number; recordingFileId: number; trackRevision?: number; first: Anchor; last: Anchor; intermediate?: Anchor[] };
+type SyncPointInput = { id: string; keyboard: string; recording: string };
 type Evidence = { trackId: number; trackRevision?: number; kind: string; method: "matched" | "inferred"; sourceUs: number };
 type Placement = { line: number; endLine: number; excerpt?: string; sourceUs: number | null; evidence: Evidence | null; reviewed: boolean };
 type Transcript = { trackId: number; revision: number; placements: Placement[] };
@@ -37,27 +38,33 @@ const anchorLabels = ["First tap in capture", "First tap in recording", "Last ta
 const seconds = (value: number) => `${(value / usPerSecond).toFixed(3)} s`;
 const failureMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-function mapped(us: number, { first, last }: KeyboardAlignment) {
-  return Math.round(first.sourceUs + (us - first.keyboardUs) *
-    (last.sourceUs - first.sourceUs) / (last.keyboardUs - first.keyboardUs));
-}
-
 function anchorInputs(alignment?: KeyboardAlignment) {
   return alignment
     ? [alignment.first.keyboardUs, alignment.first.sourceUs, alignment.last.keyboardUs, alignment.last.sourceUs].map((time) => String(time / usPerSecond))
     : ["", "", "", ""];
 }
 
-export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, syncEnabled, extractionEnabled, keyboardId, onKeyboardChange, busy, onSave, onReload, onTracksSaved }: {
+function intermediateInputs(alignment?: KeyboardAlignment): SyncPointInput[] {
+  return (alignment?.intermediate ?? []).map(({ keyboardUs, sourceUs }, index) => ({
+    id: String(index), keyboard: String(keyboardUs / usPerSecond), recording: String(sourceUs / usPerSecond),
+  }));
+}
+
+function sameSyncPoint(left: Anchor, right: Anchor) {
+  return left.keyboardUs === right.keyboardUs && left.sourceUs === right.sourceUs;
+}
+
+export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, syncEnabled, extractionEnabled, keyboardId, onKeyboardChange, busy, onSave, onReload, onTracksSaved, deletedTrackId }: {
   contentId: number; recordingId: number | null; files: TimelineFile[]; tracks: DirectorTrack[]; saved?: CleanupState;
   syncEnabled: boolean; extractionEnabled: boolean; keyboardId: number | null;
-  onKeyboardChange: (value: number | null) => void; busy: boolean; onSave: (values: CleanupState, scope: "keyboard" | "cleanup") => Promise<void>; onReload: () => void; onTracksSaved: () => Promise<void>;
+  onKeyboardChange: (value: number | null) => void; busy: boolean; onSave: (values: CleanupState, scope: "keyboard" | "cleanup") => Promise<void>; onReload: () => void; onTracksSaved: () => Promise<void>; deletedTrackId: number | null;
 }) {
   const alignment = saved?.keyboard?.recordingFileId === recordingId ? saved?.keyboard : undefined;
   const keyboardTracks = tracks.filter((track) => track.kind === "keyboard");
   const transcriptTracks = tracks.filter((track) => track.kind === "chat" || track.kind === "terminal");
   const keyboard = keyboardTracks.find((track) => track.id === keyboardId);
   const [anchors, setAnchors] = useState(anchorInputs(alignment));
+  const [intermediate, setIntermediate] = useState(() => intermediateInputs(alignment));
   const [detectedDuration, setDetectedDuration] = useState(0);
   const [position, setPosition] = useState(0);
   const video = useRef<HTMLVideoElement>(null);
@@ -70,10 +77,12 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
   const [message, setMessage] = useState("");
   const [matching, setMatching] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [syncFailure, setSyncFailure] = useState("");
   const requestId = useRef<{ key: string; id: string } | null>(null);
   const base = `/api/content-items/${contentId}/director-cleanup`;
+  const syncInExtraction = syncEnabled && extractionEnabled;
   const jobList = useApi<{ configured: boolean; jobs: SyncJob[] }>(
-    syncEnabled ? `${syncUrl}?contentId=${contentId}` : null, syncEnabled && extractionEnabled ? 8000 : 0,
+    recordingId && keyboardTracks.length ? `${syncUrl}?contentId=${contentId}` : null, syncInExtraction ? 8000 : 0,
   );
   const latest = jobList.data?.jobs.find((job) => job.sourceFileId === recordingId && job.trackId === keyboardId
     && job.trackRevision === keyboard?.revision);
@@ -91,23 +100,55 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
   const activityKey = tracks.filter(({ kind }) => kind === "speech" || kind === "keyboard")
     .map(({ id, revision }) => `${id}:${revision}`).join(",");
   const [firstKeyboard, firstSource, lastKeyboard, lastSource] = anchors.map((time) => Math.round(Number(time) * usPerSecond));
+  const intermediatePoints = intermediate.map(({ keyboard, recording }) => ({
+    keyboardUs: keyboard.trim() ? Math.round(Number(keyboard) * usPerSecond) : NaN,
+    sourceUs: recording.trim() ? Math.round(Number(recording) * usPerSecond) : NaN,
+  })).sort((a, b) => a.keyboardUs - b.keyboardUs);
+  const orderedIntermediate = intermediatePoints.every(({ keyboardUs, sourceUs }, index) =>
+    Number.isSafeInteger(keyboardUs) && Number.isSafeInteger(sourceUs)
+    && keyboardUs > (intermediatePoints[index - 1]?.keyboardUs ?? firstKeyboard) && keyboardUs < lastKeyboard
+    && sourceUs > (intermediatePoints[index - 1]?.sourceUs ?? firstSource) && sourceUs < lastSource);
   const validAnchors = Boolean(keyboard && recordingId && anchors.every((time) => time.trim())
     && [firstKeyboard, firstSource, lastKeyboard, lastSource].every((time) => Number.isSafeInteger(time) && time >= 0)
     && lastKeyboard > firstKeyboard && lastSource > firstSource && (!duration || lastSource <= duration));
-  const draftAlignment: KeyboardAlignment | undefined = validAnchors && keyboard && recordingId ? {
+  const draftAlignment: KeyboardAlignment | undefined = validAnchors && orderedIntermediate && keyboard && recordingId ? {
     trackId: keyboard.id, trackRevision: keyboard.timingRevision ?? keyboard.revision, recordingFileId: recordingId,
     first: { keyboardUs: firstKeyboard, sourceUs: firstSource }, last: { keyboardUs: lastKeyboard, sourceUs: lastSource },
+    ...(intermediatePoints.length > 0 && { intermediate: intermediatePoints }),
   } : undefined;
   const currentAlignment = alignment && (alignment.trackRevision == null
     || keyboardTracks.some((track) => track.id === alignment.trackId && (track.timingRevision ?? track.revision) === alignment.trackRevision)) ? alignment : undefined;
+  const draftClock = draftAlignment && keyboardClock(draftAlignment);
+  const savedClock = currentAlignment && keyboardClock(currentAlignment);
+  const savedIntermediate = currentAlignment?.intermediate ?? [];
+  const alignmentSaved = Boolean(draftAlignment && currentAlignment?.trackId === draftAlignment.trackId
+    && sameSyncPoint(currentAlignment.first, draftAlignment.first) && sameSyncPoint(currentAlignment.last, draftAlignment.last)
+    && intermediatePoints.length === savedIntermediate.length
+    && intermediatePoints.every((point, index) => sameSyncPoint(point, savedIntermediate[index])));
   const keyboardActivity = keyboardId == null ? undefined : activities[keyboardId];
-  const captureStart = draftAlignment && keyboardActivity?.startUs != null ? mapped(keyboardActivity.startUs, draftAlignment) : null;
-  const captureEnd = draftAlignment && keyboardActivity?.endUs != null ? mapped(keyboardActivity.endUs, draftAlignment) : null;
-  const drift = draftAlignment ? ((lastSource - firstSource) / (lastKeyboard - firstKeyboard) - 1) * 1e6 : null;
+  const captureStart = draftClock && keyboardActivity?.startUs != null ? draftClock.at(keyboardActivity.startUs) : null;
+  const captureEnd = draftClock && keyboardActivity?.endUs != null ? draftClock.at(keyboardActivity.endUs) : null;
+  const drift = draftClock ? (draftClock.rate - 1) * 1e6 : null;
 
   useEffect(() => {
-    if (!keyboardId && keyboardTracks.length) onKeyboardChange(alignment?.trackId ?? keyboardTracks[0].id);
-  }, [alignment?.trackId, keyboardId, keyboardTracks, onKeyboardChange]);
+    if (keyboardTracks.some(({ id }) => id === keyboardId)) return;
+    const next = keyboardTracks.find(({ id }) => id === alignment?.trackId)?.id ?? keyboardTracks[0]?.id ?? null;
+    if (next === keyboardId) return;
+    onKeyboardChange(next);
+    const selectedAlignment = alignment?.trackId === next ? alignment : undefined;
+    setAnchors(anchorInputs(selectedAlignment));
+    setIntermediate(intermediateInputs(selectedAlignment));
+  }, [alignment, keyboardId, keyboardTracks, onKeyboardChange]);
+
+  useEffect(() => {
+    if (deletedTrackId == null) return;
+    setTranscriptId((selected) => selected === deletedTrackId ? 0 : selected);
+    setDrafts((current) => Object.fromEntries(Object.values(current)
+      .filter(({ trackId }) => trackId !== deletedTrackId)
+      .map((track) => [track.trackId, { ...track, placements: track.placements.map((entry) =>
+        entry.evidence?.trackId === deletedTrackId ? { ...entry, evidence: null, sourceUs: entry.reviewed ? entry.sourceUs : null } : entry,
+      ) }])));
+  }, [deletedTrackId]);
   useEffect(() => {
     if (!activityKey) return;
     const controller = new AbortController();
@@ -140,7 +181,7 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
         if (!pendingStatus.has(job.status)) return;
       } catch (error) {
         if (controller.signal.aborted) return;
-        setFailure(failureMessage(error));
+        setSyncFailure(failureMessage(error));
       }
       timer = window.setTimeout(() => void poll(), 6000);
     };
@@ -167,8 +208,7 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
 
   async function detect() {
     if (!keyboard || !recordingId || pending || submitting) return;
-    setFailure("");
-    setMessage("");
+    setSyncFailure("");
     setSubmitting(true);
     const key = `${recordingId}:${keyboard.id}:${keyboard.revision}`;
     if (requestId.current?.key !== key) requestId.current = { key, id: crypto.randomUUID() };
@@ -178,8 +218,17 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
       });
       requestId.current = null;
       updateJobs((data) => data && { ...data, jobs: [job, ...data.jobs.filter(({ id }) => id !== job.id)] });
-    } catch (error) { setFailure(failureMessage(error)); }
+    } catch (error) { setSyncFailure(failureMessage(error)); }
     finally { setSubmitting(false); }
+  }
+
+  function addIntermediate(match?: Anchor) {
+    const point = {
+      id: crypto.randomUUID(),
+      keyboard: match ? String(match.keyboardUs / usPerSecond) : "",
+      recording: match ? String(match.sourceUs / usPerSecond) : "",
+    };
+    setIntermediate((values) => values.length < 32 ? [...values, point] : values);
   }
 
   function draftFor(blocks: TrackView["blocks"], previous = draft): Placement[] {
@@ -264,7 +313,10 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
     let offset: ((time: number) => number) | null = null;
     let ranges: Range[] = [];
     let coverage: Range | undefined;
-    if (track.kind === "keyboard" && currentAlignment?.trackId === track.id) offset = (time) => mapped(time, currentAlignment);
+    if (track.kind === "keyboard") {
+      if (draftAlignment?.trackId === track.id && draftClock) offset = draftClock.at;
+      else if (currentAlignment?.trackId === track.id && savedClock) offset = savedClock.at;
+    }
     const audio = files.find((file) => file.fileId === track.fileId);
     const provenance = storedActivity?.recording;
     const audioOffset = provenance
@@ -286,21 +338,27 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
   }
 
   return <>
-    {syncEnabled && <DirectorRow title="Keyboard synchronization">
+    {(keyboardTracks.length > 0 || syncEnabled) && <DirectorRow title="Keyboard synchronization">
       <label>Keyboard capture<select value={keyboardId || ""} onChange={(event) => {
         const id = Number(event.target.value);
         onKeyboardChange(id || null);
-        setAnchors(anchorInputs(alignment?.trackId === id ? alignment : undefined));
+        const selectedAlignment = alignment?.trackId === id ? alignment : undefined;
+        setAnchors(anchorInputs(selectedAlignment));
+        setIntermediate(intermediateInputs(selectedAlignment));
+        setSyncFailure("");
       }}>
         <option value="">Choose a keyboard capture</option>
         {keyboardTracks.map((track) => <option key={track.id} value={track.id}>{track.label}</option>)}
       </select></label>
-      <div className="director-actions">
-        {!extractionEnabled && <button className="button" type="button" disabled={!recordingId || !keyboard || jobList.data?.configured !== true || Boolean(pending) || submitting}
-          onClick={() => void detect()}>{pending ? "Finding tap patterns…" : "Find tap patterns on RunPod"}</button>}
-        {extractionEnabled && <span>Run media extraction above to find tap patterns in the same pass.</span>}
-        {jobList.data?.configured === false && <span>RunPod is unavailable. Enter the tap times manually.</span>}
-      </div>
+      {!keyboardTracks.length && <p className="object-editor-note">Import a keyboard capture under Text sources or extract an attached keyboard log above.</p>}
+      {keyboard && !recordingId && <p className="object-editor-note">Attach a video under Video sources to align this capture.</p>}
+      {keyboard && recordingId && <div className="director-actions">
+        {!syncInExtraction && <button className="button" type="button" disabled={jobList.data?.configured !== true || Boolean(pending) || submitting}
+          onClick={() => void detect()}>{pending || submitting ? "Finding tap patterns…" : "Find tap patterns on RunPod"}</button>}
+        {syncInExtraction && <span>{pending ? "Finding tap patterns…" : "Run media extraction above to find tap patterns in the same pass."}</span>}
+        {jobList.data?.configured === false && !syncInExtraction && <span>RunPod is unavailable. Enter the tap times manually.</span>}
+      </div>}
+      {syncFailure && <p className="inline-error" role="alert">{syncFailure}</p>}
       {jobList.error != null && <p className="inline-error" role="alert">{String(jobList.error)}</p>}
       {latest?.error && <p className="inline-error" role="alert">{latest.error}</p>}
       {latest?.matches && (["first", "last"] as const).map((edge, index) => <div key={edge}>
@@ -319,18 +377,59 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
         <button className="button button--quiet" type="button" onClick={() => seekForReview(match.sourceUs)}>
           Review intermediate candidate at {seconds(match.sourceUs)}
         </button>
-        <small>{draftAlignment && `Difference from current alignment ${seconds(match.sourceUs - mapped(match.keyboardUs, draftAlignment))}`}</small>
+        <button className="button button--quiet" type="button"
+          disabled={intermediate.length >= 32 || intermediatePoints.some((point) => point.keyboardUs === match.keyboardUs)}
+          onClick={() => addIntermediate(match)}>
+          Include sync at {seconds(match.keyboardUs)} in capture
+        </button>
+        {draftClock && <small>Difference from fitted time {seconds(match.sourceUs - draftClock.at(match.keyboardUs))}</small>}
       </div>)}
-      {keyboard && <>
-        <div className="object-editor-grid">{anchorLabels.map((label, index) => <label key={label}>{label} (seconds)
-          <input type="number" min="0" step="any" value={anchors[index]}
-            onChange={(event) => setAnchors(anchors.map((value, slot) => slot === index ? event.target.value : value))} />
-        </label>)}</div>
+      {keyboard && recordingId && <>
+        <div className="object-editor-grid">{anchorLabels.map((label, index) => <div key={label}>
+          <label>{label} (seconds)
+            <input type="number" min="0" step="any" value={anchors[index]}
+              onChange={(event) => setAnchors((values) => values.map((value, slot) => slot === index ? event.target.value : value))} />
+          </label>
+          {index % 2 === 1 && <button type="button" className="button button--quiet" disabled={!duration}
+            onClick={() => setAnchors((values) => values.map((value, slot) => slot === index ? String(position / usPerSecond) : value))}>
+            Use playhead for {index === 1 ? "first" : "last"} recording tap
+          </button>}
+        </div>)}</div>
+        <fieldset>
+          <legend>Intermediate sync points (optional)</legend>
+          <p className="object-editor-note">Use the first and last taps alone, or add points between them to fit the clock correction across all selected taps.</p>
+          {intermediate.map((point, index) => <div className="director-actions" key={point.id}>
+            <label>Intermediate tap {index + 1} in capture (seconds)
+              <input type="number" min="0" step="any" value={point.keyboard} onChange={(event) => {
+                const keyboard = event.target.value;
+                setIntermediate((values) => values.map((entry) => entry.id === point.id ? { ...entry, keyboard } : entry));
+              }} />
+            </label>
+            <label>Intermediate tap {index + 1} in recording (seconds)
+              <input type="number" min="0" step="any" value={point.recording} onChange={(event) => {
+                const recording = event.target.value;
+                setIntermediate((values) => values.map((entry) => entry.id === point.id ? { ...entry, recording } : entry));
+              }} />
+            </label>
+            <button className="button button--quiet" type="button" disabled={!duration} onClick={() =>
+              setIntermediate((values) => values.map((entry) => entry.id === point.id
+                ? { ...entry, recording: String(position / usPerSecond) } : entry))}>Use playhead for intermediate tap {index + 1}</button>
+            <button className="button button--quiet" type="button" onClick={() =>
+              setIntermediate((values) => values.filter(({ id }) => id !== point.id))}>Remove intermediate tap {index + 1}</button>
+          </div>)}
+          <button className="button button--quiet" type="button" disabled={intermediate.length >= 32}
+            onClick={() => addIntermediate()}>Add intermediate sync point</button>
+          {intermediate.length > 0 && <button className="button button--quiet" type="button"
+            onClick={() => setIntermediate([])}>Use first and last only</button>}
+          {validAnchors && !orderedIntermediate &&
+            <p className="inline-error">Intermediate taps must be between the first and last taps and follow the same order on both clocks.</p>}
+        </fieldset>
         <div className="director-actions">
           {draftAlignment && <button className="button button--quiet" type="button" onClick={() => seekForReview((firstSource + lastSource) / 2)}>Review midpoint</button>}
           <button type="button" className="button" disabled={!draftAlignment || !duration || busy} onClick={() => void save(true)}>Save keyboard alignment</button>
         </div>
         {draftAlignment && <p role="status">
+          {alignmentSaved ? "Saved alignment" : "Unsaved alignment preview"} using {intermediatePoints.length + 2} sync points.{" "}
           Capture starts {captureStart == null ? "at an unknown time" : `at ${seconds(captureStart)}`} and ends {captureEnd == null ? "without a stop marker" : `at ${seconds(captureEnd)}`} on the recording clock.
           {captureStart != null && captureStart > 0 ? " The recording starts before keyboard capture." : ""}
           {captureEnd != null && duration && captureEnd < duration ? " The recording ends after keyboard capture." : ""}
@@ -402,6 +501,10 @@ function Timeline({ duration, position, lanes, seek }: {
   duration: number; position: number; lanes: Lane[];
   seek: (time: number) => void;
 }) {
+  const [zoom, setZoom] = useState<Range | null>(null);
+  const [selection, setSelection] = useState<Range | null>(null);
+  const [rangeError, setRangeError] = useState("");
+  const drag = useRef<{ id: number; x: number; time: number; selecting: boolean } | null>(null);
   const margin = Math.min(30 * usPerSecond, Math.max(usPerSecond, duration * 0.04));
   let earliest = 0;
   let latest = duration;
@@ -411,33 +514,107 @@ function Timeline({ duration, position, lanes, seek }: {
       latest = Math.max(latest, end);
     }
   }
-  const left = Math.max(-margin, earliest);
-  const right = Math.min(duration + margin, latest);
+  const fullLeft = Math.max(-margin, earliest);
+  const fullRight = Math.min(duration + margin, latest);
+  const zoomLeft = Math.max(fullLeft, zoom?.[0] ?? fullLeft);
+  const zoomRight = Math.min(fullRight, zoom?.[1] ?? fullRight);
+  const zoomed = zoomLeft < zoomRight && (zoomLeft > fullLeft || zoomRight < fullRight);
+  const left = zoomed ? zoomLeft : fullLeft;
+  const right = zoomed ? zoomRight : fullRight;
   const percent = (time: number) => (time - left) / (right - left) * 100;
+  const bandStyle = (start: number, end: number) => ({
+    left: `${percent(Math.max(left, start))}%`,
+    width: `${percent(Math.min(right, end)) - percent(Math.max(left, start))}%`,
+  });
+  const timeAtPointer = (event: PointerEvent<HTMLButtonElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const fraction = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+    return fraction === 1 ? right : left + fraction * (right - left);
+  };
+  const rangeAtPointer = (event: PointerEvent<HTMLButtonElement>) => {
+    const gesture = drag.current;
+    if (!gesture || gesture.id !== event.pointerId) return null;
+    const time = timeAtPointer(event);
+    gesture.selecting ||= Math.abs(event.clientX - gesture.x) >= 6;
+    return { time, range: [Math.min(gesture.time, time), Math.max(gesture.time, time)] as Range, selecting: gesture.selecting };
+  };
+  const clearDrag = (event: PointerEvent<HTMLButtonElement>) => {
+    if (drag.current?.id !== event.pointerId) return;
+    drag.current = null;
+    setSelection(null);
+  };
+  const applyZoom = (range: Range | null) => {
+    setZoom(range);
+    setRangeError("");
+  };
+  const sliderMin = Math.max(0, Math.min(duration, left));
+  const sliderMax = Math.max(0, Math.min(duration, right));
+  const sliderValue = Math.min(sliderMax, Math.max(sliderMin, position));
+
   return <div className="director-timeline">
+    <div className="director-timeline-tools">
+      <span className="object-editor-note">Click to seek. Drag across a lane to zoom all lanes.</span>
+      {zoomed && <button className="button button--quiet" type="button" onClick={() => applyZoom(null)}>Full recording</button>}
+    </div>
+    <details>
+      <summary>Set zoom range</summary>
+      <form key={`${left}:${right}`} className="director-timeline-tools" onSubmit={(event) => {
+        event.preventDefault();
+        const fields = new FormData(event.currentTarget);
+        const start = Math.max(fullLeft, Number(fields.get("start")) * usPerSecond);
+        const end = Math.min(fullRight, Number(fields.get("end")) * usPerSecond);
+        if (start >= end) {
+          setRangeError("Enter a forward range that overlaps the recording timeline.");
+          return;
+        }
+        applyZoom([start, end]);
+      }}>
+        <label>Start (seconds)<input name="start" type="number" step="any" required defaultValue={left / usPerSecond} /></label>
+        <label>End (seconds)<input name="end" type="number" step="any" required defaultValue={right / usPerSecond} /></label>
+        <button className="button" type="submit">Zoom to range</button>
+      </form>
+      {rangeError && <p className="inline-error" role="alert">{rangeError}</p>}
+    </details>
     <label>Recording playhead · {seconds(position)}
-      <input type="range" min={0} max={duration} step={1000} value={Math.min(position, duration)}
+      <input type="range" min={sliderMin} max={sliderMax} step={sliderMax - sliderMin < 1000 ? "any" : 1000} value={sliderValue}
+        aria-valuetext={seconds(sliderValue)} disabled={sliderMax <= sliderMin}
         onChange={(event) => seek(Number(event.target.value))} />
     </label>
     <div className="director-timeline-labels"><span>{seconds(left)}</span><span>{seconds(right)}</span></div>
     {lanes.map(({ key, label, ranges, aligned, coverage }) => <div className="director-timeline-lane" key={key}>
       <span title={label}>{label}{!aligned && <small>Awaiting alignment</small>}</span>
       <button type="button" className="director-timeline-bar" aria-label={`Seek in ${label}`}
+        onPointerDown={(event) => {
+          if (!event.isPrimary || event.button !== 0) return;
+          drag.current = { id: event.pointerId, x: event.clientX, time: timeAtPointer(event), selecting: false };
+          event.currentTarget.setPointerCapture(event.pointerId);
+        }}
+        onPointerMove={(event) => {
+          const target = rangeAtPointer(event);
+          if (target?.selecting) setSelection(target.range);
+        }}
+        onPointerUp={(event) => {
+          const target = rangeAtPointer(event);
+          if (!target) return;
+          clearDrag(event);
+          if (!target.selecting) seek(target.time);
+          else if (target.range[0] < target.range[1]) applyZoom(target.range);
+        }}
+        onPointerCancel={clearDrag}
+        onLostPointerCapture={clearDrag}
         onClick={(event) => {
-          const rect = event.currentTarget.getBoundingClientRect();
-          seek(event.detail ? left + (event.clientX - rect.left) / rect.width * (right - left) : ranges[0]?.[0] ?? position);
+          if (event.detail === 0) {
+            const firstVisible = ranges.find(([start, end]) => start <= right && end >= left);
+            seek(Math.max(left, Math.min(right, firstVisible?.[0] ?? position)));
+          }
         }}>
-        <i className="director-timeline-source" style={{ left: `${percent(0)}%`, width: `${percent(duration) - percent(0)}%` }} />
-        {coverage && coverage[0] < right && coverage[1] > left && <i className="director-timeline-coverage" style={{
-          left: `${percent(Math.max(left, coverage[0]))}%`,
-          width: `${percent(Math.min(right, coverage[1])) - percent(Math.max(left, coverage[0]))}%`,
-        }} />}
+        {left < duration && right > 0 && <i className="director-timeline-source" style={bandStyle(0, duration)} />}
+        {coverage && coverage[0] < right && coverage[1] > left &&
+          <i className="director-timeline-coverage" style={bandStyle(...coverage)} />}
         {ranges.filter(([start, end]) => start <= right && end >= left).map(([start, end], index) => <i
-          key={index} className="director-timeline-activity" style={{
-            left: `${percent(Math.max(left, start))}%`,
-            width: `${Math.max(0.15, percent(Math.min(right, end)) - percent(Math.max(left, start)))}%`,
-          }} />)}
-        <i className="director-timeline-position" style={{ left: `${percent(position)}%` }} />
+          key={index} className="director-timeline-activity" style={bandStyle(start, end)} />)}
+        {selection && <i className="director-timeline-selection" style={bandStyle(...selection)} />}
+        {position >= left && position <= right && <i className="director-timeline-position" style={{ left: `${percent(position)}%` }} />}
       </button>
     </div>)}
   </div>;

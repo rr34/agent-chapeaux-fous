@@ -234,3 +234,87 @@ test("saving raw keyboard corrections retains the exclusions", () => {
   assert.equal(result.data.timingRevision, undefined);
   assert.equal(result.search, "");
 });
+
+test("speech corrections preserve recovered punctuation, delete words, and split words in one revision", () => {
+  const data = { segments: [
+    { text: "Hello, already.", words: [
+      { word: "hello", startMs: 30, endMs: 400, probability: 0.9 },
+      { word: " already", startMs: 400, endMs: 900, probability: 0.8 },
+    ] },
+    { text: " Um!", words: [{ word: " Um!", startMs: 950, endMs: 1100, probability: 0.7 }] },
+  ] };
+  const track = { id: 3, kind: "speech", revision: 2, data };
+  const service = new DirectorTracks({});
+  service.read = () => track;
+  service.saveCorrection = (_content, _id, _rev, working, search) => ({ working, search });
+  assert.equal(transcriptText(data), "Hello, already. Um!");
+  const copy = structuredClone(data);
+  assert.throws(() => service.edit(4, 3, { revision: 2, corrections: [
+    { segment: 0, word: 0, value: "Hello!" }, { segment: 2, word: 0, value: "invalid" },
+  ] }), /valid transcript words/u);
+  assert.deepEqual(data, copy);
+  const result = service.edit(4, 3, { revision: 2, corrections: [
+    { segment: 0, word: 0, value: "Hello" }, { segment: 0, word: 1, value: "all ready." },
+    { segment: 1, word: 0, value: "" },
+  ] });
+  assert.equal(result.search, "Hello all ready.");
+  assert.deepEqual(data.segments[0].words[1], {
+    word: " already", startMs: 400, endMs: 900, probability: 0.8, corrected: " all ready.",
+  });
+  assert.equal(service.edit(4, 3, { revision: 2, corrections: [
+    { segment: 0, word: 0, value: "Hello," }, { segment: 1, word: 0, value: "Um!" },
+  ] }).search, "Hello, all ready. Um!");
+});
+
+test("removing a transcript updates every referencing plan and removes job download links without deleting files", () => {
+  const commands = [];
+  const track = { track_id: 33, content_id: null, file_id: 19, track_kind: "speech", revision: 2 };
+  const plan = {
+    version: 1, studio: {
+      trackIds: [30, 33],
+      cleanup: { transcripts: [{ trackId: 40, placements: [
+        { line: 1, sourceUs: 1000, reviewed: true, evidence: { trackId: 33 } },
+        { line: 2, sourceUs: 2000, reviewed: false, evidence: { trackId: 33 } },
+      ] }] },
+    },
+  };
+  let present = true;
+  const database = {
+    exec(sql) { commands.push([sql]); },
+    prepare(sql) {
+      return {
+        get(...args) {
+          assert.deepEqual(args, [33, 20, 20]);
+          return present ? track : undefined;
+        },
+        all(...args) {
+          assert.deepEqual(args, [20, 19]);
+          return [20, 21].map((content_id) => ({ content_id, director_json: JSON.stringify(plan) }));
+        },
+        run(...args) {
+          const statement = sql.trim();
+          commands.push([statement, ...args]);
+          if (statement.startsWith("DELETE FROM metadata_tracks")) present = false;
+          return { changes: 1 };
+        },
+      };
+    },
+  };
+  const service = new DirectorTracks({ store: { requireReady: () => database }, ledger: { append() {} } });
+  assert.throws(() => service.remove(20, 33, 1), { statusCode: 409 });
+  assert.equal(present, true);
+  assert.deepEqual(service.remove(20, 33, 2), { deleted: true });
+  const updates = commands.filter(([sql]) => sql.startsWith("UPDATE content_items"));
+  assert.deepEqual(updates.map((command) => command.at(-1)), [20, 21]);
+  for (const [, json] of updates) {
+    const { studio } = JSON.parse(json);
+    assert.deepEqual(studio.trackIds, [30]);
+    assert.deepEqual(studio.cleanup.transcripts[0].placements, [
+      { line: 1, sourceUs: 1000, reviewed: true, evidence: null },
+      { line: 2, sourceUs: null, reviewed: false, evidence: null },
+    ]);
+  }
+  assert.ok(commands.some(([sql, , id]) => sql.startsWith("UPDATE video_jobs") && id === 33));
+  assert.ok(!commands.some(([sql]) => sql.startsWith("DELETE FROM files")));
+  assert.deepEqual(service.remove(20, 33, 2), { deleted: false });
+});

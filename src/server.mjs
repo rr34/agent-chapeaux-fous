@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import fsp from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
+import { reviewSpeechData } from "./director-speech.mjs";
 import { downloadableKeyboardTrack } from "./director-keyboard-privacy.mjs";
 import { directorActivity, inferDirectorPlacements, splitDirectorTranscript, suggestDirectorPlacements } from "./director-cleanup.mjs";
 import { loadConfig } from "./config.mjs";
@@ -1971,9 +1972,13 @@ const server = http.createServer(async (request, response) => {
       const [, id, rawTrackId, download] = trackRoute;
       const { id: contentId } = organizer.directorContent(id);
       const trackId = Number(rawTrackId);
-      const review = (track) => track.kind === "keyboard"
-        ? { ...track, originalText: null, data: { ...downloadableKeyboardTrack(track.data), windows: track.data.windows, privacy: track.data.privacy } }
-        : track;
+      const review = (track) => {
+        if (track.kind === "keyboard") return {
+          ...track, originalText: null, data: { ...downloadableKeyboardTrack(track.data), windows: track.data.windows, privacy: track.data.privacy },
+        };
+        if (track.kind === "speech") return { ...track, data: reviewSpeechData(track.data) };
+        return track;
+      };
       if (request.method === "GET") {
         if (!rawTrackId) {
           sendJson(response, 200, directorTracks.list(contentId, url.searchParams.get("q")));
@@ -2026,6 +2031,11 @@ const server = http.createServer(async (request, response) => {
         const track = Object.hasOwn(input ?? {}, "privacy")
           ? await directorTracks.setKeyboardPrivacy(contentId, trackId, input) : directorTracks.edit(contentId, trackId, input);
         sendJson(response, 200, { track: review(track) });
+        return;
+      }
+      if (request.method === "DELETE" && rawTrackId && !download) {
+        const input = await readJson(request, 1024);
+        sendJson(response, 200, directorTracks.remove(contentId, trackId, input?.revision));
         return;
       }
       sendJson(response, 405, { error: "Unsupported metadata track operation." });

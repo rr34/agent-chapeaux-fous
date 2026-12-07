@@ -22,16 +22,18 @@ export function validateDirectorStudio(input) {
     studio[key] = input[key];
   }
   if (keyboard != null) {
-    const { trackId, trackRevision, recordingFileId, first, last } = keyboard;
+    const { trackId, trackRevision, recordingFileId, first, last, intermediate = [] } = keyboard;
+    const ordered = (point, previous) => Number.isSafeInteger(point?.keyboardUs) && Number.isSafeInteger(point?.sourceUs)
+      && point.keyboardUs > previous.keyboardUs && point.sourceUs > previous.sourceUs;
+    const points = Array.isArray(intermediate) && intermediate.length <= 32 ? [first, ...intermediate, last] : [];
     if (![trackId, recordingFileId].every((id) => Number.isSafeInteger(id) && id > 0)
-      || ![first?.keyboardUs, first?.sourceUs, last?.keyboardUs, last?.sourceUs]
-        .every((time) => Number.isSafeInteger(time) && time >= 0)
-      || last.keyboardUs <= first.keyboardUs || last.sourceUs <= first.sourceUs) {
-      throw invalid("Enter two sync points in chronological order for both clocks.");
+      || !points.length || !points.every((point, index) => ordered(point, points[index - 1] ?? { keyboardUs: -1, sourceUs: -1 }))) {
+      throw invalid("Enter first, last, and any intermediate sync points in chronological order for both clocks.");
     }
     if (trackRevision != null && (!Number.isSafeInteger(trackRevision) || trackRevision < 1)) throw invalid("Invalid keyboard revision.");
-    studio.keyboard = { trackId, recordingFileId, ...(trackRevision != null && { trackRevision }), first: { keyboardUs: first.keyboardUs, sourceUs: first.sourceUs },
-      last: { keyboardUs: last.keyboardUs, sourceUs: last.sourceUs } };
+    const copy = ({ keyboardUs, sourceUs }) => ({ keyboardUs, sourceUs });
+    studio.keyboard = { trackId, recordingFileId, ...(trackRevision != null && { trackRevision }), first: copy(first),
+      last: copy(last), ...(intermediate.length && { intermediate: intermediate.map(copy) }) };
   }
   if (input.cleanup != null) {
     const { recordingFileId, durationUs, transcripts } = input.cleanup;
@@ -103,4 +105,34 @@ export function validateDirectorPlan(plan, { child = false } = {}) {
   const text = JSON.stringify(plan);
   if (Buffer.byteLength(text) > 250_000) throw invalid("Director plan exceeds the saved size limit.");
   return text;
+}
+
+
+export function removeDirectorTrackReferences(plan, trackId) {
+  const studio = plan?.studio;
+  if (!studio) return false;
+  let changed = false;
+  if (studio.trackIds?.includes(trackId)) {
+    studio.trackIds = studio.trackIds.filter((id) => id !== trackId);
+    changed = true;
+  }
+  if (studio.keyboard?.trackId === trackId) {
+    delete studio.keyboard;
+    changed = true;
+  }
+  const transcripts = studio.cleanup?.transcripts;
+  if (!Array.isArray(transcripts)) return changed;
+  if (transcripts.some((track) => track.trackId === trackId)) {
+    studio.cleanup.transcripts = transcripts.filter((track) => track.trackId !== trackId);
+    changed = true;
+  }
+  for (const track of studio.cleanup.transcripts) {
+    for (const placement of track.placements) {
+      if (placement.evidence?.trackId !== trackId) continue;
+      placement.evidence = null;
+      if (!placement.reviewed) placement.sourceUs = null;
+      changed = true;
+    }
+  }
+  return changed;
 }

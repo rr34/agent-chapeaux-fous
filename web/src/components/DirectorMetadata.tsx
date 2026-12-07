@@ -1,7 +1,7 @@
 import { useId, useRef, useState, type ReactNode } from "react";
 import { api } from "../api";
 import { useApi } from "../hooks";
-import type { SpeechSegment as TimedSpeechSegment } from "../director-speech-time";
+import { speechWordText, type SpeechSegment as TimedSpeechSegment } from "../director-speech-time";
 
 export type DirectorTrack = {
   id: number;
@@ -118,8 +118,8 @@ export function DirectorTextImport({ endpoint, onSaved, sourceKind, children }: 
     </form>;
 }
 
-export function DirectorTrackRow({ endpoint, track, onSaved, keyboardTextEndpoint }: {
-  endpoint: string; track: DirectorTrack; onSaved: () => Promise<void>; keyboardTextEndpoint: string;
+export function DirectorTrackRow({ endpoint, track, onSaved, onDeleted, keyboardTextEndpoint }: {
+  endpoint: string; track: DirectorTrack; onSaved: () => Promise<void>; onDeleted: (id: number) => Promise<void>; keyboardTextEndpoint: string;
 }) {
   const [open, setOpen] = useState(false);
   const path = `${endpoint}/${track.id}`;
@@ -127,6 +127,7 @@ export function DirectorTrackRow({ endpoint, track, onSaved, keyboardTextEndpoin
   const [failure, setFailure] = useState("");
   const [busy, setBusy] = useState(false);
   const details = data?.track;
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
 
   async function save(correction: object) {
     if (!details || busy) return;
@@ -142,6 +143,17 @@ export function DirectorTrackRow({ endpoint, track, onSaved, keyboardTextEndpoin
     finally { setBusy(false); }
   }
 
+  async function remove() {
+    if (busy) return;
+    setBusy(true);
+    setFailure("");
+    try {
+      await api(path, { method: "DELETE", body: JSON.stringify({ revision: details?.revision ?? track.revision }) });
+      await onDeleted(track.id);
+    } catch (caught) { setFailure(errorMessage(caught)); }
+    finally { setBusy(false); }
+  }
+
   return <DirectorRow title={track.label} detail={`${trackKinds[track.kind]} · #${track.id}`}>
     <div className="director-actions">
       <button type="button" className="button button--quiet" aria-expanded={open} onClick={() => { setFailure(""); setOpen(!open); }}>
@@ -151,7 +163,19 @@ export function DirectorTrackRow({ endpoint, track, onSaved, keyboardTextEndpoin
         ? <a href={`${path}/data`}>Download timed transcript</a>
         : <a href={`${path}/original`}>{track.kind === "keyboard" ? "Download raw capture" : "Download original text"}</a>}
       {track.kind === "keyboard" && <a href={`${path}/data`}>Download keyboard transcript JSON</a>}
+      <button type="button" className="button button--quiet" disabled={busy || confirmingDelete}
+        onClick={() => { setFailure(""); setConfirmingDelete(true); }}>Delete track</button>
     </div>
+    {confirmingDelete && <section className="group-delete-confirmation" role="alertdialog" aria-label="Confirm track deletion">
+      <p>Delete {track.label} · #{track.id} and its saved edits?
+        {track.fileId != null && " This removes the track from every Library item that uses it. The source file stays available."}</p>
+      <div>
+        <button type="button" className="button button--quiet" disabled={busy} onClick={() => setConfirmingDelete(false)}>Cancel</button>
+        <button type="button" className="button button--danger" disabled={busy} onClick={() => void remove()}>
+          {busy ? "Deleting…" : "Delete track"}
+        </button>
+      </div>
+    </section>}
     {open && loading && <p role="status">Loading track…</p>}
     {open && error != null && <p className="inline-error" role="alert">{errorMessage(error)}</p>}
     {open && details && (details.kind === "speech"
@@ -164,7 +188,7 @@ export function DirectorTrackRow({ endpoint, track, onSaved, keyboardTextEndpoin
             await onSaved();
           }} />
         : <TextReview key={details.revision} track={details} busy={busy} save={save} />)}
-    {open && failure && <p className="inline-error" role="alert">{failure}</p>}
+    {(open || confirmingDelete) && failure && <p className="inline-error" role="alert">{failure}</p>}
   </DirectorRow>;
 }
 
@@ -368,7 +392,7 @@ function SpeechSegment({ segment, fileId, busy, save }: {
   const player = useRef<HTMLAudioElement>(null);
   const stopAt = useRef<number | null>(null);
   const [failure, setFailure] = useState("");
-  const [words, setWords] = useState(() => segment.words.map((word) => word.corrected ?? word.word));
+  const [words, setWords] = useState(() => segment.words.map((_, index) => speechWordText(segment, index)));
   async function play() {
     const audio = player.current;
     if (!audio) return;
@@ -398,7 +422,7 @@ function SpeechSegment({ segment, fileId, busy, save }: {
         }} />
     </label>)}</div>
     <div><button type="button" className="button button--quiet" onClick={() => void save(words)}
-      disabled={busy || !words.some((text, index) => text !== (segment.words[index].corrected ?? segment.words[index].word))}>
+      disabled={busy || !words.some((text, index) => text !== speechWordText(segment, index))}>
       Save word corrections
     </button></div>
   </>;

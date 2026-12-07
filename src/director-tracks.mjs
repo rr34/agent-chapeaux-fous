@@ -3,6 +3,8 @@ import { linkContentFile } from "./content-files.mjs";
 import { activityBins } from "./director-cleanup.mjs";
 import { filterKeyboardEvents, keyboardWindowOptions, validateKeyboardPrivacy } from "./director-keyboard-privacy.mjs";
 import { keyboardWindowEvents, reconstructKeyboardText } from "./director-keyboard-text.mjs";
+import { speechOriginalWords, speechSegmentText } from "./director-speech.mjs";
+import { removeDirectorTrackReferences } from "./director-plan.mjs";
 
 export const maxDirectorTextBytes = 4 * 1024 ** 2;
 const maxTrackBytes = 8 * 1024 ** 2;
@@ -142,9 +144,49 @@ function keyboardSearchText(data) {
 }
 
 export function transcriptText(data) {
-  return data.segments.map((segment) => (
-    segment.words.length ? segment.words.map((word) => word.corrected ?? word.word).join("") : segment.text
-  )).join("").trim();
+  return data.segments.map(speechSegmentText).join("").trim();
+}
+
+function correctSpeech(data, input) {
+  let corrections;
+  if (Object.hasOwn(input, "corrections")) {
+    corrections = input.corrections;
+    if (!Array.isArray(corrections) || corrections.length < 1 || corrections.length > 5) {
+      throw invalid("Choose up to five words to correct.");
+    }
+  } else {
+    // The segment review editor and earlier clients can still submit the entire segment.
+    const { segment, words } = input;
+    if (!Number.isSafeInteger(segment) || !Array.isArray(words) || words.length !== data.segments[segment]?.words.length) {
+      throw invalid("Correct the words in one transcript segment.");
+    }
+    corrections = words.map((value, word) => ({ segment, word, value }));
+  }
+
+  const positions = new Set();
+  const originals = new Map();
+  for (const correction of corrections) {
+    const { segment, word, value } = correction ?? {};
+    const position = `${segment}:${word}`;
+    if (!Number.isSafeInteger(segment) || !Number.isSafeInteger(word) || !data.segments[segment]?.words[word]
+      || typeof value !== "string" || value.length > 512 || value.includes("\0") || !value.isWellFormed()
+      || positions.has(position)) {
+      throw invalid("Choose valid transcript words and replacement text.");
+    }
+    positions.add(position);
+    if (!originals.has(segment)) originals.set(segment, speechOriginalWords(data.segments[segment]));
+  }
+
+  for (const { segment, word, value } of corrections) {
+    const original = originals.get(segment)[word];
+    const entry = data.segments[segment].words[word];
+    const replacement = value.trim().replace(/\s+/gu, " ");
+    if (replacement === original.trim()) {
+      delete entry.corrected;
+    } else {
+      entry.corrected = replacement ? original.match(/^\s*/u)[0] + replacement + original.match(/\s*$/u)[0] : "";
+    }
+  }
 }
 
 export function validateTranscription(data, input, result) {
@@ -432,19 +474,7 @@ export class DirectorTracks {
     let data;
     let search;
     if (track.kind === "speech") {
-      const { segment, words } = input;
-      const current = track.data.segments[segment];
-      if (!Number.isSafeInteger(segment) || !current || !Array.isArray(words) || words.length !== current.words.length
-        || !words.every((word) => typeof word === "string" && word.length <= 512 && !word.includes("\0") && word.isWellFormed())) {
-        throw invalid("Correct the words in one transcript segment.");
-      }
-      current.words.forEach((word, index) => {
-        const replacement = words[index].trim();
-        const corrected = replacement
-          ? word.word.match(/^\s*/u)[0] + replacement + word.word.match(/\s*$/u)[0] : "";
-        if (corrected === word.word) delete word.corrected;
-        else word.corrected = corrected;
-      });
+      correctSpeech(track.data, input);
       data = track.data;
       search = transcriptText(data);
     } else if (track.kind === "keyboard") {
@@ -471,6 +501,54 @@ export class DirectorTracks {
       privacy, timingRevision: track.timingRevision ?? track.revision });
     return this.saveCorrection(contentId, trackId, track.revision, data, keyboardSearchText(data),
       "privacy_updated", "Keyboard transcript exclusions saved");
+  }
+
+  remove(contentId, trackId, revision) {
+    if (!Number.isSafeInteger(revision) || revision < 1) throw invalid("Reload this track before deleting it.");
+    const database = this.database;
+    database.exec("START TRANSACTION");
+    try {
+      const row = database.prepare(`
+        SELECT ${trackColumns} FROM metadata_tracks AS track WHERE track.track_id = ? AND ${inContent}
+      `).get(trackId, contentId, contentId);
+      if (!row) {
+        database.exec("COMMIT");
+        return { deleted: false };
+      }
+      const track = publicTrack(row);
+      if (track.revision !== revision) throw invalid("The track changed. Reopen it before deleting.", 409);
+      const items = database.prepare(`
+        SELECT item.content_id, item.director_json FROM content_items AS item
+        WHERE item.content_id = ? OR EXISTS (
+          SELECT 1 FROM content_files_join AS link
+          WHERE link.content_id = item.content_id AND link.file_id = ?
+        )
+        ORDER BY item.content_id FOR UPDATE
+      `).all(track.contentId ?? contentId, track.fileId);
+      const removed = database.prepare("DELETE FROM metadata_tracks WHERE track_id = ? AND revision = ?").run(trackId, revision);
+      if (removed.changes !== 1) throw invalid("The track changed. Reopen it before deleting.", 409);
+
+      const updatePlan = database.prepare("UPDATE content_items SET director_json = ?, updated_at_utc = ? WHERE content_id = ?");
+      const now = new Date().toISOString();
+      for (const item of items) {
+        if (item.director_json == null) continue;
+        const plan = JSON.parse(item.director_json);
+        if (removeDirectorTrackReferences(plan, trackId)) updatePlan.run(JSON.stringify(plan), now, item.content_id);
+      }
+      if (track.kind === "speech") {
+        database.prepare(`
+          UPDATE video_jobs SET input_json = JSON_REMOVE(input_json, '$.trackId'), updated_at_utc = ?
+          WHERE renderer = 'other' AND template IN ('director-transcription-v1', 'director-extraction-v1')
+            AND status = 'complete' AND CAST(JSON_VALUE(input_json, '$.trackId') AS UNSIGNED) = ?
+        `).run(now, trackId);
+      }
+      this.event(track, "deleted", "Metadata track deleted");
+      database.exec("COMMIT");
+      return { deleted: true };
+    } catch (error) {
+      database.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   saveCorrection(contentId, trackId, revision, data, search, action, name) {

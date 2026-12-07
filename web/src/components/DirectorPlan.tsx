@@ -11,9 +11,9 @@ type Studio = {
 type Plan = { plan: { studio?: Studio } | null; version: string };
 const empty: Studio = { orientation: "portrait", opening: "", credits: "", hook: "", trackIds: [] };
 
-export function DirectorPlan({ contentId, recordingId, tracks, files, syncEnabled, extractionEnabled, syncTrackId, onSyncTrackChange, cleanup, onTracksSaved }: {
+export function DirectorPlan({ contentId, recordingId, tracks, files, syncEnabled, extractionEnabled, syncTrackId, onSyncTrackChange, cleanup, onTracksSaved, deletedTrackId }: {
   contentId: number; recordingId: number | null; tracks: DirectorTrack[]; files: TimelineFile[]; syncEnabled: boolean; extractionEnabled: boolean;
-  syncTrackId: number | null; onSyncTrackChange: (value: number | null) => void; cleanup: ReactNode; onTracksSaved: () => Promise<void>;
+  syncTrackId: number | null; onSyncTrackChange: (value: number | null) => void; cleanup: ReactNode; onTracksSaved: () => Promise<void>; deletedTrackId: number | null;
 }) {
   const path = `/api/content-items/${contentId}/director-plan`;
   const { data, error, reload, setData } = useApi<Plan>(path);
@@ -27,6 +27,12 @@ export function DirectorPlan({ contentId, recordingId, tracks, files, syncEnable
     setStudio(data.plan?.studio ?? empty);
     setLoaded(true);
   }, [data, loaded]);
+
+  useEffect(() => {
+    if (deletedTrackId == null) return;
+    setStudio((current) => ({ ...current, trackIds: current.trackIds.filter((id) => id !== deletedTrackId) }));
+    void reload();
+  }, [deletedTrackId, reload]);
 
   async function saveCleanup(values: CleanupState, scope: "keyboard" | "cleanup") {
     if (!data || busy) throw new Error("Director setup is still loading or saving.");
@@ -63,7 +69,7 @@ export function DirectorPlan({ contentId, recordingId, tracks, files, syncEnable
     {data && <DirectorCleanup key={recordingId} contentId={contentId} recordingId={recordingId}
       files={files} tracks={tracks} syncEnabled={syncEnabled} extractionEnabled={extractionEnabled}
       keyboardId={syncTrackId} onKeyboardChange={onSyncTrackChange} saved={data.plan?.studio}
-      busy={busy} onSave={saveCleanup} onTracksSaved={onTracksSaved} onReload={() => void reload()} />}
+      busy={busy} onSave={saveCleanup} onTracksSaved={onTracksSaved} deletedTrackId={deletedTrackId} onReload={() => void reload()} />}
     </section>
     <section className="director-stage" aria-labelledby="director-use">
     <h2 id="director-use">Use in video</h2>

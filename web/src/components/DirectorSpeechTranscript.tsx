@@ -1,11 +1,13 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { api } from "../api";
-import { buildSpeechClock, speechCursorAt, type SpeechCursor, type SpeechSegment } from "../director-speech-time";
+import { buildSpeechClock, speechCursorAt, speechWordParts, speechWordText, type SpeechCursor, type SpeechSegment } from "../director-speech-time";
 import { useApi } from "../hooks";
 import type { DirectorTrack, TrackDetails } from "./DirectorMetadata";
 
 type SpeechSource = { track: DirectorTrack; offsetMs: number };
-type Edit = { trackId: number; segment: number; word: number; revision: number; value: string };
+type EditedWord = { segment: number; word: number; value: string };
+type Edit = { trackId: number; revision: number; words: EditedWord[] };
+const maxEditedWords = 5;
 const segmentsPerPage = 12;
 const emptySegments: SpeechSegment[] = [];
 
@@ -26,11 +28,13 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
   const track = data?.track.id === source.track.id ? data.track : null;
   const segments = track?.data.segments ?? emptySegments;
   const clock = useMemo(() => buildSpeechClock(segments), [segments]);
-  const [cursor, setCursor] = useState<SpeechCursor>({ segment: 0, word: null });
+  const [cursor, setCursor] = useState<SpeechCursor>({ segment: 0, word: null, part: null });
   const [playing, setPlaying] = useState(false);
   const [browsePage, setBrowsePage] = useState<number | null>(null);
   const [draft, setEdit] = useState<Edit | null>(null);
   const edit = draft?.trackId === source.track.id ? draft : null;
+  const [showRemoved, setShowRemoved] = useState(false);
+  const hasRemoved = useMemo(() => segments.some(({ words }) => words.some(({ corrected }) => corrected === "")), [segments]);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
   const [message, setMessage] = useState("");
@@ -39,10 +43,23 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
   const input = useRef<HTMLInputElement>(null);
   const wordButton = useRef<HTMLButtonElement | null>(null);
   const lastPage = Math.floor(Math.max(0, segments.length - 1) / segmentsPerPage);
-  const currentPage = Math.floor((edit?.segment ?? cursor.segment) / segmentsPerPage);
+  const currentPage = Math.floor((edit?.words[0].segment ?? cursor.segment) / segmentsPerPage);
   const page = Math.min(lastPage, edit ? currentPage : browsePage ?? currentPage);
   const pageStart = page * segmentsPerPage;
-  const selectedWord = edit ? segments[edit.segment]?.words[edit.word] : null;
+  const lastSelected = edit?.words.at(-1);
+  let nextWord: EditedWord | null = null;
+  if (edit && lastSelected && edit.words.length < maxEditedWords) {
+    const { segment, word } = lastSelected;
+    const nextSegment = segments[segment].words[word + 1] ? segment
+      : segments.findIndex((entry, index) => index > segment && entry.words.length > 0);
+    if (nextSegment >= 0) {
+      const index = nextSegment === segment ? word + 1 : 0;
+      nextWord = { segment: nextSegment, word: index, value: speechWordText(segments[nextSegment], index).trim() };
+    }
+  }
+  const hasCorrection = edit?.words.some(({ segment, word, value }) =>
+    value.trim() !== speechWordText(segments[segment], word).trim());
+
 
   useEffect(() => {
     const video = player.current;
@@ -51,7 +68,7 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
     let previous: SpeechCursor | undefined;
     const sync = () => {
       const next = speechCursorAt(clock, video.currentTime * 1000, source.offsetMs);
-      if (previous?.segment === next.segment && previous.word === next.word) return;
+      if (previous?.segment === next.segment && previous.word === next.word && previous.part === next.part) return;
       previous = next;
       setCursor(next);
     };
@@ -88,7 +105,7 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
       input.current.focus();
       input.current.select();
     }
-  }, [edit?.segment, edit?.word]);
+  }, [edit?.words[0].segment, edit?.words[0].word, edit?.words.length]);
 
   useLayoutEffect(() => {
     if (!edit && !busy && wordButton.current) {
@@ -97,15 +114,24 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
     }
   }, [edit, busy]);
 
-  function openWord(segment: number, word: number, button: HTMLButtonElement) {
-    if (busy || !track) return;
-    const entry = segments[segment].words[word];
+  function openWord(segment: number, word: number, startMs: number, button: HTMLButtonElement) {
+    if (busy || !track || hasCorrection) return;
     wordButton.current = button;
     player.current?.pause();
-    seek((entry.startMs + source.offsetMs) * 1000);
-    setEdit({ trackId: track.id, segment, word, revision: track.revision, value: (entry.corrected ?? entry.word).trim() });
+    seek((startMs + source.offsetMs) * 1000);
+    const passage = segments[segment];
+    const entry = passage.words[word];
+    const value = entry.corrected === ""
+      ? passage.displayWords?.[word] ?? entry.word : speechWordText(passage, word);
+    setEdit({ trackId: track.id, revision: track.revision, words: [{ segment, word, value: value.trim() }] });
     setFailure("");
     setMessage("");
+  }
+
+  function changeWord(index: number, value: string) {
+    setEdit((current) => current && { ...current,
+      words: current.words.map((entry, position) => position === index ? { ...entry, value } : entry),
+    });
   }
 
   function closeEditor() {
@@ -124,26 +150,26 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
     catch { setFailure("The recording could not start playing."); }
   }
 
-  async function saveWord() {
-    if (!edit || !track || busy) return;
+  async function saveWords() {
+    if (!edit || !track || busy || !hasCorrection) return;
     if (track.revision !== edit.revision) {
-      setFailure("The transcript changed. Reopen the word before saving.");
+      setFailure("The transcript changed. Reopen your selection before saving.");
       return;
     }
     setBusy(true);
     setFailure("");
     try {
-      const words = segments[edit.segment].words.map((item, index) =>
-        index === edit.word ? edit.value : item.corrected ?? item.word);
+      const corrections = edit.words.filter(({ segment, word, value }) =>
+        value.trim() !== speechWordText(segments[segment], word).trim());
       const result = await api<{ track: TrackDetails }>(path, {
-        method: "PUT", body: JSON.stringify({ revision: edit.revision, segment: edit.segment, words }),
+        method: "PUT", body: JSON.stringify({ revision: edit.revision, corrections }),
       });
       setData(result);
       closeEditor();
       setMessage("Transcript correction saved.");
       void onSaved().catch(() => setFailure("The correction was saved. The track list could not refresh."));
     } catch (caught) {
-      setFailure(caught instanceof Error ? caught.message : "Could not save the word correction.");
+      setFailure(caught instanceof Error ? caught.message : "Could not save the transcript corrections.");
     } finally { setBusy(false); }
   }
 
@@ -178,6 +204,8 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
         </button>
         <label className="object-editor-check"><input type="checkbox" checked={browsePage == null} disabled={Boolean(edit)}
           onChange={(event) => setBrowsePage(event.target.checked ? null : page)} />Follow playback</label>
+        {hasRemoved && <label className="object-editor-check"><input type="checkbox" checked={showRemoved}
+          onChange={(event) => setShowRemoved(event.target.checked)} />Show removed words</label>}
         <div className="director-actions director-speech-pages">
           <button type="button" className="button button--quiet" disabled={page === 0 || Boolean(edit)}
             onClick={() => browse(page - 1)}>Previous passage</button>
@@ -191,33 +219,46 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
           return <p key={position}>
             <span className="director-speech-time">{formatTime(segment.startMs + source.offsetMs)}</span>
             {segment.words.length ? segment.words.map((word, index) => {
-              const active = cursor.segment === position && cursor.word === index;
-              const selected = edit?.segment === position && edit.word === index;
-              const text = word.corrected ?? word.word;
-              return <Fragment key={index}>
-                {text.match(/^\s*/u)?.[0]}
-                <button type="button" ref={active ? activeWord : undefined} className="director-speech-word"
-                  aria-current={active ? "true" : undefined} aria-pressed={selected}
-                  aria-label={text.trim() ? `Edit ${text.trim()}` : `Restore ${word.word.trim()}`}
-                  disabled={busy} onClick={(event) => openWord(position, index, event.currentTarget)}>{text.trim() || "…"}
-                </button>
-                {text.match(/\s*$/u)?.[0]}
+              const parts = speechWordParts(segment, index);
+              const selected = edit?.words.some((entry) => entry.segment === position && entry.word === index) ?? false;
+              if (!parts.length) return showRemoved && <Fragment key={index}>{" "}
+                <button type="button" className="director-speech-word director-speech-removed"
+                  aria-label={`Restore ${word.word.trim()}`} aria-pressed={selected} disabled={busy || hasCorrection}
+                  onClick={(event) => openWord(position, index, word.startMs, event.currentTarget)}>{word.word.trim()}</button>
               </Fragment>;
+              return <Fragment key={index}>{parts.map(({ text, part, startMs }) => {
+                const active = cursor.segment === position && cursor.word === index && cursor.part === part;
+                return <Fragment key={part}>
+                  {text.match(/^\s*/u)?.[0]}
+                  <button type="button" ref={active ? activeWord : undefined} className="director-speech-word"
+                    aria-current={active ? "true" : undefined} aria-pressed={selected}
+                    aria-label={`Edit ${text.trim()}`} disabled={busy || hasCorrection}
+                    onClick={(event) => openWord(position, index, startMs, event.currentTarget)}>{text.trim()}</button>
+                </Fragment>;
+              })}</Fragment>;
             }) : segment.text}
           </p>;
         })}
       </div>
       {!edit && <small>Select a word to pause the recording and edit it.</small>}
     </>}
-    {edit && selectedWord && <form className="director-actions director-speech-edit"
-      onSubmit={(event) => { event.preventDefault(); void saveWord(); }}
+    {edit && <form className="director-speech-edit"
+      onSubmit={(event) => { event.preventDefault(); void saveWords(); }}
       onKeyDown={(event) => { if (event.key === "Escape" && !busy) { event.preventDefault(); closeEditor(); } }}>
-      <label>Correct word<input ref={input} value={edit.value} maxLength={512} disabled={busy}
-        onChange={(event) => setEdit({ ...edit, value: event.target.value })} /></label>
-      <button type="submit" className="button" disabled={busy || edit.value.trim() === (selectedWord.corrected ?? selectedWord.word).trim()}>
-        {busy ? "Saving…" : "Save correction"}
-      </button>
-      <button type="button" className="button button--quiet" disabled={busy} onClick={closeEditor}>Cancel</button>
+      <div className="director-speech-edit-fields">{edit.words.map(({ segment, word, value }, index) => <label key={`${segment}:${word}`}>
+        {edit.words.length === 1 ? "Correct word" : `Word ${index + 1}`}
+        <input ref={index === edit.words.length - 1 ? input : undefined} value={value} maxLength={512} disabled={busy}
+          placeholder="Removed" onChange={(event) => changeWord(index, event.target.value)} />
+      </label>)}</div>
+      <small>Clear a field to remove the word. Enter two words to split it.</small>
+      <div className="director-actions">
+        <button type="button" className="button button--quiet" disabled={busy || !nextWord}
+          onClick={() => { if (nextWord) setEdit({ ...edit, words: [...edit.words, nextWord] }); }}>Include next word</button>
+        <button type="submit" className="button" disabled={busy || !hasCorrection}>
+          {busy ? "Saving…" : "Save corrections"}
+        </button>
+        <button type="button" className="button button--quiet" disabled={busy} onClick={closeEditor}>Cancel</button>
+      </div>
     </form>}
     {message && <small role="status">{message}</small>}
     {failure && <p className="inline-error" role="alert">{failure}</p>}

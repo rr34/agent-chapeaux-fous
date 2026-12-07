@@ -136,6 +136,7 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
   const [selectedAudio, setSelectedAudio] = useState<AudioSource | null>(null);
   const pendingAudio = useRef<File | null>(null);
   const [unattachedAudio, setUnattachedAudio] = useState<number | null>(null);
+  const [deletedTrackId, setDeletedTrackId] = useState<number | null>(null);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const [extractVideo, setExtractVideo] = useState(false);
@@ -260,7 +261,7 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
     </section>
 
     <DirectorPlan contentId={contentId} recordingId={attachedId} tracks={tracks} files={attachedFiles} syncEnabled={syncKeyboard} extractionEnabled={extractVideo}
-      syncTrackId={syncTrackId} onSyncTrackChange={setSyncTrackId} onTracksSaved={refreshAll} cleanup={<>
+      syncTrackId={syncTrackId} onSyncTrackChange={setSyncTrackId} onTracksSaved={refreshAll} deletedTrackId={deletedTrackId} cleanup={<>
       <DirectorRow title="Metadata extraction">
         <label className="object-editor-check"><input type="checkbox" checked={extractVideo}
           onChange={(event) => setExtractVideo(event.target.checked)} />Extract face video and audio</label>
@@ -282,10 +283,10 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
           syncEnabled={syncKeyboard} keyboardTrackId={syncTrackId}
           localUrl={recordingUrl} uploadedId={uploadedRecordingId}
           contentId={contentId} attachedId={attachedId} onAttach={attachRecording}
-          onOutputsSaved={refreshAll} />
+          onOutputsSaved={refreshAll} deletedTrackId={deletedTrackId} />
         <DirectorTranscription enabled={transcribeAudio && !extractVideo} vocabulary={vocabulary} contentId={contentId} extractedAudio={selectedAudio}
           attachedAudio={audioSources}
-          onSaved={refreshAll} />
+          onSaved={refreshAll} deletedTrackId={deletedTrackId} />
       </DirectorRow>
       {unprocessedKeyboardFiles.map(({ fileId }) => <DirectorKeyboardFileExtraction key={fileId}
         endpoint={keyboardTextUrl} fileId={fileId} onSaved={refreshAll} />)}
@@ -302,7 +303,10 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
       {results.error != null && <p className="inline-error" role="alert">{String(results.error)}</p>}
       {query && !results.loading && results.data && visibleTracks.length === 0 && <p>No matching tracks.</p>}
       {visibleTracks.map((track) => <DirectorTrackRow key={track.id} endpoint={tracksUrl} keyboardTextEndpoint={keyboardTextUrl}
-        track={track} onSaved={refreshAll} />)}
+        track={track} onSaved={refreshAll} onDeleted={async (id) => {
+          setDeletedTrackId(id);
+          await refreshAll();
+        }} />)}
       {results.data?.hasMore && <p className="object-editor-note">Showing the first 200 tracks. Search to narrow the list.</p>}
     </>} />
   </div>;
@@ -319,11 +323,11 @@ const transcriptionLabels = {
   complete: "Transcript saved", error: "Failed", cancelled: "Cancelled",
 };
 
-function DirectorTranscription({ enabled, contentId, extractedAudio, attachedAudio, vocabulary, onSaved }: {
+function DirectorTranscription({ enabled, contentId, extractedAudio, attachedAudio, vocabulary, onSaved, deletedTrackId }: {
   enabled: boolean; vocabulary: string[];
-  contentId: number; extractedAudio: AudioSource | null; attachedAudio: DirectorFile[]; onSaved: () => Promise<void>;
+  contentId: number; extractedAudio: AudioSource | null; attachedAudio: DirectorFile[]; onSaved: () => Promise<void>; deletedTrackId: number | null;
 }) {
-  const { data, error, loading, setData } = useApi<{ configured: boolean; sources: AudioSource[]; jobs: TranscriptJob[] }>(
+  const { data, error, loading, setData, reload } = useApi<{ configured: boolean; sources: AudioSource[]; jobs: TranscriptJob[] }>(
     `${transcriptionEndpoint}?contentId=${contentId}`,
   );
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -338,6 +342,8 @@ function DirectorTranscription({ enabled, contentId, extractedAudio, attachedAud
   for (const file of data?.sources ?? []) sources.set(file.fileId, file);
   if (extractedAudio) sources.set(extractedAudio.fileId, extractedAudio);
   const sourceFileId = (selectedId ?? attachedAudio[0]?.fileId) || "";
+
+  useEffect(() => { if (deletedTrackId != null) void reload(); }, [deletedTrackId, reload]);
 
   useEffect(() => {
     if (extractedAudio) setSelectedId(extractedAudio.fileId);
@@ -407,7 +413,7 @@ function DirectorTranscription({ enabled, contentId, extractedAudio, attachedAud
         <div className="director-job-detail">
           {job.error && <span className="director-job-note" title={job.error}>{job.error}</span>}
           {job.wordCount != null && <span className="director-job-note">{job.wordCount.toLocaleString()} words</span>}
-          {job.trackId && <a href={`/api/content-items/${contentId}/metadata-tracks/${job.trackId}/data`}>Download timed transcript</a>}
+          {job.trackId && job.trackId !== deletedTrackId && <a href={`/api/content-items/${contentId}/metadata-tracks/${job.trackId}/data`}>Download timed transcript</a>}
           {job.transcriptFileId && <a href={`/api/files/${job.transcriptFileId}/download`}>Download transcript JSON</a>}
         </div>
       </div>

@@ -1,13 +1,9 @@
 import { randomUUID } from "node:crypto";
+import { keyboardClock } from "./director-keyboard-clock.mjs";
+import { speechSegmentText } from "./director-speech.mjs";
 
 function invalid(message) {
   return Object.assign(new Error(message), { statusCode: 400 });
-}
-
-export function recordingTime(us, alignment) {
-  const { first, last } = alignment;
-  return Math.round(first.sourceUs + (us - first.keyboardUs) *
-    (last.sourceUs - first.sourceUs) / (last.keyboardUs - first.keyboardUs));
 }
 
 export function splitDirectorTranscript(track) {
@@ -37,22 +33,23 @@ function evidenceFor(tracks, recordingId, studio) {
     if (track.kind === "speech" && track.data.recording?.fileId === recordingId) {
       const offset = track.data.recording.audioStartMs * 1000;
       for (const segment of track.data.segments) {
-        const text = segment.words.length ? segment.words.map((word) => word.corrected ?? word.word).join("") : segment.text;
+        const text = speechSegmentText(segment);
         evidence.push({ trackId: track.id, trackRevision: track.revision, kind: "speech", sourceUs: offset + segment.startMs * 1000, text });
       }
     }
     const alignment = studio?.keyboard;
     if (track.kind === "keyboard" && alignment?.trackId === track.id && alignment.recordingFileId === recordingId
       && (alignment.trackRevision == null || alignment.trackRevision === (track.timingRevision ?? track.revision))) {
+      const { at } = keyboardClock(alignment);
       for (const entry of track.data.textEntries ?? []) {
         const submit = entry.boundary === "enter";
         const terminal = entry.window?.app && /terminal|openconsole|conhost|cmd|pwsh|powershell|bash|wsl|alacritty|wezterm/iu.test(entry.window.app);
         evidence.push({ trackId: track.id, trackRevision: track.revision, kind: terminal ? "command" : submit ? "submit" : "typing",
-          sourceUs: recordingTime(submit ? entry.endUs : entry.startUs, alignment), text: entry.text });
+          sourceUs: at(submit ? entry.endUs : entry.startUs), text: entry.text });
       }
       for (const entry of track.data.terminalHistory ?? []) {
         if (entry.enterUs != null) evidence.push({
-          trackId: track.id, trackRevision: track.revision, kind: "history", sourceUs: recordingTime(entry.enterUs, alignment), text: "Terminal history command submitted",
+          trackId: track.id, trackRevision: track.revision, kind: "history", sourceUs: at(entry.enterUs), text: "Terminal history command submitted",
         });
       }
     }

@@ -1623,7 +1623,7 @@ pasted text or a text file. Plain text and keyboard captures appear under
 **Text sources**.
 
 The Director plan is application-validated JSON text in
-`content_items.director_json`. It stores selected tracks, two keyboard
+`content_items.director_json`. It stores selected tracks, keyboard
 sync points, orientation, opening, credits, and the thumbnail hook. Sync
 points map the keyboard's elapsed microseconds onto the recording clock.
 Keyboard activity before the recording can have negative aligned times.
@@ -1699,9 +1699,13 @@ use inferred keyboard tap patterns. RunPod searches the first and last
 three minutes of audio for the end anchors. When selected with media
 extraction, sync shares the same RunPod job.
 Run on its own, it uses the extracted WAV when available, or reads the
-recording audio. Seek to compare candidates, enter two anchor pairs, and
-save the linear clock correction. The start and stop markers show
-capture coverage, and intermediate candidates help check drift.
+recording audio. **Keyboard synchronization** is available under **Clean up**
+when a capture is attached. Review the detected sync points or enter them
+manually, using the video playhead to set recording times. The first and
+last points define the correction by default. Include intermediate points
+to fit one linear correction across the selected points. Director previews
+the fit in the keyboard lane. Save the alignment to use it for transcript
+placement. Capture start and stop markers show coverage.
 
 **Transcript placement** matches chat and terminal blocks to speech,
 reconstructed typing, and likely submits. **Suggest placements with AI**
@@ -1711,10 +1715,18 @@ suggestions or set their position with the original recording’s playhead.
 **Save cleanup timeline** stores the recording duration and source track
 revisions with placements and review status. The timeline shows media
 coverage and track activity, with short extensions outside the recording
-for aligned activity. Under the timeline, **Speech transcript** follows
+for aligned activity. Click a lane to seek, or drag across a lane to zoom
+all lanes to that time range. **Set zoom range** accepts times in seconds,
+and **Full recording** restores the full view. Under the timeline, **Speech transcript** follows
 the original recording and highlights the timed word during playback.
-Select a word to pause at its recording time, edit it, and save the
-same metadata track with its original timings and confidence scores.
+Select a word to pause at its recording time and edit it. **Include next word**
+lets you save up to five neighboring word corrections together. Clear a field
+to remove the word or enter two words to split it. Split parts share the
+original interval, with estimated boundaries. Director keeps the original
+words, timings, and confidence scores and shows punctuation from the source
+transcript when it can match it to the timed words. **Delete track** removes
+the selected metadata track and its saved edits. Its source media stays in
+the Library.
 
 See [RunPod worker deployment](#runpod-worker-deployment) for the publish
 command. Remote frame previews use `GET` from the Agent web origin in the

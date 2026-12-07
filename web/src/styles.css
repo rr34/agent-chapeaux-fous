@@ -1227,15 +1227,18 @@ button.request-object-reference { display: inline; margin: 0; padding: 0; appear
 .director-placement { display: grid; gap: 6px; padding-block: 8px; border-bottom: 1px solid var(--line); }
 .director-placement pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .director-timeline { display: grid; gap: 7px; }
+.director-timeline-tools { display: flex; flex-wrap: wrap; align-items: baseline; gap: 7px 12px; }
+.director-timeline-tools label { max-width: 9rem; }
 .director-timeline-lane { display: grid; grid-template-columns: minmax(7rem, 25%) minmax(0, 1fr); align-items: center; gap: 10px; }
 .director-timeline-lane > span { overflow-wrap: anywhere; }
 .director-timeline-lane small { display: block; color: var(--muted); }
-.director-timeline-labels { display: flex; justify-content: space-between; margin-left: calc(25% + 10px); color: var(--muted); }
-.director-timeline-bar { position: relative; cursor: pointer; padding: 0; min-height: 24px; overflow: hidden; }
+.director-timeline-labels { display: flex; justify-content: space-between; margin-left: calc(max(7rem, 25%) + 10px); color: var(--muted); }
+.director-timeline-bar { position: relative; cursor: crosshair; padding: 0; min-height: 24px; overflow: hidden; touch-action: pan-y; user-select: none; }
 .director-timeline-bar i { position: absolute; pointer-events: none; top: 0; bottom: 0; }
 .director-timeline-coverage { background: currentColor; opacity: .20; }
 .director-timeline-source { background: currentColor; opacity: .10; }
 .director-timeline-bar .director-timeline-activity { top: 6px; bottom: 6px; min-width: 2px; background: var(--accent); }
+.director-timeline-selection { background: color-mix(in srgb, var(--accent) 25%, transparent); border-inline: 1px solid var(--accent); }
 .director-timeline-position { width: 2px; background: currentColor; }
 
 .director-speech-transcript { display: grid; gap: 8px; min-width: 0; }
@@ -1259,7 +1262,9 @@ button.request-object-reference { display: inline; margin: 0; padding: 0; appear
 }
 .director-speech-word:hover, .director-speech-word[aria-pressed="true"] { background: var(--olive-soft); }
 .director-speech-word[aria-current="true"] { background: #ffdf8b; color: #2e2210; }
-.director-speech-edit { align-items: end; }
+.director-speech-removed { color: var(--muted); text-decoration: line-through; }
+.director-speech-edit { display: grid; gap: 8px; }
+.director-speech-edit-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr)); gap: 8px; }
 @media (max-width: 700px) {
   .director-speech-pages { margin-inline-start: 0; }
 }

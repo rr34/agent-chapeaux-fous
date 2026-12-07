@@ -1,8 +1,23 @@
 export type SpeechWord = { word: string; corrected?: string; startMs: number; endMs: number; probability: number };
-export type SpeechSegment = { text: string; startMs: number; endMs: number; words: SpeechWord[] };
+export type SpeechSegment = { text: string; startMs: number; endMs: number; words: SpeechWord[]; displayWords?: string[] };
 
-type TimedWord = { segment: number; word: number; startMs: number; endMs: number; latestEndMs: number };
-export type SpeechCursor = { segment: number; word: number | null };
+type TimedWord = { segment: number; word: number; part: number; startMs: number; endMs: number; latestEndMs: number };
+export type SpeechCursor = { segment: number; word: number | null; part: number | null };
+
+export function speechWordText(segment: SpeechSegment, index: number) {
+  const word = segment.words[index];
+  return word.corrected ?? segment.displayWords?.[index] ?? word.word;
+}
+
+export function speechWordParts(segment: SpeechSegment, index: number) {
+  const { startMs, endMs } = segment.words[index];
+  const tokens = speechWordText(segment, index).match(/\s*\S+/gu) ?? [];
+  const duration = endMs - startMs;
+  return tokens.map((text, part) => ({
+    text, part, startMs: startMs + duration * part / tokens.length,
+    endMs: startMs + duration * (part + 1) / tokens.length,
+  }));
+}
 
 function lastAtOrBefore<T extends { startMs: number }>(items: T[], time: number) {
   let low = 0;
@@ -18,8 +33,8 @@ function lastAtOrBefore<T extends { startMs: number }>(items: T[], time: number)
 export function buildSpeechClock(segments: SpeechSegment[]) {
   const passages = segments.map(({ startMs }, segment) => ({ startMs, segment }))
     .sort((left, right) => left.startMs - right.startMs);
-  const words: TimedWord[] = segments.flatMap(({ words }, segment) =>
-    words.map(({ startMs, endMs }, word) => ({ segment, word, startMs, endMs, latestEndMs: endMs })));
+  const words: TimedWord[] = segments.flatMap((passage, segment) => passage.words.flatMap((_, word) =>
+    speechWordParts(passage, word).map(({ part, startMs, endMs }) => ({ segment, word, part, startMs, endMs, latestEndMs: endMs }))));
   words.sort((left, right) => left.startMs - right.startMs);
   let latestEnd = 0;
   for (const word of words) {
@@ -34,8 +49,8 @@ export function speechCursorAt(clock: ReturnType<typeof buildSpeechClock>, recor
   for (let index = lastAtOrBefore(clock.words, time); index >= 0; index--) {
     const word = clock.words[index];
     if (word.latestEndMs <= time) break;
-    if (word.endMs > time) return { segment: word.segment, word: word.word };
+    if (word.endMs > time) return { segment: word.segment, word: word.word, part: word.part };
   }
   const passage = clock.passages[Math.max(0, lastAtOrBefore(clock.passages, time))];
-  return { segment: passage?.segment ?? 0, word: null };
+  return { segment: passage?.segment ?? 0, word: null, part: null };
 }
