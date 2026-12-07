@@ -537,6 +537,10 @@ button.editable-object-content:focus-visible, button.todo-item-content:focus-vis
 .director-source-facts { column-gap: 14px; overflow-wrap: anywhere; }
 .director-source-facts span { color: var(--muted); font-size: 12px; }
 .director-source-facts [hidden] { display: none; }
+.director-source-types { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+.director-source-types input { accent-color: var(--olive-dark); }
+.director-keyboard-entries { display: grid; gap: 10px; margin: 0; padding-left: 24px; }
+.director-keyboard-entries pre { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .director-crop-frame { position: relative; overflow: hidden; border-radius: 8px; touch-action: none; cursor: crosshair; user-select: none; }
 .director-crop-frame img { display: block; width: 100%; height: auto; }
 .director-crop-selection { position: absolute; outline: 2px solid white; box-shadow: 0 0 0 200vw rgb(0 0 0 / .55); pointer-events: none; }

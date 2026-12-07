@@ -3,7 +3,7 @@ import { uploadDirectorSource } from "../r2-multipart";
 import { DirectorExtraction } from "./DirectorExtraction";
 import { api } from "../api";
 import { useApi } from "../hooks";
-import { DirectorRow, DirectorTextImport, DirectorTrackRow, type DirectorTrackList } from "./DirectorMetadata";
+import { DirectorKeyboardFileExtraction, DirectorRow, DirectorTextImport, DirectorTrackRow, type DirectorTrackList } from "./DirectorMetadata";
 import { DirectorPlan } from "./DirectorPlan";
 
 type DirectorFile = {
@@ -39,7 +39,8 @@ function SourceFileDetails({ file, status }: { file: DirectorFile; status?: stri
     {status && <span>{status}</span>}
     <span>{sourceSize(file.byteSize)}</span>
     {duration != null ? <span>{sourceDuration(duration)}</span>
-      : Media && <span>{failed ? "Duration unavailable" : "Reading duration…"}</span>}
+      : (Media || file.role === "keyboard_capture") &&
+        <span>{failed || !Media ? "Duration unavailable" : "Reading duration…"}</span>}
     {Media && duration == null && !failed && <Media hidden preload="metadata" src={`/api/files/${file.fileId}/preview`}
       onError={() => setFailed(true)} onLoadedMetadata={(event) => {
         const length = event.currentTarget.duration;
@@ -129,6 +130,7 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
   const [transcribeAudio, setTranscribeAudio] = useState(false);
   const contentId = content.id;
   const tracksUrl = `/api/content-items/${contentId}/metadata-tracks`;
+  const keyboardTextUrl = `/api/content-items/${contentId}/keyboard-text`;
   const sources = useApi<{ files: DirectorFile[] }>(`/api/content-items/${contentId}/director-files`);
   const catalog = useApi<DirectorTrackList>(tracksUrl);
   const searchResults = useApi<DirectorTrackList>(query ? `${tracksUrl}?q=${encodeURIComponent(query)}` : null);
@@ -175,7 +177,7 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
     return () => { if (url) URL.revokeObjectURL(url); };
   }, [recording]);
 
-  const fileNames: Record<string, string> = { primary: "Primary file", recording: "Video source", keyboard_capture: "Keyboard log",
+  const fileNames: Record<string, string> = { primary: "Primary file", recording: "Video source", keyboard_capture: "Attached keyboard capture",
     transcript: "Transcript file", face_crop: "Face crop", extracted_audio: "Extracted audio", source_audio: "Source audio",
     cover: "Cover", export: "Export", summary: "Summary" };
   const distinctFiles = new Map<number, DirectorFile>();
@@ -187,6 +189,8 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
     file.mediaKind === "video" && (file.role === "recording" || file.fileId === attachedId));
   const audioSources = attachedFiles.filter((file) => file.mediaKind === "audio");
   const textFiles = attachedFiles.filter((file) => ["keyboard_capture", "transcript", "summary"].includes(file.role));
+  const unprocessedKeyboardFiles = textFiles.filter(({ fileId, role }) => role === "keyboard_capture"
+    && !tracks.some((track) => track.kind === "keyboard" && track.fileId === fileId));
   const otherFiles = attachedFiles.filter((file) => !videoSources.includes(file) && !audioSources.includes(file) && !textFiles.includes(file));
 
   return <div className="coding-session-fields">
@@ -208,7 +212,7 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
       </DirectorRow>
       <DirectorTextImport endpoint={tracksUrl} onSaved={refreshAll}>
         {textFiles.map((file) => <SourceFileDetails key={file.fileId} file={file} status={fileNames[file.role]} />)}
-        {tracks.filter((track) => track.kind !== "speech").map((track) => <div key={track.id} className="director-actions director-source-facts">
+        {tracks.filter((track) => track.kind !== "speech" && track.fileId == null).map((track) => <div key={track.id} className="director-actions director-source-facts">
           <a href={`${tracksUrl}/${track.id}/original`}>{track.originalFilename ?? track.label}</a>
           <span>{sourceSize(track.byteSize)}</span>
           {track.durationMs != null && <span>{sourceDuration(track.durationMs)}</span>}
@@ -237,6 +241,8 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
           attachedAudio={audioSources}
           onSaved={refreshAll} />
       </DirectorRow>
+      {unprocessedKeyboardFiles.map(({ fileId }) => <DirectorKeyboardFileExtraction key={fileId}
+        endpoint={keyboardTextUrl} fileId={fileId} onSaved={refreshAll} />)}
       <form className="director-actions" role="search" onSubmit={(event) => {
         event.preventDefault();
         if (search.trim() === query) void results.reload(); else setQuery(search.trim());
@@ -249,7 +255,8 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
       {results.loading && <p className="object-editor-note" role="status">Loading tracks…</p>}
       {results.error != null && <p className="inline-error" role="alert">{String(results.error)}</p>}
       {query && !results.loading && results.data && visibleTracks.length === 0 && <p>No matching tracks.</p>}
-      {visibleTracks.map((track) => <DirectorTrackRow key={track.id} endpoint={tracksUrl} track={track} onSaved={refreshAll} />)}
+      {visibleTracks.map((track) => <DirectorTrackRow key={track.id} endpoint={tracksUrl} keyboardTextEndpoint={keyboardTextUrl}
+        track={track} onSaved={refreshAll} />)}
       {results.data?.hasMore && <p className="object-editor-note">Showing the first 200 tracks. Search to narrow the list.</p>}
     </>} />
   </div>;

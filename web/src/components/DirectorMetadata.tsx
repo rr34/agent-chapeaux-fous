@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import { api } from "../api";
 import { useApi } from "../hooks";
 
@@ -18,11 +18,16 @@ type TrackDetails = DirectorTrack & {
   originalText: string | null;
   data: {
     text?: string; startUs?: number | null; endUs?: number | null; eventCount?: number;
+    events?: unknown[];
+    textEntries?: { id: number; startUs: number; endUs: number; text: string; boundary: string;
+      issues: string[]; window: { app: string | null; title: string | null } | null }[];
     segments?: { text: string; startMs: number; endMs: number; words: Word[] }[];
   };
 };
 
 const textSourceKinds = { text: "Plain text", chat: "Chat transcript", terminal: "Terminal transcript", keyboard: "Keyboard capture" };
+type TextSourceKind = keyof typeof textSourceKinds;
+const importKinds = Object.keys(textSourceKinds) as TextSourceKind[];
 export const trackKinds = { ...textSourceKinds, speech: "Audio transcript" };
 function errorMessage(error: unknown) { return error instanceof Error ? error.message : "The request failed."; }
 
@@ -36,7 +41,8 @@ export function DirectorRow({ title, detail, children }: { title: string; detail
 export function DirectorTextImport({ endpoint, onSaved, children }: {
   endpoint: string; onSaved: () => Promise<void>; children?: ReactNode;
 }) {
-  const [kind, setKind] = useState("text");
+  const [kind, setKind] = useState<TextSourceKind>("text");
+  const sourceTypeName = useId();
   const [filename, setFilename] = useState<File | null>(null);
   const [label, setLabel] = useState("");
   const [paste, setPaste] = useState("");
@@ -62,17 +68,23 @@ export function DirectorTextImport({ endpoint, onSaved, children }: {
       setPaste("");
       setLabel("");
       setSaved(`Saved ${track.label} as track #${track.id}.`);
-      await onSaved();
+      void onSaved().catch((error) => setFailure(errorMessage(error)));
     } catch (error) { setFailure(errorMessage(error)); }
     finally { setBusy(false); }
   }
 
   return <DirectorRow title="Text sources">
     {children}
+    <fieldset disabled={busy}>
+      <legend>Source type for new import</legend>
+      <div className="director-source-types">
+        {importKinds.map((value) => <label className="object-editor-check" key={value}>
+          <input type="radio" name={sourceTypeName} value={value} checked={kind === value} onChange={() => setKind(value)} />
+          {textSourceKinds[value]}
+        </label>)}
+      </div>
+    </fieldset>
     <div className="object-editor-grid">
-      <label>Source type<select value={kind} onChange={(event) => setKind(event.target.value)} disabled={busy}>
-        {Object.entries(textSourceKinds).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
-      </select></label>
       <label>Label<input value={label} onChange={(event) => setLabel(event.target.value)} maxLength={255} disabled={busy} /></label>
       <label>Import text file<input ref={fileInput} type="file" accept=".txt,.log,.json,.jsonl,.ndjson"
         disabled={busy || Boolean(paste)} onChange={(event) => setFilename(event.target.files?.[0] ?? null)} /></label>
@@ -80,14 +92,14 @@ export function DirectorTextImport({ endpoint, onSaved, children }: {
         onChange={(event) => setPaste(event.target.value)} /></label>
     </div>
     <div><button type="button" className="button button--quiet" onClick={() => void save()}
-      disabled={busy || (!filename && !paste.trim())}>{busy ? "Saving…" : "Save text source"}</button></div>
+      disabled={busy || (!filename && !paste.trim())}>{busy ? "Saving…" : kind === "keyboard" ? "Save keyboard capture" : "Save text source"}</button></div>
     {saved && <p className="object-editor-note" role="status">{saved}</p>}
     {failure && <p className="inline-error" role="alert">{failure}</p>}
   </DirectorRow>;
 }
 
-export function DirectorTrackRow({ endpoint, track, onSaved }: {
-  endpoint: string; track: DirectorTrack; onSaved: () => Promise<void>;
+export function DirectorTrackRow({ endpoint, track, onSaved, keyboardTextEndpoint }: {
+  endpoint: string; track: DirectorTrack; onSaved: () => Promise<void>; keyboardTextEndpoint: string;
 }) {
   const [open, setOpen] = useState(false);
   const path = `${endpoint}/${track.id}`;
@@ -118,12 +130,20 @@ export function DirectorTrackRow({ endpoint, track, onSaved }: {
       {track.kind === "speech"
         ? <a href={`${path}/data`}>Download timed transcript</a>
         : <a href={`${path}/original`}>Download original text</a>}
+      {track.kind === "keyboard" && <a href={`${path}/data`}>Download keyboard track JSON</a>}
     </div>
     {open && loading && <p role="status">Loading track…</p>}
     {open && error != null && <p className="inline-error" role="alert">{errorMessage(error)}</p>}
     {open && details && (details.kind === "speech"
       ? <SpeechReview track={details} busy={busy} save={save} />
-      : <TextReview key={details.revision} track={details} busy={busy} save={save} />)}
+      : details.kind === "keyboard"
+        ? <KeyboardReview key={details.revision} track={details} path={path} busy={busy} save={save}
+          extract={async () => {
+            await api(keyboardTextEndpoint, { method: "POST", body: JSON.stringify({ trackId: track.id }) });
+            setData(await api<{ track: TrackDetails }>(path));
+            await onSaved();
+          }} />
+        : <TextReview key={details.revision} track={details} busy={busy} save={save} />)}
     {open && failure && <p className="inline-error" role="alert">{failure}</p>}
   </DirectorRow>;
 }
@@ -132,12 +152,102 @@ function TextReview({ track, busy, save }: { track: TrackDetails; busy: boolean;
   const saved = track.data.text ?? track.originalText ?? "";
   const [text, setText] = useState(saved);
   return <>
-    {track.kind === "keyboard" && <p className="object-editor-note">
-      {track.data.eventCount?.toLocaleString()} events · {track.data.endUs == null ? "No capture stop marker" : "Capture stop recorded"}
-    </p>}
     <label>Working text<textarea rows={7} value={text} disabled={busy} onChange={(event) => setText(event.target.value)} /></label>
     <div><button type="button" className="button button--quiet" disabled={busy || text === saved || !text.trim()}
       onClick={() => void save({ text })}>Save correction</button></div>
+  </>;
+}
+
+export function DirectorKeyboardFileExtraction({ endpoint, fileId, onSaved }: {
+  endpoint: string; fileId: number; onSaved: () => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState("");
+  async function extract() {
+    setBusy(true);
+    setFailure("");
+    try {
+      await api(endpoint, { method: "POST", body: JSON.stringify({ fileId }) });
+      await onSaved();
+    } catch (error) { setFailure(errorMessage(error)); }
+    finally { setBusy(false); }
+  }
+  return <DirectorRow title="Keyboard text">
+    <div><button type="button" className="button button--quiet" disabled={busy}
+      onClick={() => void extract()}>{busy ? "Extracting…" : "Extract typed text from attached capture"}</button></div>
+    {failure && <p className="inline-error" role="alert">{failure}</p>}
+  </DirectorRow>;
+}
+
+function KeyboardReview({ track, path, busy, save, extract }: {
+  track: TrackDetails; path: string; busy: boolean; save: (data: object) => Promise<void>; extract: () => Promise<void>;
+}) {
+  const [working, setWorking] = useState<string | null>(null);
+  const [starting, setStarting] = useState("");
+  const [pending, setPending] = useState(false);
+  const [failure, setFailure] = useState("");
+  const entries = track.data.textEntries;
+
+  async function openEditor() {
+    setPending(true);
+    setFailure("");
+    try {
+      let events = track.data.events;
+      if (!events) {
+        let source = track.data.text ?? track.originalText;
+        if (source === null) {
+          const reply = await fetch(`${path}/original`);
+          if (!reply.ok) throw new Error("Could not read the original keyboard capture.");
+          source = await reply.text();
+        }
+        events = source.replace(/^\uFEFF/u, "").split(/\r?\n/u).filter((line) => line.trim()).map((line) => JSON.parse(line));
+      }
+      const json = JSON.stringify(events, null, 2);
+      setStarting(json);
+      setWorking(json);
+    } catch (error) { setFailure(errorMessage(error)); }
+    finally { setPending(false); }
+  }
+
+  async function regenerate() {
+    setPending(true);
+    setFailure("");
+    try { await extract(); }
+    catch (error) { setFailure(errorMessage(error)); }
+    finally { setPending(false); }
+  }
+
+  function saveEvents() {
+    setFailure("");
+    try {
+      const events: unknown = JSON.parse(working ?? "");
+      if (!Array.isArray(events)) throw new Error("Enter a JSON array of keyboard events.");
+      void save({ events });
+    } catch { setFailure("Enter a valid JSON array of keyboard events."); }
+  }
+
+  return <>
+    <p className="object-editor-note">
+      {track.data.eventCount?.toLocaleString()} events · {track.data.endUs == null ? "No capture stop marker" : "Capture stop recorded"}
+    </p>
+    {entries === undefined ? <div><button type="button" className="button button--quiet" disabled={pending || busy}
+      onClick={() => void regenerate()}>Extract typed text</button></div> : <>
+      <p className="object-editor-note">{entries.length.toLocaleString()} reconstructed text entries · US layout assumed</p>
+      {entries.length > 0 && <ol className="director-keyboard-entries">{entries.slice(0, 25).map((entry) => <li key={entry.id}>
+        <small>{(entry.startUs / 1_000_000).toFixed(3)}–{(entry.endUs / 1_000_000).toFixed(3)} s
+          {entry.window?.title && ` · ${entry.window.title}`}{entry.issues.length > 0 && " · Incomplete"}</small>
+        {entry.text && <pre>{entry.text}</pre>}
+      </li>)}</ol>}
+      {entries.length > 25 && <p className="object-editor-note">Download the keyboard track JSON for all entries.</p>}
+    </>}
+    {working === null ? <div><button type="button" className="button button--quiet"
+      disabled={pending || busy} onClick={() => void openEditor()}>Edit keyboard event JSON</button></div> : <>
+      <label>Working keyboard events (JSON)<textarea rows={10} value={working} disabled={busy}
+        onChange={(event) => setWorking(event.target.value)} /></label>
+      <div><button type="button" className="button button--quiet" disabled={busy || starting === working}
+        onClick={saveEvents}>Save event JSON</button></div>
+    </>}
+    {failure && <p className="inline-error" role="alert">{failure}</p>}
   </>;
 }
 

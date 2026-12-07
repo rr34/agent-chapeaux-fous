@@ -1637,6 +1637,18 @@ Under **Sources**, each upload row lists the attached media with its size
 and duration. The video row marks the current MP4 and retains previous video
 links. An audio upload adds a separate source. Director reads the media
 header in the browser when a stored duration is unavailable.
+For an existing linked keyboard log, Director reads the capture markers
+from the stored file and saves the measured duration on its file record.
+The keyboard log stays downloadable from Sources.
+
+Director reconstructs timed keyboard text entries on the Agent server when
+importing a capture or saving its edited event JSON. Older linked captures
+can run the same extraction from **Clean up**. Each entry uses the keyboard
+clock and includes its window, available pasted text, and any unresolved
+edits. Reconstruction assumes a US keyboard layout because the capture does
+not record layout or field contents. The original JSONL stays intact.
+Working event edits are stored as a JSON array in `track_json.events`,
+alongside the derived `textEntries`. RunPod is used for media processing.
 
 The **Metadata extraction** pass takes an MP4 video source up to 32 GiB
 from R2. Choose the operations you want and draw the face-camera rectangle

@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import { linkContentFile } from "./content-files.mjs";
+import { reconstructKeyboardText } from "./director-keyboard-text.mjs";
 
 export const maxDirectorTextBytes = 4 * 1024 ** 2;
 const maxTrackBytes = 8 * 1024 ** 2;
+const maxStoredKeyboardBytes = 64 * 1024 ** 2;
 const textKinds = new Map([
   ["text", "Text source"],
   ["chat", "Chat transcript"],
@@ -39,17 +41,15 @@ function publicTrack(row) {
   };
 }
 
-export function summarizeKeyboard(text) {
+function keyboardCapture(events, { derive = false, edited = false } = {}) {
+  if (!Array.isArray(events)) throw invalid("The working keyboard capture needs a JSON array of events.");
   let startUs = null;
   let endUs = null;
   let lastUs = 0;
   let eventCount = 0;
-  for (const [index, line] of text.replace(/^\uFEFF/u, "").split(/\r?\n/u).entries()) {
-    if (!line.trim()) continue;
-    let event;
-    try { event = JSON.parse(line); } catch { throw invalid(`Invalid keyboard JSON on line ${index + 1}.`); }
+  for (const [index, event] of events.entries()) {
     if (!Number.isSafeInteger(event?.elapsedUs) || event.elapsedUs < 0 || typeof event.type !== "string") {
-      throw invalid(`Keyboard event on line ${index + 1} needs a type and elapsedUs.`);
+      throw invalid(`Keyboard event ${index + 1} needs a type and elapsedUs.`);
     }
     if (event.type === "session_start") startUs = event.elapsedUs;
     if (event.type === "session_end") endUs = event.elapsedUs;
@@ -58,11 +58,28 @@ export function summarizeKeyboard(text) {
   }
   if (!eventCount) throw invalid("The keyboard capture contains no events.");
   if (endUs != null && endUs < lastUs) throw invalid("The keyboard capture end precedes its last event.");
-  return { version: 1, timebase: "keyboard_elapsed_us", startUs, endUs, lastUs, eventCount };
+  return {
+    version: 1, timebase: "keyboard_elapsed_us", startUs, endUs, lastUs, eventCount,
+    ...(derive && reconstructKeyboardText(events.map((event, index) => ({ ...event, line: index + 1 })))),
+    ...(edited && { events }),
+  };
+}
+
+function readKeyboardLines(text) {
+  const events = [];
+  for (const [index, line] of text.replace(/^\uFEFF/u, "").split(/\r?\n/u).entries()) {
+    if (!line.trim()) continue;
+    try { events.push(JSON.parse(line)); } catch { throw invalid(`Invalid keyboard JSON on line ${index + 1}.`); }
+  }
+  return events;
+}
+
+export function summarizeKeyboard(text) {
+  return keyboardCapture(readKeyboardLines(text));
 }
 
 function textTrack(kind, source, filename) {
-  if (kind === "keyboard") return summarizeKeyboard(source);
+  if (kind === "keyboard") return keyboardCapture(readKeyboardLines(source), { derive: true });
   const parse = filename && /\.(json|jsonl|ndjson)$/iu.exec(filename);
   if (parse) {
     try {
@@ -72,6 +89,10 @@ function textTrack(kind, source, filename) {
     } catch { throw invalid("The text does not match its JSON or JSON Lines format."); }
   }
   return { version: 1 };
+}
+
+function keyboardSearchText(data) {
+  return data.textEntries.map((entry) => entry.text).filter(Boolean).join("\n");
 }
 
 export function transcriptText(data) {
@@ -113,9 +134,43 @@ export class DirectorTracks {
   constructor({ store, ledger }) {
     this.store = store;
     this.ledger = ledger;
+    this.keyboardInspections = new Map();
   }
 
   get database() { return this.store.requireReady(); }
+
+  async describeLinkedFile(file) {
+    if (file.role !== "keyboard_capture" || file.durationMs != null) return file;
+    const id = file.fileId;
+    let inspection = this.keyboardInspections.get(id);
+    if (!inspection) {
+      inspection = this.measureStoredKeyboard(id).finally(() => this.keyboardInspections.delete(id));
+      this.keyboardInspections.set(id, inspection);
+    }
+    const durationMs = await inspection;
+    return durationMs === null ? file : { ...file, durationMs };
+  }
+
+  async measureStoredKeyboard(fileId) {
+    try {
+      const stored = this.ledger.file(fileId);
+      if (!stored || stored.purged_at_utc) return null;
+      if (stored.duration_ms != null) return Number(stored.duration_ms);
+      const bytes = await this.ledger.fileStorage.read(stored, maxStoredKeyboardBytes);
+      const { startUs, endUs } = summarizeKeyboard(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+      if (startUs == null || endUs == null) return null;
+      const durationMs = Math.floor((endUs - startUs) / 1000);
+      if (durationMs < 0) return null;
+      this.database.prepare(`
+        UPDATE files SET duration_ms = ? WHERE file_id = ? AND storage_path = ?
+          AND duration_ms IS NULL AND purged_at_utc IS NULL
+      `).run(durationMs, fileId, stored.storage_path);
+      return durationMs;
+    } catch {
+      // A missing or invalid capture leaves its length unknown without blocking the Sources list.
+      return null;
+    }
+  }
 
   event(track, action, name) {
     return this.ledger.append({
@@ -173,8 +228,9 @@ export class DirectorTracks {
       const existing = database.prepare(`SELECT ${trackColumns} FROM metadata_tracks WHERE import_key = ?`).get(key);
       const track = publicTrack(existing ?? database.prepare(`
         INSERT INTO metadata_tracks (content_id, track_kind, label, original_filename, original_text, track_json, search_text, import_key)
-        VALUES (?, ?, ?, ?, ?, ?, '', ?) RETURNING ${trackColumns}
-      `).get(contentId, kind, name, filename, original, encodeTrack(data), key));
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${trackColumns}
+      `).get(contentId, kind, name, filename, original, encodeTrack(data),
+        kind === "keyboard" ? keyboardSearchText(data) : "", key));
       if (!existing) this.event(track, "imported", "Source text imported");
       database.exec("COMMIT");
       return track;
@@ -190,6 +246,58 @@ export class DirectorTracks {
     if (!this.database.prepare(`
       SELECT 1 FROM content_files_join WHERE content_id = ? AND file_id = ? AND file_role IN ('source_audio', 'extracted_audio')
     `).get(contentId, fileId)) linkContentFile(this.database, contentId, fileId, "source_audio");
+  }
+
+  async keyboardOriginal(track) {
+    if (track.originalText != null) return track.originalText;
+    const file = this.ledger.file(track.fileId);
+    if (!file || file.purged_at_utc) throw invalid("The original keyboard file is unavailable.", 404);
+    const bytes = await this.ledger.fileStorage.read(file, maxStoredKeyboardBytes);
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  }
+
+  async extractKeyboardText(contentId, { trackId, fileId } = {}) {
+    if (Number.isSafeInteger(trackId) && trackId > 0 && fileId == null) {
+      const track = this.read(contentId, trackId);
+      if (track.kind !== "keyboard") throw invalid("Choose a keyboard capture.");
+      if (Array.isArray(track.data.textEntries) && track.data.text == null) return track;
+      const original = track.data.events == null ? track.data.text ?? await this.keyboardOriginal(track) : null;
+      const events = track.data.events ?? readKeyboardLines(original);
+      const data = keyboardCapture(events, { derive: true, edited: track.data.events != null || track.data.text != null });
+      return this.saveCorrection(contentId, trackId, track.revision, data, keyboardSearchText(data),
+        "text_extracted", "Typed text extracted from keyboard capture");
+    }
+    if (!Number.isSafeInteger(fileId) || fileId <= 0 || trackId != null) throw invalid("Choose one keyboard capture.");
+    const database = this.database;
+    const linked = (lock = false) => database.prepare(`
+      SELECT link.file_id, file.original_filename FROM content_files_join AS link JOIN files AS file USING (file_id)
+      WHERE link.content_id = ? AND link.file_id = ? AND link.file_role = 'keyboard_capture'
+        AND file.purged_at_utc IS NULL ${lock ? "FOR UPDATE" : ""}
+    `).get(contentId, fileId);
+    const file = linked();
+    if (!file) throw invalid("Attach the keyboard file to this Library item first.", 404);
+    const key = createHash("sha256").update(`director-keyboard-file:${fileId}`).digest("hex");
+    const find = () => database.prepare(`SELECT ${trackColumns} FROM metadata_tracks WHERE import_key = ?`).get(key);
+    const existing = find();
+    if (existing) return publicTrack(existing);
+    const original = await this.keyboardOriginal({ fileId });
+    const data = keyboardCapture(readKeyboardLines(original), { derive: true });
+    database.exec("START TRANSACTION");
+    try {
+      if (!linked(true)) throw invalid("The attached keyboard file changed.", 409);
+      const previous = find();
+      const track = publicTrack(previous ?? database.prepare(`
+        INSERT INTO metadata_tracks (file_id, track_kind, label, original_filename, track_json, search_text, import_key)
+        VALUES (?, 'keyboard', ?, ?, ?, ?, ?) RETURNING ${trackColumns}
+      `).get(fileId, file.original_filename ?? "Keyboard capture", file.original_filename,
+        encodeTrack(data), keyboardSearchText(data), key));
+      if (!previous) this.event(track, "text_extracted", "Typed text extracted from keyboard capture");
+      database.exec("COMMIT");
+      return track;
+    } catch (error) {
+      database.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   // The caller owns the job transaction so its receipt and track commit together.
@@ -224,22 +332,30 @@ export class DirectorTracks {
       });
       data = track.data;
       search = transcriptText(data);
+    } else if (track.kind === "keyboard") {
+      const events = input.events ?? readKeyboardLines(textValue(input.text));
+      data = keyboardCapture(events, { derive: true, edited: true });
+      search = keyboardSearchText(data);
     } else {
       const text = textValue(input.text);
       data = { ...textTrack(track.kind, text, track.originalFilename), ...(text === track.originalText ? {} : { text }) };
-      search = text === track.originalText || track.kind === "keyboard" ? "" : text;
+      search = text === track.originalText ? "" : text;
     }
 
+    return this.saveCorrection(contentId, trackId, input.revision, data, search, "corrected", "Metadata track corrected");
+  }
+
+  saveCorrection(contentId, trackId, revision, data, search, action, name) {
     const database = this.database;
     database.exec("START TRANSACTION");
     try {
       const changed = database.prepare(`
         UPDATE metadata_tracks AS track SET track_json = ?, search_text = ?, revision = revision + 1, updated_at_utc = ?
         WHERE track_id = ? AND revision = ? AND ${inContent}
-      `).run(encodeTrack(data), search, new Date().toISOString(), trackId, input.revision, contentId, contentId);
+      `).run(encodeTrack(data), search, new Date().toISOString(), trackId, revision, contentId, contentId);
       if (changed.changes !== 1) throw invalid("The track changed. Reopen it before saving.", 409);
       const saved = this.read(contentId, trackId);
-      this.event(saved, "corrected", "Metadata track corrected");
+      this.event(saved, action, name);
       database.exec("COMMIT");
       return saved;
     } catch (error) {

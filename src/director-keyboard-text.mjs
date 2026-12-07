@@ -1,0 +1,185 @@
+const shiftKeys = new Set([0x10, 0xa0, 0xa1]);
+const controlKeys = new Set([0x11, 0xa2, 0xa3]);
+const altKeys = new Set([0x12, 0xa4, 0xa5]);
+const modifiers = new Set([...shiftKeys, ...controlKeys, ...altKeys, 0x5b, 0x5c]);
+const punctuation = new Map([
+  [0xba, ";:"], [0xbb, "=+"], [0xbc, ",<"], [0xbd, "-_"], [0xbe, ".>"], [0xbf, "/?"],
+  [0xc0, "`~"], [0xdb, "[{"], [0xdc, "\\|"], [0xdd, "]}"], [0xde, "'\""],
+]);
+
+function usCharacter(key, shifted, caps) {
+  if (key >= 0x41 && key <= 0x5a) {
+    const letter = String.fromCharCode(key);
+    return shifted !== caps ? letter : letter.toLowerCase();
+  }
+  if (key >= 0x30 && key <= 0x39) return shifted ? ")!@#$%^&*("[key - 0x30] : String.fromCharCode(key);
+  if (key >= 0x60 && key <= 0x69) return String(key - 0x60);
+  if (key === 0x20) return " ";
+  if (key >= 0x6a && key <= 0x6f) return ["*", "+", null, "-", ".", "/"][key - 0x6a];
+  return punctuation.get(key)?.[Number(shifted)] ?? null;
+}
+
+function wordCaret(text, caret, left) {
+  const word = /[\p{L}\p{M}\p{N}_]/u;
+  if (left) {
+    while (caret > 0 && !word.test(text[caret - 1])) caret--;
+    while (caret > 0 && word.test(text[caret - 1])) caret--;
+  } else {
+    while (caret < text.length && word.test(text[caret])) caret++;
+    while (caret < text.length && !word.test(text[caret])) caret++;
+  }
+  return caret;
+}
+
+export function reconstructKeyboardText(events) {
+  // Clipboard reads may have reached disk after newer keys. Keep source order for ties.
+  events.sort((left, right) => left.elapsedUs - right.elapsedUs || left.line - right.line);
+  const entries = [];
+  const held = new Set();
+  let caps = false;
+  let window = null;
+  let clipboard = null;
+  let overlap = false;
+  const clipboardTimes = new Set(events.filter(({ type }) => type === "clipboard_initial" || type === "clipboard_change")
+    .map(({ elapsedUs }) => elapsedUs));
+  let entry = null;
+  let text = [];
+  let caret = 0;
+  let incomplete = false;
+  const has = (keys) => [...keys].some((key) => held.has(key));
+
+  function touch(event) {
+    entry ??= {
+      id: event.line, startUs: event.elapsedUs, endUs: event.elapsedUs,
+      window, pasted: false, issues: new Set(incomplete ? ["context_unknown"] : []),
+    };
+    entry.endUs = event.elapsedUs;
+    return entry;
+  }
+
+  function finish(boundary, event) {
+    if (entry) {
+      const value = text.join("");
+      if (value.trim() || entry.issues.size) {
+        const { issues, ...data } = entry;
+        entries.push({
+          ...data, endUs: event ? Math.max(entry.endUs, event.elapsedUs) : entry.endUs,
+          text: value, boundary, issues: [...issues],
+        });
+      }
+    }
+    entry = null;
+    text = [];
+    caret = 0;
+  }
+
+  function insert(value) {
+    const inserted = Array.from(value);
+    if (inserted.length === 1) text.splice(caret, 0, inserted[0]);
+    else text = text.slice(0, caret).concat(inserted, text.slice(caret));
+    caret += inserted.length;
+  }
+
+  for (const event of events) {
+    const { type, data } = event;
+    if (type === "window_initial" || type === "window_change") {
+      finish("window_change");
+      window = {
+        app: typeof data?.app === "string" ? data.app : null,
+        title: typeof data?.title === "string" ? data.title : null,
+      };
+      incomplete = false;
+      continue;
+    }
+    if (type === "clipboard_initial" || type === "clipboard_change") {
+      overlap = clipboard?.elapsedUs === event.elapsedUs;
+      clipboard = { elapsedUs: event.elapsedUs, text: typeof data?.text === "string" ? data.text : null };
+      continue;
+    }
+    const key = data?.vk;
+    if (!Number.isSafeInteger(key)) continue;
+    if (type === "key_up") {
+      held.delete(key);
+      continue;
+    }
+    if (type !== "key_down" && type !== "key_repeat") continue;
+    if (modifiers.has(key)) { held.add(key); continue; }
+    if (key === 0x14) {
+      if (type === "key_down") caps = !caps;
+      continue;
+    }
+
+    const shifted = has(shiftKeys);
+    const controlled = has(controlKeys);
+    const alt = has(altKeys);
+    const windows = held.has(0x5b) || held.has(0x5c);
+    // The capture reports which window actually took focus after Alt+Tab.
+    if (alt && key === 0x09) continue;
+    if (!alt && !windows && ((controlled && key === 0x56) || (shifted && key === 0x2d))) {
+      const current = touch(event);
+      if (clipboard?.text != null && clipboard.elapsedUs < event.elapsedUs && !overlap && !clipboardTimes.has(event.elapsedUs)) {
+        insert(clipboard.text);
+        current.pasted = true;
+      } else {
+        current.issues.add("paste_text_unknown");
+      }
+      continue;
+    }
+    if (key === 0x0d && !windows && !alt) {
+      if (shifted && !controlled) { touch(event); insert("\n"); }
+      else { finish("enter", event); incomplete = false; }
+      continue;
+    }
+    if (key === 0x09 || key === 0x1b) {
+      finish(key === 0x09 ? "tab" : "escape", event);
+      incomplete = false;
+      continue;
+    }
+    if (controlled && !alt && !windows && key === 0x43) continue;
+    if (controlled && !shifted && !alt && !windows && entry && (key === 0x25 || key === 0x27)) {
+      touch(event);
+      const next = wordCaret(text, caret, key === 0x25);
+      if (next === caret) entry.issues.add("navigation_outside_capture");
+      caret = next;
+      continue;
+    }
+    if (controlled || alt || windows) {
+      // The capture has window context but cannot tell which field, editor mode, or shortcut handler was active.
+      if (entry) {
+        touch(event).issues.add("shortcut_or_edit_unknown");
+        finish("unmodeled_edit", event);
+      }
+      incomplete = true;
+      continue;
+    }
+    if (key === 0x08 || key === 0x2e) {
+      touch(event);
+      if (key === 0x08 && caret > 0) {
+        text.splice(--caret, 1);
+      } else if (key === 0x2e && caret < text.length) {
+        text.splice(caret, 1);
+      } else {
+        entry.issues.add("edit_outside_capture");
+      }
+      continue;
+    }
+    if ((key === 0x25 || key === 0x27) && !shifted && entry && (key === 0x25 ? caret > 0 : caret < text.length)) {
+      touch(event);
+      caret += key === 0x25 ? -1 : 1;
+      continue;
+    }
+    const character = usCharacter(key, shifted, caps);
+    if (character !== null) {
+      touch(event);
+      insert(character);
+    } else if ((key >= 0x21 && key <= 0x28) || key === 0xe5) {
+      if (entry) {
+        touch(event).issues.add("navigation_or_input_unknown");
+        finish("unmodeled_edit", event);
+      }
+      incomplete = true;
+    }
+  }
+  finish("end_of_capture");
+  return { keyLayout: "us_assumed", textEntries: entries };
+}

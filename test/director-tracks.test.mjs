@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { DirectorTracks, summarizeKeyboard, transcriptText, validateTranscription } from "../src/director-tracks.mjs";
 import { validateDirectorStudio } from "../src/director-plan.mjs";
 import { keyboardClockMapping } from "../video/src/session-timeline.mjs";
+import { reconstructKeyboardText } from "../src/director-keyboard-text.mjs";
 
 test("terminal tracks preserve pasted text and imported log filenames", () => {
   const inserts = [];
@@ -42,6 +43,89 @@ test("keyboard coverage keeps explicit boundaries and accepts delayed clipboard 
   });
   assert.equal(summarizeKeyboard(jsonl(raw.slice(0, -1))).endUs, null);
   assert.throws(() => summarizeKeyboard('{"type":"key_down","elapsedUs":-1}'), /elapsedUs/u);
+});
+
+test("keyboard text follows source events, edits, and the clipboard at the time of paste", () => {
+  let line = 0;
+  const event = (elapsedUs, type, data) => ({ elapsedUs, type, data, line: ++line });
+  const key = (time, vk, type = "key_down") => event(time, type, { vk });
+  const events = [
+    event(0, "window_initial", { app: "Code", title: "Chat" }),
+    key(10, 0xa0), key(11, 0x48), key(12, 0xa0, "key_up"), key(13, 0x58),
+    key(14, 0x08), key(15, 0x49), key(16, 0x20),
+    key(18, 0xa2), key(19, 0x56), key(20, 0xa2, "key_up"), key(21, 0x0d),
+    event(17, "clipboard_change", { text: "Time v3" }),
+    event(22, "window_change", { app: "Terminal", title: "Shell" }),
+    key(23, 0xa2), key(24, 0x56), event(24, "clipboard_change", { text: "Ambiguous" }),
+  ];
+  const { textEntries } = reconstructKeyboardText(events);
+  assert.deepEqual(textEntries.map((entry) => [entry.text, entry.startUs, entry.endUs, entry.boundary, entry.issues]), [
+    ["Hi Time v3", 11, 21, "enter", []],
+    ["", 24, 24, "end_of_capture", ["paste_text_unknown"]],
+  ]);
+  assert.equal(textEntries[0].window.app, "Code");
+  assert.equal(textEntries[0].pasted, true);
+});
+
+test("working keyboard corrections save structured JSON and regenerate timed text", () => {
+  const originalText = '{"type":"key_down","elapsedUs":42,"data":{"vk":65}}\r\n';
+  const track = { id: 8, kind: "keyboard", originalText, revision: 1, data: { version: 1 } };
+  let saved;
+  const service = new DirectorTracks({});
+  service.read = () => track;
+  service.saveCorrection = (_item, _id, _revision, data, search) => { saved = { data, search }; return saved; };
+  const events = [{ type: "key_down", elapsedUs: 42, data: { vk: 66 } }];
+  service.edit(4, 8, { revision: 1, events });
+  assert.deepEqual(saved.data.events, events);
+  assert.equal(saved.data.text, undefined);
+  assert.equal(saved.data.textEntries[0].text, "b");
+  assert.equal(saved.data.textEntries[0].startUs, 42);
+  assert.equal(saved.search, "b");
+  assert.equal(track.originalText, originalText);
+});
+
+test("keyboard replay moves by words and lets recorded window changes handle Alt+Tab", () => {
+  const events = [
+    ["clipboard_initial", { text: "one two three" }],
+    ["key_down", { vk: 0xa2 }], ["key_down", { vk: 0x56 }],
+    ["key_down", { vk: 0x25 }], ["key_repeat", { vk: 0x25 }], ["key_up", { vk: 0xa2 }],
+    ["key_down", { vk: 0x58 }],
+    ["key_down", { vk: 0xa2 }], ["key_down", { vk: 0x27 }], ["key_up", { vk: 0xa2 }],
+    ["key_down", { vk: 0xbe }],
+    ["key_down", { vk: 0xa4 }], ["key_down", { vk: 0x09 }], ["key_up", { vk: 0xa4 }],
+    ["window_change", { title: "Other window" }],
+  ].map(([type, data], index) => ({ type, data, elapsedUs: index, line: index + 1 }));
+  const { textEntries } = reconstructKeyboardText(events);
+  assert.equal(textEntries.length, 1);
+  assert.equal(textEntries[0].text, "one xtwo .three");
+  assert.equal(textEntries[0].boundary, "window_change");
+  assert.deepEqual(textEntries[0].issues, []);
+});
+
+test("Director measures existing keyboard files without creating a new track or file", async () => {
+  const source = Buffer.from([
+    '{"type":"session_start","elapsedUs":0}',
+    '{"type":"key_down","elapsedUs":1100000}',
+    '{"type":"session_end","elapsedUs":8200123}',
+  ].join("\n"));
+  const linked = { fileId: 7, role: "keyboard_capture", durationMs: null };
+  const updates = [];
+  let reads = 0;
+  const tracks = new DirectorTracks({
+    ledger: {
+      file: (id) => ({ file_id: id, storage_path: "keyboard.jsonl", duration_ms: updates[0]?.[0] ?? null }),
+      fileStorage: { async read() { reads += 1; return source; } },
+    },
+    store: { requireReady: () => ({ prepare(sql) {
+      assert.match(sql, /UPDATE files SET duration_ms/u);
+      return { run: (...params) => updates.push(params) };
+    } }) },
+  });
+  const measured = { ...linked, durationMs: 8200 };
+  assert.deepEqual(await Promise.all([tracks.describeLinkedFile(linked), tracks.describeLinkedFile(linked)]), [measured, measured]);
+  assert.deepEqual(await tracks.describeLinkedFile(linked), measured);
+  assert.equal(reads, 1);
+  assert.deepEqual(updates, [[8200, 7, "keyboard.jsonl"]]);
 });
 
 test("transcription checks provenance and retains native word timings after correction", () => {

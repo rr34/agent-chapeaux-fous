@@ -1945,6 +1945,17 @@ const server = http.createServer(async (request, response) => {
       await sendStoredFile(request, response, file, { disposition: preview ? "inline" : "attachment" });
       return;
     }
+    const keyboardTextRoute = /^\/api\/content-items\/(\d+)\/keyboard-text$/u.exec(url.pathname);
+    if (request.method === "POST" && keyboardTextRoute) {
+      if (request.timev3Auth?.person.experience !== "full") {
+        throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
+      }
+      requireRequestOrigin(request, new URL(config.publicUrl).origin);
+      const { id } = organizer.directorContent(keyboardTextRoute[1]);
+      const track = await directorTracks.extractKeyboardText(id, (await readJson(request, 8192)) ?? {});
+      sendJson(response, 200, { track });
+      return;
+    }
     const trackRoute = /^\/api\/content-items\/(\d+)\/metadata-tracks(?:\/(\d+)(?:\/(original|data))?)?$/u.exec(url.pathname);
     if (trackRoute) {
       if (request.timev3Auth?.person.experience !== "full") {
@@ -1963,7 +1974,8 @@ const server = http.createServer(async (request, response) => {
           sendJson(response, 200, { track });
           return;
         }
-        const text = download === "original" ? track.originalText : JSON.stringify(track.data, null, 2);
+        const text = download === "original" ? (track.kind === "keyboard"
+          ? await directorTracks.keyboardOriginal(track) : track.originalText) : JSON.stringify(track.data, null, 2);
         if (text == null) {
           sendJson(response, 404, { error: "This track has no imported original text." });
           return;
@@ -2039,7 +2051,8 @@ const server = http.createServer(async (request, response) => {
       }
       const [, contentId, source] = contentSourceMatch;
       if (request.method === "GET") {
-        sendJson(response, 200, { files: organizer.directorFiles(contentId) });
+        const files = await Promise.all(organizer.directorFiles(contentId).map((file) => directorTracks.describeLinkedFile(file)));
+        sendJson(response, 200, { files });
         return;
       }
       requireRequestOrigin(request, new URL(config.publicUrl).origin);
