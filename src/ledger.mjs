@@ -1958,7 +1958,7 @@ export class Ledger {
     const normalized = updates.map(({ fileId, title, description }) => {
       if (!Number.isSafeInteger(fileId) || fileId < 1) throw new Error("File ID must be a positive integer");
       const selectedTitle = String(title ?? "").trim();
-      const selectedDescription = description == null ? null : String(description).trim() || null;
+      const selectedDescription = description === undefined ? undefined : description === null ? null : String(description).trim() || null;
       if (!selectedTitle || selectedTitle.length > 200) throw new Error("File title must contain 1 to 200 characters");
       if (selectedDescription && Buffer.byteLength(selectedDescription, "utf8") > 60_000) {
         throw new Error("File description cannot exceed 60,000 UTF-8 bytes");
@@ -1981,13 +1981,13 @@ export class Ledger {
       }
       const updateStatement = database.prepare(`
         UPDATE files
-        SET title = ?, description = ?, title_source = ?, updated_at_utc = ?
+        SET title = ?, description = CASE WHEN ? THEN description ELSE ? END, title_source = ?, updated_at_utc = ?
         WHERE file_id = ?
         RETURNING *
       `);
       const now = new Date().toISOString();
       const files = normalized.map(({ fileId, title, description }) => publicFile(
-        updateStatement.get(title, description, titleSource, now, fileId),
+        updateStatement.get(title, description === undefined ? 1 : 0, description ?? null, titleSource, now, fileId),
       ));
       database.exec("COMMIT");
       return files;

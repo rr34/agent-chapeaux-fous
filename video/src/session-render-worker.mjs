@@ -92,8 +92,10 @@ export function normalizeSessionRender(manifest, durationMs) {
       return { startMs: Math.round(sourceTime(cue.keyboardMs)), key: cue.key };
     }).filter((cue) => cue.startMs >= 0 && cue.startMs < durationMs);
   }
+  if (manifest.style != null && manifest.style !== "speech-3d") throw new Error("Unknown render style.");
+  if (manifest.style === "speech-3d" && endMs - startMs > 120_000) throw new Error("Choose a short of up to two minutes.");
   return {
-    source: manifest.source, coverImage: manifest.coverImage ?? null, title, startMs, endMs, orientation,
+    source: manifest.source, coverImage: manifest.coverImage ?? null, title, startMs, endMs, orientation, style: manifest.style,
     hook: label(manifest.hook, "thumbnail hook", 200, title) || title,
     opening: label(manifest.opening, "opening text", 300, title) || title,
     credits: label(manifest.credits, "credits", 1200, "Thanks for watching"),
@@ -110,6 +112,25 @@ export function normalizeSessionRender(manifest, durationMs) {
       file: cue.file,
     })),
   };
+}
+
+async function speechLevels(source, input, ffmpeg) {
+  const { startMs, endMs } = input;
+  const sampleRate = 16000;
+  const { stdout } = await run(ffmpeg, ["-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe",
+    "-ss", String(startMs / 1000), "-i", source, "-t", String((endMs - startMs) / 1000),
+    "-map", "0:a:0", "-af", "aresample=async=1:first_pts=0", "-ac", "1", "-ar", String(sampleRate), "-f", "s16le", "pipe:1"],
+  { encoding: "buffer", maxBuffer: 5 * 1024 * 1024, timeout: 60_000 });
+  let smoothed = 0;
+  return Array.from({ length: sessionFrames(input, fps).body }, (_, frame) => {
+    const first = Math.round(frame * sampleRate / fps);
+    const last = Math.min(stdout.length / 2, Math.round((frame + 1) * sampleRate / fps));
+    let sum = 0;
+    for (let at = first; at < last; at++) sum += (stdout.readInt16LE(at * 2) / 32768) ** 2;
+    const rms = Math.sqrt(sum / Math.max(1, last - first));
+    smoothed = Math.max(rms, smoothed * 0.76);
+    return Math.min(1, Math.round(smoothed * 6000) / 1000);
+  });
 }
 
 export async function runContainerJob({ manifest, inputDirectory, outputDirectory, browserExecutable, ffprobe, ffmpeg = "ffmpeg" }) {
@@ -131,6 +152,7 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
   }
 
   const input = normalizeSessionRender(manifest, media.durationMs);
+  if (input.style === "speech-3d") input.audioLevels = await speechLevels(source, input, ffmpeg);
   // Stage only referenced assets. The composition can never see sibling job files.
   const working = await fs.mkdtemp(path.join(output, ".session-"));
   try {
@@ -174,9 +196,12 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
     await renderStill({ ...selection, composition: cover, output: path.join(output, "cover.png") });
     if (input.coverOnly) return { ...media, cover: "cover.png" };
 
-    const composition = await selectComposition({ ...selection, id: "session-video" });
+    const renderOptions = input.style === "speech-3d"
+      ? { ...selection, chromiumOptions: { gl: "swangle" }, concurrency: 2 }
+      : selection;
+    const composition = await selectComposition({ ...renderOptions, id: "session-video" });
     let lastProgress = -1;
-    await renderMedia({ ...selection, composition, codec: "h264", audioCodec: "aac",
+    await renderMedia({ ...renderOptions, composition, codec: "h264", audioCodec: "aac",
       outputLocation: path.join(output, "video.mp4"),
       onProgress: ({ progress }) => {
         const percent = Math.floor(progress * 20) * 5;

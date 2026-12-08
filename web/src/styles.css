@@ -1236,6 +1236,7 @@ button.request-object-reference { display: inline; margin: 0; padding: 0; appear
 .director-timeline-bar { position: relative; cursor: crosshair; padding: 0; min-height: 24px; overflow: hidden; touch-action: pan-y; user-select: none; }
 .director-timeline-bar i { position: absolute; pointer-events: none; top: 0; bottom: 0; }
 .director-timeline-coverage { background: currentColor; opacity: .20; }
+.director-timeline-short { background: #ffb96850; border-inline: 2px solid #dc8c3d; }
 .director-timeline-source { background: currentColor; opacity: .10; }
 .director-timeline-bar .director-timeline-activity { top: 6px; bottom: 6px; min-width: 2px; background: var(--accent); }
 .director-timeline-selection { background: color-mix(in srgb, var(--accent) 25%, transparent); border-inline: 1px solid var(--accent); }

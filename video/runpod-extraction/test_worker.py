@@ -1,5 +1,6 @@
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -8,6 +9,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+import wave
 import zlib
 
 import worker
@@ -59,13 +61,15 @@ class ExtractionTest(unittest.TestCase):
                   patch.object(worker, "put", side_effect=put)):
                 result = worker.run_extraction({
                     "version": 1, "task": "session.extract", "requestId": "c9e68d36-77cd-4b70-bd4d-5e8c1205194f",
-                    "sourceBytes": source.stat().st_size, "sourceUrl": signed["source"], "crop": crop,
+                    "sourceBytes": source.stat().st_size, "sourceUrl": signed["source"], "crop": crop, "detectActivity": True,
                     "outputUrls": {name: signed[name] for name in worker.ALLOWED_OUTPUTS},
                 })
                 retrieved.assert_called_once()
 
             self.assertEqual(uploaded, ["face", "audio", "receipt"], result)
-            self.assertEqual(result, json.loads((root / "result.json").read_text()))
+            report = json.loads((root / "result.json").read_text())
+            self.assertEqual(report.pop("videoActivity"), {"version": 1, "coverageMs": [0, 1000], "stillRangesMs": []})
+            self.assertEqual(result, report)
             video, audio, duration, _ = worker.media_probe(root / "face.mp4")
             self.assertEqual((video["width"], video["height"], duration), (80, 46, 1000))
             self.assertIsNone(audio)
@@ -76,6 +80,67 @@ class ExtractionTest(unittest.TestCase):
             for role, name in (("face", "face.mp4"), ("audio", "audio.wav")):
                 body = (root / name).read_bytes()
                 self.assertEqual(result[role], {"bytes": len(body), "sha256": hashlib.sha256(body).hexdigest()})
+
+    def test_activity_only_uses_crop_and_saves_the_final_still_range(self):
+        ffmpeg = os.environ.get("FFMPEG", "ffmpeg")
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "source.mp4"
+            subprocess.run([ffmpeg, "-v", "error", "-f", "lavfi", "-i",
+                            "color=gray:s=80x96:r=10[left];testsrc2=s=80x96:r=10[right];[left][right]hstack",
+                            "-t", "8", "-c:v", "libx264", str(source)], check=True)
+            crop = {"x": 0, "y": 0, "width": 80, "height": 96, "sourceWidth": 160, "sourceHeight": 96}
+            probe = worker.media_probe(source)
+            self.assertEqual(worker.analyze_video_activity(source, None, probe)["stillRangesMs"], [])
+            uploaded = []
+            with (patch.object(worker, "r2_url", side_effect=lambda value: value),
+                  patch.object(worker, "download", side_effect=lambda _, filename, size: shutil.copyfile(source, filename)),
+                  patch.object(worker, "put", side_effect=lambda url, file, mime: uploaded.append((url, json.loads(file.read_text()))))):
+                worker.handler({"input": {
+                    "version": 1, "task": "session.extract", "requestId": "c9e68d36-77cd-4b70-bd4d-5e8c1205194f",
+                    "sourceBytes": source.stat().st_size, "sourceUrl": "source", "crop": crop,
+                    "extractCrop": False, "detectActivity": True, "outputUrls": {"receipt": "receipt"},
+                }})
+            self.assertEqual([url for url, _ in uploaded], ["receipt"])
+            self.assertEqual(uploaded[0][1]["videoActivity"], {
+                "version": 1, "coverageMs": [0, 8000], "stillRangesMs": [[0, 8000]],
+            })
+
+    def test_audio_only_normalization_boosts_quiet_material_despite_one_peak(self):
+        ffmpeg = os.environ.get("FFMPEG", "ffmpeg")
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            recording, voice = root / "recording.mp4", root / "normalized.wav"
+            subprocess.run([ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=s=32x32:r=5",
+                            "-f", "lavfi", "-i",
+                            "aevalsrc=0.035*sin(2*PI*440*t)+0.8*between(t\\,3\\,3.004):s=16000",
+                            "-t", "8", "-c:v", "libx264", "-c:a", "alac", str(recording)], check=True)
+            uploaded = []
+
+            def save(url, file, _mime):
+                uploaded.append(url)
+                if url == "audio":
+                    shutil.copyfile(file, voice)
+                else:
+                    shutil.copyfile(file, root / "receipt.json")
+
+            with (patch.object(worker, "r2_url", side_effect=lambda value: value),
+                  patch.object(worker, "download", side_effect=lambda _, filename, size: shutil.copyfile(recording, filename)),
+                  patch.object(worker, "put", side_effect=save)):
+                worker.handler({"input": {
+                    "version": 1, "task": "session.extract", "requestId": "c9e68d36-77cd-4b70-bd4d-5e8c1205194f",
+                    "sourceBytes": recording.stat().st_size, "sourceUrl": "source",
+                    "extractCrop": False, "extractAudio": True, "normalizeAudio": True,
+                    "outputUrls": {"audio": "audio", "receipt": "receipt"},
+                }})
+            self.assertEqual(uploaded, ["audio", "receipt"])
+            report = json.loads((root / "receipt.json").read_text())
+            self.assertGreater(report["audioNormalization"]["gainDb"], 8)
+            self.assertEqual((report["audioStartMs"], report["audioDurationMs"]), (0, 8000))
+            with wave.open(str(voice)) as wav:
+                samples = struct.unpack("<128000h", wav.readframes(wav.getnframes()))
+            rms = math.sqrt(sum(sample ** 2 for sample in samples[:16000]) / 16000) / 32768
+            self.assertGreater(rms, 0.07)
+            self.assertLess(max(map(abs, samples)) / 32768, 0.85)
 
     def test_rejects_odd_crop_and_other_bucket(self):
         with self.assertRaises(worker.ExtractionError):

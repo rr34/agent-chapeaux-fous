@@ -44,7 +44,8 @@
     "react": "19.2.5",
     "react-dom": "19.2.5",
     "remotion": "4.0.507",
-    "rrule": "2.8.1"
+    "rrule": "2.8.1",
+    "three": "0.180.0"
   },
   "devDependencies": {
     "@types/react": "^19.3.0",

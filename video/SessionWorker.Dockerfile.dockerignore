@@ -7,3 +7,4 @@
 !video/src/session-timeline.mjs
 !video/src/session-remotion/
 !video/src/session-remotion/index.jsx
+!video/src/session-remotion/SpeechWords.jsx

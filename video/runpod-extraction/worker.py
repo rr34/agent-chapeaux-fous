@@ -2,8 +2,10 @@
 
 from array import array
 from bisect import bisect_left
+from contextlib import contextmanager
 import hashlib
 from http.client import IncompleteRead
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -11,6 +13,7 @@ import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Thread
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
@@ -120,45 +123,128 @@ def crop_parameters(crop):
     return x, y, w, h, sw, sh
 
 
-def extract(recording, face, voice, crop):
+def crop_filter(video, crop):
     x, y, width, height, source_width, source_height = crop_parameters(crop)
-    video, audio, duration, origin = media_probe(recording)
-    if video is None or audio is None or not 0 < duration <= 24 * 60 * 60 * 1000:
-        raise ExtractionError("The recording needs both video and audio and a known duration of up to 24 hours.")
     if ((video["width"], video["height"]) != (source_width, source_height)
             or video.get("sample_aspect_ratio", "1:1") not in {"1:1", "N/A", "0:1"}
             or any(int(side.get("rotation", 0)) % 360 for side in video.get("side_data_list", []))):
         raise ExtractionError("The recording dimensions or orientation do not match the crop preview.")
-    # Leave room for MP4 overhead so long encodes fit the R2 single-PUT limit.
-    max_rate_kbps = min(40_000, max(100, (4 * 1024 ** 3 * 8) // duration))
-    FFmpeg = os.environ.get("FFMPEG", "ffmpeg")
+    return f"crop={width}:{height}:{x}:{y}:exact=1"
+
+
+AUDIO_FORMAT = "aformat=sample_rates=16000:channel_layouts=mono"
+LOUDNESS_TARGET = -16
+
+
+def measure_audio_gain(recording):
     try:
-        subprocess.run([
-            FFmpeg, "-nostdin", "-hide_banner", "-v", "error", "-protocol_whitelist", "file,pipe",
-            "-i", str(recording),
-            "-map", "0:v:0", "-an", "-vf", f"crop={width}:{height}:{x}:{y}:exact=1",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p",
-            "-maxrate", f"{max_rate_kbps}k", "-bufsize", f"{2 * max_rate_kbps}k", "-movflags", "+faststart",
-            "-fps_mode", "passthrough", str(face),
-            "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(voice),
-        ], check=True, capture_output=True, timeout=6 * 60 * 60)
+        result = subprocess.run([
+            os.environ.get("FFMPEG", "ffmpeg"), "-nostdin", "-hide_banner", "-nostats",
+            "-v", "info", "-protocol_whitelist", "file,pipe", "-i", str(recording),
+            "-map", "0:a:0", "-af", f"{AUDIO_FORMAT},ebur128=framelog=verbose", "-f", "null", "-",
+        ], check=True, capture_output=True, text=True, errors="replace", timeout=30 * 60)
     except (OSError, subprocess.SubprocessError):
-        raise ExtractionError("FFmpeg could not finish the face and audio extraction.") from None
-    face_video, _, face_duration, _ = media_probe(face)
-    _, voice_audio, voice_duration, _ = media_probe(voice)
-    if (not face_video or not voice_audio or min(face_duration, voice_duration) <= 0
-            or (face_video["width"], face_video["height"]) != (width, height)):
-        raise ExtractionError("The extracted tracks do not match the requested crop.")
+        raise ExtractionError("Could not measure the recording's audio loudness.") from None
+    match = re.search(r"Integrated loudness:\s+I:\s+(-?\d+\.\d+) LUFS", result.stderr)
+    if not match:
+        raise ExtractionError("FFmpeg did not report an audio loudness measurement.")
+    measured = float(match[1])
+    # The EBU absolute gate leaves silent recordings without a usable measurement.
+    gain = round(min(18, LOUDNESS_TARGET - measured), 1) if measured > -70 else 0
+    return {"integratedLufs": measured if measured > -70 else None, "gainDb": gain, "targetLufs": LOUDNESS_TARGET}
+
+
+def extract(recording, face, voice, crop, probe, normalize_audio):
+    video, audio, duration, origin = probe
+    result = {"sourceDurationMs": duration}
+    outputs = []
 
     def offset(stream):
         return round((float(stream.get("start_time", origin)) - origin) * 1000)
 
-    return {
-        "sourceDurationMs": duration,
-        "videoStartMs": offset(video), "audioStartMs": offset(audio),
-        "faceDurationMs": face_duration, "audioDurationMs": voice_duration,
-        "width": width, "height": height,
-    }
+    if face is not None:
+        region = crop_filter(video, crop)
+        # Leave room for MP4 overhead below the R2 single-PUT limit.
+        max_rate_kbps = min(40_000, max(100, (4 * 1024 ** 3 * 8) // duration))
+        outputs.extend([
+            "-map", "0:v:0", "-an", "-vf", region,
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p",
+            "-maxrate", f"{max_rate_kbps}k", "-bufsize", f"{2 * max_rate_kbps}k", "-movflags", "+faststart",
+            "-fps_mode", "passthrough", str(face),
+        ])
+        result.update(videoStartMs=offset(video), width=crop["width"], height=crop["height"])
+    if voice is not None:
+        if audio is None:
+            raise ExtractionError("Audio extraction needs a recording with an audio track.")
+        filters = AUDIO_FORMAT
+        if normalize_audio:
+            measurement = measure_audio_gain(recording)
+            result["audioNormalization"] = measurement
+            if measurement["integratedLufs"] is not None:
+                filters += f',volume={measurement["gainDb"]}dB,alimiter=limit=0.841395:level=false:latency=true'
+        outputs.extend(["-map", "0:a:0", "-vn", "-af", filters, "-c:a", "pcm_s16le", str(voice)])
+        result["audioStartMs"] = offset(audio)
+    if not outputs:
+        return result
+    try:
+        subprocess.run([
+            os.environ.get("FFMPEG", "ffmpeg"), "-nostdin", "-hide_banner", "-v", "error",
+            "-protocol_whitelist", "file,pipe", "-i", str(recording), *outputs,
+        ], check=True, capture_output=True, timeout=6 * 60 * 60)
+    except (OSError, subprocess.SubprocessError):
+        raise ExtractionError("FFmpeg could not finish the selected media extraction.") from None
+
+    if face is not None:
+        face_video, _, face_duration, _ = media_probe(face)
+        if (not face_video or face_duration <= 0
+                or (face_video["width"], face_video["height"]) != (result["width"], result["height"])):
+            raise ExtractionError("The extracted video does not match the requested crop.")
+        result["faceDurationMs"] = face_duration
+    if voice is not None:
+        _, voice_audio, voice_duration, _ = media_probe(voice)
+        if not voice_audio or voice_duration <= 0:
+            raise ExtractionError("The extracted audio has no playable audio track.")
+        result["audioDurationMs"] = voice_duration
+    return result
+
+
+MIN_STILL_MS = 5000
+FREEZE_EVENT = re.compile(r"lavfi\.freezedetect\.freeze_(start|end): (-?\d+(?:\.\d+)?)")
+
+
+def analyze_video_activity(recording, crop, probe):
+    video, _, duration, origin = probe
+    offset = round((float(video.get("start_time", origin)) - origin) * 1000)
+    filters = [crop_filter(video, crop)] if crop is not None else []
+    filters.extend(["setpts=PTS-STARTPTS", "fps=2", "scale=320:180:force_original_aspect_ratio=decrease",
+                    "format=gray", f"freezedetect=n=0.002:d={MIN_STILL_MS / 1000:g}"])
+    try:
+        completed = subprocess.run([
+            os.environ.get("FFMPEG", "ffmpeg"), "-nostdin", "-hide_banner", "-v", "info", "-nostats",
+            "-progress", "pipe:1", "-protocol_whitelist", "file,pipe", "-i", str(recording),
+            "-map", "0:v:0", "-an", "-vf", ",".join(filters), "-f", "null", "-",
+        ], check=True, capture_output=True, text=True, errors="replace", timeout=55 * 60)
+    except (OSError, subprocess.SubprocessError):
+        raise ExtractionError("FFmpeg could not finish video activity detection.") from None
+    frame_ends = re.findall(r"^out_time_us=(\d+)$", completed.stdout, re.MULTILINE)
+    start = max(0, offset)
+    end = min(duration, offset + (round(int(frame_ends[-1]) / 1000) if frame_ends else 0))
+    if end <= start:
+        raise ExtractionError("The recording did not contain enough video to analyze.")
+    ranges = []
+    still_start = None
+    for event, timestamp in FREEZE_EVENT.findall(completed.stderr):
+        at = offset + round(float(timestamp) * 1000)
+        if event == "start":
+            still_start = max(start, at)
+        elif still_start is not None:
+            still_end = min(at, end)
+            if still_end - still_start >= MIN_STILL_MS:
+                ranges.append([still_start, still_end])
+            still_start = None
+    if still_start is not None and end - still_start >= MIN_STILL_MS:
+        ranges.append([still_start, end])
+    return {"version": 1, "coverageMs": [start, end], "stillRangesMs": ranges}
 
 
 def digest(filename):
@@ -180,10 +266,20 @@ def run_extraction(spec, write_transcription=None):
     if type(size) is not int or not 0 < size <= MAX_SOURCE_BYTES:
         raise ExtractionError("Invalid source file size.")
     crop = spec.get("crop")
-    crop_parameters(crop)
+    extract_crop = spec.get("extractCrop", True)
+    extract_audio = spec.get("extractAudio", extract_crop)
+    normalize_audio = spec.get("normalizeAudio", False)
+    detect_activity = spec.get("detectActivity", False)
+    if (any(type(flag) is not bool for flag in (extract_crop, extract_audio, normalize_audio, detect_activity))
+            or not (extract_crop or extract_audio or detect_activity)
+            or ((normalize_audio or write_transcription) and not extract_audio)):
+        raise ExtractionError("Invalid media operations.")
+    if extract_crop or crop is not None:
+        crop_parameters(crop)
     source = r2_url(spec.get("sourceUrl"))
     output = spec.get("outputUrls") or {}
-    urls = {name: r2_url(output.get(name)) for name in ALLOWED_OUTPUTS}
+    roles = (["face"] if extract_crop else []) + (["audio"] if extract_audio else [])
+    urls = {name: r2_url(output.get(name)) for name in [*roles, "receipt"]}
     if write_transcription:
         if type(spec.get("sourceFileId")) is not int or spec["sourceFileId"] < 1:
             raise ExtractionError("Invalid video source ID.")
@@ -194,15 +290,28 @@ def run_extraction(spec, write_transcription=None):
         started = time.monotonic()
         download(source, recording, size)
         downloaded = time.monotonic()
-        metadata = extract(recording, face, audio, crop)
+        probe = media_probe(recording)
+        if probe[0] is None or not 0 < probe[2] <= 86_400_000:
+            raise ExtractionError("The recording needs video and a known duration of up to 24 hours.")
+        metadata = extract(recording, face if extract_crop else None, audio if extract_audio else None,
+                           crop, probe, normalize_audio)
         extracted = time.monotonic()
         tracks = {}
         for name, file in (("face", face), ("audio", audio)):
+            if name not in urls:
+                continue
             tracks[name] = {"bytes": file.stat().st_size, "sha256": digest(file)}
             put(urls[name], file, ALLOWED_OUTPUTS[name])
         report = {"version": 1, "requestId": request_id, **metadata, **tracks,
                   "downloadMs": round((downloaded - started) * 1000),
                   "extractMs": round((extracted - downloaded) * 1000)}
+        if detect_activity:
+            try:
+                report["videoActivity"] = analyze_video_activity(recording, crop, probe)
+            except ExtractionError as error:
+                report["videoActivityError"] = str(error)
+            except Exception:
+                report["videoActivityError"] = "Could not analyze visual changes in the recording."
         if "transcript" in urls:
             try:
                 context = {**spec, "recording": {"fileId": spec["sourceFileId"], "audioStartMs": metadata["audioStartMs"]}}
@@ -214,8 +323,8 @@ def run_extraction(spec, write_transcription=None):
         if spec.get("syncPatterns"):
             try:
                 report["syncMatches"] = analyze_keyboard_sync(
-                    audio, validate_patterns(spec["syncPatterns"]), metadata["audioStartMs"],
-                    metadata["sourceDurationMs"], metadata["audioDurationMs"],
+                    audio if extract_audio else recording, validate_patterns(spec["syncPatterns"]), metadata.get("audioStartMs", 0),
+                    metadata["sourceDurationMs"], metadata.get("audioDurationMs", probe[2]),
                 )
             except ExtractionError as error:
                 report["syncError"] = str(error)
@@ -223,7 +332,8 @@ def run_extraction(spec, write_transcription=None):
                 report["syncError"] = "Could not match tap patterns against the extracted audio."
         receipt.write_text(json.dumps(report), encoding="utf-8")
         put(urls["receipt"], receipt, ALLOWED_OUTPUTS["receipt"])
-        return report
+        # Keep the range data in the R2 receipt. The RunPod status response only needs the summary.
+        return {key: value for key, value in report.items() if key != "videoActivity"}
 
 
 def audio_transients(source, start_ms, end_ms):
@@ -372,6 +482,126 @@ def run_keyboard_sync(spec):
         return report
 
 
+@contextmanager
+def seekable_recording(source_url):
+    # FFmpeg sees a single loopback file. The signed R2 URL stays in the
+    # Python transfer code, which enforces the same no-redirect rule as downloads.
+    class RangeHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != "/recording.mp4":
+                self.send_error(404)
+                return
+            byte_range = self.headers.get("Range")
+            if byte_range and not re.fullmatch(r"bytes=\d{1,15}-\d{0,15}", byte_range):
+                self.send_error(416)
+                return
+            headers = {"Range": byte_range} if byte_range else {}
+            try:
+                response = HTTP.open(Request(source_url, headers=headers), timeout=90)
+            except HTTPError as error:
+                error.close()
+                self.send_error(416 if error.code == 416 else 502)
+                return
+            except (URLError, OSError):
+                self.send_error(502)
+                return
+            with response:
+                try:
+                    self.send_response(response.status)
+                    for name in ("Content-Length", "Content-Range", "Accept-Ranges", "Content-Type"):
+                        if response.headers.get(name):
+                            self.send_header(name, response.headers[name])
+                    self.end_headers()
+                    while chunk := response.read(256 * 1024):
+                        self.wfile.write(chunk)
+                except (OSError, IncompleteRead):
+                    # FFmpeg closes a range when it seeks or has enough data.
+                    pass
+
+        def log_message(self, *_args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), RangeHandler) as server:
+        serving = Thread(target=server.serve_forever, daemon=True)
+        serving.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/recording.mp4"
+        finally:
+            server.shutdown()
+            serving.join()
+
+
+def render_short(spec):
+    request_id = spec.get("requestId")
+    start, end = spec.get("startMs"), spec.get("endMs")
+    orientation = spec.get("orientation")
+    words = spec.get("captions")
+    if (spec.get("version") != 1 or not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9-]{36}", request_id)
+            or type(start) is not int or type(end) is not int or not 0 <= start < end <= 86_400_000
+            or not 1000 <= end - start <= 120_000 or orientation not in ("portrait", "landscape")
+            or not isinstance(words, list) or not 1 <= len(words) <= 2000):
+        raise ExtractionError("Invalid short render request.")
+    output = spec.get("outputUrls") or {}
+    source_url, video_url, receipt_url = (r2_url(url) for url in (spec.get("sourceUrl"), output.get("video"), output.get("receipt")))
+    with TemporaryDirectory(prefix="director-short-") as directory:
+        root = Path(directory)
+        staged, rendered = root / "input", root / "output"
+        staged.mkdir()
+        rendered.mkdir()
+        clip = staged / "source.mp4"
+        # Seek against R2 using byte ranges. Only the short is staged for Remotion.
+        try:
+            with seekable_recording(source_url) as local_url:
+                subprocess.run([
+                    os.environ.get("FFMPEG", "ffmpeg"), "-nostdin", "-hide_banner", "-v", "error",
+                    "-protocol_whitelist", "http,tcp", "-rw_timeout", "120000000",
+                    "-ss", str(start / 1000), "-i", local_url, "-t", str((end - start) / 1000),
+                    "-map", "0:v:0", "-map", "0:a:0", "-vf",
+                    "scale=w='min(iw,1620)':h='min(ih,1620)':force_original_aspect_ratio=decrease:force_divisible_by=2",
+                    "-r", "30", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-af", "aresample=async=1:first_pts=0", "-movflags", "+faststart", str(clip),
+                ], check=True, capture_output=True, timeout=10 * 60)
+        except (OSError, subprocess.SubprocessError):
+            raise ExtractionError("Could not read the selected range of the recording from R2.") from None
+        video, audio, clip_duration, _ = media_probe(clip)
+        duration = min(end - start, clip_duration)
+        if not video or not audio or duration < end - start - 100 or duration < 1:
+            raise ExtractionError("The recording did not contain audio and video for the whole selected range.")
+        captions = []
+        for cue in words:
+            if (not isinstance(cue, dict) or type(cue.get("startMs")) is not int or type(cue.get("endMs")) is not int
+                    or not isinstance(cue.get("text"), str) or not 1 <= len(cue["text"]) <= 200
+                    or not 0 <= cue["startMs"] < cue["endMs"] <= end - start):
+                raise ExtractionError("Invalid timed word in the selected range.")
+            if cue["startMs"] < duration:
+                captions.append({**cue, "endMs": min(duration, cue["endMs"])})
+        if not captions:
+            raise ExtractionError("The selected range has no timed words.")
+        manifest = staged / "job.json"
+        manifest.write_text(json.dumps({
+            "version": 1, "task": "session.render", "style": "speech-3d", "source": clip.name,
+            "title": "Speech short", "orientation": orientation, "startMs": 0, "endMs": duration,
+            "openingMs": 0, "creditsMs": 0, "captions": captions,
+        }), encoding="utf-8")
+        try:
+            subprocess.run(["node", "/worker/video/src/session-render-worker.mjs", str(manifest), str(staged), str(rendered)],
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=45 * 60)
+        except (OSError, subprocess.SubprocessError):
+            raise ExtractionError("Remotion could not render the 3D speech short.") from None
+        export = rendered / "video.mp4"
+        picture, sound, rendered_duration, _ = media_probe(export)
+        if not picture or not sound:
+            raise ExtractionError("The short render did not contain video and audio.")
+        report = {"version": 1, "requestId": request_id, "startMs": start, "endMs": end,
+                  "durationMs": rendered_duration, "width": picture["width"], "height": picture["height"],
+                  "video": {"bytes": export.stat().st_size, "sha256": digest(export)}}
+        put(video_url, export, "video/mp4")
+        receipt = root / "result.json"
+        receipt.write_text(json.dumps(report), encoding="utf-8")
+        put(receipt_url, receipt, "application/json")
+        return report
+
+
 def handler(event):
     spec = event.get("input") or {}
     task = spec.get("task") if isinstance(spec, dict) else None
@@ -380,6 +610,8 @@ def handler(event):
             return run_keyboard_sync(spec)
         if task == "session.extract":
             return run_extraction(spec)
+        if task == "session.render-3d-short":
+            return render_short(spec)
         raise ExtractionError("Unsupported CPU worker job.")
     except ExtractionError as error:
         return {"error": str(error)}

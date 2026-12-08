@@ -2241,22 +2241,23 @@ const server = http.createServer(async (request, response) => {
       sendJson(response, 200, { file });
       return;
     }
-    const directorJobRoute = /^\/api\/director\/(extractions|transcriptions|keyboard-sync)(?:\/(\d+))?$/u.exec(url.pathname);
+    const directorJobRoute = /^\/api\/director\/(extractions|transcriptions|keyboard-sync|shorts)(?:\/(\d+))?$/u.exec(url.pathname);
     if (directorJobRoute && ["GET", "POST"].includes(request.method)) {
       if (request.timev3Auth?.person.experience !== "full") {
         throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
       }
       const [, jobType, jobId] = directorJobRoute;
-      const transcription = jobType === "keyboard-sync" ? "sync" : jobType === "transcriptions";
-      const label = transcription === "sync" ? "keyboard sync" : transcription ? "transcription" : "extraction";
+      const transcription = jobType === "shorts" ? "short" : jobType === "keyboard-sync" ? "sync" : jobType === "transcriptions";
+      const label = transcription === "short" ? "short render" : transcription === "sync" ? "keyboard sync" : transcription ? "transcription" : "extraction";
       if (request.method === "GET" && !jobId) {
         const contentId = url.searchParams.get("contentId");
-        if (transcription) organizer.directorContent(contentId);
+        if (transcription || contentId !== null) organizer.directorContent(contentId);
         sendJson(response, 200, {
           configured: Boolean(directorExtractions && (transcription === true ? runpodTranscription : runpodExtraction)),
           transcriptionConfigured: Boolean(directorExtractions && runpodTranscription),
           jobs: directorExtractions?.list(contentId, transcription) ?? [],
-          sources: (transcription === "sync" ? [] : transcription ? directorExtractions?.audioSources(contentId) : directorExtractions?.sources()) ?? [],
+          ...(!transcription && contentId != null && { latestVideoActivityJobId: directorExtractions?.latestVideoActivityJobId(contentId) ?? null }),
+          sources: (transcription === true ? directorExtractions?.audioSources(contentId) : !transcription ? directorExtractions?.sources(contentId) : []) ?? [],
         });
         return;
       }
@@ -2273,7 +2274,7 @@ const server = http.createServer(async (request, response) => {
         if (!rate.allowed) throw Object.assign(new Error(`Too many ${jobType} started. Try again later.`), { statusCode: 429 });
         const input = (await readJson(request, 8192)) ?? {};
         if (transcription) organizer.directorContent(input.contentId);
-        const job = await (transcription === "sync" ? directorExtractions.sync(input)
+        const job = await (transcription === "short" ? directorExtractions.createShort(input) : transcription === "sync" ? directorExtractions.sync(input)
           : transcription ? directorExtractions.transcribe(input) : directorExtractions.create(input));
         sendJson(response, 202, { job });
       } else {

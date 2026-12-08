@@ -33,3 +33,22 @@ export function reviewSpeechData(data) {
     }),
   };
 }
+
+export function speechWordsInRange(data, startMs, endMs) {
+  const offset = data.recording.audioStartMs;
+  const captions = [];
+  for (const segment of data.segments) {
+    if (segment.endMs + offset <= startMs || segment.startMs + offset >= endMs) continue;
+    const originals = speechOriginalWords(segment);
+    for (const [index, word] of segment.words.entries()) {
+      const parts = (word.corrected ?? originals[index]).match(/\S+/gu) ?? [];
+      const duration = word.endMs - word.startMs;
+      for (const [part, text] of parts.entries()) {
+        const from = Math.max(startMs, offset + word.startMs + Math.round(duration * part / parts.length));
+        const to = Math.min(endMs, offset + word.startMs + Math.round(duration * (part + 1) / parts.length));
+        if (to > from) captions.push({ startMs: from - startMs, endMs: to - startMs, text });
+      }
+    }
+  }
+  return captions.sort((left, right) => left.startMs - right.startMs);
+}

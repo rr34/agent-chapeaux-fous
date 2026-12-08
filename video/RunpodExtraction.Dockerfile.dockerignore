@@ -1,4 +1,11 @@
 **
+!package.json
+!package-lock.json
 !video/
 !video/runpod-extraction/
 !video/runpod-extraction/worker.py
+!video/src/
+!video/src/session-render-worker.mjs
+!video/src/session-timeline.mjs
+!video/src/session-remotion/
+!video/src/session-remotion/*.jsx

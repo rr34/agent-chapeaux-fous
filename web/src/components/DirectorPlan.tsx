@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { api } from "../api";
 import { useApi } from "../hooks";
 import { DirectorRow, type DirectorTrack } from "./DirectorMetadata";
+import type { VideoActivity } from "./DirectorExtraction";
 
 import { DirectorCleanup, type CleanupState, type TimelineFile } from "./DirectorCleanup";
 
@@ -11,8 +12,9 @@ type Studio = {
 type Plan = { plan: { studio?: Studio } | null; version: string };
 const empty: Studio = { orientation: "portrait", opening: "", credits: "", hook: "", trackIds: [] };
 
-export function DirectorPlan({ contentId, recordingId, tracks, files, syncEnabled, extractionEnabled, syncTrackId, onSyncTrackChange, cleanup, onTracksSaved, deletedTrackId }: {
+export function DirectorPlan({ contentId, recordingId, tracks, files, syncEnabled, extractionEnabled, videoActivity, syncTrackId, onSyncTrackChange, cleanup, onTracksSaved, deletedTrackId }: {
   contentId: number; recordingId: number | null; tracks: DirectorTrack[]; files: TimelineFile[]; syncEnabled: boolean; extractionEnabled: boolean;
+  videoActivity: VideoActivity | null;
   syncTrackId: number | null; onSyncTrackChange: (value: number | null) => void; cleanup: ReactNode; onTracksSaved: () => Promise<void>; deletedTrackId: number | null;
 }) {
   const path = `/api/content-items/${contentId}/director-plan`;
@@ -67,7 +69,7 @@ export function DirectorPlan({ contentId, recordingId, tracks, files, syncEnable
     <h2 id="director-cleanup">Clean up</h2>
     {cleanup}
     {data && <DirectorCleanup key={recordingId} contentId={contentId} recordingId={recordingId}
-      files={files} tracks={tracks} syncEnabled={syncEnabled} extractionEnabled={extractionEnabled}
+      files={files} tracks={tracks} syncEnabled={syncEnabled} extractionEnabled={extractionEnabled} videoActivity={videoActivity}
       keyboardId={syncTrackId} onKeyboardChange={onSyncTrackChange} saved={data.plan?.studio}
       busy={busy} onSave={saveCleanup} onTracksSaved={onTracksSaved} deletedTrackId={deletedTrackId} onReload={() => void reload()} />}
     </section>

@@ -1604,7 +1604,7 @@ Agent Director page for that item. The page URL uses the content item's
 primary key and loads its current group and sequence from the Library.
 The page flows through **Sources**, **Clean up**, and **Use in video**. Media,
 text sources, and processing actions use the same row layout. Recordings,
-face crops, and audio link to the item in `content_files_join`. The primary
+video crops, and audio link to the item in `content_files_join`. The primary
 file supplies the card's download, and earlier recording links survive
 replacement. Existing keyboard files and transcript attachments remain
 available under Sources.
@@ -1635,9 +1635,13 @@ range. Both items can reference the same stored bytes. The child's
 `parent_content_id` exposes the relationship in both directions in Network.
 
 Under **Sources**, each upload row lists the attached media with its size
-and duration. The video row marks the current MP4 and retains previous video
-links. An audio upload adds a separate source. Director reads the media
-header in the browser when a stored duration is unavailable.
+and duration. **Video sources** lists the **Main source video** that supplies
+the recording clock, along with previous recordings and video crops. The
+extraction video picker lists eligible MP4s attached to the open item.
+**Rename** updates the attached file's title in Files and uses that title in
+the download link. Director shows the original filename below the link. An
+audio upload adds a separate source. Director reads the media header in the
+browser when a stored duration is unavailable.
 For an existing linked keyboard log, Director reads the capture markers
 from the stored file and saves the measured duration on its file record.
 The keyboard log stays downloadable from Sources.
@@ -1662,22 +1666,32 @@ The original capture remains available for deliberate review and correction.
 An exclusion does not change the original audio or video.
 
 The **Metadata extraction** pass takes an MP4 video source up to 32 GiB
-from R2. Choose the operations you want and draw the face-camera rectangle
-on a local or R2 preview when extracting video.
-The RunPod worker downloads the source once, applies the rectangle at the
-original pixel dimensions, and writes a silent H.264 MP4 and a 16 kHz mono
-WAV. Both assets appear in Files. The job keeps source track offsets for
-syncing later edits and shows download and extraction times. You can close
-Agent Director while the job runs.
+from R2. **Extract a crop** lets you draw a rectangle on a local or R2
+preview. The existing `face_crop` file role identifies extracted crops.
+The crop is a silent H.264 MP4 at the selected pixel dimensions. **Extract
+audio as a separate WAV** saves a 16 kHz mono derivative by itself or in
+the same job. This is sufficient for a recording already framed around the
+speaker. The RunPod worker downloads the source once, saves the chosen
+assets in Files, and records their source offsets and durations.
+
+**Normalize audio loudness** is selected by default when extracting audio.
+For spoken recordings, the worker uses gated integrated loudness to choose
+one gain toward −16 LUFS, with a maximum boost of 18 dB. A peak limiter
+protects against clipping after the gain is applied. Gating ignores quiet
+blocks, and the measurement includes other audible material in the mix.
+Director reports the measured loudness and gain, or 0 dB gain if the track
+has no measurable loudness. Normalization preserves the WAV timing and
+applies to the derivative.
 
 **Transcribe audio with word timestamps** runs multilingual Whisper
 `large-v3` in FP16 on the GPU RunPod endpoint. Choose an audio source when
-running transcription alone. When face/audio extraction and transcription
-are both selected, the GPU worker downloads the MP4 once, runs FFmpeg, and
+running transcription alone. When audio extraction and transcription are
+selected together, the GPU worker downloads the MP4 once, runs FFmpeg, and
 transcribes the extracted WAV in the same job. It loads the model from the
 RunPod cache when available and otherwise downloads the model on first use.
-Face/audio extraction and keyboard sync run on the CPU endpoint when
-transcription is left unchecked. The versioned JSON contains the full text,
+Crop and audio extraction, video activity detection, and keyboard sync use
+the CPU endpoint unless the same job also transcribes its extracted audio.
+The versioned transcript JSON contains the full text,
 ordered segments, each word's start
 and end in milliseconds on the audio playback timeline, and word
 probabilities. The audio duration includes leading and trailing silence.
@@ -1690,6 +1704,16 @@ or confidence scores. Earlier transcript files remain in Files, and the
 job continues when you leave Director. Preferred spellings are stored on
 this browser for the signed-in person and passed as Whisper vocabulary hints.
 Review can jump to the next passage containing a word below 65% confidence.
+
+**Detect video activity** compares downscaled frames twice per second and
+records spans of at least five seconds with little visual change. When
+combined with **Extract a crop**, it analyzes that rectangle on the same
+downloaded recording. On its own, it can analyze the full frame or a
+drawn region. The worker writes a versioned report with the analyzed coverage
+and ranges on the original recording clock. Director validates and saves it
+with the job. The cleanup timeline shows the latest successful scan for the
+current recording. Change the minimum review duration from its default of
+60 seconds or seek to a range without another RunPod job.
 
 **Synchronize keyboard capture against recording audio** uses the Space
 key-downs between matching `sync_start` and `sync_end` records. The first
@@ -1727,6 +1751,18 @@ words, timings, and confidence scores and shows punctuation from the source
 transcript when it can match it to the timed words. **Delete track** removes
 the selected metadata track and its saved edits. Its source media stays in
 the Library.
+
+For **3D speech shorts**, zoom the cleanup timeline with a drag or the
+zoom buttons. Use the visible range, set the start and end from the
+playhead, or enter exact seconds. The short range stays anchored while the
+timeline zooms, and **Play selection** previews it on the recording.
+Choose a speech transcript aligned to that recording and render 1 to 120
+seconds. The CPU RunPod worker reads the requested MP4 range from R2,
+stages that excerpt for Remotion, and renders the original picture and
+audio with Three.js extruded words, synced to the corrected transcript.
+The frame-based animation uses the audio envelope to drive the string and
+word motion. Director records the source range and transcript revision
+with the render job and links the MP4 to the same Library item as an export.
 
 See [RunPod worker deployment](#runpod-worker-deployment) for the publish
 command. Remote frame previews use `GET` from the Agent web origin in the
@@ -1908,7 +1944,9 @@ sudo -H bash scripts/publish-runpod-worker.sh registry.timev3tech.com
 
 Each command prints its tagged image address. Use
 `agent-director-transcription` on the **gpu** Queue endpoint and
-`agent-director-extraction` on **cpu**. The GPU image uses CUDA 12.9 and
+`agent-director-extraction` on **cpu**. The CPU image includes Chromium and
+Remotion for 3D speech shorts. Both images support audio extraction and
+loudness normalization. The GPU image uses CUDA 12.9 and
 cuDNN 9. For cached model weights, set the GPU endpoint’s **Model** field
 to `https://huggingface.co/Systran/faster-whisper-large-v3`. The image can
 also download the public model at runtime.

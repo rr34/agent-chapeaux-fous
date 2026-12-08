@@ -5,17 +5,24 @@ type Size = { width: number; height: number };
 type Point = { x: number; y: number };
 type Rectangle = Point & Size;
 type Crop = Rectangle & { sourceWidth: number; sourceHeight: number };
-type SourceFile = { fileId: number; originalFilename: string | null };
+type ActivityReport = { version: 1; coverageMs: [number, number]; stillRangesMs?: [number, number][] };
+export type VideoActivity = {
+  sourceFileId: number; crop: Crop | null; coverageMs: [number, number]; stillRangesMs: [number, number][];
+};
+type SourceFile = { fileId: number; title?: string | null; originalFilename: string | null };
 type Extraction = {
   id: number; status: "queued" | "preparing" | "rendering" | "complete" | "error" | "cancelled";
-  sourceFilename: string; error: string | null; faceFileId: number | null; audioFileId: number | null;
+  sourceFilename: string; sourceFileId: number; crop: Crop | null;
+  error: string | null; faceFileId: number | null; audioFileId: number | null;
   trackId: number | null; transcriptionError: string | null;
-  timing: { width: number; height: number; downloadMs: number; extractMs: number } | null;
+  videoActivity: ActivityReport | null; videoActivityError: string | null;
+  timing: { width?: number; height?: number; downloadMs: number; extractMs: number } | null;
+  audioNormalization?: { integratedLufs: number | null; gainDb: number; targetLufs: number } | null;
 };
 const endpoint = "/api/director/extractions";
 const pending = (job: Extraction) => ["queued", "preparing", "rendering"].includes(job.status);
 const labels = { queued: "Queued", preparing: "Submitting to RunPod", rendering: "On RunPod",
-  complete: "Saved in Files", error: "Failed", cancelled: "Cancelled" };
+  complete: "Complete", error: "Failed", cancelled: "Cancelled" };
 const even = (value: number) => Math.floor(value / 2) * 2;
 
 function rectangle(a: Point, b: Point): Rectangle {
@@ -110,13 +117,13 @@ function CropPicker({ src, remote, onChange }: { src: string; remote: boolean; o
           anchor.current = null;
         }}
         onPointerCancel={() => { anchor.current = null; }}>
-        <img src={still.url} alt={`Source frame at ${still.time.toFixed(1)} seconds. Drag a rectangle around the face camera.`} draggable={false} />
+        <img src={still.url} alt={`Source frame at ${still.time.toFixed(1)} seconds`} draggable={false} />
         {crop && <div className="director-crop-selection" style={{
           left: `${100 * crop.x / size.width}%`, top: `${100 * crop.y / size.height}%`,
           width: `${100 * crop.width / size.width}%`, height: `${100 * crop.height / size.height}%`,
         }} />}
       </div>
-      <p className="object-editor-note">Draw around the face camera. The same rectangle applies across the recording.</p>
+      <p className="object-editor-note">Draw a rectangle or enter its coordinates. The same crop applies across the recording.</p>
       <div className="director-crop-coordinates">
         {([["x", "Left"], ["y", "Top"], ["width", "Width"], ["height", "Height"]] as const).map(([field, label]) =>
           <label key={field}>{label} (px)<input type="number" min={field === "x" || field === "y" ? 0 : 2} step={2}
@@ -130,46 +137,74 @@ function CropPicker({ src, remote, onChange }: { src: string; remote: boolean; o
   </div>;
 }
 
-export function DirectorExtraction({ open, enabled, transcribe, vocabulary, syncEnabled, keyboardTrackId, localUrl, uploadedId, contentId, attachedId, onAttach, onOutputsSaved, deletedTrackId }: {
+export function DirectorExtraction({ open, extractCrop, extractAudio, normalizeAudio, detectActivity, transcribe, vocabulary, syncEnabled, keyboardTrackId,
+  localUrl, uploadedId, contentId, attachedId, onAttach, onOutputsSaved, onActivityChange, deletedTrackId }: {
   open: boolean; localUrl: string; uploadedId: number | null;
-  enabled: boolean; transcribe: boolean; vocabulary: string[]; syncEnabled: boolean; keyboardTrackId: number | null;
+  extractCrop: boolean; extractAudio: boolean; normalizeAudio: boolean; detectActivity: boolean;
+  transcribe: boolean; vocabulary: string[]; syncEnabled: boolean; keyboardTrackId: number | null;
   contentId?: number; attachedId: number | null; onAttach?: (fileId: number) => Promise<void>;
-  onOutputsSaved?: () => Promise<void>; deletedTrackId: number | null;
+  onOutputsSaved?: () => Promise<void>; onActivityChange: (activity: VideoActivity | null) => void; deletedTrackId: number | null;
 }) {
   const [files, setFiles] = useState<SourceFile[]>([]);
   const [selectedFile, setSelectedFile] = useState<number | null>(null);
   const [remotePreview, setRemotePreview] = useState<{ fileId: number; url: string } | null>(null);
   const [crop, setCrop] = useState<Crop | null>(null);
+  const [restrictActivity, setRestrictActivity] = useState(false);
   const [jobs, setJobs] = useState<Extraction[]>([]);
+  const [savedActivityJob, setSavedActivityJob] = useState<{ id: number; fileId: number } | null>(null);
   const [configured, setConfigured] = useState<{ cpu: boolean; gpu: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [attaching, setAttaching] = useState(false);
   const [error, setError] = useState("");
   const [preview, setPreview] = useState<number | null>(null);
   const submission = useRef<{ key: string; requestId: string } | null>(null);
+  const enabled = extractCrop || extractAudio || detectActivity;
+  const needsCrop = extractCrop || (detectActivity && restrictActivity);
 
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
     const options = { signal: controller.signal };
-    void api<{ configured: boolean; transcriptionConfigured: boolean; jobs: Extraction[]; sources: SourceFile[] }>(
+    void api<{ configured: boolean; transcriptionConfigured: boolean; jobs: Extraction[]; sources: SourceFile[]; latestVideoActivityJobId: number | null }>(
       contentId ? `${endpoint}?contentId=${contentId}` : endpoint, options)
-      .then((result) => { setConfigured({ cpu: result.configured, gpu: result.transcriptionConfigured }); setJobs(result.jobs); setFiles(result.sources); })
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        setConfigured({ cpu: result.configured, gpu: result.transcriptionConfigured });
+        setJobs(result.jobs);
+        setFiles(result.sources);
+        setSavedActivityJob(result.latestVideoActivityJobId && attachedId ? { id: result.latestVideoActivityJobId, fileId: attachedId } : null);
+      })
       .catch((caught) => { if (!controller.signal.aborted) setError(String(caught.message || caught)); });
     return () => controller.abort();
-  }, [open, contentId, deletedTrackId]);
+  }, [open, contentId, attachedId, deletedTrackId]);
 
   useEffect(() => { setSelectedFile(null); setCrop(null); }, [localUrl]);
-  useEffect(() => { if (!open || !enabled) setCrop(null); }, [open, enabled]);
   const remoteFileId = selectedFile ?? (localUrl ? null : attachedId);
+  useEffect(() => { setCrop(null); }, [open, needsCrop, remoteFileId]);
   useEffect(() => {
-    if (!open || !enabled || !remoteFileId) return;
+    if (!open || !needsCrop || !remoteFileId) return;
     const controller = new AbortController();
     void api<{ url: string }>(`/api/files/${remoteFileId}/preview?delivery=url`, { signal: controller.signal })
       .then((result) => setRemotePreview({ fileId: remoteFileId, url: result.url }))
       .catch((caught) => { if (!controller.signal.aborted) setError(String(caught.message || caught)); });
     return () => controller.abort();
-  }, [open, enabled, remoteFileId]);
+  }, [open, needsCrop, remoteFileId]);
+
+  const activityJobId = Math.max(savedActivityJob?.fileId === attachedId ? savedActivityJob?.id ?? 0 : 0,
+    jobs.find((job) => job.sourceFileId === attachedId && job.videoActivity)?.id ?? 0);
+  useEffect(() => {
+    onActivityChange(null);
+    if (!open || !activityJobId || !attachedId) return;
+    const controller = new AbortController();
+    void api<{ job: Extraction }>(`${endpoint}/${activityJobId}`, { signal: controller.signal })
+      .then(({ job }) => {
+        if (controller.signal.aborted || job.sourceFileId !== attachedId || !job.videoActivity?.stillRangesMs) return;
+        onActivityChange({ sourceFileId: job.sourceFileId, crop: job.crop, coverageMs: job.videoActivity.coverageMs,
+          stillRangesMs: job.videoActivity.stillRangesMs });
+      })
+      .catch((caught) => { if (!controller.signal.aborted) setError(String(caught.message || caught)); });
+    return () => controller.abort();
+  }, [open, activityJobId, attachedId, onActivityChange]);
 
   const pendingIds = jobs.filter(pending).map(({ id }) => id).join(",");
   useEffect(() => {
@@ -195,14 +230,16 @@ export function DirectorExtraction({ open, enabled, transcribe, vocabulary, sync
   const syncTrack = syncEnabled ? keyboardTrackId : null;
   const workerReady = transcribe ? configured?.gpu : configured?.cpu;
   async function start() {
-    if (!workerReady || (syncEnabled && !syncTrack) || !crop || !sourceFileId || busy || needsAttachment) return;
+    if (!workerReady || (syncEnabled && !syncTrack) || (needsCrop && !crop) || !sourceFileId || busy || needsAttachment) return;
     setBusy(true);
     setError("");
-    const key = JSON.stringify({ sourceFileId, crop, transcribe, keyboardTrackId: syncTrack, vocabulary: transcribe ? vocabulary : [] });
+    const input = { sourceFileId, contentId, crop: needsCrop ? crop : null, extractCrop, extractAudio, normalizeAudio, detectActivity,
+      transcribe, keyboardTrackId: syncTrack, vocabulary: transcribe ? vocabulary : [] };
+    const key = JSON.stringify(input);
     if (submission.current?.key !== key) submission.current = { key, requestId: crypto.randomUUID() };
     try {
       const result = await api<{ job: Extraction }>(endpoint, {
-        method: "POST", body: JSON.stringify({ requestId: submission.current.requestId, sourceFileId, contentId, crop, transcribe, keyboardTrackId: syncTrack, vocabulary: transcribe ? vocabulary : [] }),
+        method: "POST", body: JSON.stringify({ requestId: submission.current.requestId, ...input }),
       });
       setJobs((previous) => [result.job, ...previous.filter(({ id }) => id !== result.job.id)]);
       submission.current = null;
@@ -217,31 +254,34 @@ export function DirectorExtraction({ open, enabled, transcribe, vocabulary, sync
       onChange={(event) => {
         setSelectedFile(Number(event.target.value) || null); setCrop(null); setError("");
       }}>
-      <option value="">{localUrl ? "Use selected video" : attachedId ? "Use current video" : "Choose an uploaded video"}</option>
+      <option value="">{localUrl ? "Use selected video" : attachedId ? "Use main source video" : "Choose an attached video"}</option>
       {files.map((file) => <option key={file.fileId} value={file.fileId}>
-        #{file.fileId} {file.originalFilename || "Video"}
+        #{file.fileId} {file.title || file.originalFilename || "Video"}
       </option>)}
     </select></label>}
     {needsAttachment && sourceFileId && onAttach && <div className="director-actions">
       <button type="button" className="button button--quiet" disabled={attaching} onClick={async () => {
         setAttaching(true);
         try { await onAttach(sourceFileId); } finally { setAttaching(false); }
-      }}>{attachedId ? "Set as current video" : "Attach video"}</button>
+      }}>{attachedId ? "Set as main source video" : "Attach video"}</button>
     </div>}
-    {open && sourceUrl && <CropPicker key={sourceUrl} src={sourceUrl} remote={Boolean(remoteFileId)} onChange={setCrop} />}
+    {detectActivity && !extractCrop && <label className="object-editor-check"><input type="checkbox" checked={restrictActivity}
+      onChange={(event) => setRestrictActivity(event.target.checked)} />Use a crop for activity detection</label>}
+    {detectActivity && <p className="object-editor-note">Detect visual changes {needsCrop ? "inside the selected crop" : "across the full source frame"}.</p>}
+    {open && needsCrop && sourceUrl && <CropPicker key={sourceUrl} src={sourceUrl} remote={Boolean(remoteFileId)} onChange={setCrop} />}
     {workerReady === false && <p className="object-editor-note">
       Set up the RunPod {transcribe ? "GPU transcription" : "CPU extraction"} endpoint to run this pass.
     </p>}
     {syncEnabled && !syncTrack && <p className="object-editor-note">Choose a keyboard capture under Keyboard synchronization.</p>}
-    {crop && !sourceFileId && <p className="object-editor-note">Upload the selected MP4 before extracting.</p>}
+    {localUrl && !sourceFileId && <p className="object-editor-note">Upload the selected MP4 before running the pass.</p>}
     <div className="director-actions"><button className="button" type="button"
-      disabled={(syncEnabled && !syncTrack) || !workerReady || !crop || !sourceFileId || busy || Boolean(pendingIds) || needsAttachment} onClick={() => void start()}>
+      disabled={(syncEnabled && !syncTrack) || !workerReady || (needsCrop && !crop) || !sourceFileId || busy || Boolean(pendingIds) || needsAttachment} onClick={() => void start()}>
       {busy ? "Submitting…" : "Run extraction pass"}
     </button></div>
     </>}
     {error && <p className="inline-error" role="alert">{error}</p>}
     {jobs.length > 0 && <ul className="director-jobs" aria-label="Media extraction jobs" aria-live="polite">{jobs.map((job) => {
-      const hasOutputs = job.faceFileId != null && job.audioFileId != null;
+      const hasOutputs = job.faceFileId != null || job.audioFileId != null;
       const expanded = open && preview === job.id;
       const message = job.error || (job.transcriptionError ? `Transcription failed. ${job.transcriptionError}` : "");
       return <li key={job.id}>
@@ -250,7 +290,12 @@ export function DirectorExtraction({ open, enabled, transcribe, vocabulary, sync
           <span className="director-job-status" data-status={job.status}>{labels[job.status]}</span>
           <div className="director-job-detail">
             {message ? <span className="director-job-note" title={message}>{message}</span> : job.timing && <span className="director-job-note">
-              {job.timing.width} × {job.timing.height} · R2 download {Math.round(job.timing.downloadMs / 1000)}s · extraction {Math.round(job.timing.extractMs / 1000)}s
+              {job.timing.width != null && `${job.timing.width} × ${job.timing.height} · `}
+              R2 download {Math.round(job.timing.downloadMs / 1000)}s · extraction {Math.round(job.timing.extractMs / 1000)}s
+            </span>}
+            {job.videoActivity && <span className="director-job-note">Video activity saved · {job.crop ? "Selected crop" : "Full frame"}</span>}
+            {job.videoActivityError && <span className="director-job-note" title={job.videoActivityError}>
+              Video activity detection failed. {job.videoActivityError}
             </span>}
             {open && hasOutputs && <button type="button" className="director-job-toggle" aria-expanded={expanded}
               onClick={() => setPreview(expanded ? null : job.id)}>{expanded ? "Hide outputs" : "Preview outputs"}</button>}
@@ -259,17 +304,20 @@ export function DirectorExtraction({ open, enabled, transcribe, vocabulary, sync
         {expanded && hasOutputs && <div className="director-job-outputs">
           <div className="director-actions">
             {job.trackId && job.trackId !== deletedTrackId && contentId && <a href={`/api/content-items/${contentId}/metadata-tracks/${job.trackId}/data`}>Download timed transcript</a>}
-            <button type="button" className="button button--quiet" onClick={() =>
-              void downloadAuthenticated(`/api/files/${job.faceFileId}/download`, "face.mp4").catch((caught) => setError(String(caught.message || caught)))}>
-              Download face video
-            </button>
-            <button type="button" className="button button--quiet" onClick={() =>
+            {job.faceFileId != null && <button type="button" className="button button--quiet" onClick={() =>
+              void downloadAuthenticated(`/api/files/${job.faceFileId}/download`, "crop.mp4").catch((caught) => setError(String(caught.message || caught)))}>
+              Download crop
+            </button>}
+            {job.audioFileId != null && <button type="button" className="button button--quiet" onClick={() =>
               void downloadAuthenticated(`/api/files/${job.audioFileId}/download`, "audio.wav").catch((caught) => setError(String(caught.message || caught)))}>
               Download audio
-            </button>
+            </button>}
           </div>
-          <video controls playsInline preload="metadata" aria-label="Cropped face video" src={`/api/files/${job.faceFileId}/preview`} />
-          <audio controls preload="metadata" aria-label="Extracted audio" src={`/api/files/${job.audioFileId}/preview`} />
+          {job.faceFileId != null && <video controls playsInline preload="metadata" aria-label="Cropped video" src={`/api/files/${job.faceFileId}/preview`} />}
+          {job.audioFileId != null && <audio controls preload="metadata" aria-label="Extracted audio" src={`/api/files/${job.audioFileId}/preview`} />}
+          {job.audioNormalization && <p className="object-editor-note">{job.audioNormalization.integratedLufs == null
+            ? "No measurable loudness. Audio gain stayed at 0 dB."
+            : `Measured ${job.audioNormalization.integratedLufs} LUFS · ${job.audioNormalization.gainDb > 0 ? "+" : ""}${job.audioNormalization.gainDb} dB gain`}</p>}
         </div>}
       </li>;
     })}</ul>}

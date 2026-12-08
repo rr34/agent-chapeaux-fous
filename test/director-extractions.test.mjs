@@ -118,7 +118,7 @@ test("transcription verifies the staged bytes and commits the track before remov
 });
 
 test("the combined pass saves both media outputs, the transcript, and keyboard candidates", async () => {
-  const input = { requestId, sourceFileId: 42, sourceFilename: "source.mp4", transcribe: true,
+  const input = { requestId, sourceFileId: 42, sourceFilename: "source.mp4", transcribe: true, detectActivity: true,
     keyboardSync: {
       trackId: 78, trackRevision: 2,
       patterns: { first: [{ keyboardUs: 10_000, offsetsMs: [0, 150, 360] }], last: [] },
@@ -130,6 +130,7 @@ test("the combined pass saves both media outputs, the transcript, and keyboard c
   const result = {
     face: { bytes: 80 }, audio: { bytes: 90 }, sourceDurationMs: 8000, faceDurationMs: 8000,
     audioDurationMs: 7900, audioStartMs: 100, width: 4, height: 4,
+    videoActivity: { version: 1, coverageMs: [0, 8000], stillRangesMs: [[1000, 8000]] },
     syncMatches: { first: [{ keyboardUs: 10_000, sourceUs: 190_000, score: 0.8 }], last: [], checks: [] },
     transcription: { version: 1, requestId, durationMs: 7900, wordCount: 0,
       transcript: { bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") } },
@@ -168,9 +169,116 @@ test("the combined pass saves both media outputs, the transcript, and keyboard c
   director.row = () => row;
   const job = await director.finish(9, input, result);
   assert.equal(job.trackId, 19);
+  assert.deepEqual(job.videoActivity, result.videoActivity);
   assert.deepEqual(JSON.parse(row.input_json).keyboardSync.matches, result.syncMatches);
   assert.deepEqual(links, [[4, 42, "recording"], [4, 44, "face_crop"], [4, 45, "extracted_audio"]]);
   assert.deepEqual(removed, ["transcript.json"]);
+});
+
+test("activity-only extraction persists verified ranges without creating media outputs", async () => {
+  const input = { requestId, sourceFileId: 42, sourceFilename: "source.mp4", crop: null,
+    extractCrop: false, detectActivity: true, keys: { receipt: "result.json" } };
+  const activity = { version: 1, coverageMs: [1000, 60_000], stillRangesMs: [[5000, 25_000], [40_000, 60_000]] };
+  const report = { version: 1, requestId, sourceDurationMs: 61_000, videoActivity: activity };
+  const receipt = Buffer.from(JSON.stringify(report));
+  let row = { video_job_id: 9, content_id: 4, status: "rendering", input_json: JSON.stringify(input) };
+  const director = new DirectorExtractions({
+    r2: {
+      stat: async (key) => { assert.equal(key, "result.json"); return { byte_size: receipt.length }; },
+      open: async () => [receipt],
+    },
+    store: { requireReady: () => ({
+      exec() {},
+      prepare(sql) {
+        return {
+          all: () => [row],
+          run(fileId, json) {
+            if (sql.includes("UPDATE video_jobs")) row = { ...row, status: "complete", output_file_id: fileId, input_json: json };
+          },
+        };
+      },
+    }) },
+  });
+  director.row = () => row;
+  director.recordEvent = () => {};
+  director.fail = (id, message) => ({ id, message });
+  assert.deepEqual(await director.finish(9, input, { ...report, videoActivity: {
+    ...activity, stillRangesMs: [[0, 25_000]],
+  } }), { id: 9, message: "The video activity report did not match the recording." });
+  const job = await director.refresh(row);
+  assert.equal(job.faceFileId, null);
+  assert.equal(job.audioFileId, null);
+  assert.deepEqual(job.videoActivity, activity);
+  assert.deepEqual(director.list(4)[0].videoActivity, { version: 1, coverageMs: [1000, 60_000] });
+  assert.deepEqual((await director.status(9)).videoActivity, activity);
+});
+
+test("short render takes corrected words from the selected recording range and saves the export", async () => {
+  let job;
+  let receipt;
+  const submissions = [];
+  const links = [];
+  const track = { kind: "speech", revision: 3, data: { recording: { fileId: 42, audioStartMs: 1000 }, segments: [
+    { startMs: 6000, endMs: 11_000, text: "First build system", words: [
+      { word: "First", startMs: 6000, endMs: 8000 },
+      { word: "build", corrected: "set up", startMs: 8000, endMs: 10_000 },
+      { word: "system", startMs: 10_000, endMs: 11_000 },
+    ] },
+  ] } };
+  const service = new DirectorExtractions({
+    runpod: { endpointId: "cpu", async submit(spec) { submissions.push(spec); return { id: "run-1" }; } },
+    tracks: { read: () => track },
+    ledger: {
+      file: () => ({ original_filename: "recording.mp4", storage_provider: "r2", storage_bucket: "test",
+        storage_path: "source.mp4", media_kind: "video", mime_type: "video/mp4", duration_ms: 800_000 }),
+      r2FileByKey: () => null,
+      registerFile: ({ durationMs, width, height }) => {
+        assert.deepEqual([durationMs, width, height], [3000, 1080, 1620]);
+        return { fileId: 22 };
+      },
+    },
+    r2: {
+      bucket: "test", signDownload: async () => "signed-source", signUpload: async (key) => ({ url: key }),
+      stat: async (key) => ({ byte_size: key.endsWith("result.json") ? receipt.length : 1200 }),
+      open: async () => [receipt],
+    },
+    store: { requireReady: () => ({
+      exec() {},
+      prepare(sql) {
+        return {
+          get(...values) {
+            if (sql.includes("FROM content_items")) return { primary_file_id: 42 };
+            if (sql.includes("INSERT INTO video_jobs")) {
+              job = { video_job_id: 9, content_id: 4, template: values[0], input_json: values[1], status: "preparing" };
+            }
+            return job;
+          },
+          run(...values) {
+            if (sql.includes("SET input_json")) Object.assign(job, { input_json: values[0], status: "rendering" });
+            if (sql.includes("SET status = 'complete'")) Object.assign(job, { output_file_id: values[0], status: "complete" });
+            if (sql.includes("INSERT INTO content_files_join")) links.push(values);
+            return { changes: 1 };
+          },
+        };
+      },
+    }) },
+  });
+  service.recordEvent = () => {};
+  const input = { requestId, contentId: 4, trackId: 8, trackRevision: 3, sourceFileId: 42,
+    startMs: 8500, endMs: 11_500, orientation: "portrait" };
+  assert.equal((await service.createShort(input)).status, "rendering");
+  assert.equal((await service.createShort(input)).id, 9);
+  assert.equal(submissions.length, 1);
+  assert.equal(submissions[0].task, "session.render-3d-short");
+  assert.deepEqual(submissions[0].captions, [
+    { startMs: 0, endMs: 500, text: "First" }, { startMs: 500, endMs: 1500, text: "set" },
+    { startMs: 1500, endMs: 2500, text: "up" }, { startMs: 2500, endMs: 3000, text: "system" },
+  ]);
+  receipt = Buffer.from(JSON.stringify({ version: 1, requestId, startMs: 8500, endMs: 11_500,
+    durationMs: 3000, width: 1080, height: 1620, video: { bytes: 1200, sha256: "a".repeat(64) } }));
+  assert.equal((await service.status(9, "short")).outputFileId, 22);
+  assert.equal((await service.status(9, "short")).status, "complete");
+  assert.deepEqual(links, [[4, 22, "export"]]);
 });
 
 test("new jobs route to CPU or GPU and persist the endpoint selected at submission", async () => {

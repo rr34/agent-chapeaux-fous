@@ -4,6 +4,7 @@ import {
   interpolate, registerRoot, staticFile, useCurrentFrame, useVideoConfig,
 } from "remotion";
 import { lastCueAt, sessionFrames } from "../session-timeline.mjs";
+import { SpeechWords } from "./SpeechWords.jsx";
 
 const dimensions = (input) => input.orientation === "landscape"
   ? { width: 1620, height: 1080 }
@@ -97,6 +98,29 @@ function SessionBody({ input, frames }) {
   </AbsoluteFill>;
 }
 
+function SpeechShort({ input, frames }) {
+  const frame = useCurrentFrame();
+  const { fps, width, height } = useVideoConfig();
+  const time = (frames.start + frame) * 1000 / fps;
+  const wordIndex = lastCueAt(input.captions, time + 0.01);
+  const cue = input.captions[wordIndex];
+  const word = cue && time < cue.endMs + 130 ? cue.text : "";
+  const landscape = width > height;
+  return <AbsoluteFill style={{ display: "grid", padding: 36, gap: 18,
+    background: "radial-gradient(ellipse at 50% 75%, #153747, #100f1b 72%)",
+    ...(landscape ? { gridTemplateColumns: "minmax(0, 1fr) minmax(0, .9fr)" }
+      : { gridTemplateRows: "minmax(0, 1fr) 470px" }) }}>
+    <div style={{ overflow: "hidden", background: "#080a10", borderRadius: 22 }}>
+      <Footage input={input} start={frames.start} />
+    </div>
+    <div style={{ placeSelf: "center stretch", height: landscape ? 470 : "100%" }}>
+      <SpeechWords width={landscape ? Math.floor((width - 90) * 0.9 / 1.9) : width - 72} height={470}
+        word={word} wordIndex={wordIndex} ageMs={cue ? time - cue.startMs : 0}
+        energy={input.audioLevels?.[frame] ?? 0} frame={frame} />
+    </div>
+  </AbsoluteFill>;
+}
+
 function SessionVideo({ input, fps }) {
   const frames = sessionFrames(input, fps);
   const cover = coverFrames(input, fps);
@@ -108,7 +132,7 @@ function SessionVideo({ input, fps }) {
       <TitleCard label="Vibe coding" title={input.opening} />
     </Sequence>}
     <Sequence from={cover + frames.opening} durationInFrames={frames.body}>
-      <SessionBody input={input} frames={frames} />
+      {input.style === "speech-3d" ? <SpeechShort input={input} frames={frames} /> : <SessionBody input={input} frames={frames} />}
     </Sequence>
     {frames.credits > 0 && <Sequence from={cover + frames.opening + frames.body} durationInFrames={frames.credits}>
       <TitleCard label="Credits" title={input.voice.length

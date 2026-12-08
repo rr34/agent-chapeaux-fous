@@ -3,7 +3,9 @@ import { keyboardClock, type Anchor } from "../../../src/director-keyboard-clock
 import { api } from "../api";
 import { useApi } from "../hooks";
 import { DirectorRow, type DirectorTrack } from "./DirectorMetadata";
+import type { VideoActivity } from "./DirectorExtraction";
 import { DirectorSpeechTranscript } from "./DirectorSpeechTranscript";
+import { DirectorShort, type ShortRange } from "./DirectorShort";
 
 type KeyboardAlignment = { trackId: number; recordingFileId: number; trackRevision?: number; first: Anchor; last: Anchor; intermediate?: Anchor[] };
 type SyncPointInput = { id: string; keyboard: string; recording: string };
@@ -15,7 +17,7 @@ export type CleanupState = {
   cleanup?: { version: 1; recordingFileId: number; durationUs: number; transcripts: Transcript[] };
 };
 export type TimelineFile = {
-  fileId: number; filename: string | null; sourceOffsetMs: number | null; durationMs: number | null;
+  fileId: number; title?: string | null; filename: string | null; sourceOffsetMs: number | null; durationMs: number | null;
 };
 type Range = [number, number];
 type Lane = { key: string; label: string; ranges: Range[]; aligned: boolean; coverage?: Range };
@@ -54,9 +56,10 @@ function sameSyncPoint(left: Anchor, right: Anchor) {
   return left.keyboardUs === right.keyboardUs && left.sourceUs === right.sourceUs;
 }
 
-export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, syncEnabled, extractionEnabled, keyboardId, onKeyboardChange, busy, onSave, onReload, onTracksSaved, deletedTrackId }: {
+export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, syncEnabled, extractionEnabled, videoActivity, keyboardId, onKeyboardChange, busy, onSave, onReload, onTracksSaved, deletedTrackId }: {
   contentId: number; recordingId: number | null; files: TimelineFile[]; tracks: DirectorTrack[]; saved?: CleanupState;
   syncEnabled: boolean; extractionEnabled: boolean; keyboardId: number | null;
+  videoActivity: VideoActivity | null;
   onKeyboardChange: (value: number | null) => void; busy: boolean; onSave: (values: CleanupState, scope: "keyboard" | "cleanup") => Promise<void>; onReload: () => void; onTracksSaved: () => Promise<void>; deletedTrackId: number | null;
 }) {
   const alignment = saved?.keyboard?.recordingFileId === recordingId ? saved?.keyboard : undefined;
@@ -67,8 +70,12 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
   const [intermediate, setIntermediate] = useState(() => intermediateInputs(alignment));
   const [detectedDuration, setDetectedDuration] = useState(0);
   const [position, setPosition] = useState(0);
+  const [shortRange, setShortRange] = useState<ShortRange>([null, null]);
+  const [minimumStillSeconds, setMinimumStillSeconds] = useState("60");
+  const [stillLimit, setStillLimit] = useState(20);
   const video = useRef<HTMLVideoElement>(null);
   const pendingSeek = useRef<number | null>(null);
+  const previewEnd = useRef<number | null>(null);
   const [activities, setActivities] = useState<Record<number, Activity>>({});
   const [activityFailure, setActivityFailure] = useState("");
   const [transcriptId, setTranscriptId] = useState(0);
@@ -93,6 +100,7 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
   const transcriptRevision = transcript?.revision;
   const view = useApi<TrackView>(transcript ? `${base}/${transcript.id}?revision=${transcriptRevision}` : null);
   const active = files.find((file) => file.fileId === recordingId);
+  const videoScan = videoActivity?.sourceFileId === recordingId ? videoActivity : null;
   const duration = (active?.durationMs ?? (detectedDuration || latest?.sourceDurationMs || 0)) * 1000;
   const savedTranscripts: Transcript[] = saved?.cleanup && saved.cleanup.recordingFileId === recordingId ? saved.cleanup.transcripts : [];
   const stored = savedTranscripts.find(({ trackId, revision }) => trackId === transcriptId && revision === transcriptRevision);
@@ -191,6 +199,7 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
 
   function seek(us: number) {
     if (!video.current) return;
+    previewEnd.current = null;
     const time = Math.max(0, duration > 0 ? Math.min(duration, us) : us) / usPerSecond;
     if (video.current.readyState > 0) video.current.currentTime = time;
     else { pendingSeek.current = time; video.current.load(); }
@@ -204,6 +213,15 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
       const rect = player.getBoundingClientRect();
       if (rect.top < 0 || rect.bottom > window.innerHeight) player.scrollIntoView({ block: "center" });
     }
+  }
+
+  async function playShort(start: number, end: number) {
+    const player = video.current;
+    if (!player) throw new Error("The original recording is unavailable.");
+    seekForReview(start);
+    previewEnd.current = end;
+    try { await player.play(); }
+    catch (error) { previewEnd.current = null; throw error; }
   }
 
   async function detect() {
@@ -301,9 +319,15 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
   const lanes: Lane[] = files.map((file) => {
     const offset = file.fileId === recordingId ? 0 : file.sourceOffsetMs == null ? null : file.sourceOffsetMs * 1000;
     const length = file.fileId === recordingId ? duration : (file.durationMs ?? 0) * 1000;
-    return { key: `file:${file.fileId}`, label: file.filename ?? `File #${file.fileId}`,
+    const displayName = file.title && file.title !== file.filename ? file.title : null;
+    return { key: `file:${file.fileId}`, label: displayName ?? (file.fileId === recordingId ? "Main source video" : file.filename ?? `File #${file.fileId}`),
       ranges: offset != null && length > 0 ? [[offset, offset + length] as Range] : [], aligned: offset != null };
   });
+  const stillRanges = videoScan?.stillRangesMs
+    .filter(([start, end]) => end - start >= Math.max(5, Number(minimumStillSeconds) || 60) * 1000)
+    .map(([start, end]): Range => [start * 1000, end * 1000]) ?? [];
+  if (videoScan) lanes.push({ key: "video-activity", label: videoScan.crop ? "Little change in crop" : "Little change in full frame",
+    ranges: stillRanges, aligned: true, coverage: [videoScan.coverageMs[0] * 1000, videoScan.coverageMs[1] * 1000] });
   const shownTranscripts: Record<number, Transcript> = { ...Object.fromEntries(savedTranscripts.map((track) => [track.trackId, track])), ...drafts };
   const speechTracks: { track: DirectorTrack; offsetMs: number }[] = [];
   for (const track of tracks) {
@@ -473,7 +497,7 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
     </DirectorRow>}
     <DirectorRow title="Cleanup timeline">
       {recordingId ? <>
-        <video ref={video} controls preload="metadata" aria-label="Original recording" src={`/api/files/${recordingId}/preview`}
+        <video ref={video} controls preload="metadata" aria-label="Main source video" src={`/api/files/${recordingId}/preview`}
           onLoadedMetadata={(event) => {
             const player = event.currentTarget;
             if (Number.isFinite(player.duration)) setDetectedDuration(Math.round(player.duration * 1000));
@@ -481,8 +505,40 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
               player.currentTime = Number.isFinite(player.duration) ? Math.min(player.duration, pendingSeek.current) : pendingSeek.current;
               pendingSeek.current = null;
             }
-          }} onTimeUpdate={(event) => setPosition(Math.round(event.currentTarget.currentTime * usPerSecond))} />
-        {duration > 0 && <Timeline duration={duration} position={position} lanes={lanes} seek={seek} />}
+          }} onTimeUpdate={(event) => {
+            const player = event.currentTarget;
+            const time = Math.round(player.currentTime * usPerSecond);
+            if (previewEnd.current != null && time >= previewEnd.current) {
+              const end = previewEnd.current;
+              player.pause();
+              seek(end);
+            } else setPosition(time);
+          }} />
+        {duration > 0 && <>
+          <Timeline duration={duration} position={position} lanes={lanes} seek={seek} shortRange={shortRange} setShortRange={setShortRange} />
+          <DirectorShort contentId={contentId} recordingId={recordingId} duration={duration} position={position}
+            range={shortRange} setRange={setShortRange} play={playShort} onSaved={onTracksSaved}
+            tracks={speechTracks.map(({ track }) => track).filter(({ id, revision }) =>
+              activities[id]?.revision === revision && activities[id].recording?.fileId === recordingId)} />
+        </>}
+        {videoScan && <div className="director-operation">
+          <label>Minimum time with little visual change (seconds)
+            <input type="number" min={5} step={1} value={minimumStillSeconds} onChange={(event) => {
+              setMinimumStillSeconds(event.target.value);
+              setStillLimit(20);
+            }} />
+          </label>
+          {videoScan.crop && <p className="object-editor-note">
+            Analyzed crop {videoScan.crop.width} × {videoScan.crop.height} at {videoScan.crop.x}, {videoScan.crop.y}.
+          </p>}
+          {stillRanges.length ? <ul>{stillRanges.slice(0, stillLimit).map(([start, end]) => <li key={start}>
+            <button className="button button--quiet" type="button" onClick={() => seekForReview(start)}>
+              {seconds(start)} to {seconds(end)} · {seconds(end - start)} long
+            </button>
+          </li>)}</ul> : <p className="object-editor-note">No ranges meet this duration.</p>}
+          {stillRanges.length > stillLimit && <button className="button button--quiet" type="button"
+            onClick={() => setStillLimit((limit) => limit + 20)}>Show more ranges</button>}
+        </div>}
         {speechTracks.length > 0 && <DirectorSpeechTranscript contentId={contentId} sources={speechTracks}
           player={video} seek={seek} onSaved={onTracksSaved} />}
         {speechTracks.length === 0 && tracks.some(({ id, kind }) => kind === "speech" && activities[id]) &&
@@ -497,9 +553,9 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
   </>;
 }
 
-function Timeline({ duration, position, lanes, seek }: {
+function Timeline({ duration, position, lanes, seek, shortRange, setShortRange }: {
   duration: number; position: number; lanes: Lane[];
-  seek: (time: number) => void;
+  seek: (time: number) => void; shortRange: ShortRange; setShortRange: (value: ShortRange) => void;
 }) {
   const [zoom, setZoom] = useState<Range | null>(null);
   const [selection, setSelection] = useState<Range | null>(null);
@@ -550,11 +606,28 @@ function Timeline({ duration, position, lanes, seek }: {
   const sliderMin = Math.max(0, Math.min(duration, left));
   const sliderMax = Math.max(0, Math.min(duration, right));
   const sliderValue = Math.min(sliderMax, Math.max(sliderMin, position));
+  const [shortStart, shortEnd] = shortRange;
+
+  function zoomAroundPlayhead(multiplier: number) {
+    const span = Math.min(fullRight - fullLeft, Math.max(Math.min(usPerSecond, duration), (right - left) * multiplier));
+    const center = position >= left && position <= right ? position : (left + right) / 2;
+    const start = Math.max(fullLeft, Math.min(fullRight - span, center - span / 2));
+    applyZoom([start, start + span]);
+  }
 
   return <div className="director-timeline">
     <div className="director-timeline-tools">
       <span className="object-editor-note">Click to seek. Drag across a lane to zoom all lanes.</span>
+      <button className="button button--quiet" type="button" disabled={right - left <= usPerSecond}
+        onClick={() => zoomAroundPlayhead(0.5)}>Zoom in</button>
+      <button className="button button--quiet" type="button" disabled={!zoomed}
+        onClick={() => zoomAroundPlayhead(2)}>Zoom out</button>
       {zoomed && <button className="button button--quiet" type="button" onClick={() => applyZoom(null)}>Full recording</button>}
+      {zoomed && sliderMin < sliderMax && <button className="button button--quiet" type="button" onClick={() =>
+        setShortRange([Math.ceil(sliderMin / 1000) * 1000, Math.floor(sliderMax / 1000) * 1000])}>Use zoom range for short</button>}
+      {shortStart != null && shortEnd != null && shortStart >= 0 && shortEnd <= duration && shortStart < shortEnd &&
+        (shortStart !== left || shortEnd !== right) && <button className="button button--quiet" type="button"
+          onClick={() => applyZoom([shortStart, shortEnd])}>Zoom to short</button>}
     </div>
     <details>
       <summary>Set zoom range</summary>
@@ -613,6 +686,8 @@ function Timeline({ duration, position, lanes, seek }: {
           <i className="director-timeline-coverage" style={bandStyle(...coverage)} />}
         {ranges.filter(([start, end]) => start <= right && end >= left).map(([start, end], index) => <i
           key={index} className="director-timeline-activity" style={bandStyle(start, end)} />)}
+        {shortStart != null && shortEnd != null && shortStart < shortEnd && shortStart < right && shortEnd > left &&
+          <i className="director-timeline-short" style={bandStyle(shortStart, shortEnd)} />}
         {selection && <i className="director-timeline-selection" style={bandStyle(...selection)} />}
         {position >= left && position <= right && <i className="director-timeline-position" style={{ left: `${percent(position)}%` }} />}
       </button>

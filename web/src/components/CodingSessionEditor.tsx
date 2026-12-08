@@ -1,13 +1,14 @@
 import { useCallback, useMemo, useEffect, useRef, useState, type ReactNode } from "react";
 import { uploadDirectorSource } from "../r2-multipart";
-import { DirectorExtraction } from "./DirectorExtraction";
+import { DirectorExtraction, type VideoActivity } from "./DirectorExtraction";
 import { api } from "../api";
 import { useApi } from "../hooks";
 import { DirectorKeyboardFileExtraction, DirectorRow, DirectorTextImport, DirectorTrackRow, trackKinds, type DirectorTrackList } from "./DirectorMetadata";
 import { DirectorPlan } from "./DirectorPlan";
 
 type DirectorFile = {
-  fileId: number; role: string; filename: string | null; mediaKind: string; byteSize: number | null; durationMs: number | null; sourceOffsetMs: number | null;
+  fileId: number; role: string; title: string | null; filename: string | null; mediaKind: string;
+  byteSize: number | null; durationMs: number | null; sourceOffsetMs: number | null;
 };
 export type DirectorContent = { id: number; title: string; groupName: string; sequence: number | null; primaryFileId: number | null };
 const sourceLabels = {
@@ -29,8 +30,8 @@ function sourceDuration(milliseconds: number) {
   return (fields[0] ? fields : fields.slice(1)).map((field) => String(field).padStart(2, "0")).join(":");
 }
 
-function SourceDetails({ title, href, filename, byteSize, duration, children }: {
-  title: string; href: string; filename: string; byteSize: number | null; duration?: string; children?: ReactNode;
+function SourceDetails({ title, href, downloadLabel, byteSize, duration, action, children }: {
+  title: string; href: string; downloadLabel: string; byteSize: number | null; duration?: string; action?: ReactNode; children?: ReactNode;
 }) {
   return <div className="director-source-facts">
     <div className="director-source-heading">
@@ -38,21 +39,52 @@ function SourceDetails({ title, href, filename, byteSize, duration, children }: 
       <span>{sourceSize(byteSize)}</span>
       {duration && <span>{duration}</span>}
     </div>
-    <a href={href}>{filename}</a>
+    <div className="director-actions"><a href={href}>{downloadLabel}</a>{action}</div>
     {children}
   </div>;
 }
 
-function SourceFileDetails({ file, title }: { file: DirectorFile; title: string }) {
+function SourceFileDetails({ file, title, onRenamed }: {
+  file: DirectorFile; title: string; onRenamed: (fileId: number, name: string) => void;
+}) {
   const [detected, setDetected] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
+  const [draft, setDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const displayName = file.title && file.title !== file.filename ? file.title : null;
+  const downloadLabel = `Download ${displayName ?? title.toLowerCase()}`;
   const duration = file.durationMs ?? detected;
   const Media = file.mediaKind === "video" ? "video" : file.mediaKind === "audio" ? "audio" : null;
   const durationLabel = duration != null ? sourceDuration(duration)
     : Media && !failed ? "Reading duration…"
       : Media || file.role === "keyboard_capture" ? "Duration unavailable" : undefined;
   return <SourceDetails title={title} href={`/api/files/${file.fileId}/download`}
-    filename={file.filename || `File #${file.fileId}`} byteSize={file.byteSize} duration={durationLabel}>
+    downloadLabel={downloadLabel} byteSize={file.byteSize} duration={durationLabel} action={draft == null && <button className="button button--quiet" type="button"
+      aria-label={`Rename ${displayName ?? title.toLowerCase()}${file.filename ? ` (${file.filename})` : ""}`}
+      onClick={() => setDraft(displayName ?? title)}>Rename</button>}>
+    {file.filename && <small className="object-editor-note">{file.filename}</small>}
+    {draft != null && <form className="director-actions" onSubmit={async (event) => {
+        event.preventDefault();
+        if (saving || !draft.trim()) return;
+        setSaving(true);
+        setError("");
+        try {
+          const { file: saved } = await api<{ file: { title: string } }>(`/api/files/${file.fileId}`, {
+            method: "PATCH", body: JSON.stringify({ title: draft.trim() }),
+          });
+          onRenamed(file.fileId, saved.title);
+          setDraft(null);
+        } catch (caught) { setError(caught instanceof Error ? caught.message : String(caught)); }
+        finally { setSaving(false); }
+      }}>
+      <label>Display name<input autoFocus required maxLength={200} disabled={saving} value={draft}
+        onChange={(event) => setDraft(event.target.value)} /></label>
+      <button className="button button--quiet" type="submit" disabled={saving || !draft.trim()}>{saving ? "Saving…" : "Save name"}</button>
+      <button className="button button--quiet" type="button" disabled={saving}
+        onClick={() => { setDraft(null); setError(""); }}>Cancel</button>
+    </form>}
+    {error && <p className="inline-error" role="alert">{error}</p>}
     {Media && duration == null && !failed && <Media hidden preload="metadata" src={`/api/files/${file.fileId}/preview`}
       onError={() => setFailed(true)} onLoadedMetadata={(event) => {
         const length = event.currentTarget.duration;
@@ -116,7 +148,7 @@ function DirectorSourceUpload({ kind, replacing = false, onSelect, onSaved }: {
       {busy
         ? <button className="button button--quiet" type="button" onClick={() => controller.current?.abort()}>Pause upload</button>
         : <button className="button button--quiet" type="button" onClick={() => void upload()}>
-          {message ? "Resume upload" : replacing ? "Replace current video" : labels.button}
+          {message ? "Resume upload" : replacing ? "Replace main source video" : labels.button}
         </button>}
     </div>}
     {busy && <progress value={progress} max={1} aria-label={`Uploading ${kind}`} />}
@@ -140,6 +172,10 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const [extractVideo, setExtractVideo] = useState(false);
+  const [extractAudio, setExtractAudio] = useState(false);
+  const [normalizeAudio, setNormalizeAudio] = useState(true);
+  const [detectActivity, setDetectActivity] = useState(false);
+  const [videoActivity, setVideoActivity] = useState<VideoActivity | null>(null);
   const [transcribeAudio, setTranscribeAudio] = useState(false);
   const [syncKeyboard, setSyncKeyboard] = useState(false);
   const [syncTrackId, setSyncTrackId] = useState<number | null>(null);
@@ -200,7 +236,7 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
   }, [recording]);
 
   const fileNames: Record<string, string> = { primary: "Primary file", recording: "Video source", keyboard_capture: "Attached keyboard capture",
-    transcript: "Transcript file", face_crop: "Face crop", extracted_audio: "Extracted audio", source_audio: "Source audio",
+    transcript: "Transcript file", face_crop: "Video crop", extracted_audio: "Extracted audio", source_audio: "Source audio",
     cover: "Cover", export: "Export", summary: "Summary" };
   const distinctFiles = new Map<number, DirectorFile>();
   for (const file of files) {
@@ -208,7 +244,8 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
   }
   const attachedFiles = [...distinctFiles.values()];
   const videoSources = attachedFiles.filter((file) =>
-    file.mediaKind === "video" && (file.role === "recording" || file.fileId === attachedId));
+    file.mediaKind === "video" && (file.role === "recording" || file.role === "face_crop" || file.fileId === attachedId))
+    .sort((left, right) => Number(right.fileId === attachedId) - Number(left.fileId === attachedId));
   const audioSources = attachedFiles.filter((file) => file.mediaKind === "audio");
   const textFiles = attachedFiles.filter((file) => ["keyboard_capture", "transcript", "summary"].includes(file.role));
   const unprocessedKeyboardFiles = textFiles.filter(({ fileId, role }) => role === "keyboard_capture"
@@ -217,37 +254,43 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
 
   function sourceTextLink(track: typeof tracks[number]) {
     return <SourceDetails key={track.id} title={trackKinds[track.kind]} href={`${tracksUrl}/${track.id}/original`}
-      filename={track.originalFilename ?? track.label} byteSize={track.byteSize}
+      downloadLabel={track.originalFilename ?? track.label} byteSize={track.byteSize}
       duration={track.durationMs == null ? undefined : sourceDuration(track.durationMs)} />;
+  }
+
+  function sourceFile(file: DirectorFile, title = fileNames[file.role] ?? file.role) {
+    return <SourceFileDetails key={file.fileId} file={file} title={title} onRenamed={(fileId, name) => {
+      sources.setData((current) => current && { ...current, files: current.files.map((entry) =>
+        entry.fileId === fileId ? { ...entry, title: name } : entry) });
+      void sources.reload();
+    }} />;
   }
 
   return <div className="coding-session-fields">
     <section className="director-stage" aria-labelledby="director-sources">
       <h2 id="director-sources">Sources</h2>
-      <DirectorRow title="Video source">
-        {videoSources.map((file) => <SourceFileDetails key={file.fileId} file={file}
-          title={file.fileId === attachedId ? "Current video" : "Previous video"} />)}
+      <DirectorRow title="Video sources">
+        {videoSources.map((file) => sourceFile(file, file.fileId === attachedId ? "Main source video"
+          : file.role === "recording" ? "Previous source video" : undefined))}
         <DirectorSourceUpload kind="recording" replacing={attachedId !== null}
           onSelect={(file) => { setRecording(file); setUploadedRecordingId(null); }}
           onSaved={(id) => { setUploadedRecordingId(id); void attachRecording(id); }} />
       </DirectorRow>
       <DirectorRow title="Audio sources">
-        {audioSources.map((file) => <SourceFileDetails key={file.fileId} file={file} title={fileNames[file.role] ?? file.role} />)}
+        {audioSources.map((file) => sourceFile(file))}
         <DirectorSourceUpload kind="audio" onSelect={(file) => { pendingAudio.current = file; }}
           onSaved={(id) => void attachAudio(id)} />
         {unattachedAudio != null && <div><button type="button" className="button button--quiet"
           onClick={() => void attachAudio(unattachedAudio)}>Attach uploaded audio</button></div>}
       </DirectorRow>
       <DirectorRow title="Text sources">
-        {textFiles.filter((file) => file.role !== "transcript").map((file) =>
-          <SourceFileDetails key={file.fileId} file={file} title={fileNames[file.role] ?? file.role} />)}
+        {textFiles.filter((file) => file.role !== "transcript").map((file) => sourceFile(file))}
         <DirectorTextImport endpoint={tracksUrl} onSaved={refreshAll}>
           {tracks.filter((track) => track.kind === "text" || track.kind === "keyboard").filter((track) => track.fileId == null).map(sourceTextLink)}
         </DirectorTextImport>
       </DirectorRow>
       <DirectorRow title="Transcripts">
-        {textFiles.filter((file) => file.role === "transcript").map((file) =>
-          <SourceFileDetails key={file.fileId} file={file} title={fileNames[file.role] ?? file.role} />)}
+        {textFiles.filter((file) => file.role === "transcript").map((file) => sourceFile(file))}
         {(["chat", "terminal"] as const).map((kind) => <DirectorTextImport key={kind} sourceKind={kind}
           endpoint={tracksUrl} onSaved={refreshAll}>
           {tracks.filter((track) => track.kind === kind).map(sourceTextLink)}
@@ -256,15 +299,22 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
       {attachError && <p className="inline-error" role="alert">{attachError}</p>}
       {sources.error != null && <p className="inline-error" role="alert">{String(sources.error)}</p>}
       {otherFiles.length > 0 && <DirectorRow title="Other files">
-        {otherFiles.map((file) => <SourceFileDetails key={file.fileId} file={file} title={fileNames[file.role] ?? file.role} />)}
+        {otherFiles.map((file) => sourceFile(file))}
       </DirectorRow>}
     </section>
 
-    <DirectorPlan contentId={contentId} recordingId={attachedId} tracks={tracks} files={attachedFiles} syncEnabled={syncKeyboard} extractionEnabled={extractVideo}
+    <DirectorPlan contentId={contentId} recordingId={attachedId} tracks={tracks} files={attachedFiles} syncEnabled={syncKeyboard}
+      extractionEnabled={extractVideo || extractAudio || detectActivity} videoActivity={videoActivity}
       syncTrackId={syncTrackId} onSyncTrackChange={setSyncTrackId} onTracksSaved={refreshAll} deletedTrackId={deletedTrackId} cleanup={<>
       <DirectorRow title="Metadata extraction">
         <label className="object-editor-check"><input type="checkbox" checked={extractVideo}
-          onChange={(event) => setExtractVideo(event.target.checked)} />Extract face video and audio</label>
+          onChange={(event) => setExtractVideo(event.target.checked)} />Extract a crop</label>
+        <label className="object-editor-check"><input type="checkbox" checked={extractAudio}
+          onChange={(event) => setExtractAudio(event.target.checked)} />Extract audio as a separate WAV</label>
+        {extractAudio && <label className="object-editor-check"><input type="checkbox" checked={normalizeAudio}
+          onChange={(event) => setNormalizeAudio(event.target.checked)} />Normalize audio loudness</label>}
+        <label className="object-editor-check"><input type="checkbox" checked={detectActivity}
+          onChange={(event) => setDetectActivity(event.target.checked)} />Detect video activity</label>
         <label className="object-editor-check"><input type="checkbox" checked={transcribeAudio}
           onChange={(event) => setTranscribeAudio(event.target.checked)} />Transcribe audio with word timestamps</label>
         <label className="object-editor-check"><input type="checkbox" checked={syncKeyboard}
@@ -276,15 +326,16 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
               if (vocabularyKey) localStorage.setItem(vocabularyKey, event.target.value);
             }} />
         </label>}
-        {extractVideo && (transcribeAudio || syncKeyboard) && <p className="object-editor-note">
+        {extractAudio && (transcribeAudio || syncKeyboard) && <p className="object-editor-note">
           The pass uses the extracted audio for {transcribeAudio && syncKeyboard ? "transcription and keyboard sync" : transcribeAudio ? "transcription" : "keyboard sync"}.
         </p>}
-        <DirectorExtraction open enabled={extractVideo} transcribe={transcribeAudio} vocabulary={vocabulary}
+        <DirectorExtraction open extractCrop={extractVideo} extractAudio={extractAudio} normalizeAudio={extractAudio && normalizeAudio}
+          detectActivity={detectActivity} transcribe={extractAudio && transcribeAudio} vocabulary={vocabulary}
           syncEnabled={syncKeyboard} keyboardTrackId={syncTrackId}
           localUrl={recordingUrl} uploadedId={uploadedRecordingId}
           contentId={contentId} attachedId={attachedId} onAttach={attachRecording}
-          onOutputsSaved={refreshAll} deletedTrackId={deletedTrackId} />
-        <DirectorTranscription enabled={transcribeAudio && !extractVideo} vocabulary={vocabulary} contentId={contentId} extractedAudio={selectedAudio}
+          onOutputsSaved={refreshAll} onActivityChange={setVideoActivity} deletedTrackId={deletedTrackId} />
+        <DirectorTranscription enabled={transcribeAudio && !extractAudio} vocabulary={vocabulary} contentId={contentId} extractedAudio={selectedAudio}
           attachedAudio={audioSources}
           onSaved={refreshAll} deletedTrackId={deletedTrackId} />
       </DirectorRow>
