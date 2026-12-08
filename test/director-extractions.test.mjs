@@ -213,56 +213,119 @@ test("activity-only extraction persists verified ranges without creating media o
   assert.deepEqual((await director.status(9)).videoActivity, activity);
 });
 
-test("audio analysis saves four files against the source and compares one recording-clock frame", async () => {
+test("audio analysis verifies, stores searchable chunks, and deletes only staging after commit", async () => {
   const tools = ["ffmpeg", "scipy", "librosa", "analyserNode"];
+  const frameCount = 2049;
   const input = { requestId, sourceFileId: 42, sourceFilename: "recording.mp4",
-    keys: { audio: "audio.wav", ...Object.fromEntries(tools.map((tool) => [tool, `${tool}.json`])) } };
+    keys: { audio: "audio.wav", receipt: "result.json", ...Object.fromEntries(tools.map((tool) => [tool, `${tool}.json`])) } };
   const buffers = new Map([[input.keys.audio, Buffer.alloc(160)]]);
-  const hash = "a".repeat(64);
   const artifacts = Object.fromEntries(tools.map((tool, index) => {
-    const prefix = JSON.stringify({ columns: ["value"] }).slice(0, -1) + ',"frames":[\n';
-    const body = Buffer.from(prefix + ` [0]`.padEnd(127) + "\n" + `,[${index + 1}]`.padEnd(127) + "\n]}\n");
+    const prefix = JSON.stringify({ version: 1, analyzer: tool, sourceFileId: 42, toolVersion: "test", columns: ["value"],
+      timebase: "recording_elapsed_ms", firstFrameMs: 364, hopMs: 64, frameCount, rowBytes: 128 }).slice(0, -1) + ',"frames":[\n';
+    const rows = Array.from({ length: frameCount }, (_, frame) =>
+      `${frame ? "," : " "}[${frame + index}]`.padEnd(127) + "\n");
+    const body = Buffer.from(prefix + rows.join("") + "]}\n");
     buffers.set(input.keys[tool], body);
-    return [tool, { frameDataOffset: prefix.length, bytes: body.length, sha256: hash }];
+    return [tool, { frameDataOffset: prefix.length, bytes: body.length, sha256: createHash("sha256").update(body).digest("hex") }];
   }));
   const files = new Map();
+  const tracks = new Map();
   const links = [];
-  const reads = [];
+  const removed = [];
+  let committed = false;
+  let activeShort = false;
   let row = { video_job_id: 9, content_id: 4, template: "director-audio-analysis-v1", status: "rendering", input_json: JSON.stringify(input) };
   const service = new DirectorExtractions({
     ledger: {
       file: (id) => files.get(id), r2FileByKey: () => null,
       registerFile(file) {
+        assert.equal(file.mediaKind, "audio");
         const fileId = files.size + 1;
         files.set(fileId, { storage_provider: file.storageProvider, storage_bucket: file.storageBucket, storage_path: file.storagePath });
         return { fileId };
       },
     },
     r2: { bucket: "test", stat: async (key) => ({ byte_size: buffers.get(key).length }),
-      async open(key, { start, end }) { reads.push([key, start, end]); return [buffers.get(key).subarray(start, end + 1)]; } },
-    store: { requireReady: () => ({ exec() {}, prepare(sql) { return { run(...args) {
-      if (sql.includes("UPDATE video_jobs")) row = { ...row, status: "complete", output_file_id: args[0], input_json: args[1] };
-      if (sql.includes("INSERT INTO content_files_join")) links.push(args);
-    } }; } }) },
+      async open(key) { return [buffers.get(key).subarray(0, 257), buffers.get(key).subarray(257)]; },
+      async remove(key) { assert.ok(committed); removed.push(key); } },
+    store: { requireReady: () => ({
+      exec(sql) { if (sql === "COMMIT") committed = true; },
+      prepare(sql) {
+        return {
+          get(id, tool, first) {
+            if (sql.includes("SELECT video_job_id FROM video_jobs")) return activeShort ? { video_job_id: 22 } : undefined;
+            return { original_text: tracks.get(`${id}:${tool}:${first}`) };
+          },
+          run(...args) {
+            if (sql.includes("SET status = 'complete'")) row = { ...row, status: "complete", output_file_id: args[0], input_json: args[1] };
+            if (sql.includes("INSERT INTO content_files_join")) links.push(args);
+            if (sql.includes("UPDATE files SET purged_at_utc")) files.get(args[2]).purged_at_utc = args[0];
+            if (sql.includes("INSERT INTO content_metadata_tracks")) {
+              const [fileId, , , text, , searchText, id, tool, first] = args;
+              assert.equal(fileId, 42);
+              assert.equal(Boolean(searchText), first === 0);
+              tracks.set(`${id}:${tool}:${first}`, text);
+            }
+            return { changes: 1 };
+          },
+        };
+      },
+    }) },
   });
   service.row = () => row;
   service.recordEvent = () => {};
-  const job = await service.finishAudioAnalysis(9, input, { version: 1, requestId, sourceFileId: 42,
-    sourceDurationMs: 428, audioStartMs: 300, audioDurationMs: 128, audioNormalization: { integratedLufs: -20, targetLufs: -16, gainDb: 4 },
-    grid: { hopMs: 64, rowBytes: 128, frameCount: 2 }, artifacts, audio: { bytes: 160, sha256: hash } });
+  const receipt = { version: 1, requestId, sourceFileId: 42,
+    sourceDurationMs: 300 + frameCount * 64, audioStartMs: 300, audioDurationMs: frameCount * 64,
+    audioNormalization: { integratedLufs: -20, targetLufs: -16, gainDb: 4 },
+    grid: { hopMs: 64, rowBytes: 128, frameCount }, artifacts, audio: { bytes: 160, sha256: "a".repeat(64) } };
+  await assert.rejects(service.finishAudioAnalysis(9, input, {
+    ...receipt, artifacts: { ...artifacts, scipy: { ...artifacts.scipy, sha256: "b".repeat(64) } },
+  }), /did not match its job receipt/u);
+  assert.equal(tracks.size, 0);
+  assert.deepEqual(removed, []);
+  const job = await service.finishAudioAnalysis(9, input, receipt);
   assert.equal(job.audioFileId, 1);
-  assert.equal(Object.keys(job.artifacts).length, 4);
+  assert.equal(job.storedAsMetadata, true);
+  assert.equal(tracks.size, 8);
   assert.deepEqual(links, [[4, 1, "extracted_audio"]]);
-  const comparison = await service.compareAudioAnalysis(9, 425);
-  assert.equal(comparison.sourceMs, 428);
-  assert.deepEqual(comparison.measurements.map(({ values }) => values[0]), [1, 2, 3, 4]);
-  assert.equal(reads.length, 8);
-  assert.ok(reads.every(([key, start, end]) => end - start + 1 < buffers.get(key).length));
+  assert.deepEqual(removed, [...tools.map((tool) => input.keys[tool]), input.keys.receipt]);
+  const comparison = await service.compareAudioAnalysis(9, receipt.sourceDurationMs - 1);
+  assert.equal(comparison.sourceMs, receipt.sourceDurationMs);
+  assert.deepEqual(comparison.measurements.map(({ values }) => values[0]), [2048, 2049, 2050, 2051]);
+  const download = service.downloadAudioAnalysis(9, "scipy");
+  assert.equal(download.bytes, buffers.get(input.keys.scipy).length);
+  assert.equal([...download.chunks].join(""), buffers.get(input.keys.scipy).toString("utf8"));
+
+  const legacyArtifacts = Object.fromEntries(tools.map((tool, index) => {
+    const fileId = index + 10;
+    const { sha256, bytes, frameDataOffset } = artifacts[tool];
+    files.set(fileId, { storage_provider: "r2", storage_bucket: "test", storage_path: input.keys[tool],
+      mime_type: "application/json", sha256, byte_size: bytes });
+    return [tool, { fileId, frameDataOffset }];
+  }));
+  const { grid, sourceDurationMs, audioDurationMs, audioStartMs } = receipt;
+  row = { ...row, video_job_id: 10, completed_at_utc: "2026-12-02T00:00:00.000Z", input_json: JSON.stringify({
+    ...input, audioFileId: 1, analysis: { grid, artifacts: legacyArtifacts }, timing: { sourceDurationMs, audioDurationMs, audioStartMs },
+  }) };
+  removed.length = 0;
+  committed = false;
+  activeShort = true;
+  await assert.rejects(service.migrateAudioAnalysis(10), /active short render/u);
+  assert.equal(tracks.size, 8);
+  assert.deepEqual(removed, []);
+  activeShort = false;
+  assert.equal((await service.migrateAudioAnalysis(10)).storedAsMetadata, true);
+  assert.equal(tracks.size, 16);
+  assert.ok(tools.every((tool) => files.get(legacyArtifacts[tool].fileId).purged_at_utc));
+  assert.equal(files.get(1).purged_at_utc, undefined);
+  assert.equal(removed.length, 5);
+
 });
 
 test("short render uses saved analysis, takes corrected words from the selected range, and saves the export", async () => {
   let job;
   let receipt;
+  let metadata = false;
   const submissions = [];
   const links = [];
   const track = { kind: "speech", revision: 3, data: { recording: { fileId: 42, audioStartMs: 1000 }, segments: [
@@ -295,6 +358,9 @@ test("short render uses saved analysis, takes corrected words from the selected 
         return {
           get(...values) {
             if (sql.includes("FROM content_items")) return { primary_file_id: 42 };
+            if (sql.includes("SELECT original_text FROM content_metadata_tracks")) {
+              return { original_text: " ".repeat(400) + (" [1]".padEnd(127) + "\n").repeat(2048) };
+            }
             if (sql.includes("INSERT INTO video_jobs")) {
               job = { video_job_id: 9, content_id: 4, template: values[0], input_json: values[1], status: "preparing" };
             }
@@ -316,8 +382,14 @@ test("short render uses saved analysis, takes corrected words from the selected 
   service.audioAnalysisRows = (sourceFileId, id) => {
     assert.deepEqual([sourceFileId, id], [42, 18]);
     return [{ video_job_id: id, status: "complete", input_json: JSON.stringify({ audioFileId: 50,
-      timing: { audioStartMs: 1000, audioDurationMs: 799000 }, analysis: { grid: { frameCount: 12485, hopMs: 64, rowBytes: 128 }, artifacts } }) }];
+      timing: { audioStartMs: 1000, audioDurationMs: 799000 }, analysis: {
+        grid: { frameCount: 12485, hopMs: 64, rowBytes: 128 },
+        ...(metadata ? { storage: "metadata", artifacts: Object.fromEntries(Object.keys(artifacts).map((tool) =>
+          [tool, { columns: ["value"], frameDataOffset: 400 }])) } : { artifacts }),
+      } }) }];
   };
+  const readJob = service.row.bind(service);
+  service.row = (id, kind, lock) => id === 18 ? service.audioAnalysisRows(42, id)[0] : readJob(id, kind, lock);
   const input = { requestId, contentId: 4, trackId: 8, trackRevision: 3, sourceFileId: 42, analysisJobId: 18,
     startMs: 8500, endMs: 11_500, orientation: "portrait" };
   assert.equal((await service.createShort(input)).status, "rendering");
@@ -335,6 +407,14 @@ test("short render uses saved analysis, takes corrected words from the selected 
   assert.equal((await service.status(9, "short")).outputFileId, 22);
   assert.equal((await service.status(9, "short")).status, "complete");
   assert.deepEqual(links, [[4, 22, "export"]]);
+
+  metadata = true;
+  job = null;
+  assert.equal((await service.createShort(input)).status, "rendering");
+  assert.equal(submissions[1].analysis.firstFrame, 116);
+  assert.equal(submissions[1].analysis.artifacts, undefined);
+  assert.deepEqual(submissions[1].analysis.measurements.ffmpeg, Array.from({ length: 50 }, () => [1]));
+
 });
 
 test("new jobs route to CPU or GPU and persist the endpoint selected at submission", async () => {

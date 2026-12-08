@@ -1903,7 +1903,7 @@ export class Ledger {
       throw new Error("File list limit must be an integer from 1 to 500");
     }
     const selectedQuery = String(query ?? "").trim();
-    const conditions = [];
+    const conditions = ["file.purged_at_utc IS NULL"];
     const values = [];
     if (mediaKind != null) {
       const selectedMediaKind = String(mediaKind);
@@ -1926,7 +1926,7 @@ export class Ledger {
     const sql = `
       SELECT file.*
       FROM files AS file
-      ${conditions.length ? `WHERE ${conditions.join(" AND ")}` : ""}
+      WHERE ${conditions.join(" AND ")}
       ORDER BY file.created_at_utc DESC, file.file_id DESC
       LIMIT ?${musicMetadataOnly ? " OFFSET ?" : ""}
     `;

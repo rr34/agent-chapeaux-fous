@@ -377,8 +377,12 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
       {results.loading && <p className="object-editor-note" role="status">Loading tracks…</p>}
       {results.error != null && <p className="inline-error" role="alert">{String(results.error)}</p>}
       {query && !results.loading && results.data && visibleTracks.length === 0 && <p>No matching tracks.</p>}
-      {visibleTracks.map((track) => <DirectorTrackRow key={track.id} endpoint={tracksUrl} keyboardTextEndpoint={keyboardTextUrl}
-        track={track} onSaved={refreshAll} onDeleted={trackDeleted} />)}
+      {visibleTracks.map((track) => track.kind === "audio_analysis"
+        ? <DirectorRow key={track.id} title={track.label} detail={"Audio analysis"}>
+          <a href={`/api/director/audio-analysis/${track.analysisJobId}/download/${track.analysisTool}`}>Download {track.label} JSON</a>
+        </DirectorRow>
+        : <DirectorTrackRow key={track.id} endpoint={tracksUrl} keyboardTextEndpoint={keyboardTextUrl}
+          track={track} onSaved={refreshAll} onDeleted={trackDeleted} />)}
       {results.data?.hasMore && <p className="object-editor-note">Showing the first 200 tracks. Search to narrow the list.</p>}
     </>} />
   </div>;

@@ -49,7 +49,7 @@ export async function verifyDatabase(database, integrityConnection = null) {
   for (const [table, index, columns] of [
     ["files", "files_fulltext", ["title", "description", "original_filename"]],
     ["activity_events", "activity_events_fulltext", ["name", "content_text", "source"]],
-    ["metadata_tracks", "metadata_tracks_fulltext", ["original_text", "search_text"]],
+    [schemaVersion >= 81 ? "content_metadata_tracks" : "metadata_tracks", "metadata_tracks_fulltext", ["original_text", "search_text"]],
   ]) {
     const physicalPrefix = schemaVersion >= 72 ? personDataTablePrefix : legacyPersonDataTablePrefix;
     const physicalTable = schemaVersion >= 70 ? `${physicalPrefix}${table}` : table;

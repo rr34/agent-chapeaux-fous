@@ -390,29 +390,40 @@ export async function assertMigrationSpecificIntegrity(
   connection, migration, databaseName, schemaVersion = migration.version,
 ) {
   if (schemaVersion >= 70 && migration.version < 70) return;
-  if (migration.version === 80) {
+  if (migration.version === 81) {
+    await connection.query("SELECT analysis_job_id, analysis_tool, analysis_first_frame FROM content_metadata_tracks LIMIT 0");
+    const [fields] = await connection.query(`SELECT COLUMN_NAME FROM information_schema.STATISTICS
+      WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'p_content_metadata_tracks'
+        AND INDEX_NAME = 'content_metadata_analysis_chunk' AND NON_UNIQUE = 0
+      ORDER BY SEQ_IN_INDEX`, [databaseName]);
+    if (fields.map(({ COLUMN_NAME }) => COLUMN_NAME).join(",") !== "person_id,analysis_job_id,analysis_tool,analysis_first_frame") {
+      throw new Error("Migration 0081 is missing the unique audio analysis chunk index");
+    }
+  }
+  const trackTable = schemaVersion >= 81 ? "content_metadata_tracks" : "metadata_tracks";
+  if (migration.version === 80 || migration.version === 81) {
     const [triggers] = await connection.query(`
       SELECT TRIGGER_NAME, EVENT_MANIPULATION FROM information_schema.TRIGGERS
-      WHERE TRIGGER_SCHEMA = ? AND EVENT_OBJECT_TABLE = 'p_metadata_tracks' AND ACTION_TIMING = 'BEFORE'
-    `, [databaseName]);
+      WHERE TRIGGER_SCHEMA = ? AND EVENT_OBJECT_TABLE = ? AND ACTION_TIMING = 'BEFORE'
+    `, [databaseName, `p_${trackTable}`]);
     const ownership = new Map(triggers.map((row) => [row.TRIGGER_NAME, row.EVENT_MANIPULATION]));
     if (ownership.get("t3_person_insert_metadata_tracks") !== "INSERT"
       || ownership.get("t3_person_update_metadata_tracks") !== "UPDATE") {
       throw new Error("Migration 0080 is missing metadata track ownership triggers");
     }
   }
-  if (migration.version === 79) {
+  if (migration.version === 79 || migration.version === 81) {
     const [fields] = await connection.query(`SELECT COLUMN_NAME FROM information_schema.COLUMNS
-      WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'metadata_tracks' AND DATA_TYPE = 'longtext'
-        AND COLUMN_NAME IN ('original_text', 'track_json', 'search_text')`, [databaseName]);
+      WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND DATA_TYPE = 'longtext'
+        AND COLUMN_NAME IN ('original_text', 'track_json', 'search_text')`, [databaseName, trackTable]);
     const [indexes] = await connection.query(`SELECT COLUMN_NAME FROM information_schema.STATISTICS
-      WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'p_metadata_tracks'
+      WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
         AND INDEX_TYPE = 'FULLTEXT' AND INDEX_NAME = 'metadata_tracks_fulltext'
-      ORDER BY SEQ_IN_INDEX`, [databaseName]);
+      ORDER BY SEQ_IN_INDEX`, [databaseName, `p_${trackTable}`]);
     if (fields.length !== 3 || indexes.map((row) => row.COLUMN_NAME).join(",") !== "original_text,search_text") {
       throw new Error("Migration 0079 is missing the track payloads or search index");
     }
-    await connection.query("SELECT track_id FROM metadata_tracks LIMIT 0");
+    await connection.query(`SELECT track_id FROM ${trackTable} LIMIT 0`);
   }
   if (migration.version === 78) {
     const retiredObjects = retiredPaymentTables.flatMap((table) => [table, `p_${table}`]);

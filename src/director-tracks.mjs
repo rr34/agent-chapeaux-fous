@@ -42,6 +42,7 @@ function publicTrack(row) {
     updatedAt: row.updated_at_utc,
     timingRevision: row.timing_revision == null ? null : Number(row.timing_revision),
     byteSize: row.source_bytes == null ? null : Number(row.source_bytes),
+    ...(row.analysis_job_id != null && { analysisJobId: Number(row.analysis_job_id), analysisTool: row.analysis_tool }),
     durationMs: row.source_duration_ms == null ? null : Number(row.source_duration_ms),
   };
 }
@@ -274,13 +275,14 @@ export class DirectorTracks {
     const search = String(query ?? "").trim();
     if (search.length > 200) throw invalid("Search text is too long.");
     const rows = this.database.prepare(`
-      SELECT ${trackColumns}, OCTET_LENGTH(track.original_text) AS source_bytes,
+      SELECT ${trackColumns}, track.analysis_job_id, track.analysis_tool, OCTET_LENGTH(track.original_text) AS source_bytes,
         JSON_VALUE(track.track_json, '$.timingRevision') AS timing_revision,
         CASE WHEN track.track_kind = 'keyboard' THEN
           (CAST(JSON_VALUE(track.track_json, '$.endUs') AS SIGNED)
             - CAST(JSON_VALUE(track.track_json, '$.startUs') AS SIGNED)) DIV 1000
         END AS source_duration_ms
-      FROM metadata_tracks AS track WHERE ${inContent}
+      FROM content_metadata_tracks AS track WHERE ${inContent}
+        AND (track.analysis_job_id IS NULL ${search ? "OR track.analysis_first_frame = 0" : ""})
       ${search ? `AND ((track.track_kind = 'keyboard' AND INSTR(LOWER(track.search_text), LOWER(?)) > 0)
         OR (track.track_kind <> 'keyboard' AND MATCH(track.original_text, track.search_text) AGAINST (? IN NATURAL LANGUAGE MODE)))` : ""}
       ORDER BY track.track_id LIMIT 201
@@ -291,7 +293,7 @@ export class DirectorTracks {
   read(contentId, trackId) {
     const row = this.database.prepare(`
       SELECT ${trackColumns}, original_text, track_json, JSON_VALUE(track.track_json, '$.timingRevision') AS timing_revision
-      FROM metadata_tracks AS track WHERE track.track_id = ? AND ${inContent}
+      FROM content_metadata_tracks AS track WHERE track.track_id = ? AND track.analysis_job_id IS NULL AND ${inContent}
     `).get(trackId, contentId, contentId);
     if (!row) throw invalid("Metadata track not found.", 404);
     return { ...publicTrack(row), originalText: row.original_text, data: JSON.parse(row.track_json) };
@@ -315,9 +317,9 @@ export class DirectorTracks {
       if (!database.prepare("SELECT content_id FROM content_items WHERE content_id = ? FOR UPDATE").get(contentId)) {
         throw invalid("Library item not found.", 404);
       }
-      const existing = database.prepare(`SELECT ${trackColumns} FROM metadata_tracks WHERE import_key = ?`).get(key);
+      const existing = database.prepare(`SELECT ${trackColumns} FROM content_metadata_tracks WHERE import_key = ?`).get(key);
       const track = publicTrack(existing ?? database.prepare(`
-        INSERT INTO metadata_tracks (content_id, track_kind, label, original_filename, original_text, track_json, search_text, import_key)
+        INSERT INTO content_metadata_tracks (content_id, track_kind, label, original_filename, original_text, track_json, search_text, import_key)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${trackColumns}
       `).get(contentId, kind, name, filename, original, encodeTrack(data),
         kind === "keyboard" ? keyboardSearchText(data) : "", key));
@@ -434,7 +436,7 @@ export class DirectorTracks {
     const file = linked();
     if (!file) throw invalid("Attach the keyboard file to this Library item first.", 404);
     const key = createHash("sha256").update(`director-keyboard-file:${fileId}`).digest("hex");
-    const find = () => database.prepare(`SELECT ${trackColumns} FROM metadata_tracks WHERE import_key = ?`).get(key);
+    const find = () => database.prepare(`SELECT ${trackColumns} FROM content_metadata_tracks WHERE import_key = ?`).get(key);
     const existing = find();
     if (existing) return publicTrack(existing);
     const original = await this.keyboardOriginal({ fileId });
@@ -444,7 +446,7 @@ export class DirectorTracks {
       if (!linked(true)) throw invalid("The attached keyboard file changed.", 409);
       const previous = find();
       const track = publicTrack(previous ?? database.prepare(`
-        INSERT INTO metadata_tracks (file_id, track_kind, label, original_filename, track_json, search_text, import_key)
+        INSERT INTO content_metadata_tracks (file_id, track_kind, label, original_filename, track_json, search_text, import_key)
         VALUES (?, 'keyboard', ?, ?, ?, ?, ?) RETURNING ${trackColumns}
       `).get(fileId, file.original_filename ?? "Keyboard capture", file.original_filename,
         encodeTrack(data), keyboardSearchText(data), key));
@@ -460,7 +462,7 @@ export class DirectorTracks {
   // The caller owns the job transaction so its receipt and track commit together.
   saveTranscription(fileId, label, data) {
     const row = this.database.prepare(`
-      INSERT INTO metadata_tracks (file_id, track_kind, label, track_json, search_text)
+      INSERT INTO content_metadata_tracks (file_id, track_kind, label, track_json, search_text)
       VALUES (?, 'speech', ?, ?, ?) RETURNING ${trackColumns}
     `).get(fileId, label, encodeTrack(data), transcriptText(data));
     const track = publicTrack(row);
@@ -509,7 +511,7 @@ export class DirectorTracks {
     database.exec("START TRANSACTION");
     try {
       const row = database.prepare(`
-        SELECT ${trackColumns} FROM metadata_tracks AS track WHERE track.track_id = ? AND ${inContent}
+        SELECT ${trackColumns} FROM content_metadata_tracks AS track WHERE track.track_id = ? AND track.analysis_job_id IS NULL AND ${inContent}
       `).get(trackId, contentId, contentId);
       if (!row) {
         database.exec("COMMIT");
@@ -525,7 +527,7 @@ export class DirectorTracks {
         )
         ORDER BY item.content_id FOR UPDATE
       `).all(track.contentId ?? contentId, track.fileId);
-      const removed = database.prepare("DELETE FROM metadata_tracks WHERE track_id = ? AND revision = ?").run(trackId, revision);
+      const removed = database.prepare("DELETE FROM content_metadata_tracks WHERE track_id = ? AND revision = ?").run(trackId, revision);
       if (removed.changes !== 1) throw invalid("The track changed. Reopen it before deleting.", 409);
 
       const updatePlan = database.prepare("UPDATE content_items SET director_json = ?, updated_at_utc = ? WHERE content_id = ?");
@@ -556,7 +558,7 @@ export class DirectorTracks {
     database.exec("START TRANSACTION");
     try {
       const changed = database.prepare(`
-        UPDATE metadata_tracks AS track SET track_json = ?, search_text = ?, revision = revision + 1, updated_at_utc = ?
+        UPDATE content_metadata_tracks AS track SET track_json = ?, search_text = ?, revision = revision + 1, updated_at_utc = ?
         WHERE track_id = ? AND revision = ? AND ${inContent}
       `).run(encodeTrack(data), search, new Date().toISOString(), trackId, revision, contentId, contentId);
       if (changed.changes !== 1) throw invalid("The track changed. Reopen it before saving.", 409);

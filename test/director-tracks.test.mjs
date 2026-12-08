@@ -294,7 +294,7 @@ test("removing a transcript updates every referencing plan and removes job downl
         run(...args) {
           const statement = sql.trim();
           commands.push([statement, ...args]);
-          if (statement.startsWith("DELETE FROM metadata_tracks")) present = false;
+          if (statement.startsWith("DELETE FROM content_metadata_tracks")) present = false;
           return { changes: 1 };
         },
       };

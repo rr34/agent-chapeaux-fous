@@ -11,7 +11,7 @@ type ShortJob = {
 const analyzers = { ffmpeg: "FFmpeg", scipy: "SciPy", librosa: "librosa", analyserNode: "AnalyserNode" };
 type AnalysisTool = keyof typeof analyzers;
 type AnalysisJob = Pick<ShortJob, "id" | "sourceFileId" | "status" | "error"> & {
-  audioFileId: number | null; artifacts: Record<AnalysisTool, { fileId: number }> | null;
+  audioFileId: number | null; storedAsMetadata?: boolean; artifacts: Record<AnalysisTool, { fileId?: number }> | null;
 };
 type Comparison = { sourceMs: number; measurements: { tool: AnalysisTool; columns: string[]; values: (number | null)[] }[] };
 
@@ -81,6 +81,18 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
     finally { setAnalyzing(false); }
   }
 
+  async function storeAnalysis() {
+    if (analyzing || !prepared || prepared.storedAsMetadata) return;
+    setAnalyzing(true);
+    setAnalysisFailure("");
+    try {
+      const { job } = await api<{ job: AnalysisJob }>(`${analysisEndpoint}/${prepared.id}/store`, { method: "POST" });
+      setAnalyses((current) => current && { ...current, jobs: current.jobs.map((old) => old.id === job.id ? job : old) });
+      void onSaved();
+    } catch (caught) { setAnalysisFailure(caught instanceof Error ? caught.message : String(caught)); }
+    finally { setAnalyzing(false); }
+  }
+
   async function compare() {
     if (!prepared || comparing) return;
     setComparing(true);
@@ -122,7 +134,10 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
         <strong>Audio analysis ready</strong>
         {prepared.audioFileId != null && <a href={`/api/files/${prepared.audioFileId}/download`}>Normalized WAV</a>}
         {(Object.keys(analyzers) as AnalysisTool[]).map((tool) => <a key={tool}
-          href={`/api/files/${prepared.artifacts![tool].fileId}/download`}>{analyzers[tool]} JSON</a>)}
+          href={prepared.storedAsMetadata ? `${analysisEndpoint}/${prepared.id}/download/${tool}`
+            : `/api/files/${prepared.artifacts![tool].fileId}/download`}>{analyzers[tool]} JSON</a>)}
+        {!prepared.storedAsMetadata && <button type="button" className="button button--quiet" disabled={analyzing || !!active}
+          onClick={() => void storeAnalysis()}>{analyzing ? "Moving to metadata…" : "Move analysis files to metadata"}</button>}
         <button type="button" className="button button--quiet" disabled={comparing} onClick={() => void compare()}>
           {comparing ? "Reading…" : "Compare at playhead"}
         </button>

@@ -1609,8 +1609,9 @@ file supplies the card's download, and earlier recording links survive
 replacement. Existing keyboard files and transcript attachments remain
 available under Sources.
 
-`metadata_tracks` stores one row per track with an integer primary key and
-exactly one owner, either a Library item or a media file. When Director
+The `content_metadata_tracks` view exposes `p_content_metadata_tracks`.
+Each track has an integer primary key and one owner, either a Library item
+or a media file. When Director
 imports UTF-8 TXT, LOG, JSON, JSONL, NDJSON, or pasted text up to 4 MiB, it
 preserves the original text and filename in MariaDB. Text imports create
 no Files row or R2 object. `track_json` is application-validated `LONGTEXT`
@@ -1685,14 +1686,17 @@ has no measurable loudness. Normalization preserves the WAV timing and
 applies to the derivative.
 
 **Analyze recording audio** runs on the CPU worker for the full main source
-video. It normalizes a separate WAV automatically and saves it under Audio
-sources. Four JSON files record FFmpeg levels, SciPy levels and frequency
-bands, librosa pitch and onsets, and Chromium AnalyserNode frequency bands.
-The analysis job ties the WAV and measurements to the source file. Each JSON
-file records the analyzer version, settings, columns, and a shared 64 ms
-measurement grid on the recording clock. Director can download the four
-files or compare their nearest measurement at the playhead. Completed
-analysis is reusable for the same recording, including subsequent shorts.
+video. It saves a normalized WAV under Audio sources. FFmpeg, SciPy,
+librosa, and Chromium AnalyserNode upload their JSON measurements to
+temporary R2 keys with a size and hash receipt. Director verifies the
+uploads, commits the original text in time-indexed chunks on the source
+video's metadata, then removes the staging objects. Only the WAV gets a
+Files entry. The analyzers share a 64 ms grid on the recording clock.
+Search metadata tracks by analyzer or measurement name, compare the
+nearest frame at the playhead, or download the full original JSON.
+Completed analysis is reusable for the same recording. For older jobs,
+**Move analysis files to metadata** verifies and imports their existing
+JSON before retiring those Files entries and removing the R2 copies.
 
 **Transcribe audio with word timestamps** runs multilingual Whisper
 `large-v3` in FP16 on the GPU RunPod endpoint. Choose an audio source when
@@ -1773,8 +1777,8 @@ playhead, or enter exact seconds. The short range stays anchored while the
 timeline zooms, and **Play selection** previews it on the recording.
 After the recording's audio analysis completes, choose a speech transcript
 aligned to that recording and render 1 to 120 seconds. The CPU RunPod worker
-reads the requested video and normalized audio ranges from R2 and retrieves
-only the corresponding saved measurement rows. Remotion renders the footage
+reads the requested video and normalized audio ranges from R2. Director
+sends only the saved measurement rows overlapping that range. Remotion renders the footage
 with Three.js extruded words timed to the corrected transcript. Levels,
 frequency bands, pitch, and onsets drive the word and string motion. Director
 records the analysis job, source range, and transcript revision with the

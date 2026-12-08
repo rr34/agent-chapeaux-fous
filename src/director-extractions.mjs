@@ -1,15 +1,19 @@
 import { createHash } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { currentPersonId } from "./person-context.mjs";
 import { linkContentFile } from "./content-files.mjs";
 import { validateTranscription } from "./director-tracks.mjs";
 import { speechWordsInRange } from "./director-speech.mjs";
+import { analysisTools, audioMeasurementDownload, audioMeasurementRows, saveAudioMeasurements,
+  stageAudioMeasurements } from "./director-audio-metadata.mjs";
 
 const template = "director-extraction-v1";
 const transcriptTemplate = "director-transcription-v1";
 const syncTemplate = "director-keyboard-sync-v1";
 const shortTemplate = "director-speech-short-v1";
 const analysisTemplate = "director-audio-analysis-v1";
-const analysisTools = ["ffmpeg", "scipy", "librosa", "analyserNode"];
 const jobKinds = { [template]: "extraction", [transcriptTemplate]: "transcription", [syncTemplate]: "keyboard sync",
   [shortTemplate]: "short render", [analysisTemplate]: "audio analysis" };
 const templateFor = (type) => type === "analysis" ? analysisTemplate : type === "short" ? shortTemplate
@@ -129,7 +133,8 @@ function publicJob(row, includeActivityRanges = true) {
     orientation: input.orientation, trackId: input.trackId, trackRevision: input.trackRevision, outputFileId: outputId,
     analysisJobId: input.analysisJobId ?? null };
   if (row.template === analysisTemplate) return { ...common, audioFileId: input.audioFileId ?? null,
-    artifacts: input.analysis?.artifacts ?? null, sourceDurationMs: input.timing?.sourceDurationMs ?? null };
+    artifacts: input.analysis?.artifacts ?? null, storedAsMetadata: input.analysis?.storage === "metadata",
+    sourceDurationMs: input.timing?.sourceDurationMs ?? null };
   if (row.template === transcriptTemplate) {
     return { ...common, transcriptFileId: outputId, trackId: input.trackId ?? null, wordCount: input.wordCount ?? null };
   }
@@ -316,9 +321,12 @@ export class DirectorExtractions {
   pendingIds() {
     return this.database.prepare(`
       SELECT video_job_id, template FROM video_jobs
-      WHERE ((renderer = 'other' AND template IN (?, ?, ?, ?)) OR (renderer = 'remotion' AND template = ?))
-        AND status IN ('preparing', 'rendering') ORDER BY video_job_id
-    `).all(template, transcriptTemplate, syncTemplate, analysisTemplate, shortTemplate).map((row) => ({
+      WHERE (((renderer = 'other' AND template IN (?, ?, ?, ?)) OR (renderer = 'remotion' AND template = ?))
+          AND status IN ('preparing', 'rendering'))
+        OR (renderer = 'other' AND template = ? AND status = 'complete'
+          AND JSON_VALUE(input_json, '$.audioStagingPending') IS NOT NULL)
+      ORDER BY video_job_id
+    `).all(template, transcriptTemplate, syncTemplate, analysisTemplate, shortTemplate, analysisTemplate).map((row) => ({
       id: Number(row.video_job_id), transcription: typeFor(row.template),
     }));
   }
@@ -441,11 +449,22 @@ export class DirectorExtractions {
     if (row?.status !== "complete") return null;
     const input = data(row);
     if (!input.analysis || !input.timing || !input.audioFileId) return null;
-    const artifactIds = Object.fromEntries(analysisTools.map((tool) => [tool, input.analysis.artifacts?.[tool]?.fileId]));
+    const artifactIds = input.analysis.storage === "metadata" ? {}
+      : Object.fromEntries(analysisTools.map((tool) => [tool, input.analysis.artifacts?.[tool]?.fileId]));
     const files = Object.fromEntries(Object.entries({ audio: input.audioFileId, ...artifactIds }).map(([role, id]) =>
       [role, id ? this.ledger.file(id) : null]));
     return Object.values(files).every((file) => file?.storage_provider === "r2" && file.storage_bucket === this.r2.bucket && !file.purged_at_utc)
       ? { input, files } : null;
+  }
+
+  downloadAudioAnalysis(id, tool) {
+    if (!analysisTools.includes(tool)) throw inputError("Unknown audio analyzer.", 404);
+    const row = this.row(id, analysisTemplate);
+    const input = data(row);
+    if (row.status !== "complete" || input.analysis?.storage !== "metadata") throw inputError("Saved audio measurements are unavailable.", 404);
+    const { grid, artifacts } = input.analysis;
+    return { filename: `${input.sourceFilename.replace(/\.mp4$/iu, "").slice(0, 160)}-${tool}-audio-analysis.json`,
+      bytes: artifacts[tool].bytes, chunks: audioMeasurementDownload(this.database, id, tool, grid.frameCount) };
   }
 
   async compareAudioAnalysis(id, sourceMs) {
@@ -470,6 +489,10 @@ export class DirectorExtractions {
       return Buffer.concat(chunks).toString("utf8");
     };
     const measurements = await Promise.all(analysisTools.map(async (tool) => {
+      if (saved.input.analysis.storage === "metadata") {
+        const [values] = audioMeasurementRows(this.database, id, tool, artifacts[tool], index, index + 1);
+        return { tool, columns: artifacts[tool].columns, values };
+      }
       const { frameDataOffset } = artifacts[tool];
       const key = saved.files[tool].storage_path;
       const beginning = frameDataOffset + index * grid.rowBytes;
@@ -502,8 +525,8 @@ export class DirectorExtractions {
     const worker = this.workerForSubmission(false);
     if ((await this.r2.stat(source.storage_path))?.byte_size !== sourceBytes) throw inputError("R2 recording size disagrees with the file record.", 409);
     const prefix = `director/${currentPersonId()}/audio-analysis/${sourceFileId}/${requestId}`;
-    const keys = { audio: `${prefix}/normalized.wav`, receipt: `${prefix}/result.json`,
-      ...Object.fromEntries(analysisTools.map((tool) => [tool, `${prefix}/${tool}.json`])) };
+    const keys = { audio: `${prefix}/normalized.wav`, receipt: `${prefix}/staging/result.json`,
+      ...Object.fromEntries(analysisTools.map((tool) => [tool, `${prefix}/staging/${tool}.json`])) };
     const expiresInSeconds = 36 * 60 * 60;
     const [sourceUrl, ...uploads] = await Promise.all([
       this.r2.signDownload(source.storage_path, { expiresInSeconds }),
@@ -590,8 +613,22 @@ export class DirectorExtractions {
       this.r2.signUpload(keys.video, { contentType: "video/mp4", expiresInSeconds }),
       this.r2.signUpload(keys.receipt, { contentType: "application/json", expiresInSeconds }),
       this.r2.signDownload(prepared.files.audio.storage_path, { expiresInSeconds }),
-      ...analysisTools.map((tool) => this.r2.signDownload(prepared.files[tool].storage_path, { expiresInSeconds })),
+      ...(prepared.input.analysis.storage === "metadata" ? []
+        : analysisTools.map((tool) => this.r2.signDownload(prepared.files[tool].storage_path, { expiresInSeconds }))),
     ]);
+    const { grid, artifacts, storage } = prepared.input.analysis;
+    const first = Math.max(0, Math.floor((startMs - audioStartMs) / grid.hopMs) - 1);
+    const stop = Math.min(grid.frameCount, Math.ceil((endMs - audioStartMs) / grid.hopMs) + 1);
+    const renderMetrics = storage === "metadata" ? {
+      firstFrame: first,
+      measurements: Object.fromEntries(analysisTools.map((tool) => [
+        tool, audioMeasurementRows(this.database, analysisJobId, tool, artifacts[tool], first, stop),
+      ])),
+    } : {
+      artifacts: Object.fromEntries(analysisTools.map((tool, index) => [tool, {
+        url: metrics[index], frameDataOffset: artifacts[tool].frameDataOffset,
+      }])),
+    };
     const input = { ...options, version: 1, sourceFilename: source.original_filename || `recording-${sourceFileId}.mp4`,
       captions, keys, providerEndpointId: worker.endpointId, requestedAtMs: this.now() };
     const now = new Date(input.requestedAtMs).toISOString();
@@ -604,6 +641,10 @@ export class DirectorExtractions {
       if (locked.parent_content_id != null) {
         const range = JSON.parse(locked.director_json ?? "null")?.source;
         if (range && (startMs < range.startMs || endMs > range.endMs)) throw inputError("Choose a range within this clip.");
+      }
+      const lockedAnalysis = this.row(analysisJobId, analysisTemplate, true);
+      if (data(lockedAnalysis).analysis.storage !== storage) {
+        throw inputError("Audio measurements moved to metadata. Try rendering again.", 409);
       }
       const replayed = find();
       if (replayed) {
@@ -626,10 +667,7 @@ export class DirectorExtractions {
     }
     return this.submit(id, input, { version: 1, task: "session.render-3d-short", requestId,
       startMs, endMs, orientation, captions, sourceUrl, outputUrls: { video: video.url, receipt: receipt.url },
-      analysis: { ...prepared.input.analysis.grid, audioStartMs, audioDurationMs, audioUrl,
-        artifacts: Object.fromEntries(analysisTools.map((tool, index) => [tool, {
-          url: metrics[index], frameDataOffset: prepared.input.analysis.artifacts[tool].frameDataOffset,
-        }])) },
+      analysis: { ...grid, audioStartMs, audioDurationMs, audioUrl, ...renderMetrics },
     }, shortTemplate, now, worker);
   }
 
@@ -895,7 +933,10 @@ export class DirectorExtractions {
       if (terminal.has(row.status)) return publicSyncJob(row);
     }
     const row = this.row(id, templateFor(transcription));
-    if (terminal.has(row.status)) return publicJob(row);
+    if (terminal.has(row.status)) {
+      if (transcription === "analysis" && data(row).audioStagingPending) await this.removeAudioStaging(id, data(row));
+      return publicJob(row);
+    }
     const running = this.refreshing.get(id);
     if (running) return running;
     const task = this.refresh(row).finally(() => this.refreshing.delete(id));
@@ -1178,47 +1219,123 @@ export class DirectorExtractions {
           && file.bytes === file.frameDataOffset + grid.frameCount * grid.rowBytes + 3;
       })) return this.fail(id, "The worker returned an invalid audio analysis receipt.", analysisTemplate);
 
-    const results = { audio, ...Object.fromEntries(analysisTools.map((tool) => [tool, artifacts[tool]])) };
-    await Promise.all(Object.entries(results).map(async ([role, file]) => {
-      if ((await this.r2.stat(input.keys[role]))?.byte_size !== file.bytes) {
-        throw inputError("The audio analysis outputs could not be verified in R2.", 502);
+    if ((await this.r2.stat(input.keys.audio))?.byte_size !== audio.bytes) {
+      throw inputError("The normalized audio could not be verified in R2.", 502);
+    }
+    const timing = { sourceDurationMs, audioStartMs, audioDurationMs };
+    const job = await this.storeAudioMeasurements(id, input, grid, artifacts, timing, (row, stem) => {
+      const file = this.ledger.r2FileByKey(this.r2.bucket, input.keys.audio) ?? this.ledger.registerFile({
+        storagePath: input.keys.audio, storageProvider: "r2", storageBucket: this.r2.bucket,
+        originalFilename: `${stem}-normalized-audio.wav`,
+        mimeType: "audio/wav", mediaKind: "audio", byteSize: audio.bytes, sha256: audio.sha256, durationMs: audioDurationMs,
+      });
+      if (row.content_id != null) linkContentFile(this.database, row.content_id, file.fileId, "extracted_audio");
+      this.database.prepare("UPDATE files SET duration_ms = ? WHERE file_id = ? AND duration_ms IS NULL")
+        .run(sourceDurationMs, input.sourceFileId);
+      return { audioFileId: file.fileId, audioNormalization, timing };
+    });
+    await this.removeAudioStaging(id, input);
+    return job;
+  }
+
+  async migrateAudioAnalysis(id) {
+    const running = this.refreshing.get(id);
+    if (running) return running;
+    const migration = this.moveAudioAnalysisToMetadata(id).finally(() => this.refreshing.delete(id));
+    this.refreshing.set(id, migration);
+    return migration;
+  }
+
+  async moveAudioAnalysisToMetadata(id) {
+    const row = this.row(id, analysisTemplate);
+    const saved = this.analysisFiles(row);
+    if (!saved) throw inputError("Saved audio measurements are unavailable.", 404);
+    const { input, files } = saved;
+    if (input.analysis.storage === "metadata") {
+      if (input.audioStagingPending) await this.removeAudioStaging(id, input);
+      return publicJob(row);
+    }
+    const { grid, artifacts } = input.analysis;
+    const legacy = Object.fromEntries(analysisTools.map((tool) => {
+      const file = files[tool];
+      const bytes = Number(file.byte_size);
+      if (file.storage_path !== input.keys[tool] || file.mime_type !== "application/json"
+        || !/^[a-f0-9]{64}$/u.test(file.sha256 ?? "")
+        || bytes !== artifacts[tool].frameDataOffset + grid.frameCount * grid.rowBytes + 3) {
+        throw inputError("The original analysis files could not be verified.", 409);
       }
+      return [tool, { ...artifacts[tool], bytes, sha256: file.sha256 }];
     }));
-    const database = this.database;
-    database.exec("START TRANSACTION");
-    try {
-      const row = this.row(id, analysisTemplate, true);
-      if (!terminal.has(row.status)) {
-        const stem = input.sourceFilename.replace(/\.mp4$/iu, "").slice(0, 160) || "recording";
-        const files = Object.fromEntries(Object.entries(results).map(([role, file]) => {
-          const normalized = role === "audio";
-          const saved = this.ledger.r2FileByKey(this.r2.bucket, input.keys[role]) ?? this.ledger.registerFile({
-            storagePath: input.keys[role], storageProvider: "r2", storageBucket: this.r2.bucket,
-            originalFilename: `${stem}-${normalized ? "normalized-audio.wav" : `${role}-audio-analysis.json`}`,
-            mimeType: normalized ? "audio/wav" : "application/json", mediaKind: normalized ? "audio" : "document",
-            byteSize: file.bytes, sha256: file.sha256, durationMs: normalized ? audioDurationMs : null,
-          });
-          return [role, saved.fileId];
-        }));
-        const analysis = { grid, artifacts: Object.fromEntries(analysisTools.map((tool) => [tool, {
-          fileId: files[tool], frameDataOffset: artifacts[tool].frameDataOffset,
-        }])) };
-        const timing = { sourceDurationMs, audioStartMs, audioDurationMs };
-        if (row.content_id != null) linkContentFile(database, row.content_id, files.audio, "extracted_audio");
-        database.prepare("UPDATE files SET duration_ms = ? WHERE file_id = ? AND duration_ms IS NULL").run(sourceDurationMs, input.sourceFileId);
-        const now = new Date(this.now()).toISOString();
-        database.prepare(`UPDATE video_jobs SET status = 'complete', output_file_id = ?, input_json = ?, error_text = NULL,
-          completed_at_utc = ?, updated_at_utc = ? WHERE video_job_id = ?`).run(files.audio,
-          JSON.stringify({ ...data(row), audioFileId: files.audio, audioNormalization, timing, analysis }), now, now, id);
-        this.recordEvent(id, "completed", "Normalized audio and four analysis files saved", "complete",
-          { sourceFileId: input.sourceFileId, files, timing }, input.sourceFileId, analysisTemplate);
+    const job = await this.storeAudioMeasurements(id, input, grid, legacy, input.timing, () => {
+      const active = this.database.prepare(`
+        SELECT video_job_id FROM video_jobs WHERE template = ? AND status IN ('preparing', 'rendering')
+          AND JSON_VALUE(input_json, '$.analysisJobId') = ? LIMIT 1 FOR UPDATE
+      `).get(shortTemplate, id);
+      if (active) throw inputError("Wait for the active short render to finish before moving its analysis.", 409);
+      const now = new Date(this.now()).toISOString();
+      const retire = this.database.prepare(`UPDATE files SET purged_at_utc = ?, updated_at_utc = ? WHERE file_id = ?
+        AND storage_provider = 'r2' AND storage_bucket = ? AND storage_path = ? AND purged_at_utc IS NULL`);
+      for (const tool of analysisTools) {
+        if (retire.run(now, now, artifacts[tool].fileId, this.r2.bucket, input.keys[tool]).changes !== 1) {
+          throw inputError("An analysis file changed. Reload Director and try again.", 409);
+        }
       }
-      const job = publicJob(this.row(id, analysisTemplate));
-      database.exec("COMMIT");
-      return job;
+      return { audioFileId: input.audioFileId };
+    }, { legacy: true });
+    await this.removeAudioStaging(id, input);
+    return job;
+  }
+
+  async removeAudioStaging(id, input) {
+    const removed = await Promise.allSettled([...analysisTools, "receipt"].filter((key) => input.keys[key])
+      .map((key) => this.r2.remove(input.keys[key])));
+    if (removed.every(({ status }) => status === "fulfilled")) {
+      this.database.prepare(`UPDATE video_jobs SET input_json = JSON_REMOVE(input_json, '$.audioStagingPending')
+        WHERE video_job_id = ? AND template = ? AND status = 'complete'`).run(id, analysisTemplate);
+    }
+  }
+
+  async storeAudioMeasurements(id, input, grid, artifacts, timing, saveAudio, { legacy = false } = {}) {
+    const directory = await mkdtemp(join(tmpdir(), "director-audio-metadata-"));
+    const database = this.database;
+    try {
+      const staged = {};
+      for (const tool of analysisTools) {
+        staged[tool] = await stageAudioMeasurements(this.r2, input.keys[tool], join(directory, tool),
+          artifacts[tool], tool, input, grid, timing.audioStartMs);
+      }
+      database.exec("START TRANSACTION");
+      try {
+        const row = this.row(id, analysisTemplate, true);
+        const previous = data(row);
+        if (legacy ? row.status === "complete" && previous.analysis?.storage !== "metadata" : !terminal.has(row.status)) {
+          const stem = input.sourceFilename.replace(/\.mp4$/iu, "").slice(0, 160) || "recording";
+          const audio = saveAudio(row, stem);
+          for (const tool of analysisTools) saveAudioMeasurements(database, id, input.sourceFileId, stem, tool, staged[tool]);
+          const analysis = { grid, storage: "metadata", artifacts: Object.fromEntries(analysisTools.map((tool) => {
+            const { bytes, columns, frameDataOffset } = staged[tool];
+            return [tool, { bytes, columns, frameDataOffset }];
+          })) };
+          const now = new Date(this.now()).toISOString();
+          database.prepare(`UPDATE video_jobs SET status = 'complete', output_file_id = ?, input_json = ?, error_text = NULL,
+            completed_at_utc = ?, updated_at_utc = ? WHERE video_job_id = ?`).run(audio.audioFileId,
+            JSON.stringify({ ...previous, ...audio, analysis, audioStagingPending: true }), row.completed_at_utc ?? now, now, id);
+          this.recordEvent(id, "completed", legacy ? "Audio measurements moved to metadata" : "Normalized audio and four measurement tracks saved", "complete",
+            { sourceFileId: input.sourceFileId, audioFileId: audio.audioFileId, timing }, input.sourceFileId, analysisTemplate);
+        }
+        const job = publicJob(this.row(id, analysisTemplate));
+        database.exec("COMMIT");
+        return job;
+      } catch (error) {
+        database.exec("ROLLBACK");
+        throw error;
+      }
     } catch (error) {
-      database.exec("ROLLBACK");
+      const current = this.row(id, analysisTemplate);
+      if (data(current).analysis?.storage === "metadata") return publicJob(current);
       throw error;
+    } finally {
+      await rm(directory, { recursive: true, force: true });
     }
   }
 }

@@ -4138,7 +4138,7 @@ export class OrganizerStore {
       const available = this.database.prepare(`
         SELECT track_id, track_kind, content_id, revision,
           COALESCE(JSON_VALUE(track_json, '$.timingRevision'), revision) AS timing_revision
-        FROM metadata_tracks AS track
+        FROM content_metadata_tracks AS track
         WHERE track.content_id = ? OR track.file_id IN (
           SELECT link.file_id FROM content_files_join AS link JOIN files AS file USING (file_id)
           WHERE link.content_id = ? AND file.purged_at_utc IS NULL

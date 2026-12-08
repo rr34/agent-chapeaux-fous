@@ -1,6 +1,8 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import fsp from "node:fs/promises";
 import http from "node:http";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import path from "node:path";
 import { reviewSpeechData } from "./director-speech.mjs";
 import { downloadableKeyboardTrack } from "./director-keyboard-privacy.mjs";
@@ -2239,6 +2241,33 @@ const server = http.createServer(async (request, response) => {
         payload: { fileId: file.fileId, titleSource: file.titleSource },
       });
       sendJson(response, 200, { file });
+      return;
+    }
+    const audioMetadataMigration = /^\/api\/director\/audio-analysis\/(\d+)\/store$/u.exec(url.pathname);
+    if (request.method === "POST" && audioMetadataMigration) {
+      if (request.timev3Auth?.person.experience !== "full") {
+        throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
+      }
+      requireRequestOrigin(request, new URL(config.publicUrl).origin);
+      if (!directorExtractions) throw Object.assign(new Error("Audio analysis is unavailable."), { statusCode: 503 });
+      sendJson(response, 200, { job: await directorExtractions.migrateAudioAnalysis(Number(audioMetadataMigration[1])) });
+      return;
+    }
+    const audioMetadataDownload = /^\/api\/director\/audio-analysis\/(\d+)\/download\/(\w+)$/u.exec(url.pathname);
+    if (request.method === "GET" && audioMetadataDownload) {
+      if (request.timev3Auth?.person.experience !== "full") {
+        throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
+      }
+      if (!directorExtractions) throw Object.assign(new Error("Audio analysis is unavailable."), { statusCode: 503 });
+      const { filename, bytes, chunks } = directorExtractions.downloadAudioAnalysis(Number(audioMetadataDownload[1]), audioMetadataDownload[2]);
+      response.writeHead(200, {
+        "Content-Type": "application/json",
+        "Content-Length": bytes,
+        "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(filename).replace(/'/gu, "%27")}`,
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+      });
+      await pipeline(Readable.from(chunks), response);
       return;
     }
     const audioComparisonRoute = /^\/api\/director\/audio-analysis\/(\d+)\/frame$/u.exec(url.pathname);

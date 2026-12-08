@@ -170,6 +170,21 @@ class ExtractionTest(unittest.TestCase):
             self.assertGreater(rms, 0.07)
             self.assertLess(max(map(abs, samples)) / 32768, 0.85)
 
+    def test_short_uses_only_the_supplied_measurement_range(self):
+        from audio_analysis import COLUMNS
+
+        values = {tool: [(-20 if column.endswith(("Db", "Dbfs")) else None) for column in columns]
+                  for tool, columns in COLUMNS.items()}
+        values["librosa"] = [150, .9, .2]
+        analysis = {"audioStartMs": 1000, "frameCount": 500, "hopMs": 64, "rowBytes": 128,
+                    "firstFrame": 14, "measurements": {tool: [row] * 19 for tool, row in values.items()}}
+        with patch.object(worker.HTTP, "open", side_effect=AssertionError("Unexpected network read")):
+            frames = worker.clip_audio_features(analysis, 2000, 1000)
+        self.assertEqual(len(frames), 30)
+        self.assertEqual(frames[0], [0.6, 0.5, 0.0, 0.04])
+        with self.assertRaisesRegex(worker.ExtractionError, "wrong frame"):
+            worker.clip_audio_features({**analysis, "firstFrame": 15}, 2000, 1000)
+
     def test_rejects_odd_crop_and_other_bucket(self):
         with self.assertRaises(worker.ExtractionError):
             worker.crop_parameters({"x": 1, "y": 0, "width": 40, "height": 40, "sourceWidth": 50, "sourceHeight": 50})

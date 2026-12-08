@@ -1030,7 +1030,7 @@ test("Journal migration failures identify the exact leftover constraint without 
 
 test("the migration ledger is newest-first and returned oldest-first for execution", () => {
   const migrations = readMigrationLedger(migrationsFilename);
-  assert.deepEqual(migrations.map(({ version }) => version), [30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80]);
+  assert.deepEqual(migrations.map(({ version }) => version), [30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81]);
   const latest = migrations.at(-1).version;
   for (let current = 29; current <= latest; current += 1) {
     assert.deepEqual(
@@ -1048,6 +1048,38 @@ test("metadata track migration verifies both account ownership triggers", async 
   }, { version: 80 }, "test_database");
   await assert.rejects(verify([insert]), /missing metadata track ownership triggers/u);
   await verify([insert, update]);
+});
+
+test("renamed content metadata retains account ownership and both search indexes", async () => {
+  const columns = (names) => names.map((COLUMN_NAME) => ({ COLUMN_NAME }));
+  const verify = (chunkKeys) => assertMigrationSpecificIntegrity({
+    async query(sql, values = []) {
+      if (sql.includes("SELECT analysis_job_id")) {
+        assert.match(sql, /FROM content_metadata_tracks/u);
+        return [[]];
+      }
+      if (sql.includes("content_metadata_analysis_chunk")) return [columns(chunkKeys)];
+      if (sql.includes("information_schema.TRIGGERS")) {
+        assert.equal(values[1], "p_content_metadata_tracks");
+        return [[
+          { TRIGGER_NAME: "t3_person_insert_metadata_tracks", EVENT_MANIPULATION: "INSERT" },
+          { TRIGGER_NAME: "t3_person_update_metadata_tracks", EVENT_MANIPULATION: "UPDATE" },
+        ]];
+      }
+      if (sql.includes("information_schema.COLUMNS")) {
+        assert.equal(values[1], "content_metadata_tracks");
+        return [columns(["original_text", "track_json", "search_text"])];
+      }
+      if (sql.includes("metadata_tracks_fulltext")) {
+        assert.equal(values[1], "p_content_metadata_tracks");
+        return [columns(["original_text", "search_text"])];
+      }
+      assert.match(sql, /SELECT track_id FROM content_metadata_tracks/u);
+      return [[]];
+    },
+  }, { version: 81 }, "test_database");
+  await assert.rejects(verify(["person_id", "analysis_job_id"]), /missing the unique audio analysis chunk index/u);
+  await verify(["person_id", "analysis_job_id", "analysis_tool", "analysis_first_frame"]);
 });
 
 test("ledger parser rejects reordered, duplicate, missing, malformed, and outside SQL", () => {

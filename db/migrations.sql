@@ -16,6 +16,36 @@
 --   <schema and data SQL>
 --   -- end migration 0032
 
+-- migration 0081: content-metadata-tracks-and-audio-analysis
+-- writer downtime: required during rename and view replacement.
+-- locking: the rename takes metadata locks and the new index scans existing tracks.
+-- recovery: keep writers stopped and rerun this block. The table rename and new columns are replayable.
+
+SET @metadata_rename = IF(EXISTS (
+  SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()
+    AND TABLE_NAME = 'p_metadata_tracks' AND TABLE_TYPE = 'BASE TABLE'
+), 'RENAME TABLE p_metadata_tracks TO p_content_metadata_tracks', 'DO 0');
+PREPARE metadata_rename FROM @metadata_rename;
+EXECUTE metadata_rename;
+DEALLOCATE PREPARE metadata_rename;
+
+ALTER TABLE p_content_metadata_tracks
+  ADD COLUMN IF NOT EXISTS analysis_job_id BIGINT UNSIGNED NULL,
+  ADD COLUMN IF NOT EXISTS analysis_tool VARCHAR(24) CHARACTER SET ascii COLLATE ascii_bin NULL,
+  ADD COLUMN IF NOT EXISTS analysis_first_frame INT UNSIGNED NULL,
+  ADD UNIQUE INDEX IF NOT EXISTS content_metadata_analysis_chunk (person_id, analysis_job_id, analysis_tool, analysis_first_frame);
+
+CREATE OR REPLACE ALGORITHM=MERGE SQL SECURITY INVOKER VIEW content_metadata_tracks AS
+SELECT track_id, content_id, file_id, track_kind, label, original_filename, original_text,
+       track_json, search_text, import_key, revision, created_at_utc, updated_at_utc,
+       analysis_job_id, analysis_tool, analysis_first_frame
+FROM p_content_metadata_tracks WHERE person_id = timev3_current_person_id()
+WITH CASCADED CHECK OPTION;
+
+DROP VIEW IF EXISTS metadata_tracks;
+
+-- end migration 0081
+
 -- migration 0080: metadata-track-update-ownership
 -- writer downtime: required while installing the metadata track update trigger.
 -- locking: trigger creation takes a metadata lock on p_metadata_tracks.

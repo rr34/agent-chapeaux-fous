@@ -600,19 +600,27 @@ def clip_audio_features(analysis, start, duration):
         raise ExtractionError("Saved audio analysis does not cover the selected speech.")
     rows = {}
     for tool in TOOLS:
-        source = analysis["artifacts"][tool]
-        offset = source["frameDataOffset"]
-        if type(offset) is not int or not 1 <= offset <= 4096:
-            raise ExtractionError("Saved audio analysis has an invalid frame index.")
-        left, right = offset + first * ROW_BYTES, offset + stop * ROW_BYTES
-        request = Request(r2_url(source["url"]), headers={"Range": f"bytes={left}-{right - 1}"})
-        with HTTP.open(request, timeout=90) as response:
-            if response.status != 206 or not response.headers.get("Content-Range", "").startswith(f"bytes {left}-{right - 1}/"):
-                raise ExtractionError("Could not seek to the selected audio measurements.")
-            body = response.read(right - left + 1)
-        if len(body) != right - left:
-            raise ExtractionError("The selected audio measurements were incomplete.")
-        values = [json.loads(row.lstrip(b" ,")) for row in body.splitlines()]
+        if "measurements" in analysis:
+            if analysis.get("firstFrame") != first:
+                raise ExtractionError("Saved audio measurements start at the wrong frame.")
+            supplied = analysis["measurements"][tool]
+            if not isinstance(supplied, list) or not stop - first <= len(supplied) <= stop - first + 2:
+                raise ExtractionError("The selected audio measurements were incomplete.")
+            values = supplied[:stop - first]
+        else:
+            source = analysis["artifacts"][tool]
+            offset = source["frameDataOffset"]
+            if type(offset) is not int or not 1 <= offset <= 4096:
+                raise ExtractionError("Saved audio analysis has an invalid frame index.")
+            left, right = offset + first * ROW_BYTES, offset + stop * ROW_BYTES
+            request = Request(r2_url(source["url"]), headers={"Range": f"bytes={left}-{right - 1}"})
+            with HTTP.open(request, timeout=90) as response:
+                if response.status != 206 or not response.headers.get("Content-Range", "").startswith(f"bytes {left}-{right - 1}/"):
+                    raise ExtractionError("Could not seek to the selected audio measurements.")
+                body = response.read(right - left + 1)
+            if len(body) != right - left:
+                raise ExtractionError("The selected audio measurements were incomplete.")
+            values = [json.loads(row.lstrip(b" ,")) for row in body.splitlines()]
         if len(values) != stop - first or any(not isinstance(row, list) or len(row) != len(COLUMNS[tool])
                 or any(value is not None and (type(value) not in (float, int) or not math.isfinite(value)) for value in row) for row in values):
             raise ExtractionError("Saved audio measurements could not be read.")

@@ -54,6 +54,7 @@ export class FileSearchProvider {
         maxDistance,
         contextTokens,
         limit: limit + 1,
+        whereSql: "purged_at_utc IS NULL",
     });
     const origins = database.hybridSearch({
         table: "activity_events",
