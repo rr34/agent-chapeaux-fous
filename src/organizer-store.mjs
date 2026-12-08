@@ -4050,6 +4050,7 @@ export class OrganizerStore {
       throw new OrganizerInputError("Library video not found.", 404);
     }
     const offsets = new Map();
+    const screenCrops = new Set();
     for (const job of this.database.prepare(`
       SELECT template, output_file_id, input_json FROM video_jobs WHERE content_id = ? AND status = 'complete'
         AND template IN ('director-extraction-v1', 'director-audio-analysis-v1') ORDER BY video_job_id
@@ -4058,6 +4059,11 @@ export class OrganizerStore {
       if (extraction.sourceFileId !== content.primaryFileId || !extraction.timing) continue;
       if (job.template === "director-extraction-v1" && job.output_file_id != null) {
         offsets.set(Number(job.output_file_id), extraction.timing.videoStartMs);
+      }
+      if (job.template === "director-extraction-v1" && extraction.screenFileId != null
+        && Number.isSafeInteger(extraction.timing.videoStartMs)) {
+        screenCrops.add(extraction.screenFileId);
+        offsets.set(extraction.screenFileId, extraction.timing.videoStartMs);
       }
       if (extraction.audioFileId != null && Number.isSafeInteger(extraction.timing.audioStartMs)) {
         offsets.set(extraction.audioFileId, extraction.timing.audioStartMs);
@@ -4072,6 +4078,7 @@ export class OrganizerStore {
       fileId: Number(row.file_id), role: row.file_role, title: row.title, filename: row.original_filename,
       mediaKind: row.media_kind, byteSize: row.byte_size == null ? null : Number(row.byte_size),
       durationMs: row.duration_ms == null ? null : Number(row.duration_ms),
+      ...(screenCrops.has(Number(row.file_id)) && { screenCrop: true }),
       sourceOffsetMs: Number(row.file_id) === content.primaryFileId ? 0 : offsets.get(Number(row.file_id)) ?? null,
     }));
   }

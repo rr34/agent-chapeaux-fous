@@ -1738,6 +1738,17 @@ job continues when you leave Director. Preferred spellings are stored on
 this browser for the signed-in person and passed as Whisper vocabulary hints.
 Review can jump to the next passage containing a word below 65% confidence.
 
+**Recognize screen text on GPU** runs on a completed **Screen crop** from
+the current recording. The GPU worker samples twice per second, lets
+changes settle briefly, and sends batches of selected frames to
+PaddleOCR's PP-OCRv6 Small detector and recognizer. Stable or repeated
+recognized text is deduplicated. Each snapshot records the original
+recording time, text, crop-relative bounding boxes, and OCR confidence.
+Review the snapshots in Director, search the recognized text, or download
+the original JSON Lines. Director commits text to metadata before
+removing the temporary R2 uploads. Crop extraction still uses the
+standard CPU worker when selected by itself.
+
 **Detect video activity** compares downscaled frames twice per second and
 records spans of at least five seconds with little visual change. When
 combined with **Extract a crop**, it analyzes that rectangle on the same
@@ -1985,7 +1996,10 @@ Each command prints its tagged image address. Use
 `agent-director-extraction` on **cpu**. The CPU image includes Chromium and
 Remotion for 3D speech shorts. Its audio analysis uses FFmpeg, SciPy,
 librosa, and Chromium's AnalyserNode. Both images support audio extraction
-and loudness normalization. The GPU image uses CUDA 12.9 and cuDNN 9. For cached model
+and loudness normalization. The GPU image uses CUDA 12.9 and cuDNN 9,
+with PaddlePaddle and PaddleOCR installed separately from Whisper.
+Screen OCR runs on that same GPU endpoint. PaddleOCR downloads its models
+on first use and can cache them under `/runpod-volume/paddleocr-cache`. For cached model
 weights, set the GPU endpoint’s **Model** field
 to `https://huggingface.co/Systran/faster-whisper-large-v3`. The image can
 also download the public model at runtime.

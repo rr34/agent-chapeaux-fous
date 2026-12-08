@@ -2248,22 +2248,32 @@ const server = http.createServer(async (request, response) => {
     }
     const audioMetadataDownload = /^\/api\/director\/audio-analysis\/(\d+)\/download\/(\w+)$/u.exec(url.pathname);
     const harmonyMetadataDownload = /^\/api\/director\/harmony\/(\d+)\/download$/u.exec(url.pathname);
-    if (request.method === "GET" && (audioMetadataDownload || harmonyMetadataDownload)) {
+    const screenOcrDownload = /^\/api\/director\/screen-ocr\/(\d+)\/download$/u.exec(url.pathname);
+    if (request.method === "GET" && (audioMetadataDownload || harmonyMetadataDownload || screenOcrDownload)) {
       if (request.timev3Auth?.person.experience !== "full") {
         throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
       }
       if (!directorExtractions) throw Object.assign(new Error("Audio analysis is unavailable."), { statusCode: 503 });
-      const { filename, bytes, chunks } = harmonyMetadataDownload
-        ? directorExtractions.downloadHarmony(Number(harmonyMetadataDownload[1]))
+      const { filename, bytes, chunks } = screenOcrDownload ? directorExtractions.downloadScreenOcr(Number(screenOcrDownload[1]))
+        : harmonyMetadataDownload ? directorExtractions.downloadHarmony(Number(harmonyMetadataDownload[1]))
         : directorExtractions.downloadAudioAnalysis(Number(audioMetadataDownload[1]), audioMetadataDownload[2]);
       response.writeHead(200, {
-        "Content-Type": "application/json",
+        "Content-Type": screenOcrDownload ? "application/x-ndjson" : "application/json",
         "Content-Length": bytes,
         "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(filename).replace(/'/gu, "%27")}`,
         "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff",
       });
       await pipeline(Readable.from(chunks), response);
+      return;
+    }
+    const screenOcrPage = /^\/api\/director\/screen-ocr\/(\d+)\/snapshots$/u.exec(url.pathname);
+    if (request.method === "GET" && screenOcrPage) {
+      if (request.timev3Auth?.person.experience !== "full") {
+        throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
+      }
+      if (!directorExtractions) throw Object.assign(new Error("Screen OCR is unavailable."), { statusCode: 503 });
+      sendJson(response, 200, directorExtractions.screenOcrPage(Number(screenOcrPage[1]), Number(url.searchParams.get("page") || 0)));
       return;
     }
     const audioComparisonRoute = /^\/api\/director\/(audio-analysis|harmony)\/(\d+)\/frame$/u.exec(url.pathname);
@@ -2279,21 +2289,21 @@ const server = http.createServer(async (request, response) => {
         ? directorExtractions.compareHarmony(id, sourceMs) : await directorExtractions.compareAudioAnalysis(id, sourceMs));
       return;
     }
-    const directorJobRoute = /^\/api\/director\/(extractions|transcriptions|keyboard-sync|audio-analysis|harmony|shorts)(?:\/(\d+))?$/u.exec(url.pathname);
+    const directorJobRoute = /^\/api\/director\/(extractions|transcriptions|keyboard-sync|audio-analysis|harmony|screen-ocr|shorts)(?:\/(\d+))?$/u.exec(url.pathname);
     if (directorJobRoute && ["GET", "POST"].includes(request.method)) {
       if (request.timev3Auth?.person.experience !== "full") {
         throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
       }
       const [, jobType, jobId] = directorJobRoute;
-      const transcription = jobType === "harmony" ? "harmony" : jobType === "audio-analysis" ? "analysis"
+      const transcription = jobType === "screen-ocr" ? "ocr" : jobType === "harmony" ? "harmony" : jobType === "audio-analysis" ? "analysis"
         : jobType === "shorts" ? "short" : jobType === "keyboard-sync" ? "sync" : jobType === "transcriptions";
-      const label = transcription === "harmony" ? "harmony analysis" : transcription === "analysis" ? "audio analysis" : transcription === "short" ? "short render"
+      const label = transcription === "ocr" ? "screen OCR" : transcription === "harmony" ? "harmony analysis" : transcription === "analysis" ? "audio analysis" : transcription === "short" ? "short render"
         : transcription === "sync" ? "keyboard sync" : transcription ? "transcription" : "extraction";
       if (request.method === "GET" && !jobId) {
         const contentId = url.searchParams.get("contentId");
         if (transcription || contentId !== null) organizer.directorContent(contentId);
         sendJson(response, 200, {
-          configured: Boolean(directorExtractions && (transcription === true ? runpodTranscription : runpodExtraction)),
+          configured: Boolean(directorExtractions && (transcription === true || transcription === "ocr" ? runpodTranscription : runpodExtraction)),
           transcriptionConfigured: Boolean(directorExtractions && runpodTranscription),
           jobs: directorExtractions?.list(contentId, transcription) ?? [],
           ...(!transcription && contentId != null && { latestVideoActivityJobId: directorExtractions?.latestVideoActivityJobId(contentId) ?? null }),
@@ -2314,7 +2324,8 @@ const server = http.createServer(async (request, response) => {
         if (!rate.allowed) throw Object.assign(new Error(`Too many ${jobType} started. Try again later.`), { statusCode: 429 });
         const input = (await readJson(request, 8192)) ?? {};
         if (transcription) organizer.directorContent(input.contentId);
-        const job = await (transcription === "harmony" ? directorExtractions.createHarmony(input)
+        const job = await (transcription === "ocr" ? directorExtractions.createScreenOcr(input)
+          : transcription === "harmony" ? directorExtractions.createHarmony(input)
           : transcription === "analysis" ? directorExtractions.createAudioAnalysis(input)
           : transcription === "short" ? directorExtractions.createShort(input) : transcription === "sync" ? directorExtractions.sync(input)
           : transcription ? directorExtractions.transcribe(input) : directorExtractions.create(input));

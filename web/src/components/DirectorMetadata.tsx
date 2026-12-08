@@ -5,7 +5,7 @@ import { speechWordText, type SpeechSegment as TimedSpeechSegment } from "../dir
 
 export type DirectorTrack = {
   id: number;
-  kind: "keyboard" | "chat" | "terminal" | "text" | "speech" | "audio_analysis";
+  kind: "keyboard" | "chat" | "terminal" | "text" | "speech" | "audio_analysis" | "screen_ocr";
   label: string;
   fileId: number | null;
   originalFilename: string | null;
@@ -40,7 +40,7 @@ export type TrackDetails = DirectorTrack & {
 const textSourceKinds = { text: "Plain text", chat: "Chat transcript", terminal: "Terminal transcript", keyboard: "Keyboard capture" };
 type TextSourceKind = keyof typeof textSourceKinds;
 const importKinds = ["text", "keyboard"] as const;
-export const trackKinds = { ...textSourceKinds, speech: "Audio transcript", audio_analysis: "Audio analysis" };
+export const trackKinds = { ...textSourceKinds, speech: "Audio transcript", audio_analysis: "Audio analysis", screen_ocr: "Screen text" };
 function errorMessage(error: unknown) { return error instanceof Error ? error.message : "The request failed."; }
 
 export function DirectorRow({ title, detail, children }: { title: string; detail?: ReactNode; children: ReactNode }) {

@@ -3,5 +3,6 @@
 !video/runpod-extraction/
 !video/runpod-extraction/worker.py
 !video/runpod-extraction/gpu_worker.py
+!video/runpod-extraction/screen_ocr.py
 !voice/
 !voice/requirements.txt

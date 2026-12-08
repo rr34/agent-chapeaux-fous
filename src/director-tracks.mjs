@@ -282,7 +282,7 @@ export class DirectorTracks {
             - CAST(JSON_VALUE(track.track_json, '$.startUs') AS SIGNED)) DIV 1000
         END AS source_duration_ms
       FROM content_metadata_tracks AS track WHERE ${inContent}
-        AND (track.analysis_job_id IS NULL ${search ? "OR track.analysis_first_frame = 0" : ""})
+        AND (track.analysis_job_id IS NULL ${search ? "OR track.analysis_first_frame = 0 OR track.track_kind = 'screen_ocr'" : ""})
       ${search ? `AND ((track.track_kind = 'keyboard' AND INSTR(LOWER(track.search_text), LOWER(?)) > 0)
         OR (track.track_kind <> 'keyboard' AND MATCH(track.original_text, track.search_text) AGAINST (? IN NATURAL LANGUAGE MODE)))` : ""}
       ORDER BY track.track_id LIMIT 201

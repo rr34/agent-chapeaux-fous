@@ -7,7 +7,7 @@ import re
 import subprocess
 from tempfile import TemporaryDirectory
 
-from worker import ExtractionError, digest, download, media_probe, put, r2_url, run_extraction
+from worker import MAX_SOURCE_BYTES, ExtractionError, digest, download, media_probe, put, r2_url, run_extraction
 
 TRANSCRIPTION_MODEL = "large-v3"
 TRANSCRIPTION_OUTPUTS = {"transcript": "application/json", "receipt": "application/json"}
@@ -123,11 +123,53 @@ def run_transcription(spec):
         return report
 
 
+def run_screen_ocr(spec):
+    request_id = spec.get("requestId")
+    source_id, screen_id, size = (spec.get(field) for field in ("sourceFileId", "screenFileId", "sourceBytes"))
+    offset, duration = spec.get("sourceOffsetMs"), spec.get("durationMs")
+    width, height = spec.get("width"), spec.get("height")
+    if (spec.get("version") != 1 or not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9-]{36}", request_id)
+            or any(type(value) is not int or value < 1 for value in (source_id, screen_id, width, height))
+            or max(width, height) > 8192 or type(size) is not int or not 0 < size <= MAX_SOURCE_BYTES
+            or type(offset) is not int or abs(offset) > 86_400_000 or type(duration) is not int or not 0 < duration <= 86_400_000):
+        raise ExtractionError("Invalid screen OCR request.")
+    source_url = r2_url(spec.get("sourceUrl"))
+    output = spec.get("outputUrls") or {}
+    result_url, receipt_url = (r2_url(output.get(key)) for key in ("ocr", "receipt"))
+    clock = {"sourceFileId": source_id, "screenFileId": screen_id, "sourceOffsetMs": offset,
+             "durationMs": duration, "width": width, "height": height}
+    with TemporaryDirectory(prefix="director-screen-ocr-") as directory:
+        video, result, receipt = (Path(directory) / name for name in ("screen.mp4", "screen-text.jsonl", "result.json"))
+        download(source_url, video, size)
+        try:
+            # Keep the Paddle and Whisper runtimes in separate processes.
+            global whisper_model
+            whisper_model = None
+            environment = dict(os.environ)
+            if Path("/runpod-volume").is_mount():
+                environment.setdefault("PADDLE_PDX_CACHE_HOME", "/runpod-volume/paddleocr-cache")
+            subprocess.run([
+                os.environ.get("DIRECTOR_OCR_PYTHON", "/opt/screen-ocr/bin/python"),
+                str(Path(__file__).with_name("screen_ocr.py")), str(video), str(result),
+                json.dumps(clock), os.environ.get("FFMPEG", "ffmpeg"),
+            ], check=True, env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3300)
+        except (OSError, subprocess.SubprocessError):
+            raise ExtractionError("PaddleOCR could not read the screen crop on the GPU worker.") from None
+        report = {"version": 1, "requestId": request_id, **clock,
+                  "ocr": {"bytes": result.stat().st_size, "sha256": digest(result)}}
+        put(result_url, result, "application/x-ndjson")
+        receipt.write_text(json.dumps(report), encoding="utf-8")
+        put(receipt_url, receipt, "application/json")
+        return report
+
+
 def handler(event):
     spec = event.get("input")
     try:
         if isinstance(spec, dict) and spec.get("task") == "session.transcribe":
             return run_transcription(spec)
+        if isinstance(spec, dict) and spec.get("task") == "session.screen-ocr":
+            return run_screen_ocr(spec)
         if isinstance(spec, dict) and spec.get("task") == "session.extract-and-transcribe":
             return run_extraction(spec, write_transcription)
         raise ExtractionError("Unsupported GPU worker job.")

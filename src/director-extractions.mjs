@@ -11,17 +11,20 @@ import { analysisTools, audioMeasurementDownload, audioMeasurementRows, saveAudi
 
 import { harmonyDownload, harmonyFilename, harmonyFrame, maxHarmonyMs, readHarmonyResult, saveHarmonyMetadata } from "./director-harmony.mjs";
 
+import { downloadScreenOcr, readScreenOcr, saveScreenOcr, screenOcrFilename, screenOcrPage } from "./director-screen-ocr.mjs";
+
 const template = "director-extraction-v1";
 const transcriptTemplate = "director-transcription-v1";
 const syncTemplate = "director-keyboard-sync-v1";
 const shortTemplate = "director-speech-short-v1";
 const analysisTemplate = "director-audio-analysis-v1";
 const harmonyTemplate = "director-harmony-v1";
+const screenOcrTemplate = "director-screen-ocr-v1";
 const jobKinds = { [template]: "extraction", [transcriptTemplate]: "transcription", [syncTemplate]: "keyboard sync",
-  [shortTemplate]: "short render", [analysisTemplate]: "audio analysis", [harmonyTemplate]: "harmony analysis" };
-const templateFor = (type) => type === "harmony" ? harmonyTemplate : type === "analysis" ? analysisTemplate : type === "short" ? shortTemplate
+  [shortTemplate]: "short render", [analysisTemplate]: "audio analysis", [harmonyTemplate]: "harmony analysis", [screenOcrTemplate]: "screen OCR" };
+const templateFor = (type) => type === "ocr" ? screenOcrTemplate : type === "harmony" ? harmonyTemplate : type === "analysis" ? analysisTemplate : type === "short" ? shortTemplate
   : type === "sync" ? syncTemplate : type ? transcriptTemplate : template;
-const typeFor = (jobTemplate) => jobTemplate === harmonyTemplate ? "harmony" : jobTemplate === analysisTemplate ? "analysis" : jobTemplate === shortTemplate ? "short"
+const typeFor = (jobTemplate) => jobTemplate === screenOcrTemplate ? "ocr" : jobTemplate === harmonyTemplate ? "harmony" : jobTemplate === analysisTemplate ? "analysis" : jobTemplate === shortTemplate ? "short"
   : jobTemplate === syncTemplate ? "sync" : jobTemplate === transcriptTemplate;
 const rendererFor = (jobTemplate) => jobTemplate === shortTemplate ? "remotion" : "other";
 
@@ -135,6 +138,8 @@ function publicJob(row, includeActivityRanges = true) {
   if (row.template === shortTemplate) return { ...common, startMs: input.startMs, endMs: input.endMs,
     orientation: input.orientation, trackId: input.trackId, trackRevision: input.trackRevision, outputFileId: outputId,
     analysisJobId: input.analysisJobId ?? null };
+  if (row.template === screenOcrTemplate) return { ...common, screenFileId: input.screenFileId,
+    result: input.ocr ? { snapshots: input.ocr.snapshots, pages: input.ocr.pages } : null };
   if (row.template === harmonyTemplate) return { ...common, startMs: input.startMs, endMs: input.endMs,
     measurements: input.harmony ? { pitchClasses: input.harmony.pitchClasses, cqt: input.harmony.cqt,
       chordSegments: input.harmony.chordSegments } : null };
@@ -330,13 +335,14 @@ export class DirectorExtractions {
   pendingIds() {
     return this.database.prepare(`
       SELECT video_job_id, template FROM video_jobs
-      WHERE (((renderer = 'other' AND template IN (?, ?, ?, ?, ?)) OR (renderer = 'remotion' AND template = ?))
+      WHERE (((renderer = 'other' AND template IN (?, ?, ?, ?, ?, ?)) OR (renderer = 'remotion' AND template = ?))
           AND status IN ('preparing', 'rendering'))
         OR (renderer = 'other' AND status = 'complete' AND (
           (template = ? AND JSON_VALUE(input_json, '$.audioStagingPending') IS NOT NULL)
-          OR (template = ? AND JSON_VALUE(input_json, '$.harmonyStagingPending') IS NOT NULL)))
+          OR (template = ? AND JSON_VALUE(input_json, '$.harmonyStagingPending') IS NOT NULL)
+          OR (template = ? AND JSON_VALUE(input_json, '$.ocrStagingPending') IS NOT NULL)))
       ORDER BY video_job_id
-    `).all(template, transcriptTemplate, syncTemplate, analysisTemplate, harmonyTemplate, shortTemplate, analysisTemplate, harmonyTemplate).map((row) => ({
+    `).all(template, transcriptTemplate, syncTemplate, analysisTemplate, harmonyTemplate, screenOcrTemplate, shortTemplate, analysisTemplate, harmonyTemplate, screenOcrTemplate).map((row) => ({
       id: Number(row.video_job_id), transcription: typeFor(row.template),
     }));
   }
@@ -581,6 +587,110 @@ export class DirectorExtractions {
     return this.submit(id, input, { version: 1, task: "session.analyze-audio", requestId, sourceFileId, sourceBytes, sourceUrl,
       outputUrls: Object.fromEntries(Object.keys(keys).map((role, index) => [role, uploads[index].url])),
     }, analysisTemplate, now, worker);
+  }
+
+  screenOcrSources(contentId, screenFileId = null) {
+    return this.database.prepare(`
+      SELECT file.file_id, file.title, file.original_filename, file.storage_path, file.byte_size, file.duration_ms, file.width, file.height,
+        item.primary_file_id, job.input_json
+      FROM video_jobs AS job
+      JOIN content_items AS item ON item.content_id = job.content_id
+      JOIN content_files_join AS link ON link.content_id = item.content_id
+        AND link.file_id = JSON_VALUE(job.input_json, '$.screenFileId')
+      JOIN files AS file ON file.file_id = link.file_id
+      WHERE job.template = ? AND job.status = 'complete' AND item.content_id = ?
+        AND item.primary_file_id = JSON_VALUE(job.input_json, '$.sourceFileId')
+        AND file.storage_provider = 'r2' AND file.storage_bucket = ? AND file.purged_at_utc IS NULL
+        AND file.media_kind = 'video' AND file.mime_type = 'video/mp4'
+        AND (? IS NULL OR file.file_id = ?)
+      ORDER BY job.video_job_id DESC LIMIT 100
+    `).all(template, contentId, this.r2.bucket, screenFileId, screenFileId).flatMap((row) => {
+      const sourceOffsetMs = data(row).timing?.videoStartMs;
+      const source = { screenFileId: Number(row.file_id), sourceFileId: Number(row.primary_file_id),
+        sourceFilename: row.title || row.original_filename || `Screen crop #${row.file_id}`, storagePath: row.storage_path,
+        sourceBytes: Number(row.byte_size), durationMs: Number(row.duration_ms), width: Number(row.width), height: Number(row.height), sourceOffsetMs };
+      return Number.isSafeInteger(sourceOffsetMs) && source.sourceBytes > 0 && source.sourceBytes <= maxSourceBytes
+        && source.durationMs > 0 && source.durationMs <= ttlMs && source.width > 0 && source.height > 0
+        && Math.max(source.width, source.height) <= 8192 ? [source] : [];
+    });
+  }
+
+  async createScreenOcr({ requestId, contentId, screenFileId } = {}) {
+    if (!requestIdPattern.test(requestId ?? "") || ![contentId, screenFileId].every((id) => Number.isSafeInteger(id) && id > 0)) {
+      throw inputError("Choose a screen crop for OCR.");
+    }
+    const source = this.screenOcrSources(contentId, screenFileId)[0];
+    if (!source) throw inputError("Choose a screen crop from the current recording.", 409);
+    const { storagePath, sourceBytes, ...clock } = source;
+    const find = () => this.database.prepare(`
+      SELECT * FROM video_jobs WHERE renderer = 'other' AND template = ? AND content_id = ?
+        AND (JSON_VALUE(input_json, '$.requestId') = ? OR (JSON_VALUE(input_json, '$.screenFileId') = ?
+          AND status IN ('preparing', 'rendering', 'complete')))
+      ORDER BY JSON_VALUE(input_json, '$.requestId') = ? DESC, video_job_id DESC LIMIT 1
+    `).get(screenOcrTemplate, contentId, requestId, screenFileId, requestId);
+    const replay = (row) => {
+      if (data(row).screenFileId !== screenFileId) throw inputError("This OCR request belongs to another screen crop.", 409);
+      return publicJob(row);
+    };
+    const previous = find();
+    if (previous) return replay(previous);
+    if (!this.runpodGpu) throw inputError("Configure the RunPod GPU endpoint to recognize screen text.", 503);
+    const worker = this.runpodGpu;
+    const prefix = `director/${currentPersonId()}/screen-ocr/${requestId}`;
+    const keys = { ocr: `${prefix}/screen-text.jsonl`, receipt: `${prefix}/result.json` };
+    const expiresInSeconds = 36 * 60 * 60;
+    const [sourceUrl, ocr, receipt] = await Promise.all([
+      this.r2.signDownload(storagePath, { expiresInSeconds }),
+      this.r2.signUpload(keys.ocr, { contentType: "application/x-ndjson", expiresInSeconds }),
+      this.r2.signUpload(keys.receipt, { contentType: "application/json", expiresInSeconds }),
+    ]);
+    const input = { version: 1, requestId, ...clock, keys, providerEndpointId: worker.endpointId, requestedAtMs: this.now() };
+    const now = new Date(input.requestedAtMs).toISOString();
+    const database = this.database;
+    let id;
+    database.exec("START TRANSACTION");
+    try {
+      const item = database.prepare("SELECT primary_file_id FROM content_items WHERE content_id = ? FOR UPDATE").get(contentId);
+      if (Number(item?.primary_file_id) !== clock.sourceFileId || !this.screenOcrSources(contentId, screenFileId).length) {
+        throw inputError("The screen crop or current recording changed.", 409);
+      }
+      const existing = find();
+      if (existing) {
+        const job = replay(existing);
+        database.exec("COMMIT");
+        return job;
+      }
+      const job = database.prepare(`INSERT INTO video_jobs (renderer, template, status, input_json, started_at_utc, content_id)
+        VALUES ('other', ?, 'preparing', ?, ?, ?) RETURNING video_job_id`)
+        .get(screenOcrTemplate, JSON.stringify(input), now, contentId);
+      id = Number(job.video_job_id);
+      const event = this.recordEvent(id, "requested", "Screen OCR requested", "queued",
+        { sourceFileId: clock.sourceFileId, screenFileId }, screenFileId, screenOcrTemplate);
+      database.prepare("UPDATE video_jobs SET request_event_id = ? WHERE video_job_id = ?").run(event, id);
+      database.exec("COMMIT");
+    } catch (error) {
+      database.exec("ROLLBACK");
+      throw error;
+    }
+    return this.submit(id, input, { version: 1, task: "session.screen-ocr", requestId, ...clock, sourceBytes,
+      sourceUrl, outputUrls: { ocr: ocr.url, receipt: receipt.url } }, screenOcrTemplate, now, worker);
+  }
+
+  savedScreenOcr(id) {
+    const row = this.row(id, screenOcrTemplate);
+    const input = data(row);
+    if (row.status !== "complete" || !input.ocr) throw inputError("Saved screen OCR is unavailable.", 404);
+    return input;
+  }
+
+  downloadScreenOcr(id) {
+    const input = this.savedScreenOcr(id);
+    return { filename: screenOcrFilename(input), bytes: input.ocr.bytes,
+      chunks: downloadScreenOcr(this.database, id, input.ocr.pages) };
+  }
+
+  screenOcrPage(id, page) {
+    return screenOcrPage(this.database, id, page, this.savedScreenOcr(id).ocr.pages);
   }
 
   async createHarmony({ requestId, contentId, sourceFileId, startMs, endMs, tuningCents = null } = {}) {
@@ -1029,7 +1139,7 @@ export class DirectorExtractions {
       }
       return { ...report, matches: validateSyncMatches(report.matches, input.patterns, report.sourceDurationMs) };
     }
-    if (["short", "analysis", "harmony"].includes(transcription)) return report;
+    if (["short", "analysis", "harmony", "ocr"].includes(transcription)) return report;
     return transcription ? validateTranscriptionReceipt(report, input) : validateReceipt(report, input);
   }
 
@@ -1050,6 +1160,7 @@ export class DirectorExtractions {
     if (terminal.has(row.status)) {
       if (transcription === "analysis" && data(row).audioStagingPending) await this.removeAudioStaging(id, data(row));
       if (transcription === "harmony" && data(row).harmonyStagingPending) await this.removeHarmonyStaging(id, data(row));
+      if (transcription === "ocr" && data(row).ocrStagingPending) await this.removeScreenOcrStaging(id, data(row));
       return publicJob(row);
     }
     const running = this.refreshing.get(id);
@@ -1070,6 +1181,7 @@ export class DirectorExtractions {
       if (transcription === "short") return this.finishShort(id, input, receipt);
       if (transcription === "analysis") return this.finishAudioAnalysis(id, input, receipt);
       if (transcription === "harmony") return this.finishHarmony(id, input, receipt);
+      if (transcription === "ocr") return this.finishScreenOcr(id, input, receipt);
       return transcription ? this.finishTranscription(id, input, receipt) : this.finish(id, input, receipt);
     };
     const fail = (message) => this.fail(id, message, row.template);
@@ -1327,6 +1439,48 @@ export class DirectorExtractions {
     } catch (error) {
       database.exec("ROLLBACK");
       throw error;
+    }
+  }
+
+  async finishScreenOcr(id, input, receipt) {
+    let result;
+    try {
+      result = await readScreenOcr(this.r2, input, receipt);
+    } catch (error) {
+      const row = this.row(id, screenOcrTemplate);
+      if (terminal.has(row.status)) return publicJob(row);
+      if (error.statusCode === 422) return this.fail(id, error.message, screenOcrTemplate);
+      throw error;
+    }
+    const database = this.database;
+    let job;
+    database.exec("START TRANSACTION");
+    try {
+      const row = this.row(id, screenOcrTemplate, true);
+      if (!terminal.has(row.status)) {
+        saveScreenOcr(database, id, input, result);
+        const now = new Date(this.now()).toISOString();
+        database.prepare(`UPDATE video_jobs SET status = 'complete', input_json = ?, error_text = NULL,
+          completed_at_utc = ?, updated_at_utc = ? WHERE video_job_id = ?`).run(
+          JSON.stringify({ ...data(row), ocr: result.summary, ocrStagingPending: true }), now, now, id);
+        this.recordEvent(id, "completed", "Screen OCR saved", "complete",
+          { screenFileId: input.screenFileId, snapshots: result.summary.snapshots }, input.screenFileId, screenOcrTemplate);
+      }
+      job = publicJob(this.row(id, screenOcrTemplate));
+      database.exec("COMMIT");
+    } catch (error) {
+      database.exec("ROLLBACK");
+      throw error;
+    }
+    if (job.status === "complete") await this.removeScreenOcrStaging(id, input);
+    return job;
+  }
+
+  async removeScreenOcrStaging(id, input) {
+    const removed = await Promise.allSettled(Object.values(input.keys).map((key) => this.r2.remove(key)));
+    if (removed.every(({ status }) => status === "fulfilled")) {
+      this.database.prepare(`UPDATE video_jobs SET input_json = JSON_REMOVE(input_json, '$.ocrStagingPending')
+        WHERE video_job_id = ? AND template = ? AND status = 'complete'`).run(id, screenOcrTemplate);
     }
   }
 

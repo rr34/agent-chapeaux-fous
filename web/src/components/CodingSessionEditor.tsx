@@ -5,11 +5,12 @@ import { api } from "../api";
 import { useApi } from "../hooks";
 import { DirectorKeyboardFileExtraction, DirectorRow, DirectorTextImport, DirectorTrackDelete, DirectorTrackRow, trackKinds, type DirectorTrackList } from "./DirectorMetadata";
 import { syncUrl, type SyncJob } from "./DirectorCleanup";
+import { DirectorScreenOcr } from "./DirectorScreenOcr";
 import { DirectorPlan } from "./DirectorPlan";
 
 type DirectorFile = {
   fileId: number; role: string; title: string | null; filename: string | null; mediaKind: string;
-  byteSize: number | null; durationMs: number | null; sourceOffsetMs: number | null;
+  byteSize: number | null; durationMs: number | null; sourceOffsetMs: number | null; screenCrop?: boolean;
 };
 export type DirectorContent = { id: number; title: string; groupName: string; sequence: number | null; primaryFileId: number | null };
 const sourceLabels = {
@@ -289,7 +290,7 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
       <h2 id="director-sources">Sources</h2>
       <DirectorRow title="Video sources">
         {videoSources.map((file) => sourceFile(file, file.fileId === attachedId ? "Main source video"
-          : file.role === "recording" ? "Previous source video" : undefined))}
+          : file.role === "recording" ? "Previous source video" : file.screenCrop ? "Screen crop" : undefined))}
         <DirectorSourceUpload kind="recording" replacing={attachedId !== null}
           onSelect={(file) => { setRecording(file); setUploadedRecordingId(null); }}
           onSaved={(id) => { setUploadedRecordingId(id); void attachRecording(id); }} />
@@ -363,6 +364,8 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
           localUrl={recordingUrl} uploadedId={uploadedRecordingId}
           contentId={contentId} attachedId={attachedId} onAttach={attachRecording}
           onOutputsSaved={refreshAll} onActivityChange={setVideoActivity} deletedTrackId={deletedTrackId} />
+        <DirectorScreenOcr contentId={contentId} recordingId={attachedId}
+          crops={videoSources.filter((file) => file.screenCrop)} onSaved={refreshAll} />
         <DirectorTranscription enabled={transcribeAudio && !extractAudio} vocabulary={vocabulary} contentId={contentId} extractedAudio={selectedAudio}
           attachedAudio={audioSources}
           onSaved={refreshAll} deletedTrackId={deletedTrackId} />
@@ -381,7 +384,11 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
       {results.loading && <p className="object-editor-note" role="status">Loading tracks…</p>}
       {results.error != null && <p className="inline-error" role="alert">{String(results.error)}</p>}
       {query && !results.loading && results.data && visibleTracks.length === 0 && <p>No matching tracks.</p>}
-      {visibleTracks.map((track) => track.kind === "audio_analysis"
+      {visibleTracks.filter((track, index) => track.kind !== "screen_ocr" || visibleTracks.findIndex((entry) =>
+        entry.kind === "screen_ocr" && entry.analysisJobId === track.analysisJobId) === index).map((track) => track.kind === "screen_ocr"
+        ? <DirectorRow key={track.id} title={track.label} detail={track.originalFilename}>
+          <a href={`/api/director/screen-ocr/${track.analysisJobId}/download`}>Download screen text JSONL</a>
+        </DirectorRow> : track.kind === "audio_analysis"
         ? <DirectorRow key={track.id} title={track.label} detail={"Audio analysis"}>
           <a href={track.analysisTool === "harmony" ? `/api/director/harmony/${track.analysisJobId}/download`
             : `/api/director/audio-analysis/${track.analysisJobId}/download/${track.analysisTool}`}>Download {track.label} JSON</a>
