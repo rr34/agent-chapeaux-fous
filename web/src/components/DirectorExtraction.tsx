@@ -1,5 +1,6 @@
 import { type PointerEvent, useEffect, useRef, useState } from "react";
 import { api, downloadAuthenticated } from "../api";
+import { pendingStatus, syncUrl, type KeyboardSyncJobs, type SyncJob, type TimelineFile } from "./DirectorCleanup";
 
 type Size = { width: number; height: number };
 type Point = { x: number; y: number };
@@ -137,11 +138,12 @@ function CropPicker({ src, remote, onChange }: { src: string; remote: boolean; o
   </div>;
 }
 
-export function DirectorExtraction({ open, extractCrop, extractAudio, normalizeAudio, detectActivity, transcribe, vocabulary, syncEnabled, keyboardTrackId,
+export function DirectorExtraction({ open, extractCrop, extractAudio, normalizeAudio, detectActivity, transcribe, vocabulary, syncEnabled, keyboardTrack, keyboardSyncJobs, audioSources,
   localUrl, uploadedId, contentId, attachedId, onAttach, onOutputsSaved, onActivityChange, deletedTrackId }: {
   open: boolean; localUrl: string; uploadedId: number | null;
   extractCrop: boolean; extractAudio: boolean; normalizeAudio: boolean; detectActivity: boolean;
-  transcribe: boolean; vocabulary: string[]; syncEnabled: boolean; keyboardTrackId: number | null;
+  transcribe: boolean; vocabulary: string[]; syncEnabled: boolean; keyboardTrack?: { id: number; revision: number };
+  keyboardSyncJobs: KeyboardSyncJobs; audioSources: TimelineFile[];
   contentId?: number; attachedId: number | null; onAttach?: (fileId: number) => Promise<void>;
   onOutputsSaved?: () => Promise<void>; onActivityChange: (activity: VideoActivity | null) => void; deletedTrackId: number | null;
 }) {
@@ -158,7 +160,9 @@ export function DirectorExtraction({ open, extractCrop, extractAudio, normalizeA
   const [error, setError] = useState("");
   const [preview, setPreview] = useState<number | null>(null);
   const submission = useRef<{ key: string; requestId: string } | null>(null);
-  const enabled = extractCrop || extractAudio || detectActivity;
+  const [selectedSyncAudio, setSelectedSyncAudio] = useState<{ recordingId: number; fileId: number | null } | null>(null);
+  const mediaEnabled = extractCrop || extractAudio || detectActivity;
+  const syncOnly = syncEnabled && !mediaEnabled;
   const needsCrop = extractCrop || (detectActivity && restrictActivity);
 
   useEffect(() => {
@@ -224,24 +228,39 @@ export function DirectorExtraction({ open, extractCrop, extractAudio, normalizeA
     return () => { controller.abort(); if (timer !== undefined) window.clearTimeout(timer); };
   }, [open, pendingIds, onOutputsSaved]);
 
-  const sourceFileId = remoteFileId ?? uploadedId;
+  const sourceFileId = syncOnly ? attachedId : remoteFileId ?? uploadedId;
   const sourceUrl = remoteFileId ? (remotePreview?.fileId === remoteFileId ? remotePreview.url : "") : localUrl;
   const needsAttachment = Boolean(contentId && sourceFileId && sourceFileId !== attachedId);
-  const syncTrack = syncEnabled ? keyboardTrackId : null;
-  const workerReady = transcribe ? configured?.gpu : configured?.cpu;
+  const syncTrack = syncEnabled ? keyboardTrack : undefined;
+  const alignedAudio = sourceFileId != null && sourceFileId === attachedId
+    ? audioSources.filter(({ sourceOffsetMs }) => sourceOffsetMs != null) : [];
+  const chosenAudio = selectedSyncAudio?.recordingId === sourceFileId ? selectedSyncAudio.fileId : undefined;
+  const audioFileId = alignedAudio.length > 1 && (chosenAudio === null || alignedAudio.some(({ fileId }) => fileId === chosenAudio))
+    ? chosenAudio : alignedAudio[0]?.fileId ?? null;
+  const workerReady = syncOnly ? keyboardSyncJobs.data?.configured : transcribe ? configured?.gpu : configured?.cpu;
+  const syncPending = syncEnabled && keyboardSyncJobs.data?.jobs.some((job) => pendingStatus.has(job.status));
+  const canStart = workerReady && (!syncEnabled || syncTrack) && (!needsCrop || crop) && sourceFileId
+    && !busy && !pendingIds && !syncPending && !needsAttachment;
   async function start() {
-    if (!workerReady || (syncEnabled && !syncTrack) || (needsCrop && !crop) || !sourceFileId || busy || needsAttachment) return;
+    if (!canStart) return;
     setBusy(true);
     setError("");
-    const input = { sourceFileId, contentId, crop: needsCrop ? crop : null, extractCrop, extractAudio, normalizeAudio, detectActivity,
-      transcribe, keyboardTrackId: syncTrack, vocabulary: transcribe ? vocabulary : [] };
-    const key = JSON.stringify(input);
+    const input = syncOnly ? { sourceFileId, contentId, trackId: syncTrack?.id, audioFileId }
+      : { sourceFileId, contentId, crop: needsCrop ? crop : null, extractCrop, extractAudio, normalizeAudio, detectActivity,
+        transcribe, keyboardTrackId: syncTrack?.id ?? null, vocabulary: transcribe ? vocabulary : [],
+        ...(syncTrack && !extractAudio && { syncAudioFileId: audioFileId }) };
+    const key = JSON.stringify({ ...input, trackRevision: syncTrack?.revision });
     if (submission.current?.key !== key) submission.current = { key, requestId: crypto.randomUUID() };
     try {
-      const result = await api<{ job: Extraction }>(endpoint, {
-        method: "POST", body: JSON.stringify({ requestId: submission.current.requestId, ...input }),
-      });
-      setJobs((previous) => [result.job, ...previous.filter(({ id }) => id !== result.job.id)]);
+      const options = { method: "POST", body: JSON.stringify({ requestId: submission.current.requestId, ...input }) };
+      if (syncOnly) {
+        const { job } = await api<{ job: SyncJob }>(syncUrl, options);
+        keyboardSyncJobs.setData((data) => data && { ...data, jobs: [job, ...data.jobs.filter(({ id }) => id !== job.id)] });
+      } else {
+        const { job } = await api<{ job: Extraction }>(endpoint, options);
+        setJobs((previous) => [job, ...previous.filter(({ id }) => id !== job.id)]);
+        if (syncTrack) void keyboardSyncJobs.reload();
+      }
       submission.current = null;
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -249,8 +268,8 @@ export function DirectorExtraction({ open, extractCrop, extractAudio, normalizeA
   }
 
   return <div className="director-operation">
-    {enabled && <>
-    {files.length > 0 && <label>Video source<select value={selectedFile ?? ""}
+    {(mediaEnabled || syncEnabled) && <>
+    {mediaEnabled && files.length > 0 && <label>Video source<select value={selectedFile ?? ""}
       onChange={(event) => {
         setSelectedFile(Number(event.target.value) || null); setCrop(null); setError("");
       }}>
@@ -272,11 +291,21 @@ export function DirectorExtraction({ open, extractCrop, extractAudio, normalizeA
     {workerReady === false && <p className="object-editor-note">
       Set up the RunPod {transcribe ? "GPU transcription" : "CPU extraction"} endpoint to run this pass.
     </p>}
-    {syncEnabled && !syncTrack && <p className="object-editor-note">Choose a keyboard capture under Keyboard synchronization.</p>}
-    {localUrl && !sourceFileId && <p className="object-editor-note">Upload the selected MP4 before running the pass.</p>}
-    <div className="director-actions"><button className="button" type="button"
-      disabled={(syncEnabled && !syncTrack) || !workerReady || (needsCrop && !crop) || !sourceFileId || busy || Boolean(pendingIds) || needsAttachment} onClick={() => void start()}>
-      {busy ? "Submitting…" : "Run extraction pass"}
+    {syncEnabled && !extractAudio && alignedAudio.length > 1 && sourceFileId != null && <label>Audio for tap matching
+      <select value={audioFileId ?? ""} onChange={(event) => {
+        setSelectedSyncAudio({ recordingId: sourceFileId, fileId: Number(event.target.value) || null });
+      }}>
+        {alignedAudio.map(({ fileId, title, filename }) => <option key={fileId} value={fileId}>{title || filename || `Audio #${fileId}`}</option>)}
+        <option value="">Audio in the main source video</option>
+      </select>
+    </label>}
+    {syncEnabled && !extractAudio && alignedAudio.length <= 1 && sourceFileId && <p className="object-editor-note">
+      Audio for tap matching: {alignedAudio[0] ? alignedAudio[0].title || alignedAudio[0].filename || `Audio #${alignedAudio[0].fileId}` : "Audio in the main source video"}
+    </p>}
+    {syncOnly && !attachedId && <p className="object-editor-note">Attach a main source video to find tap patterns.</p>}
+    {mediaEnabled && localUrl && !sourceFileId && <p className="object-editor-note">Upload the selected MP4 before running the pass.</p>}
+    <div className="director-actions"><button className="button" type="button" disabled={!canStart} onClick={() => void start()}>
+      {busy ? "Submitting…" : syncPending ? "Finding tap patterns…" : mediaEnabled ? "Run extraction pass" : "Run tap matching"}
     </button></div>
     </>}
     {error && <p className="inline-error" role="alert">{error}</p>}

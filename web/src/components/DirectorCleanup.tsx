@@ -29,12 +29,13 @@ type TrackView = {
   activity: Activity; blocks: Pick<Placement, "line" | "endLine" | "excerpt">[];
 };
 type TapMatch = Anchor & { score: number };
-type SyncJob = {
+export type SyncJob = {
   id: number; status: string; error: string | null; trackId: number; trackRevision: number; sourceFileId: number;
   sourceDurationMs: number | null; matches: { first: TapMatch[]; last: TapMatch[]; checks?: TapMatch[] } | null;
 };
-const syncUrl = "/api/director/keyboard-sync";
-const pendingStatus = new Set(["queued", "preparing", "rendering"]);
+export const syncUrl = "/api/director/keyboard-sync";
+export const pendingStatus = new Set(["queued", "preparing", "rendering"]);
+export type KeyboardSyncJobs = ReturnType<typeof useApi<{ configured: boolean; jobs: SyncJob[] }>>;
 const usPerSecond = 1_000_000;
 const anchorLabels = ["First tap in capture", "First tap in recording", "Last tap in capture", "Last tap in recording"];
 const seconds = (value: number) => `${(value / usPerSecond).toFixed(3)} s`;
@@ -56,9 +57,9 @@ function sameSyncPoint(left: Anchor, right: Anchor) {
   return left.keyboardUs === right.keyboardUs && left.sourceUs === right.sourceUs;
 }
 
-export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, syncEnabled, extractionEnabled, videoActivity, keyboardId, onKeyboardChange, busy, onSave, onReload, onTracksSaved, deletedTrackId }: {
+export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, syncEnabled, jobList, videoActivity, keyboardId, onKeyboardChange, busy, onSave, onReload, onTracksSaved, deletedTrackId }: {
   contentId: number; recordingId: number | null; files: TimelineFile[]; tracks: DirectorTrack[]; saved?: CleanupState;
-  syncEnabled: boolean; extractionEnabled: boolean; keyboardId: number | null;
+  syncEnabled: boolean; jobList: KeyboardSyncJobs; keyboardId: number | null;
   videoActivity: VideoActivity | null;
   onKeyboardChange: (value: number | null) => void; busy: boolean; onSave: (values: CleanupState, scope: "keyboard" | "cleanup") => Promise<void>; onReload: () => void; onTracksSaved: () => Promise<void>; deletedTrackId: number | null;
 }) {
@@ -66,10 +67,13 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
   const keyboardTracks = tracks.filter((track) => track.kind === "keyboard");
   const transcriptTracks = tracks.filter((track) => track.kind === "chat" || track.kind === "terminal");
   const keyboard = keyboardTracks.find((track) => track.id === keyboardId);
-  const [anchors, setAnchors] = useState(anchorInputs(alignment));
-  const [intermediate, setIntermediate] = useState(() => intermediateInputs(alignment));
+  const selectedAlignment = alignment?.trackId === keyboardId ? alignment : undefined;
+  const previousKeyboardId = useRef(keyboardId);
+  const [anchors, setAnchors] = useState(() => anchorInputs(selectedAlignment));
+  const [intermediate, setIntermediate] = useState(() => intermediateInputs(selectedAlignment));
   const [detectedDuration, setDetectedDuration] = useState(0);
   const [position, setPosition] = useState(0);
+  const [skipSeconds, setSkipSeconds] = useState("5");
   const [shortRange, setShortRange] = useState<ShortRange>([null, null]);
   const [minimumStillSeconds, setMinimumStillSeconds] = useState("60");
   const [stillLimit, setStillLimit] = useState(20);
@@ -83,14 +87,8 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
   const [failure, setFailure] = useState("");
   const [message, setMessage] = useState("");
   const [matching, setMatching] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
   const [syncFailure, setSyncFailure] = useState("");
-  const requestId = useRef<{ key: string; id: string } | null>(null);
   const base = `/api/content-items/${contentId}/director-cleanup`;
-  const syncInExtraction = syncEnabled && extractionEnabled;
-  const jobList = useApi<{ configured: boolean; jobs: SyncJob[] }>(
-    recordingId && keyboardTracks.length ? `${syncUrl}?contentId=${contentId}` : null, syncInExtraction ? 8000 : 0,
-  );
   const latest = jobList.data?.jobs.find((job) => job.sourceFileId === recordingId && job.trackId === keyboardId
     && job.trackRevision === keyboard?.revision);
   const pending = jobList.data?.jobs.find((job) => pendingStatus.has(job.status));
@@ -102,6 +100,8 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
   const active = files.find((file) => file.fileId === recordingId);
   const videoScan = videoActivity?.sourceFileId === recordingId ? videoActivity : null;
   const duration = (active?.durationMs ?? (detectedDuration || latest?.sourceDurationMs || 0)) * 1000;
+  const skipUs = Math.round(Number(skipSeconds) * usPerSecond);
+  const canSkip = Number.isSafeInteger(skipUs) && skipUs > 0;
   const savedTranscripts: Transcript[] = saved?.cleanup && saved.cleanup.recordingFileId === recordingId ? saved.cleanup.transcripts : [];
   const stored = savedTranscripts.find(({ trackId, revision }) => trackId === transcriptId && revision === transcriptRevision);
   const draft = drafts[transcriptId]?.revision === transcriptRevision ? drafts[transcriptId] : stored;
@@ -141,12 +141,16 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
   useEffect(() => {
     if (keyboardTracks.some(({ id }) => id === keyboardId)) return;
     const next = keyboardTracks.find(({ id }) => id === alignment?.trackId)?.id ?? keyboardTracks[0]?.id ?? null;
-    if (next === keyboardId) return;
-    onKeyboardChange(next);
-    const selectedAlignment = alignment?.trackId === next ? alignment : undefined;
+    if (next !== keyboardId) onKeyboardChange(next);
+  }, [alignment, keyboardId, keyboardTracks, onKeyboardChange]);
+
+  useEffect(() => {
+    if (keyboardId === previousKeyboardId.current) return;
+    previousKeyboardId.current = keyboardId;
     setAnchors(anchorInputs(selectedAlignment));
     setIntermediate(intermediateInputs(selectedAlignment));
-  }, [alignment, keyboardId, keyboardTracks, onKeyboardChange]);
+    setSyncFailure("");
+  }, [keyboardId, selectedAlignment]);
 
   useEffect(() => {
     if (deletedTrackId == null) return;
@@ -185,6 +189,7 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
       try {
         const { job } = await api<{ job: SyncJob }>(`${syncUrl}/${pendingId}`, { signal: controller.signal });
         if (controller.signal.aborted) return;
+        setSyncFailure("");
         updateJobs((data) => data && { ...data, jobs: data.jobs.map((old) => old.id === job.id ? job : old) });
         if (!pendingStatus.has(job.status)) return;
       } catch (error) {
@@ -206,6 +211,13 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
     setPosition(time * usPerSecond);
   }
 
+  function skip(direction: -1 | 1) {
+    const player = video.current;
+    if (!player || !canSkip) return;
+    const currentUs = Math.round((pendingSeek.current ?? player.currentTime) * usPerSecond);
+    seek(currentUs + direction * skipUs);
+  }
+
   function seekForReview(us: number) {
     seek(us);
     const player = video.current;
@@ -222,22 +234,6 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
     previewEnd.current = end;
     try { await player.play(); }
     catch (error) { previewEnd.current = null; throw error; }
-  }
-
-  async function detect() {
-    if (!keyboard || !recordingId || pending || submitting) return;
-    setSyncFailure("");
-    setSubmitting(true);
-    const key = `${recordingId}:${keyboard.id}:${keyboard.revision}`;
-    if (requestId.current?.key !== key) requestId.current = { key, id: crypto.randomUUID() };
-    try {
-      const { job } = await api<{ job: SyncJob }>(syncUrl, {
-        method: "POST", body: JSON.stringify({ requestId: requestId.current.id, contentId, sourceFileId: recordingId, trackId: keyboard.id }),
-      });
-      requestId.current = null;
-      updateJobs((data) => data && { ...data, jobs: [job, ...data.jobs.filter(({ id }) => id !== job.id)] });
-    } catch (error) { setSyncFailure(failureMessage(error)); }
-    finally { setSubmitting(false); }
   }
 
   function addIntermediate(match?: Anchor) {
@@ -363,25 +359,14 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
 
   return <>
     {(keyboardTracks.length > 0 || syncEnabled) && <DirectorRow title="Keyboard synchronization">
-      <label>Keyboard capture<select value={keyboardId || ""} onChange={(event) => {
-        const id = Number(event.target.value);
-        onKeyboardChange(id || null);
-        const selectedAlignment = alignment?.trackId === id ? alignment : undefined;
-        setAnchors(anchorInputs(selectedAlignment));
-        setIntermediate(intermediateInputs(selectedAlignment));
-        setSyncFailure("");
-      }}>
+      {!syncEnabled && <label>Keyboard capture<select value={keyboardId || ""} onChange={(event) => onKeyboardChange(Number(event.target.value) || null)}>
         <option value="">Choose a keyboard capture</option>
         {keyboardTracks.map((track) => <option key={track.id} value={track.id}>{track.label}</option>)}
-      </select></label>
+      </select></label>}
+      {syncEnabled && keyboard && <p>{keyboard.label}</p>}
       {!keyboardTracks.length && <p className="object-editor-note">Import a keyboard capture under Text sources or extract an attached keyboard log above.</p>}
       {keyboard && !recordingId && <p className="object-editor-note">Attach a video under Video sources to align this capture.</p>}
-      {keyboard && recordingId && <div className="director-actions">
-        {!syncInExtraction && <button className="button" type="button" disabled={jobList.data?.configured !== true || Boolean(pending) || submitting}
-          onClick={() => void detect()}>{pending || submitting ? "Finding tap patterns…" : "Find tap patterns on RunPod"}</button>}
-        {syncInExtraction && <span>{pending ? "Finding tap patterns…" : "Run media extraction above to find tap patterns in the same pass."}</span>}
-        {jobList.data?.configured === false && !syncInExtraction && <span>RunPod is unavailable. Enter the tap times manually.</span>}
-      </div>}
+      {latest && pendingStatus.has(latest.status) && <p role="status">Finding tap patterns…</p>}
       {syncFailure && <p className="inline-error" role="alert">{syncFailure}</p>}
       {jobList.error != null && <p className="inline-error" role="alert">{String(jobList.error)}</p>}
       {latest?.error && <p className="inline-error" role="alert">{latest.error}</p>}
@@ -514,6 +499,21 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
               seek(end);
             } else setPosition(time);
           }} />
+        <div className="director-timeline-tools">
+          <button className="button button--quiet" type="button" onClick={() => seek(0)}>
+            Go to start
+          </button>
+          <button className="button button--quiet" type="button" disabled={!canSkip} onClick={() => skip(-1)}>
+            Back{canSkip ? ` ${Number(skipSeconds)} s` : ""}
+          </button>
+          <button className="button button--quiet" type="button" disabled={!canSkip} onClick={() => skip(1)}>
+            Forward{canSkip ? ` ${Number(skipSeconds)} s` : ""}
+          </button>
+          <label>Skip interval (seconds)
+            <input type="number" min="0.000001" step="any" value={skipSeconds}
+              onChange={(event) => setSkipSeconds(event.target.value)} />
+          </label>
+        </div>
         {duration > 0 && <>
           <Timeline duration={duration} position={position} lanes={lanes} seek={seek} shortRange={shortRange} setShortRange={setShortRange} />
           <DirectorShort contentId={contentId} recordingId={recordingId} duration={duration} position={position}

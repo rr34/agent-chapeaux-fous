@@ -322,9 +322,25 @@ def run_extraction(spec, write_transcription=None):
                 report["transcriptionError"] = "Could not transcribe the extracted audio."
         if spec.get("syncPatterns"):
             try:
+                patterns = validate_patterns(spec["syncPatterns"])
+                sync_source = audio if extract_audio else recording
+                offset_ms = metadata.get("audioStartMs", 0)
+                duration_ms = metadata.get("audioDurationMs", probe[2])
+                sync_audio = spec.get("syncAudio")
+                if sync_audio is not None:
+                    if (extract_audio or not isinstance(sync_audio, dict) or type(sync_audio.get("offsetMs")) is not int
+                            or type(sync_audio.get("fileId")) is not int or sync_audio["fileId"] < 1
+                            or type(sync_audio.get("bytes")) is not int or not 0 < sync_audio["bytes"] <= MAX_SOURCE_BYTES):
+                        raise ExtractionError("Invalid audio source for tap matching.")
+                    sync_source = root / "sync-audio"
+                    download(r2_url(sync_audio.get("url")), sync_source, sync_audio["bytes"])
+                    _, sound, duration_ms, _ = media_probe(sync_source)
+                    if not sound or not 0 < duration_ms <= 86_400_000:
+                        raise ExtractionError("Tap matching needs playable audio with a known duration.")
+                    offset_ms = sync_audio["offsetMs"]
+                    report["syncAudioFileId"] = sync_audio["fileId"]
                 report["syncMatches"] = analyze_keyboard_sync(
-                    audio if extract_audio else recording, validate_patterns(spec["syncPatterns"]), metadata.get("audioStartMs", 0),
-                    metadata["sourceDurationMs"], metadata.get("audioDurationMs", probe[2]),
+                    sync_source, patterns, offset_ms, metadata["sourceDurationMs"], duration_ms,
                 )
             except ExtractionError as error:
                 report["syncError"] = str(error)

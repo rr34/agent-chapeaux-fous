@@ -1725,18 +1725,19 @@ with the job. The cleanup timeline shows the latest successful scan for the
 current recording. Change the minimum review duration from its default of
 60 seconds or seek to a range without another RunPod job.
 
-**Synchronize keyboard capture against recording audio** uses the Space
-key-downs between matching `sync_start` and `sync_end` records. The first
-and last usable sequences provide the end anchors, and additional marked
-sequences can check the drift correction. Older captures without markers
-use inferred keyboard tap patterns. RunPod searches the first and last
-three minutes of audio for the end anchors. When selected with media
-extraction, sync shares the same RunPod job.
-Run on its own, it uses the extracted WAV when available, or reads the
-recording audio. **Keyboard synchronization** is available under **Clean up**
-when a capture is attached. Review the detected sync points or enter them
-manually, using the video playhead to set recording times. The first and
-last points define the correction by default. Include intermediate points
+Under **Metadata extraction**, select **Find tap patterns on RunPod** and
+choose a keyboard capture. It uses the Space key-downs between matching
+`sync_start` and `sync_end` records. The first and last usable sequences
+provide the end anchors, and additional marked sequences can check the
+drift correction. Older captures use inferred tap patterns. RunPod searches
+the first and last three minutes of audio for the end anchors. Tap matching
+can run on its own or share the RunPod job with media extraction. It uses
+the WAV from the same pass when selected. Otherwise it uses the attached
+audio aligned to the main source video, with a picker if multiple aligned
+files are available, or the embedded audio if there is no aligned file.
+Review the candidates under **Keyboard synchronization** in **Clean up** or
+enter tap times manually, using the video playhead to set recording times.
+The first and last points define the correction by default. Include intermediate points
 to fit one linear correction across the selected points. Director previews
 the fit in the keyboard lane. Save the alignment to use it for transcript
 placement. Capture start and stop markers show coverage.

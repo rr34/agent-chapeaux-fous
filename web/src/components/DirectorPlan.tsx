@@ -4,7 +4,7 @@ import { useApi } from "../hooks";
 import { DirectorRow, type DirectorTrack } from "./DirectorMetadata";
 import type { VideoActivity } from "./DirectorExtraction";
 
-import { DirectorCleanup, type CleanupState, type TimelineFile } from "./DirectorCleanup";
+import { DirectorCleanup, type CleanupState, type TimelineFile, type KeyboardSyncJobs } from "./DirectorCleanup";
 
 type Studio = {
   orientation: "portrait" | "landscape"; opening: string; credits: string; hook: string; trackIds: number[];
@@ -12,8 +12,8 @@ type Studio = {
 type Plan = { plan: { studio?: Studio } | null; version: string };
 const empty: Studio = { orientation: "portrait", opening: "", credits: "", hook: "", trackIds: [] };
 
-export function DirectorPlan({ contentId, recordingId, tracks, files, syncEnabled, extractionEnabled, videoActivity, syncTrackId, onSyncTrackChange, cleanup, onTracksSaved, deletedTrackId }: {
-  contentId: number; recordingId: number | null; tracks: DirectorTrack[]; files: TimelineFile[]; syncEnabled: boolean; extractionEnabled: boolean;
+export function DirectorPlan({ contentId, recordingId, tracks, files, syncEnabled, keyboardSyncJobs, videoActivity, syncTrackId, onSyncTrackChange, cleanup, onTracksSaved, deletedTrackId }: {
+  contentId: number; recordingId: number | null; tracks: DirectorTrack[]; files: TimelineFile[]; syncEnabled: boolean; keyboardSyncJobs: KeyboardSyncJobs;
   videoActivity: VideoActivity | null;
   syncTrackId: number | null; onSyncTrackChange: (value: number | null) => void; cleanup: ReactNode; onTracksSaved: () => Promise<void>; deletedTrackId: number | null;
 }) {
@@ -69,7 +69,7 @@ export function DirectorPlan({ contentId, recordingId, tracks, files, syncEnable
     <h2 id="director-cleanup">Clean up</h2>
     {cleanup}
     {data && <DirectorCleanup key={recordingId} contentId={contentId} recordingId={recordingId}
-      files={files} tracks={tracks} syncEnabled={syncEnabled} extractionEnabled={extractionEnabled} videoActivity={videoActivity}
+      files={files} tracks={tracks} syncEnabled={syncEnabled} jobList={keyboardSyncJobs} videoActivity={videoActivity}
       keyboardId={syncTrackId} onKeyboardChange={onSyncTrackChange} saved={data.plan?.studio}
       busy={busy} onSave={saveCleanup} onTracksSaved={onTracksSaved} deletedTrackId={deletedTrackId} onReload={() => void reload()} />}
     </section>

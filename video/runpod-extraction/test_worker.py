@@ -105,6 +105,34 @@ class ExtractionTest(unittest.TestCase):
                 "version": 1, "coverageMs": [0, 8000], "stillRangesMs": [[0, 8000]],
             })
 
+    def test_combined_pass_matches_selected_audio_on_the_recording_clock(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            recording, voice = root / "recording.mp4", root / "voice.wav"
+            ffmpeg = os.environ.get("FFMPEG", "ffmpeg")
+            subprocess.run([ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=s=32x32:r=5",
+                            "-t", "5", "-c:v", "libx264", str(recording)], check=True)
+            with wave.open(str(voice), "wb") as wav:
+                wav.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+                wav.writeframes(bytes(8000 * 2 * 3))
+            input_files = {"recording": recording, "voice": voice}
+            pattern = {"keyboardUs": 100000, "offsetsMs": [0, 140, 310]}
+            patterns = {"first": [pattern], "last": [pattern]}
+            with (patch.object(worker, "r2_url", side_effect=lambda value: value),
+                  patch.object(worker, "download", side_effect=lambda url, target, _: shutil.copyfile(input_files[url], target)),
+                  patch.object(worker, "put"),
+                  patch.object(worker, "analyze_keyboard_sync", return_value={"first": [], "last": []}) as match):
+                report = worker.run_extraction({
+                    "version": 1, "task": "session.extract", "requestId": "c9e68d36-77cd-4b70-bd4d-5e8c1205194f",
+                    "sourceBytes": recording.stat().st_size, "sourceUrl": "recording", "extractCrop": False,
+                    "detectActivity": True, "outputUrls": {"receipt": "receipt"}, "syncPatterns": patterns,
+                    "syncAudio": {"fileId": 42, "url": "voice", "bytes": voice.stat().st_size, "offsetMs": 1000},
+                })
+            source_path, *args = match.call_args.args
+            self.assertEqual(source_path.name, "sync-audio")
+            self.assertEqual(args, [patterns, 1000, 5000, 3000])
+            self.assertEqual(report["syncAudioFileId"], 42)
+
     def test_audio_only_normalization_boosts_quiet_material_despite_one_peak(self):
         ffmpeg = os.environ.get("FFMPEG", "ffmpeg")
         with TemporaryDirectory() as directory:

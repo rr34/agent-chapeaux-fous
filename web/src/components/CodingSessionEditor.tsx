@@ -4,6 +4,7 @@ import { DirectorExtraction, type VideoActivity } from "./DirectorExtraction";
 import { api } from "../api";
 import { useApi } from "../hooks";
 import { DirectorKeyboardFileExtraction, DirectorRow, DirectorTextImport, DirectorTrackRow, trackKinds, type DirectorTrackList } from "./DirectorMetadata";
+import { syncUrl, type SyncJob } from "./DirectorCleanup";
 import { DirectorPlan } from "./DirectorPlan";
 
 type DirectorFile = {
@@ -194,6 +195,10 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
   }, [vocabularyKey]);
   const files = sources.data?.files ?? [];
   const tracks = catalog.data?.tracks ?? [];
+  const keyboardTracks = tracks.filter(({ kind }) => kind === "keyboard");
+  const keyboardSyncJobs = useApi<{ configured: boolean; jobs: SyncJob[] }>(
+    attachedId && keyboardTracks.length ? `${syncUrl}?contentId=${contentId}` : null,
+  );
   const results = query ? searchResults : catalog;
   const visibleTracks = results.data?.tracks ?? [];
   const refreshAll = useCallback(async () => {
@@ -304,7 +309,7 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
     </section>
 
     <DirectorPlan contentId={contentId} recordingId={attachedId} tracks={tracks} files={attachedFiles} syncEnabled={syncKeyboard}
-      extractionEnabled={extractVideo || extractAudio || detectActivity} videoActivity={videoActivity}
+      keyboardSyncJobs={keyboardSyncJobs} videoActivity={videoActivity}
       syncTrackId={syncTrackId} onSyncTrackChange={setSyncTrackId} onTracksSaved={refreshAll} deletedTrackId={deletedTrackId} cleanup={<>
       <DirectorRow title="Metadata extraction">
         <label className="object-editor-check"><input type="checkbox" checked={extractVideo}
@@ -318,7 +323,12 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
         <label className="object-editor-check"><input type="checkbox" checked={transcribeAudio}
           onChange={(event) => setTranscribeAudio(event.target.checked)} />Transcribe audio with word timestamps</label>
         <label className="object-editor-check"><input type="checkbox" checked={syncKeyboard}
-          onChange={(event) => setSyncKeyboard(event.target.checked)} />Synchronize keyboard capture against recording audio</label>
+          onChange={(event) => setSyncKeyboard(event.target.checked)} />Find tap patterns on RunPod</label>
+        {syncKeyboard && <label>Keyboard capture<select value={syncTrackId ?? ""}
+          onChange={(event) => setSyncTrackId(Number(event.target.value) || null)}>
+          <option value="" disabled>Choose a keyboard capture</option>
+          {keyboardTracks.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+        </select></label>}
         {transcribeAudio && <label>Preferred spellings (comma separated)
           <input value={preferredTerms} maxLength={500} disabled={!vocabularyKey} placeholder="Time v3, JSON"
             onChange={(event) => {
@@ -331,7 +341,8 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
         </p>}
         <DirectorExtraction open extractCrop={extractVideo} extractAudio={extractAudio} normalizeAudio={extractAudio && normalizeAudio}
           detectActivity={detectActivity} transcribe={extractAudio && transcribeAudio} vocabulary={vocabulary}
-          syncEnabled={syncKeyboard} keyboardTrackId={syncTrackId}
+          syncEnabled={syncKeyboard} keyboardTrack={keyboardTracks.find(({ id }) => id === syncTrackId)}
+          keyboardSyncJobs={keyboardSyncJobs} audioSources={audioSources}
           localUrl={recordingUrl} uploadedId={uploadedRecordingId}
           contentId={contentId} attachedId={attachedId} onAttach={attachRecording}
           onOutputsSaved={refreshAll} onActivityChange={setVideoActivity} deletedTrackId={deletedTrackId} />

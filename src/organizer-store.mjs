@@ -4079,13 +4079,17 @@ export class OrganizerStore {
     }
     const offsets = new Map();
     for (const job of this.database.prepare(`
-      SELECT output_file_id, input_json FROM video_jobs WHERE content_id = ? AND status = 'complete'
-        AND template = 'director-extraction-v1' ORDER BY video_job_id
+      SELECT template, output_file_id, input_json FROM video_jobs WHERE content_id = ? AND status = 'complete'
+        AND template IN ('director-extraction-v1', 'director-audio-analysis-v1') ORDER BY video_job_id
     `).all(id)) {
       const extraction = JSON.parse(job.input_json);
       if (extraction.sourceFileId !== content.primaryFileId || !extraction.timing) continue;
-      offsets.set(Number(job.output_file_id), extraction.timing.videoStartMs);
-      offsets.set(extraction.audioFileId, extraction.timing.audioStartMs);
+      if (job.template === "director-extraction-v1" && job.output_file_id != null) {
+        offsets.set(Number(job.output_file_id), extraction.timing.videoStartMs);
+      }
+      if (extraction.audioFileId != null && Number.isSafeInteger(extraction.timing.audioStartMs)) {
+        offsets.set(extraction.audioFileId, extraction.timing.audioStartMs);
+      }
     }
     return this.database.prepare(`
       SELECT link.file_id, link.file_role, file.title, file.original_filename, file.media_kind, file.byte_size, file.duration_ms
