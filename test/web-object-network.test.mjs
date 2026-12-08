@@ -39,6 +39,7 @@ test("first-class object controls expose one lazy visual network without editing
   assert.match(component, /await toggleTodoCompletion\(object\.id\)/u);
   assert.match(component, /onOpen=\{\(\) => openObject\(object\)\}/u);
   assert.match(component, /parameters\.append\("domainType", domainType\)/u);
+  assert.match(component, /mode="compact"\s*controls=\{<>\s*<NetworkObjectControls object=\{identity\}[\s\S]*?aria-label=\{`Connect to \$\{identity\.display\}`\}[\s\S]*?onClick=\{\(\) => void changeConnection\(identity, true\)\}/u);
   assert.doesNotMatch(component, /relationshipKind|relationship label|Linked to/u);
   assert.match(styles, /\.network-rail::before/u);
   assert.match(styles, /\.network-heading-object \.network-object-slot/u);

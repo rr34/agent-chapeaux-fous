@@ -1292,6 +1292,12 @@ export function TodoItem({
     : null;
   const editable = Boolean(onChanged && Number.isSafeInteger(id) && id > 0);
   const sequence = todo.sequence != null ? String(todo.sequence) : null;
+  const relatedContactName = "relatedContactName" in todo ? todo.relatedContactName : null;
+  const linkedContact = "relatedContact" in todo ? todo.relatedContact : null;
+  const linkedContactName = linkedContact && typeof linkedContact === "object" && "displayName" in linkedContact
+    ? linkedContact.displayName : null;
+  const contactName = relatedContactName ?? linkedContactName;
+  const contactLabel = typeof contactName === "string" && contactName.trim() ? `Contact · ${contactName}` : null;
 
   const toggle = async () => {
     if (!onChanged || !editable) return;
@@ -1312,6 +1318,7 @@ export function TodoItem({
     mode="full"
     object={{
       id, type: "todos.personal_task", label: "To-do", display: text,
+      body: contactLabel,
       attributes: [
         { label: "Status", value: status },
         ...(sequence ? [{ label: "Sequence", value: `#${sequence}` }] : []),

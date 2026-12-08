@@ -232,6 +232,7 @@ function ObjectNetworkExplorer({ initial, onClose }: {
   };
 
   const toggleTodo = async (object: NetworkObject) => {
+    if (changingRef) return;
     setChangingRef(object.ref);
     setError("");
     try {
@@ -250,7 +251,7 @@ function ObjectNetworkExplorer({ initial, onClose }: {
   };
 
   const changeConnection = async (target: NetworkObject | SelectedObjectCandidate, linked: boolean) => {
-    if (!graph) return;
+    if (!graph || changingRef) return;
     setChangingRef(target.ref);
     setError("");
     try {
@@ -272,14 +273,14 @@ function ObjectNetworkExplorer({ initial, onClose }: {
     }
   };
 
-  const openObject = (object: NetworkObject) => {
-    if (!graph) return;
+  const openObject = (object: NetworkObject | SelectedObjectCandidate) => {
+    if (!graph || changingRef) return;
     setHistory((current) => [...current, graph.focus]);
     void load(object);
   };
   const goBack = () => {
     const previous = history.at(-1);
-    if (!previous) return;
+    if (!previous || changingRef) return;
     setHistory((current) => current.slice(0, -1));
     void load(previous);
   };
@@ -290,7 +291,7 @@ function ObjectNetworkExplorer({ initial, onClose }: {
     <section className="object-editor object-network" role="dialog" aria-label="Object connections">
       <header className="network-heading">
         <div className="network-heading-object">
-          {history.length > 0 && <button className="network-back-button" type="button" onClick={goBack} aria-label="Back">←</button>}
+          {history.length > 0 && <button className="network-back-button" type="button" onClick={goBack} disabled={Boolean(changingRef)} aria-label="Back">←</button>}
           <NetworkCard
             object={graph?.focus ?? previewFocus}
             focus
@@ -303,7 +304,7 @@ function ObjectNetworkExplorer({ initial, onClose }: {
         <button className="button button--quiet" type="button" onClick={onClose}>Close</button>
       </header>
       {loading && !graph && <p className="object-editor-state">Loading connections…</p>}
-      {error && <p className="inline-error" role="alert">{error}</p>}
+      {error && !linking && <p className="inline-error" role="alert">{error}</p>}
       {graph && <>
         <div className="network-rail" aria-label="Connected objects">
           {graph.connections.map(({ object, removable }) => <NetworkCard
@@ -325,8 +326,9 @@ function ObjectNetworkExplorer({ initial, onClose }: {
             : <>
               <div className="network-search-row">
                 <input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Find an object" aria-label="Find an object to connect" />
-                <button className="button button--quiet" type="button" onClick={() => { setLinking(false); setQuery(""); }}>Cancel</button>
+                <button className="button button--quiet" type="button" disabled={Boolean(changingRef)} onClick={() => { setLinking(false); setQuery(""); setError(""); }}>Cancel</button>
               </div>
+              {error && <p className="inline-error" role="alert">{error}</p>}
               {searching && <small>Searching…</small>}
               {query.trim().length >= 2 && !searching && choices.length === 0 && <small>No available objects match.</small>}
               {choices.length > 0 && <div className="network-search-results">{choices.map((candidate) => {
@@ -342,11 +344,16 @@ function ObjectNetworkExplorer({ initial, onClose }: {
                   key={candidate.ref}
                   object={candidateObject}
                   mode="compact"
-                  controls={<NetworkObjectControls
-                    object={identity}
-                    onNetwork={() => { if (graph) setHistory((current) => [...current, graph.focus]); void load(identity); }}
-                  />}
-                  actions={[{ key: "connect", label: "Connect", onClick: () => void changeConnection(identity, true), disabled: changingRef === candidate.ref }]}
+                  controls={<>
+                    <NetworkObjectControls object={identity} onNetwork={() => openObject(identity)} />
+                    <button
+                      className="first-class-object-action"
+                      type="button"
+                      aria-label={`Connect to ${identity.display}`}
+                      disabled={Boolean(changingRef)}
+                      onClick={() => void changeConnection(identity, true)}
+                    >{changingRef === identity.ref ? "Connecting…" : "Connect"}</button>
+                  </>}
                 />;
               })}</div>}
             </>}

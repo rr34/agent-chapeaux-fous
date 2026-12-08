@@ -40,6 +40,8 @@ test("one reusable to-do item keeps completion separate from click-to-edit", () 
   assert.match(styles, /\.todo-check\.todo-check--mark-complete[^\{]*\{[^}]*place-content: center;[^}]*text-align: center;/);
   assert.match(styles, /\.paper-todos li \{[^}]*grid-template-columns: auto minmax\(0, 1fr\) auto;/);
   assert.match(items, /<TodoCard[\s\S]+type: "todos\.personal_task"/);
+  assert.match(items, /const contactLabel = typeof contactName === "string" && contactName\.trim\(\) \? `Contact · \$\{contactName\}` : null/);
+  assert.match(items, /display: text,\s*body: contactLabel/);
   assert.match(items, /onEdit=\{editable \? \(\) => setEditing\(true\) : undefined\}/);
   assert.match(items, /label: "Sequence", value: `#\$\{sequence\}`/);
   assert.match(items, /const sequence = todo\.sequence != null \? String\(todo\.sequence\) : null/);
