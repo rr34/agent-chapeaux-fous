@@ -1236,6 +1236,7 @@ button.request-object-reference { display: inline; margin: 0; padding: 0; appear
 .director-timeline { display: grid; gap: 7px; }
 .director-timeline-tools { display: flex; flex-wrap: wrap; align-items: baseline; gap: 7px 12px; }
 .director-timeline-tools label { max-width: 9rem; }
+.director-zoom-bound { display: grid; gap: 6px; justify-items: start; }
 .director-timeline-lane { display: grid; grid-template-columns: minmax(7rem, 25%) minmax(0, 1fr); align-items: center; gap: 10px; }
 .director-timeline-lane > span { overflow-wrap: anywhere; }
 .director-timeline-lane small { display: block; color: var(--muted); }
@@ -1252,6 +1253,9 @@ button.request-object-reference { display: inline; margin: 0; padding: 0; appear
 .director-speech-transcript { display: grid; gap: 8px; min-width: 0; }
 .director-speech-transcript h4 { margin: 0; font-size: 14px; }
 .director-speech-transcript small { color: var(--muted); }
+.director-speech-search { align-items: end; }
+.director-speech-match { background: #bde5f7; color: #112b40; border-radius: 2px; }
+.director-speech-match.is-selected { background: #ffdf8b; color: #2e2210; outline: 2px solid #8a4b00; }
 .director-speech-pages { margin-inline-start: auto; }
 .director-speech-text {
   max-height: 17rem; overflow: auto; padding: 10px 12px; border: 1px solid var(--line);

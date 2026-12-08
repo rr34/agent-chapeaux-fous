@@ -1,6 +1,7 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { api } from "../api";
-import { buildSpeechClock, speechCursorAt, speechWordParts, speechWordText, type SpeechCursor, type SpeechSegment } from "../director-speech-time";
+import { buildSpeechClock, findSpeechMatches, speechCursorAt, speechWordParts, speechWordText,
+  type SpeechCursor, type SpeechMatch, type SpeechSegment } from "../director-speech-time";
 import { useApi } from "../hooks";
 import type { DirectorTrack, TrackDetails } from "./DirectorMetadata";
 
@@ -17,6 +18,13 @@ function formatTime(milliseconds: number) {
   return `${minutes}:${String(total % 60).padStart(2, "0")}`;
 }
 
+function showInTranscript(panel: HTMLElement | null, target: HTMLElement | null) {
+  if (!panel || !target) return;
+  const box = panel.getBoundingClientRect();
+  const word = target.getBoundingClientRect();
+  if (word.top < box.top || word.bottom > box.bottom) panel.scrollTop += word.top - box.top - box.height * 0.35;
+}
+
 export function DirectorSpeechTranscript({ contentId, sources, player, seek, onSaved }: {
   contentId: number; sources: SpeechSource[]; player: RefObject<HTMLVideoElement | null>;
   seek: (microseconds: number) => void; onSaved: () => Promise<void>;
@@ -31,6 +39,20 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
   const [cursor, setCursor] = useState<SpeechCursor>({ segment: 0, word: null, part: null });
   const [playing, setPlaying] = useState(false);
   const [browsePage, setBrowsePage] = useState<number | null>(null);
+  const [query, setQuery] = useState("");
+  const matches = useMemo(() => findSpeechMatches(segments, query), [segments, query]);
+  const [searchSelection, setSearchSelection] = useState<{ matches: SpeechMatch[]; index: number } | null>(null);
+  const matchIndex = searchSelection?.matches === matches ? searchSelection.index : null;
+  const selectedMatch = matchIndex == null ? null : matches[matchIndex];
+  const marks = useMemo(() => {
+    const byWord = new Map<string, SpeechMatch[]>();
+    for (const match of matches) {
+      const entries = byWord.get(match.key);
+      if (entries) entries.push(match);
+      else byWord.set(match.key, [match]);
+    }
+    return byWord;
+  }, [matches]);
   const [draft, setEdit] = useState<Edit | null>(null);
   const edit = draft?.trackId === source.track.id ? draft : null;
   const [showRemoved, setShowRemoved] = useState(false);
@@ -40,10 +62,11 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
   const [message, setMessage] = useState("");
   const panel = useRef<HTMLDivElement>(null);
   const activeWord = useRef<HTMLButtonElement>(null);
+  const activeMatch = useRef<HTMLElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const wordButton = useRef<HTMLButtonElement | null>(null);
   const lastPage = Math.floor(Math.max(0, segments.length - 1) / segmentsPerPage);
-  const currentPage = Math.floor((edit?.words[0].segment ?? cursor.segment) / segmentsPerPage);
+  const currentPage = Math.floor((edit?.words[0].segment ?? selectedMatch?.segment ?? cursor.segment) / segmentsPerPage);
   const page = Math.min(lastPage, edit ? currentPage : browsePage ?? currentPage);
   const pageStart = page * segmentsPerPage;
   const lastSelected = edit?.words.at(-1);
@@ -79,26 +102,39 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
     const playbackChanged = () => {
       cancelAnimationFrame(frame);
       setPlaying(!video.paused && !video.ended);
+      if (!video.paused && !video.ended) setSearchSelection(null);
       tick();
     };
+    const seeked = () => {
+      setSearchSelection((current) => {
+        if (!current) return null;
+        const target = (current.matches[current.index].startMs + source.offsetMs) / 1000;
+        const clamped = Math.min(Number.isFinite(video.duration) ? video.duration : Infinity, Math.max(0, target));
+        return Math.abs(video.currentTime - clamped) < 0.005 ? current : null;
+      });
+      sync();
+    };
     const playbackEvents = ["play", "pause", "ended"];
-    const timeEvents = ["loadedmetadata", "seeking", "seeked", "timeupdate"];
+    const timeEvents = ["loadedmetadata", "seeking", "timeupdate"];
     for (const name of playbackEvents) video.addEventListener(name, playbackChanged);
     for (const name of timeEvents) video.addEventListener(name, sync);
+    video.addEventListener("seeked", seeked);
     playbackChanged();
     return () => {
       cancelAnimationFrame(frame);
       for (const name of playbackEvents) video.removeEventListener(name, playbackChanged);
       for (const name of timeEvents) video.removeEventListener(name, sync);
+      video.removeEventListener("seeked", seeked);
     };
   }, [clock, player, source.offsetMs]);
 
   useLayoutEffect(() => {
-    if (browsePage != null || edit || !activeWord.current || !panel.current) return;
-    const box = panel.current.getBoundingClientRect();
-    const word = activeWord.current.getBoundingClientRect();
-    if (word.top < box.top || word.bottom > box.bottom) panel.current.scrollTop += word.top - box.top - box.height * 0.35;
-  }, [browsePage, cursor, edit, page]);
+    if (browsePage == null && !edit && !selectedMatch) showInTranscript(panel.current, activeWord.current);
+  }, [browsePage, cursor, edit, page, selectedMatch]);
+
+  useLayoutEffect(() => {
+    if (selectedMatch) showInTranscript(panel.current, activeMatch.current);
+  }, [selectedMatch, page]);
 
   useLayoutEffect(() => {
     if (edit && input.current && document.activeElement !== input.current) {
@@ -178,6 +214,33 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
     if (panel.current) panel.current.scrollTop = 0;
   }
 
+  function jumpToMatch(direction: -1 | 1) {
+    if (!matches.length || edit || busy) return;
+    const index = matchIndex == null ? (direction === 1 ? 0 : matches.length - 1)
+      : (matchIndex + direction + matches.length) % matches.length;
+    const match = matches[index];
+    player.current?.pause();
+    seek((match.startMs + source.offsetMs) * 1000);
+    if (browsePage != null) setBrowsePage(Math.floor(match.segment / segmentsPerPage));
+    setSearchSelection({ matches, index });
+  }
+
+  function highlighted(text: string, key: string) {
+    const results = marks.get(key);
+    if (!results) return text;
+    const parts: ReactNode[] = [];
+    let start = 0;
+    for (const match of results) {
+      const selected = match === selectedMatch;
+      parts.push(text.slice(start, match.from), <mark key={match.from}
+        ref={selected ? activeMatch : undefined} className={selected ? "director-speech-match is-selected" : "director-speech-match"}>
+        {text.slice(match.from, match.to)}
+      </mark>);
+      start = match.to;
+    }
+    return [...parts, text.slice(start)];
+  }
+
   return <section className="director-speech-transcript" aria-label="Speech transcript">
     <div className="director-actions">
       <h4>Speech transcript</h4>
@@ -185,6 +248,7 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
         onChange={(event) => {
           setSelectedId(Number(event.target.value));
           setBrowsePage(null);
+          setSearchSelection(null);
           setFailure("");
           setMessage("");
         }}>
@@ -198,12 +262,30 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
     </div>}
     {track && segments.length === 0 && <p>No speech was detected in this track.</p>}
     {segments.length > 0 && <>
+      <div className="director-actions director-speech-search" role="search" aria-label="Find in speech transcript">
+        <label>Find in transcript<input type="search" value={query} placeholder="Search for a word" disabled={busy || Boolean(edit)}
+          onChange={(event) => { setQuery(event.target.value); setSearchSelection(null); }}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || !["Enter", "ArrowUp", "ArrowDown"].includes(event.key)) return;
+            event.preventDefault();
+            jumpToMatch(event.key === "ArrowUp" || (event.key === "Enter" && event.shiftKey) ? -1 : 1);
+          }} /></label>
+        <button type="button" className="button button--quiet" aria-label="Previous match" title="Previous match"
+          disabled={!matches.length || busy || Boolean(edit)} onClick={() => jumpToMatch(-1)}>↑</button>
+        <button type="button" className="button button--quiet" aria-label="Next match" title="Next match"
+          disabled={!matches.length || busy || Boolean(edit)} onClick={() => jumpToMatch(1)}>↓</button>
+        {query.trim() && <small role="status">{matches.length === 0 ? "No matches" : matchIndex == null
+          ? `${matches.length} ${matches.length === 1 ? "match" : "matches"}` : `${matchIndex + 1} of ${matches.length}`}</small>}
+      </div>
       <div className="director-actions">
         <button type="button" className="button button--quiet" disabled={Boolean(edit)} onClick={() => void togglePlayback()}>
           {playing ? "Pause recording" : "Play recording"}
         </button>
         <label className="object-editor-check"><input type="checkbox" checked={browsePage == null} disabled={Boolean(edit)}
-          onChange={(event) => setBrowsePage(event.target.checked ? null : page)} />Follow playback</label>
+          onChange={(event) => {
+            if (event.target.checked) setSearchSelection(null);
+            setBrowsePage(event.target.checked ? null : page);
+          }} />Follow playback</label>
         {hasRemoved && <label className="object-editor-check"><input type="checkbox" checked={showRemoved}
           onChange={(event) => setShowRemoved(event.target.checked)} />Show removed words</label>}
         <div className="director-actions director-speech-pages">
@@ -233,10 +315,10 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
                   <button type="button" ref={active ? activeWord : undefined} className="director-speech-word"
                     aria-current={active ? "true" : undefined} aria-pressed={selected}
                     aria-label={`Edit ${text.trim()}`} disabled={busy || hasCorrection}
-                    onClick={(event) => openWord(position, index, startMs, event.currentTarget)}>{text.trim()}</button>
+                    onClick={(event) => openWord(position, index, startMs, event.currentTarget)}>{highlighted(text.trim(), `${position}:${index}:${part}`)}</button>
                 </Fragment>;
               })}</Fragment>;
-            }) : segment.text}
+            }) : highlighted(segment.text, String(position))}
           </p>;
         })}
       </div>

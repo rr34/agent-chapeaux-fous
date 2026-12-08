@@ -561,6 +561,8 @@ function Timeline({ duration, position, lanes, seek, shortRange, setShortRange }
   const [selection, setSelection] = useState<Range | null>(null);
   const [rangeError, setRangeError] = useState("");
   const drag = useRef<{ id: number; x: number; time: number; selecting: boolean } | null>(null);
+  const startInput = useRef<HTMLInputElement>(null);
+  const endInput = useRef<HTMLInputElement>(null);
   const margin = Math.min(30 * usPerSecond, Math.max(usPerSecond, duration * 0.04));
   let earliest = 0;
   let latest = duration;
@@ -615,6 +617,12 @@ function Timeline({ duration, position, lanes, seek, shortRange, setShortRange }
     applyZoom([start, start + span]);
   }
 
+  function setBoundFromPlayhead(field: HTMLInputElement | null) {
+    if (!field) return;
+    field.value = String(position / usPerSecond);
+    setRangeError("");
+  }
+
   return <div className="director-timeline">
     <div className="director-timeline-tools">
       <span className="object-editor-note">Click to seek. Drag across a lane to zoom all lanes.</span>
@@ -642,8 +650,14 @@ function Timeline({ duration, position, lanes, seek, shortRange, setShortRange }
         }
         applyZoom([start, end]);
       }}>
-        <label>Start (seconds)<input name="start" type="number" step="any" required defaultValue={left / usPerSecond} /></label>
-        <label>End (seconds)<input name="end" type="number" step="any" required defaultValue={right / usPerSecond} /></label>
+        <div className="director-zoom-bound">
+          <label>Start (seconds)<input ref={startInput} name="start" type="number" step="any" required defaultValue={left / usPerSecond} /></label>
+          <button className="button button--quiet" type="button" onClick={() => setBoundFromPlayhead(startInput.current)}>Use current point as start</button>
+        </div>
+        <div className="director-zoom-bound">
+          <label>End (seconds)<input ref={endInput} name="end" type="number" step="any" required defaultValue={right / usPerSecond} /></label>
+          <button className="button button--quiet" type="button" onClick={() => setBoundFromPlayhead(endInput.current)}>Use current point as end</button>
+        </div>
         <button className="button" type="submit">Zoom to range</button>
       </form>
       {rangeError && <p className="inline-error" role="alert">{rangeError}</p>}

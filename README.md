@@ -1750,9 +1750,12 @@ suggestions or set their position with the original recording’s playhead.
 revisions with placements and review status. The timeline shows media
 coverage and track activity, with short extensions outside the recording
 for aligned activity. Click a lane to seek, or drag across a lane to zoom
-all lanes to that time range. **Set zoom range** accepts times in seconds,
-and **Full recording** restores the full view. Under the timeline, **Speech transcript** follows
+all lanes to that time range. **Set zoom range** accepts times in seconds
+and can copy the playhead time into either field. **Full recording** restores
+the full view. Under the timeline, **Speech transcript** follows
 the original recording and highlights the timed word during playback.
+**Find in transcript** highlights whole-word matches in the corrected speech.
+Move between matches to seek to the word or to the passage if word timing is unavailable.
 Select a word to pause at its recording time and edit it. **Include next word**
 lets you save up to five neighboring word corrections together. Clear a field
 to remove the word or enter two words to split it. Split parts share the

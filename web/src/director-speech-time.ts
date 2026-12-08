@@ -3,6 +3,7 @@ export type SpeechSegment = { text: string; startMs: number; endMs: number; word
 
 type TimedWord = { segment: number; word: number; part: number; startMs: number; endMs: number; latestEndMs: number };
 export type SpeechCursor = { segment: number; word: number | null; part: number | null };
+export type SpeechMatch = { key: string; segment: number; startMs: number; from: number; to: number };
 
 export function speechWordText(segment: SpeechSegment, index: number) {
   const word = segment.words[index];
@@ -17,6 +18,28 @@ export function speechWordParts(segment: SpeechSegment, index: number) {
     text, part, startMs: startMs + duration * part / tokens.length,
     endMs: startMs + duration * (part + 1) / tokens.length,
   }));
+}
+
+export function findSpeechMatches(segments: SpeechSegment[], query: string) {
+  const word = query.trim();
+  if (!word) return [];
+  const literal = word.replace(/[.*+?^\${}()|[\]\\]/gu, "\\$&");
+  const pattern = new RegExp(`(?<![\\p{L}\\p{M}\\p{N}_])${literal}(?![\\p{L}\\p{M}\\p{N}_])`, "giu");
+  const matches: SpeechMatch[] = [];
+  const collect = (text: string, key: string, segment: number, startMs: number) => {
+    for (const match of text.matchAll(pattern)) {
+      matches.push({ key, segment, startMs, from: match.index, to: match.index + match[0].length });
+    }
+  };
+  for (const [segment, passage] of segments.entries()) {
+    if (!passage.words.length) collect(passage.text, String(segment), segment, passage.startMs);
+    for (const [index] of passage.words.entries()) {
+      for (const { text, part, startMs } of speechWordParts(passage, index)) {
+        collect(text.trim(), `${segment}:${index}:${part}`, segment, startMs);
+      }
+    }
+  }
+  return matches;
 }
 
 function lastAtOrBefore<T extends { startMs: number }>(items: T[], time: number) {
