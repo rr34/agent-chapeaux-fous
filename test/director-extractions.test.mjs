@@ -54,6 +54,15 @@ test("Agent Director recovers a verified receipt without a RunPod job ID", async
   assert.deepEqual(await service.refresh({ video_job_id: "25", input_json: JSON.stringify(input) }),
     { id: 25, submitted: input, receipt: result });
   await assert.rejects(service.receipt({ ...input, requestId: "wrong" }), /did not match the submitted job/u);
+  const screenCrop = { ...crop, x: 0, y: 0, width: 2400 };
+  const screen = { width: 2400, height: 1080, durationMs: 7_200_000, bytes: 1024, sha256: hash };
+  const dualReport = { ...result, screen };
+  const dualBody = Buffer.from(JSON.stringify(dualReport));
+  const dualService = new DirectorExtractions({ r2: {
+    stat: async () => ({ byte_size: dualBody.length }), open: async () => [dualBody],
+  } });
+  assert.deepEqual(await dualService.receipt({ ...input, screenCrop }), dualReport);
+  await assert.rejects(dualService.receipt({ ...input, screenCrop: { ...screenCrop, width: 2398 } }), /did not match/u);
 });
 
 test("Agent Director routes a recovered transcript to transcription finalization", async () => {
@@ -117,18 +126,20 @@ test("transcription verifies the staged bytes and commits the track before remov
   assert.deepEqual(removed, Object.values(input.keys));
 });
 
-test("the combined pass saves both media outputs, the transcript, and keyboard candidates", async () => {
+test("the combined pass saves two video crops, one WAV, the transcript, and keyboard candidates", async () => {
   const input = { requestId, sourceFileId: 42, sourceFilename: "source.mp4", transcribe: true, detectActivity: true,
+    screenCrop: { x: 0, y: 0, width: 8, height: 6, sourceWidth: 12, sourceHeight: 8 },
     keyboardSync: {
       trackId: 78, trackRevision: 2,
       patterns: { first: [{ keyboardUs: 10_000, offsetsMs: [0, 150, 360] }], last: [] },
     },
-    keys: { face: "face.mp4", audio: "audio.wav", transcript: "transcript.json", receipt: "result.json" } };
+    keys: { face: "face.mp4", screen: "screen.mp4", audio: "audio.wav", transcript: "transcript.json", receipt: "result.json" } };
   const payload = { version: 1, requestId, sourceAudioFileId: 42, timebase: "audio_elapsed_ms",
     durationMs: 7900, text: "", segments: [] };
   const bytes = Buffer.from(JSON.stringify(payload));
   const result = {
     face: { bytes: 80 }, audio: { bytes: 90 }, sourceDurationMs: 8000, faceDurationMs: 8000,
+    screen: { bytes: 110, width: 8, height: 6, durationMs: 8000 },
     audioDurationMs: 7900, audioStartMs: 100, width: 4, height: 4,
     videoActivity: { version: 1, coverageMs: [0, 8000], stillRangesMs: [[1000, 8000]] },
     syncMatches: { first: [{ keyboardUs: 10_000, sourceUs: 190_000, score: 0.8 }], last: [], checks: [] },
@@ -137,6 +148,7 @@ test("the combined pass saves both media outputs, the transcript, and keyboard c
   };
   let row = { video_job_id: 9, content_id: 4, status: "rendering", input_json: JSON.stringify(input) };
   const links = [];
+  const registered = [];
   const removed = [];
   const database = {
     exec() {},
@@ -151,27 +163,36 @@ test("the combined pass saves both media outputs, the transcript, and keyboard c
     store: { requireReady: () => database },
     ledger: {
       r2FileByKey: () => null,
-      registerFile: ({ mediaKind }) => ({ fileId: mediaKind === "audio" ? 45 : 44 }),
+      registerFile(file) {
+        registered.push(file);
+        return { fileId: 43 + registered.length };
+      },
     },
     tracks: { saveTranscription: (fileId, _label, transcript) => {
-      assert.equal(fileId, 45);
-      assert.equal(transcript.sourceAudioFileId, 45);
+      assert.equal(fileId, 46);
+      assert.equal(transcript.sourceAudioFileId, 46);
       assert.deepEqual(transcript.recording, { fileId: 42, audioStartMs: 100 });
       return { id: 19 };
     } },
     r2: {
-      stat: async (key) => ({ byte_size: { "face.mp4": 80, "audio.wav": 90, "transcript.json": bytes.length }[key] }),
+      stat: async (key) => ({ byte_size: { "face.mp4": 80, "screen.mp4": 110, "audio.wav": 90, "transcript.json": bytes.length }[key] }),
       open: async () => [bytes],
       remove: async (key) => { removed.push(key); },
     },
   });
   director.recordEvent = () => {};
   director.row = () => row;
+  director.fail = (id, message) => ({ id, message });
+  assert.match((await director.finish(9, input, { ...result, screen: undefined })).message, /worker did not return the screen crop/u);
+  await assert.rejects(director.finish(9, input, { ...result, screen: { ...result.screen, bytes: 1 } }), /verified in R2/u);
+  assert.equal(registered.length, 0);
   const job = await director.finish(9, input, result);
+  assert.deepEqual([job.faceFileId, job.screenFileId, job.audioFileId], [44, 45, 46]);
+  assert.deepEqual(registered.map(({ originalFilename }) => originalFilename), ["source-face-crop.mp4", "source-screen-crop.mp4", "source-audio.wav"]);
   assert.equal(job.trackId, 19);
   assert.deepEqual(job.videoActivity, result.videoActivity);
   assert.deepEqual(JSON.parse(row.input_json).keyboardSync.matches, result.syncMatches);
-  assert.deepEqual(links, [[4, 42, "recording"], [4, 44, "face_crop"], [4, 45, "extracted_audio"]]);
+  assert.deepEqual(links, [[4, 42, "recording"], [4, 44, "face_crop"], [4, 45, "face_crop"], [4, 46, "extracted_audio"]]);
   assert.deepEqual(removed, ["transcript.json"]);
 });
 

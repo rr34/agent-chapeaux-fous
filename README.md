@@ -1669,12 +1669,14 @@ An exclusion does not change the original audio or video.
 
 The **Metadata extraction** pass takes an MP4 video source up to 32 GiB
 from R2. **Extract a crop** lets you draw a rectangle on a local or R2
-preview. The existing `face_crop` file role identifies extracted crops.
-The crop is a silent H.264 MP4 at the selected pixel dimensions. **Extract
-audio as a separate WAV** saves a 16 kHz mono derivative by itself or in
-the same job. This is sufficient for a recording already framed around the
-speaker. The RunPod worker downloads the source once, saves the chosen
-assets in Files, and records their source offsets and durations.
+preview. **Add a screen crop** lets you draw independent face and screen
+rectangles on the same preview and export both in one pass. Each crop is a
+silent H.264 MP4 at its selected pixel dimensions. Both use the existing
+`face_crop` file role. When activity detection is enabled on a pass with
+two crops, it uses the face crop. **Extract audio as a separate WAV** saves
+one 16 kHz mono derivative, either by itself or with the video outputs.
+The RunPod worker downloads the source once, saves the chosen assets in
+Files, and records their source offsets and durations.
 
 **Normalize audio loudness** is selected by default when extracting audio.
 For spoken recordings, the worker uses gated integrated loudness to choose

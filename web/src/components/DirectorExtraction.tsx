@@ -13,8 +13,8 @@ export type VideoActivity = {
 type SourceFile = { fileId: number; title?: string | null; originalFilename: string | null };
 type Extraction = {
   id: number; status: "queued" | "preparing" | "rendering" | "complete" | "error" | "cancelled";
-  sourceFilename: string; sourceFileId: number; crop: Crop | null;
-  error: string | null; faceFileId: number | null; audioFileId: number | null;
+  sourceFilename: string; sourceFileId: number; crop: Crop | null; screenCrop: Crop | null;
+  error: string | null; faceFileId: number | null; screenFileId: number | null; audioFileId: number | null;
   trackId: number | null; transcriptionError: string | null;
   videoActivity: ActivityReport | null; videoActivityError: string | null;
   timing: { width?: number; height?: number; downloadMs: number; extractMs: number } | null;
@@ -30,13 +30,20 @@ function rectangle(a: Point, b: Point): Rectangle {
   return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), width: Math.abs(a.x - b.x), height: Math.abs(a.y - b.y) };
 }
 
-function CropPicker({ src, remote, onChange }: { src: string; remote: boolean; onChange: (crop: Crop | null) => void }) {
+type CropView = "face" | "screen";
+
+function CropPicker({ src, remote, dualCrop, onChange }: {
+  src: string; remote: boolean; dualCrop: boolean; onChange: (view: CropView, crop: Crop | null) => void;
+}) {
   const video = useRef<HTMLVideoElement>(null);
   const anchor = useRef<Point | null>(null);
   const captureOnSeek = useRef(false);
   const [still, setStill] = useState<{ url: string; time: number } | null>(null);
   const [size, setSize] = useState<Size | null>(null);
-  const [crop, setCrop] = useState<Rectangle | null>(null);
+  const [selectedView, setSelectedView] = useState<CropView>("face");
+  const [rectangles, setRectangles] = useState<Partial<Record<CropView, Rectangle>>>({});
+  const view = dualCrop ? selectedView : "face";
+  const crop = rectangles[view];
   const [duration, setDuration] = useState(0);
   const [error, setError] = useState("");
 
@@ -73,12 +80,12 @@ function CropPicker({ src, remote, onChange }: { src: string; remote: boolean; o
   };
 
   const update = (next: Rectangle) => {
-    setCrop(next);
+    setRectangles((previous) => ({ ...previous, [view]: next }));
     if (!size || next.x < 0 || next.y < 0 || next.width < 2 || next.height < 2
       || next.x + next.width > size.width || next.y + next.height > size.height
       || Object.values(next).some((value) => !Number.isInteger(value) || value % 2)) {
-      onChange(null);
-    } else onChange({ ...next, sourceWidth: size.width, sourceHeight: size.height });
+      onChange(view, null);
+    } else onChange(view, { ...next, sourceWidth: size.width, sourceHeight: size.height });
   };
 
   const position = (event: PointerEvent<HTMLDivElement>) => {
@@ -105,6 +112,11 @@ function CropPicker({ src, remote, onChange }: { src: string; remote: boolean; o
         </button>)}
     </div>
     {still && size && <>
+      {dualCrop && <div className="director-actions" role="group" aria-label="Crop to edit">
+        {(["face", "screen"] as const).map((target) => <button key={target} type="button"
+          className={view === target ? "button" : "button button--quiet"} aria-pressed={view === target}
+          onClick={() => setSelectedView(target)}>{target === "face" ? "Face crop" : "Screen crop"}</button>)}
+      </div>}
       <div className="director-crop-frame"
         onPointerDown={(event) => {
           if (event.button !== 0) return;
@@ -138,10 +150,10 @@ function CropPicker({ src, remote, onChange }: { src: string; remote: boolean; o
   </div>;
 }
 
-export function DirectorExtraction({ open, extractCrop, extractAudio, normalizeAudio, detectActivity, transcribe, vocabulary, syncEnabled, keyboardTrack, keyboardSyncJobs, audioSources,
+export function DirectorExtraction({ open, extractCrop, extractScreen, extractAudio, normalizeAudio, detectActivity, transcribe, vocabulary, syncEnabled, keyboardTrack, keyboardSyncJobs, audioSources,
   localUrl, uploadedId, contentId, attachedId, onAttach, onOutputsSaved, onActivityChange, deletedTrackId }: {
   open: boolean; localUrl: string; uploadedId: number | null;
-  extractCrop: boolean; extractAudio: boolean; normalizeAudio: boolean; detectActivity: boolean;
+  extractCrop: boolean; extractScreen: boolean; extractAudio: boolean; normalizeAudio: boolean; detectActivity: boolean;
   transcribe: boolean; vocabulary: string[]; syncEnabled: boolean; keyboardTrack?: { id: number; revision: number };
   keyboardSyncJobs: KeyboardSyncJobs; audioSources: TimelineFile[];
   contentId?: number; attachedId: number | null; onAttach?: (fileId: number) => Promise<void>;
@@ -151,6 +163,7 @@ export function DirectorExtraction({ open, extractCrop, extractAudio, normalizeA
   const [selectedFile, setSelectedFile] = useState<number | null>(null);
   const [remotePreview, setRemotePreview] = useState<{ fileId: number; url: string } | null>(null);
   const [crop, setCrop] = useState<Crop | null>(null);
+  const [screenCrop, setScreenCrop] = useState<Crop | null>(null);
   const [restrictActivity, setRestrictActivity] = useState(false);
   const [jobs, setJobs] = useState<Extraction[]>([]);
   const [savedActivityJob, setSavedActivityJob] = useState<{ id: number; fileId: number } | null>(null);
@@ -182,9 +195,10 @@ export function DirectorExtraction({ open, extractCrop, extractAudio, normalizeA
     return () => controller.abort();
   }, [open, contentId, attachedId, deletedTrackId]);
 
-  useEffect(() => { setSelectedFile(null); setCrop(null); }, [localUrl]);
+  useEffect(() => { setSelectedFile(null); }, [localUrl]);
   const remoteFileId = selectedFile ?? (localUrl ? null : attachedId);
-  useEffect(() => { setCrop(null); }, [open, needsCrop, remoteFileId]);
+  const cropSource = remoteFileId ?? localUrl;
+  useEffect(() => { setCrop(null); setScreenCrop(null); }, [open, needsCrop, cropSource]);
   useEffect(() => {
     if (!open || !needsCrop || !remoteFileId) return;
     const controller = new AbortController();
@@ -239,7 +253,7 @@ export function DirectorExtraction({ open, extractCrop, extractAudio, normalizeA
     ? chosenAudio : alignedAudio[0]?.fileId ?? null;
   const workerReady = syncOnly ? keyboardSyncJobs.data?.configured : transcribe ? configured?.gpu : configured?.cpu;
   const syncPending = syncEnabled && keyboardSyncJobs.data?.jobs.some((job) => pendingStatus.has(job.status));
-  const canStart = workerReady && (!syncEnabled || syncTrack) && (!needsCrop || crop) && sourceFileId
+  const canStart = workerReady && (!syncEnabled || syncTrack) && (!needsCrop || crop) && (!extractScreen || screenCrop) && sourceFileId
     && !busy && !pendingIds && !syncPending && !needsAttachment;
   async function start() {
     if (!canStart) return;
@@ -247,6 +261,7 @@ export function DirectorExtraction({ open, extractCrop, extractAudio, normalizeA
     setError("");
     const input = syncOnly ? { sourceFileId, contentId, trackId: syncTrack?.id, audioFileId }
       : { sourceFileId, contentId, crop: needsCrop ? crop : null, extractCrop, extractAudio, normalizeAudio, detectActivity,
+        ...(extractScreen && { screenCrop }),
         transcribe, keyboardTrackId: syncTrack?.id ?? null, vocabulary: transcribe ? vocabulary : [],
         ...(syncTrack && !extractAudio && { syncAudioFileId: audioFileId }) };
     const key = JSON.stringify({ ...input, trackRevision: syncTrack?.revision });
@@ -271,7 +286,7 @@ export function DirectorExtraction({ open, extractCrop, extractAudio, normalizeA
     {(mediaEnabled || syncEnabled) && <>
     {mediaEnabled && files.length > 0 && <label>Video source<select value={selectedFile ?? ""}
       onChange={(event) => {
-        setSelectedFile(Number(event.target.value) || null); setCrop(null); setError("");
+        setSelectedFile(Number(event.target.value) || null); setError("");
       }}>
       <option value="">{localUrl ? "Use selected video" : attachedId ? "Use main source video" : "Choose an attached video"}</option>
       {files.map((file) => <option key={file.fileId} value={file.fileId}>
@@ -286,8 +301,10 @@ export function DirectorExtraction({ open, extractCrop, extractAudio, normalizeA
     </div>}
     {detectActivity && !extractCrop && <label className="object-editor-check"><input type="checkbox" checked={restrictActivity}
       onChange={(event) => setRestrictActivity(event.target.checked)} />Use a crop for activity detection</label>}
-    {detectActivity && <p className="object-editor-note">Detect visual changes {needsCrop ? "inside the selected crop" : "across the full source frame"}.</p>}
-    {open && needsCrop && sourceUrl && <CropPicker key={sourceUrl} src={sourceUrl} remote={Boolean(remoteFileId)} onChange={setCrop} />}
+    {detectActivity && <p className="object-editor-note">Detect visual changes {extractScreen ? "inside the face crop"
+      : needsCrop ? "inside the selected crop" : "across the full source frame"}.</p>}
+    {open && needsCrop && sourceUrl && <CropPicker key={cropSource} src={sourceUrl} remote={Boolean(remoteFileId)} dualCrop={extractScreen}
+      onChange={(view, next) => { if (view === "screen") setScreenCrop(next); else setCrop(next); }} />}
     {workerReady === false && <p className="object-editor-note">
       Set up the RunPod {transcribe ? "GPU transcription" : "CPU extraction"} endpoint to run this pass.
     </p>}
@@ -310,7 +327,7 @@ export function DirectorExtraction({ open, extractCrop, extractAudio, normalizeA
     </>}
     {error && <p className="inline-error" role="alert">{error}</p>}
     {jobs.length > 0 && <ul className="director-jobs" aria-label="Media extraction jobs" aria-live="polite">{jobs.map((job) => {
-      const hasOutputs = job.faceFileId != null || job.audioFileId != null;
+      const hasOutputs = job.faceFileId != null || job.screenFileId != null || job.audioFileId != null;
       const expanded = open && preview === job.id;
       const message = job.error || (job.transcriptionError ? `Transcription failed. ${job.transcriptionError}` : "");
       return <li key={job.id}>
@@ -319,10 +336,12 @@ export function DirectorExtraction({ open, extractCrop, extractAudio, normalizeA
           <span className="director-job-status" data-status={job.status}>{labels[job.status]}</span>
           <div className="director-job-detail">
             {message ? <span className="director-job-note" title={message}>{message}</span> : job.timing && <span className="director-job-note">
-              {job.timing.width != null && `${job.timing.width} × ${job.timing.height} · `}
+              {job.timing.width != null && (job.screenCrop
+                ? `Face ${job.timing.width} × ${job.timing.height} · Screen ${job.screenCrop.width} × ${job.screenCrop.height} · `
+                : `${job.timing.width} × ${job.timing.height} · `)}
               R2 download {Math.round(job.timing.downloadMs / 1000)}s · extraction {Math.round(job.timing.extractMs / 1000)}s
             </span>}
-            {job.videoActivity && <span className="director-job-note">Video activity saved · {job.crop ? "Selected crop" : "Full frame"}</span>}
+            {job.videoActivity && <span className="director-job-note">Video activity saved · {job.screenCrop ? "Face crop" : job.crop ? "Selected crop" : "Full frame"}</span>}
             {job.videoActivityError && <span className="director-job-note" title={job.videoActivityError}>
               Video activity detection failed. {job.videoActivityError}
             </span>}
@@ -334,15 +353,23 @@ export function DirectorExtraction({ open, extractCrop, extractAudio, normalizeA
           <div className="director-actions">
             {job.trackId && job.trackId !== deletedTrackId && contentId && <a href={`/api/content-items/${contentId}/metadata-tracks/${job.trackId}/data`}>Download timed transcript</a>}
             {job.faceFileId != null && <button type="button" className="button button--quiet" onClick={() =>
-              void downloadAuthenticated(`/api/files/${job.faceFileId}/download`, "crop.mp4").catch((caught) => setError(String(caught.message || caught)))}>
-              Download crop
+              void downloadAuthenticated(`/api/files/${job.faceFileId}/download`, job.screenCrop ? "face-crop.mp4" : "crop.mp4")
+                .catch((caught) => setError(String(caught.message || caught)))}>
+              {job.screenCrop ? "Download face crop" : "Download crop"}
+            </button>}
+            {job.screenFileId != null && <button type="button" className="button button--quiet" onClick={() =>
+              void downloadAuthenticated(`/api/files/${job.screenFileId}/download`, "screen-crop.mp4").catch((caught) => setError(String(caught.message || caught)))}>
+              Download screen crop
             </button>}
             {job.audioFileId != null && <button type="button" className="button button--quiet" onClick={() =>
               void downloadAuthenticated(`/api/files/${job.audioFileId}/download`, "audio.wav").catch((caught) => setError(String(caught.message || caught)))}>
               Download audio
             </button>}
           </div>
-          {job.faceFileId != null && <video controls playsInline preload="metadata" aria-label="Cropped video" src={`/api/files/${job.faceFileId}/preview`} />}
+          {job.faceFileId != null && <video controls playsInline preload="metadata" aria-label={job.screenCrop ? "Face crop" : "Cropped video"}
+            src={`/api/files/${job.faceFileId}/preview`} />}
+          {job.screenFileId != null && <video controls playsInline preload="metadata" aria-label="Screen crop"
+            src={`/api/files/${job.screenFileId}/preview`} />}
           {job.audioFileId != null && <audio controls preload="metadata" aria-label="Extracted audio" src={`/api/files/${job.audioFileId}/preview`} />}
           {job.audioNormalization && <p className="object-editor-note">{job.audioNormalization.integratedLufs == null
             ? "No measurable loudness. Audio gain stayed at 0 dB."

@@ -27,14 +27,14 @@ def frame_png(width, height):
 
 
 class ExtractionTest(unittest.TestCase):
-    def test_returns_face_and_audio_then_receipt(self):
+    def test_returns_two_crops_and_one_audio_from_one_download(self):
         width, height = 160, 90
         ffmpeg = os.environ.get("FFMPEG", "ffmpeg")
         account = "a" * 32
         bucket = "example"
         base = f"https://{account}.r2.cloudflarestorage.com/{bucket}"
         signed = {name: f"{base}/{name}?X-Amz-Signature=example"
-                  for name in ("source", "face", "audio", "receipt")}
+                  for name in ("source", "face", "screen", "audio", "receipt")}
         with TemporaryDirectory() as directory:
             root = Path(directory)
             source = root / "source.mp4"
@@ -44,6 +44,7 @@ class ExtractionTest(unittest.TestCase):
                             "-f", "lavfi", "-i", "sine=frequency=440", "-t", "1", "-c:v", "libx264",
                             "-pix_fmt", "yuv420p", "-c:a", "aac", str(source)], check=True)
             crop = {"x": 20, "y": 18, "width": 80, "height": 46, "sourceWidth": width, "sourceHeight": height}
+            screen_crop = {**crop, "x": 100, "y": 0, "width": 60, "height": 90}
             uploaded = []
 
             def download(url, filename, size):
@@ -63,24 +64,30 @@ class ExtractionTest(unittest.TestCase):
                 result = worker.run_extraction({
                     "version": 1, "task": "session.extract", "requestId": "c9e68d36-77cd-4b70-bd4d-5e8c1205194f",
                     "sourceBytes": source.stat().st_size, "sourceUrl": signed["source"], "crop": crop, "detectActivity": True,
+                    "screenCrop": screen_crop,
                     "outputUrls": {name: signed[name] for name in worker.ALLOWED_OUTPUTS},
                 })
                 retrieved.assert_called_once()
 
-            self.assertEqual(uploaded, ["face", "audio", "receipt"], result)
+            self.assertEqual(uploaded, ["face", "screen", "audio", "receipt"], result)
             report = json.loads((root / "result.json").read_text())
             self.assertEqual(report.pop("videoActivity"), {"version": 1, "coverageMs": [0, 1000], "stillRangesMs": []})
             self.assertEqual(result, report)
-            video, audio, duration, _ = worker.media_probe(root / "face.mp4")
-            self.assertEqual((video["width"], video["height"], duration), (80, 46, 1000))
-            self.assertIsNone(audio)
+            for name, dimensions in (("face", (80, 46)), ("screen", (60, 90))):
+                video, audio, duration, _ = worker.media_probe(root / f"{name}.mp4")
+                self.assertEqual((video["width"], video["height"]), dimensions)
+                self.assertEqual(duration, 1000)
+                self.assertIsNone(audio)
+            self.assertEqual((result["screen"]["width"], result["screen"]["height"], result["screen"]["durationMs"]),
+                             (60, 90, 1000))
             video, audio, duration, _ = worker.media_probe(root / "audio.wav")
             self.assertIsNone(video)
             self.assertIsNotNone(audio)
             self.assertGreaterEqual(duration, 1000)
-            for role, name in (("face", "face.mp4"), ("audio", "audio.wav")):
+            for role, name in (("face", "face.mp4"), ("screen", "screen.mp4"), ("audio", "audio.wav")):
                 body = (root / name).read_bytes()
-                self.assertEqual(result[role], {"bytes": len(body), "sha256": hashlib.sha256(body).hexdigest()})
+                self.assertEqual(result[role]["bytes"], len(body))
+                self.assertEqual(result[role]["sha256"], hashlib.sha256(body).hexdigest())
 
     def test_activity_only_uses_crop_and_saves_the_final_still_range(self):
         ffmpeg = os.environ.get("FFMPEG", "ffmpeg")

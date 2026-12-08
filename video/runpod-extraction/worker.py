@@ -21,7 +21,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 MAX_SOURCE_BYTES = 32 * 1024 ** 3
 MAX_OUTPUT_BYTES = 5 * 1024 ** 3 - 1024 ** 2
-ALLOWED_OUTPUTS = {"face": "video/mp4", "audio": "audio/wav", "receipt": "application/json"}
+ALLOWED_OUTPUTS = {"face": "video/mp4", "screen": "video/mp4", "audio": "audio/wav", "receipt": "application/json"}
 
 
 class ExtractionError(Exception):
@@ -154,7 +154,7 @@ def measure_audio_gain(recording):
     return {"integratedLufs": measured if measured > -70 else None, "gainDb": gain, "targetLufs": LOUDNESS_TARGET}
 
 
-def extract(recording, face, voice, crop, probe, normalize_audio):
+def extract(recording, video_outputs, voice, probe, normalize_audio):
     video, audio, duration, origin = probe
     result = {"sourceDurationMs": duration}
     outputs = []
@@ -162,7 +162,7 @@ def extract(recording, face, voice, crop, probe, normalize_audio):
     def offset(stream):
         return round((float(stream.get("start_time", origin)) - origin) * 1000)
 
-    if face is not None:
+    for path, crop in video_outputs.values():
         region = crop_filter(video, crop)
         # Leave room for MP4 overhead below the R2 single-PUT limit.
         max_rate_kbps = min(40_000, max(100, (4 * 1024 ** 3 * 8) // duration))
@@ -170,9 +170,10 @@ def extract(recording, face, voice, crop, probe, normalize_audio):
             "-map", "0:v:0", "-an", "-vf", region,
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p",
             "-maxrate", f"{max_rate_kbps}k", "-bufsize", f"{2 * max_rate_kbps}k", "-movflags", "+faststart",
-            "-fps_mode", "passthrough", str(face),
+            "-fps_mode", "passthrough", str(path),
         ])
-        result.update(videoStartMs=offset(video), width=crop["width"], height=crop["height"])
+    if video_outputs:
+        result["videoStartMs"] = offset(video)
     if voice is not None:
         if audio is None:
             raise ExtractionError("Audio extraction needs a recording with an audio track.")
@@ -194,12 +195,16 @@ def extract(recording, face, voice, crop, probe, normalize_audio):
     except (OSError, subprocess.SubprocessError):
         raise ExtractionError("FFmpeg could not finish the selected media extraction.") from None
 
-    if face is not None:
-        face_video, _, face_duration, _ = media_probe(face)
-        if (not face_video or face_duration <= 0
-                or (face_video["width"], face_video["height"]) != (result["width"], result["height"])):
+    for role, (path, crop) in video_outputs.items():
+        cropped_video, cropped_audio, cropped_duration, _ = media_probe(path)
+        width, height = crop["width"], crop["height"]
+        if (not cropped_video or cropped_audio or cropped_duration <= 0
+                or (cropped_video["width"], cropped_video["height"]) != (width, height)):
             raise ExtractionError("The extracted video does not match the requested crop.")
-        result["faceDurationMs"] = face_duration
+        if role == "face":
+            result.update(width=width, height=height, faceDurationMs=cropped_duration)
+        else:
+            result[role] = {"width": width, "height": height, "durationMs": cropped_duration}
     if voice is not None:
         _, voice_audio, voice_duration, _ = media_probe(voice)
         if not voice_audio or voice_duration <= 0:
@@ -266,6 +271,7 @@ def run_extraction(spec, write_transcription=None):
     if type(size) is not int or not 0 < size <= MAX_SOURCE_BYTES:
         raise ExtractionError("Invalid source file size.")
     crop = spec.get("crop")
+    screen_crop = spec.get("screenCrop")
     extract_crop = spec.get("extractCrop", True)
     extract_audio = spec.get("extractAudio", extract_crop)
     normalize_audio = spec.get("normalizeAudio", False)
@@ -276,9 +282,16 @@ def run_extraction(spec, write_transcription=None):
         raise ExtractionError("Invalid media operations.")
     if extract_crop or crop is not None:
         crop_parameters(crop)
+    if screen_crop is not None:
+        _, _, _, _, source_width, source_height = crop_parameters(screen_crop)
+        if not extract_crop or (source_width, source_height) != (crop["sourceWidth"], crop["sourceHeight"]):
+            raise ExtractionError("Draw both video crops on the same source frame.")
     source = r2_url(spec.get("sourceUrl"))
     output = spec.get("outputUrls") or {}
-    roles = (["face"] if extract_crop else []) + (["audio"] if extract_audio else [])
+    crops = {"face": crop} if extract_crop else {}
+    if screen_crop is not None:
+        crops["screen"] = screen_crop
+    roles = [*crops, *(["audio"] if extract_audio else [])]
     urls = {name: r2_url(output.get(name)) for name in [*roles, "receipt"]}
     if write_transcription:
         if type(spec.get("sourceFileId")) is not int or spec["sourceFileId"] < 1:
@@ -286,21 +299,20 @@ def run_extraction(spec, write_transcription=None):
         urls["transcript"] = r2_url(output.get("transcript"))
     with TemporaryDirectory(prefix="director-") as directory:
         root = Path(directory)
-        recording, face, audio, receipt = (root / name for name in ("source.mp4", "face.mp4", "audio.wav", "result.json"))
+        recording, audio, receipt = (root / name for name in ("source.mp4", "audio.wav", "result.json"))
+        video_outputs = {role: (root / f"{role}.mp4", region) for role, region in crops.items()}
         started = time.monotonic()
         download(source, recording, size)
         downloaded = time.monotonic()
         probe = media_probe(recording)
         if probe[0] is None or not 0 < probe[2] <= 86_400_000:
             raise ExtractionError("The recording needs video and a known duration of up to 24 hours.")
-        metadata = extract(recording, face if extract_crop else None, audio if extract_audio else None,
-                           crop, probe, normalize_audio)
+        metadata = extract(recording, video_outputs, audio if extract_audio else None, probe, normalize_audio)
         extracted = time.monotonic()
         tracks = {}
-        for name, file in (("face", face), ("audio", audio)):
-            if name not in urls:
-                continue
-            tracks[name] = {"bytes": file.stat().st_size, "sha256": digest(file)}
+        for name in roles:
+            file = audio if name == "audio" else video_outputs[name][0]
+            tracks[name] = {**metadata.pop(name, {}), "bytes": file.stat().st_size, "sha256": digest(file)}
             put(urls[name], file, ALLOWED_OUTPUTS[name])
         report = {"version": 1, "requestId": request_id, **metadata, **tracks,
                   "downloadMs": round((downloaded - started) * 1000),
@@ -604,7 +616,7 @@ def run_audio_analysis(spec):
         probe = media_probe(recording)
         if probe[0] is None or not 0 < probe[2] <= 86_400_000:
             raise ExtractionError("Choose a recording with a known duration of up to 24 hours.")
-        timing = extract(recording, None, audio, None, probe, True)
+        timing = extract(recording, {}, audio, probe, True)
         recording.unlink()
         try:
             grid, outputs = analyze_audio(audio, work, source_id, timing["audioStartMs"])

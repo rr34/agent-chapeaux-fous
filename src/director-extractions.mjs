@@ -36,7 +36,7 @@ const audioMimeTypes = ["audio/wav", "audio/x-wav", "audio/mpeg", "audio/mp3", "
 const maxSourceBytes = 32 * 1024 ** 3;
 const terminal = new Set(["complete", "error", "cancelled"]);
 const activeRemote = new Set(["IN_QUEUE", "IN_PROGRESS"]);
-const outputTypes = { face: "video/mp4", audio: "audio/wav", receipt: "application/json", transcript: "application/json" };
+const outputTypes = { face: "video/mp4", screen: "video/mp4", audio: "audio/wav", receipt: "application/json", transcript: "application/json" };
 const requestIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 const runIdPattern = /^[a-z0-9_-]{1,160}$/iu;
 const executionTimeoutMs = 60 * 60 * 1000;
@@ -146,6 +146,7 @@ function publicJob(row, includeActivityRanges = true) {
   }
   return {
     ...common, crop: input.crop, faceFileId: outputId,
+    screenCrop: input.screenCrop ?? null, screenFileId: input.screenFileId ?? null,
     audioFileId: input.audioFileId ?? null, timing: input.timing ?? null, trackId: input.trackId ?? null,
     audioNormalization: input.audioNormalization ?? null,
     transcriptionError: input.transcriptionError ?? null,
@@ -173,6 +174,8 @@ function validateReceipt(report, input) {
       && ![report.downloadMs, report.extractMs].every((value) => Number.isSafeInteger(value) && value >= 0))
     || (input.extractCrop !== false && (report.width !== crop.width || report.height !== crop.height
       || !Number.isSafeInteger(report.videoStartMs) || !validDuration(report.faceDurationMs) || !validArtifact(report.face)))
+    || (input.screenCrop && report.screen && (report.screen.width !== input.screenCrop.width || report.screen.height !== input.screenCrop.height
+      || !validDuration(report.screen.durationMs) || !validArtifact(report.screen)))
     || (extractsAudio(input) && (!Number.isSafeInteger(report.audioStartMs)
       || !validDuration(report.audioDurationMs) || !validArtifact(report.audio)))) {
     throw new Error("The extraction receipt did not match the submitted job.");
@@ -349,7 +352,7 @@ export class DirectorExtractions {
   }
 
   async create({ requestId, sourceFileId, contentId = null, crop: rawCrop, extractCrop = true, extractAudio = extractCrop,
-    normalizeAudio = false, detectActivity = false,
+    screenCrop: rawScreenCrop, normalizeAudio = false, detectActivity = false,
     transcribe = false, vocabulary: rawVocabulary = [], keyboardTrackId = null, syncAudioFileId = null } = {}) {
     if (!requestIdPattern.test(requestId ?? "") || !Number.isSafeInteger(sourceFileId) || sourceFileId < 1
       || (contentId !== null && (!Number.isSafeInteger(contentId) || contentId < 1))) {
@@ -370,6 +373,10 @@ export class DirectorExtractions {
       throw inputError("Choose separate audio only when matching taps without extracting a WAV.");
     }
     const crop = extractCrop || rawCrop != null ? validateDirectorCrop(rawCrop) : null;
+    const screenCrop = rawScreenCrop == null ? null : validateDirectorCrop(rawScreenCrop);
+    if (screenCrop && (!extractCrop || screenCrop.sourceWidth !== crop.sourceWidth || screenCrop.sourceHeight !== crop.sourceHeight)) {
+      throw inputError("Draw both video crops on the same source frame.");
+    }
     const vocabulary = transcribe ? vocabularyTerms(rawVocabulary) : [];
     const find = () => this.database.prepare(`
       SELECT * FROM video_jobs WHERE renderer = 'other' AND template = ?
@@ -380,6 +387,7 @@ export class DirectorExtractions {
       const input = data(existing);
       if (input.sourceFileId !== sourceFileId || (existing.content_id == null ? null : Number(existing.content_id)) !== contentId
         || JSON.stringify(input.crop) !== JSON.stringify(crop) || Boolean(input.transcribe) !== transcribe
+        || JSON.stringify(input.screenCrop ?? null) !== JSON.stringify(screenCrop)
         || (input.extractCrop !== false) !== extractCrop || Boolean(input.detectActivity) !== detectActivity
         || extractsAudio(input) !== extractAudio || Boolean(input.normalizeAudio) !== normalizeAudio
         || (input.keyboardSync?.trackId ?? null) !== keyboardTrackId
@@ -408,6 +416,7 @@ export class DirectorExtractions {
     const prefix = `director/${currentPersonId()}/${requestId}`;
     const keys = { receipt: `${prefix}/result.json` };
     if (extractCrop) keys.face = `${prefix}/face.mp4`;
+    if (screenCrop) keys.screen = `${prefix}/screen.mp4`;
     if (extractAudio) keys.audio = `${prefix}/audio.wav`;
     if (transcribe) keys.transcript = `${prefix}/transcript.json`;
     const expiresInSeconds = 36 * 60 * 60;
@@ -420,6 +429,7 @@ export class DirectorExtractions {
     if (alreadyCreated) return replay(alreadyCreated);
     const input = { version: 1, requestId, sourceFileId, sourceFilename: source.original_filename || `recording-${sourceFileId}.mp4`,
       crop, extractCrop, extractAudio, normalizeAudio, detectActivity, keys, transcribe, vocabulary, providerEndpointId: worker.endpointId,
+      ...(screenCrop && { screenCrop }),
       ...(keyboardSync && { keyboardSync: { ...keyboardSync, audioFileId: syncAudio?.fileId ?? null } }), requestedAtMs: this.now() };
     const database = this.database;
     const now = new Date(this.now()).toISOString();
@@ -436,7 +446,7 @@ export class DirectorExtractions {
       `).get(template, JSON.stringify(input), now, contentId);
       id = Number(row.video_job_id);
       const event = this.recordEvent(id, "requested", "Media pass requested", "queued",
-        { sourceFileId, crop, extractCrop, extractAudio, normalizeAudio, detectActivity, transcribe }, sourceFileId);
+        { sourceFileId, crop, ...(screenCrop && { screenCrop }), extractCrop, extractAudio, normalizeAudio, detectActivity, transcribe }, sourceFileId);
       database.prepare("UPDATE video_jobs SET request_event_id = ? WHERE video_job_id = ?").run(event, id);
       database.exec("COMMIT");
     } catch (error) {
@@ -446,6 +456,7 @@ export class DirectorExtractions {
     return this.submit(id, input, {
       version: 1, task: transcribe ? "session.extract-and-transcribe" : "session.extract", requestId, sourceFileId, sourceBytes, sourceUrl, crop, vocabulary,
       extractCrop, extractAudio, normalizeAudio, detectActivity,
+      ...(screenCrop && { screenCrop }),
       ...(keyboardSync && { syncPatterns: keyboardSync.patterns }),
       ...(syncAudio && { syncAudio: { fileId: syncAudio.fileId, url: syncAudioUrl, bytes: Number(syncAudio.file.byte_size), offsetMs: syncAudio.timing.audioStartMs } }),
       outputUrls: Object.fromEntries(Object.keys(keys).map((name, index) => [name, signed[index].url])),
@@ -1160,10 +1171,13 @@ export class DirectorExtractions {
   async finish(id, input, result) {
     const extractCrop = input.extractCrop !== false;
     const extractAudio = extractsAudio(input);
+    if (input.screenCrop && !result.screen) {
+      return this.fail(id, "The worker did not return the screen crop. Check the RunPod worker version.");
+    }
     if (input.normalizeAudio && !validNormalization(result.audioNormalization)) {
       return this.fail(id, "The worker did not return the requested audio normalization. Check the RunPod worker version.");
     }
-    const outputs = Object.keys(input.keys).filter((role) => role === "face" || role === "audio");
+    const outputs = ["face", "screen", "audio"].filter((role) => input.keys[role]);
     await Promise.all(outputs.map(async (role) => {
       if ((await this.r2.stat(input.keys[role]))?.byte_size !== result[role].bytes) {
         throw inputError("The extraction outputs could not be verified in R2.", 502);
@@ -1225,8 +1239,12 @@ export class DirectorExtractions {
           mimeType: outputTypes[role], sha256: result[role].sha256, byteSize: result[role].bytes, ...details,
         });
       const faceFile = extractCrop ? register("face", {
-        originalFilename: `${filename}-crop.mp4`, mediaKind: "video",
+        originalFilename: `${filename}-${input.screenCrop ? "face-crop" : "crop"}.mp4`, mediaKind: "video",
         durationMs: result.faceDurationMs, width: result.width, height: result.height,
+      }) : null;
+      const screenFile = input.screenCrop ? register("screen", {
+        originalFilename: `${filename}-screen-crop.mp4`, mediaKind: "video",
+        durationMs: result.screen.durationMs, width: result.screen.width, height: result.screen.height,
       }) : null;
       const audioFile = extractAudio ? register("audio", {
         originalFilename: `${filename}-${input.normalizeAudio ? "normalized-audio" : "audio"}.wav`, mediaKind: "audio", durationMs: result.audioDurationMs,
@@ -1240,20 +1258,25 @@ export class DirectorExtractions {
       if (row.content_id != null) {
         linkContentFile(database, row.content_id, input.sourceFileId, "recording");
         if (faceFile) linkContentFile(database, row.content_id, faceFile.fileId, "face_crop");
+        if (screenFile) linkContentFile(database, row.content_id, screenFile.fileId, "face_crop");
         if (audioFile) linkContentFile(database, row.content_id, audioFile.fileId, "extracted_audio");
       }
-      const timing = extractCrop || extractAudio ? Object.fromEntries(["sourceDurationMs", "videoStartMs", "audioStartMs", "faceDurationMs",
-        "audioDurationMs", "width", "height", "downloadMs", "extractMs"].map((field) => [field, result[field]])) : null;
+      const timing = extractCrop || extractAudio ? {
+        sourceDurationMs: result.sourceDurationMs, videoStartMs: result.videoStartMs, audioStartMs: result.audioStartMs,
+        faceDurationMs: result.faceDurationMs, screenDurationMs: result.screen?.durationMs, audioDurationMs: result.audioDurationMs,
+        width: result.width, height: result.height, downloadMs: result.downloadMs, extractMs: result.extractMs,
+      } : null;
       const now = new Date(this.now()).toISOString();
       database.prepare(`
         UPDATE video_jobs SET status = 'complete', output_file_id = ?, input_json = ?, error_text = NULL,
           completed_at_utc = ?, updated_at_utc = ? WHERE video_job_id = ?
       `).run(faceFile?.fileId ?? null, JSON.stringify({
-        ...data(row), audioFileId: audioFile?.fileId, timing, trackId: track?.id, transcriptionError,
+        ...data(row), screenFileId: screenFile?.fileId, audioFileId: audioFile?.fileId, timing, trackId: track?.id, transcriptionError,
         videoActivity, videoActivityError, audioNormalization: result.audioNormalization, ...(keyboardSync && { keyboardSync }),
       }), now, now, id);
       this.recordEvent(id, "completed", outputs.length ? "Extracted media saved" : "Video analysis finished", "complete", {
-        sourceFileId: input.sourceFileId, faceFileId: faceFile?.fileId ?? null, audioFileId: audioFile?.fileId ?? null, timing,
+        sourceFileId: input.sourceFileId, faceFileId: faceFile?.fileId ?? null, screenFileId: screenFile?.fileId ?? null,
+        audioFileId: audioFile?.fileId ?? null, timing,
         trackId: track?.id ?? null, transcriptionError, videoActivityError, stillRangeCount: videoActivity?.stillRangesMs.length,
         audioNormalization: result.audioNormalization,
       }, faceFile?.fileId ?? audioFile?.fileId ?? input.sourceFileId);

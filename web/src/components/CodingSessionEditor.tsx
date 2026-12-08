@@ -173,6 +173,7 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const [extractVideo, setExtractVideo] = useState(false);
+  const [extractScreen, setExtractScreen] = useState(false);
   const [extractAudio, setExtractAudio] = useState(false);
   const [normalizeAudio, setNormalizeAudio] = useState(true);
   const [detectActivity, setDetectActivity] = useState(false);
@@ -327,6 +328,8 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
       <DirectorRow title="Metadata extraction">
         <label className="object-editor-check"><input type="checkbox" checked={extractVideo}
           onChange={(event) => setExtractVideo(event.target.checked)} />Extract a crop</label>
+        {extractVideo && <label className="object-editor-check"><input type="checkbox" checked={extractScreen}
+          onChange={(event) => setExtractScreen(event.target.checked)} />Add a screen crop</label>}
         <label className="object-editor-check"><input type="checkbox" checked={extractAudio}
           onChange={(event) => setExtractAudio(event.target.checked)} />Extract audio as a separate WAV</label>
         {extractAudio && <label className="object-editor-check"><input type="checkbox" checked={normalizeAudio}
@@ -352,7 +355,8 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
         {extractAudio && (transcribeAudio || syncKeyboard) && <p className="object-editor-note">
           The pass uses the extracted audio for {transcribeAudio && syncKeyboard ? "transcription and keyboard sync" : transcribeAudio ? "transcription" : "keyboard sync"}.
         </p>}
-        <DirectorExtraction open extractCrop={extractVideo} extractAudio={extractAudio} normalizeAudio={extractAudio && normalizeAudio}
+        <DirectorExtraction open extractCrop={extractVideo} extractScreen={extractVideo && extractScreen}
+          extractAudio={extractAudio} normalizeAudio={extractAudio && normalizeAudio}
           detectActivity={detectActivity} transcribe={extractAudio && transcribeAudio} vocabulary={vocabulary}
           syncEnabled={syncKeyboard} keyboardTrack={keyboardTracks.find(({ id }) => id === syncTrackId)}
           keyboardSyncJobs={keyboardSyncJobs} audioSources={audioSources}
