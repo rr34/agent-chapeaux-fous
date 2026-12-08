@@ -734,9 +734,9 @@ when the event both started before and ends after that day.
 Below it, the full-width **Pinned to-dos** section shows pinned open tasks
 under their group headings and skips groups without any matching tasks. The
 priority controls on the To do screen set the order within each group, including
-numbered groups. Tasks stack on the left with a writing line to the right. The
-print preview is a transient editable copy for browser printing; source calendar and
-to-do records remain unchanged.
+numbered groups. Each task has a full-width box with the task on the left and
+its writing line on the right. The print preview is a transient editable copy
+for browser printing; source calendar and to-do records remain unchanged.
 Choose Letter or A4 and click **Download weekly PDF**
 to render, store, and download the current weekly snapshot. The agent can invoke
 the same behavior through the compatibility tool identity

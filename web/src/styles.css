@@ -811,8 +811,19 @@ button.editable-object-content:focus-visible, button.todo-item-content:focus-vis
 .paper-todo-groups { display: grid; gap: .09in; margin-top: .08in; }
 .paper-todo-group { display: grid; gap: .045in; page-break-inside: avoid; break-inside: avoid-page; }
 .paper-todo-group > h3 { margin: 0; padding-bottom: .018in; border-bottom: 1px solid #80877c; color: #252b22; font: 700 6.4pt/1.1 Inter, Arial, sans-serif; letter-spacing: .08em; text-transform: uppercase; break-after: avoid; }
-.paper-todo-cards { display: grid; gap: .035in; margin: 0; padding: 0; list-style: none; }
-.paper-todo-card { min-width: 0; min-height: .34in; display: grid; grid-template-columns: .12in minmax(0, 2fr) minmax(0, 3fr); align-items: center; gap: .08in; padding: .025in 0; break-inside: avoid; }
+.paper-todo-cards { display: grid; gap: .05in; margin: 0; padding: 0; list-style: none; }
+.paper-todo-card {
+  min-width: 0;
+  min-height: .34in;
+  display: grid;
+  grid-template-columns: .12in minmax(0, 2fr) minmax(0, 3fr);
+  align-items: center;
+  gap: .08in;
+  padding: .04in .06in;
+  border: 1px solid #697065;
+  border-radius: .04in;
+  break-inside: avoid;
+}
 .paper-todo-check { box-sizing: border-box; width: .11in; height: .11in; display: grid; place-items: center; margin-top: .005in; border: 1px solid #60675d; color: #4f6544; font-size: 6pt; font-weight: 800; line-height: 1; }
 .paper-todo-card header { min-width: 0; display: grid; gap: .02in; }
 .paper-todo-card strong { font: 600 7.2pt/1.15 "Newsreader", Georgia, serif; }

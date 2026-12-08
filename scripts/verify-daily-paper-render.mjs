@@ -182,16 +182,23 @@ try {
     throw new Error("Expected the ISO week heading and compact date range");
   }
   await page.emulateMedia({ media: "print" });
-  const rows = await tasks.evaluateAll((items) => items.map((item) => ({
-    row: item.getBoundingClientRect().toJSON(),
-    task: item.querySelector("header").getBoundingClientRect().toJSON(),
-    line: item.querySelector(".paper-handwriting-space").getBoundingClientRect().toJSON(),
-  })));
+  const rows = await tasks.evaluateAll((items) => items.map((item) => {
+    const bounds = item.getBoundingClientRect();
+    const style = getComputedStyle(item);
+    return {
+      row: bounds.toJSON(),
+      task: item.querySelector("header").getBoundingClientRect().toJSON(),
+      line: item.querySelector(".paper-handwriting-space").getBoundingClientRect().toJSON(),
+      innerRight: bounds.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight),
+      boxed: [style.borderTopStyle, style.borderRightStyle, style.borderBottomStyle, style.borderLeftStyle]
+        .every((border) => border === "solid"),
+    };
+  }));
   if (rows[0].row.bottom > rows[1].row.top || rows[0].task.left !== rows[1].task.left
     || rows[0].line.left !== rows[1].line.left
-    || rows.some(({ row, task, line }) => line.left < task.right || line.width <= row.width / 2
-      || Math.abs(line.right - row.right) > 1)) {
-    throw new Error("Expected stacked task labels with aligned writing lines across the right side");
+    || rows.some(({ row, task, line, innerRight, boxed }) => !boxed || line.left < task.right
+      || line.width <= row.width / 2 || line.bottom >= row.bottom || Math.abs(line.right - innerRight) > 1)) {
+    throw new Error("Expected each to-do and its right-side writing line to share a full-width box");
   }
   const calendarOverflow = await page.locator(".two-week-grid--compact .calendar-cell").evaluateAll((cells) => cells
     .map((cell, index) => {
