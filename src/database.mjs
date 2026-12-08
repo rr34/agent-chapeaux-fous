@@ -1,7 +1,7 @@
 import { openApplicationDatabase } from "./database-connection.mjs";
 import { legacyPersonDataTablePrefix, personDataTablePrefix } from "./person-isolation.mjs";
 
-export const requiredDatabaseSchemaVersion = 81;
+export const requiredDatabaseSchemaVersion = 82;
 
 export const requiredDatabaseShape = {
   database_meta: ["singleton", "schema_version"],
@@ -110,11 +110,11 @@ export const requiredDatabaseShape = {
   calendar_event_exclusions: ["calendar_event_id", "excluded_starts_at_utc"],
   todo_groups: [
     "todo_group_id", "name", "sort_position", "uses_sequence",
-    "daily_paper_pinned", "archived_at_utc",
+    "archived_at_utc",
   ],
   todo_personal: [
     "personal_task_id", "todo_group_id", "text", "status", "sort_position",
-    "completed_at_utc", "source_event_id",
+    "completed_at_utc", "source_event_id", "daily_paper_pinned",
   ],
   object_relationship_edge_index: [
     "relationship_type", "left_id", "right_id",

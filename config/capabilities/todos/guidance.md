@@ -27,10 +27,10 @@ user plainly rejects a group the agent just created by mistake, completing the
 correction includes deleting that mistaken group after its tasks are moved.
 Do not merely report that it is empty. Inbox is permanent; do not create a
 replacement group or move tasks to simulate a rename.
-Daily-paper pinning belongs to a to-do group, never to an individual task. Use
-`todo_group_daily_paper_pin_set` with every exact bound group the user names.
-A pinned active group and all of its open tasks appear on every daily paper,
-including when that group is empty; unpinning does not alter its tasks.
+Weekly-paper pinning belongs to individual to-dos. Use one batch-shaped
+`todo_update` with the exact bound `personal_task_id` and
+`daily_paper_pinned: true` or `daily_paper_pinned: false` for each requested task.
+Only pinned open tasks appear on the weekly paper.
 
 Use `todo_list.queries` for lookups. Batch independent lookups. Use
 `text_query` for descriptive task-text search; `query_id` is only a correlation

@@ -480,9 +480,9 @@ button.editable-object-content:focus-visible, button.todo-item-content:focus-vis
 .todo-priority-button:focus-visible { outline: 3px solid rgb(var(--theme-base-rgb) / .22); outline-offset: 1px; }
 .todo-priority-button:disabled { opacity: .35; cursor: not-allowed; }
 .todo-group-meta { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
-.todo-group-pin { padding: 6px 9px; font-size: 11px; }
-.todo-group-pin svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.todo-group-pin.is-pinned { color: white; background: var(--olive-dark); }
+.todo-paper-pin { padding: 6px 9px; font-size: 11px; }
+.todo-paper-pin svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.todo-paper-pin.is-pinned { color: white; background: var(--olive-dark); }
 .todo-group-items { display: grid; gap: 8px; }
 .todo-item-error { grid-column: 2 / -1; margin: 0; }
 .todo-check { width: 24px; height: 24px; display: grid; place-items: center; padding: 0; border: 1.5px solid var(--olive); border-radius: 6px; background: white; color: var(--olive-dark); font-weight: 800; }
@@ -796,10 +796,7 @@ button.editable-object-content:focus-visible, button.todo-item-content:focus-vis
 .paper-tracker-text strong { font-size: 7pt; line-height: 1.15; }
 .paper-tracker-text small { overflow: hidden; color: #72796d; font-size: 5.2pt; line-height: 1.15; text-overflow: ellipsis; white-space: nowrap; }
 .paper-trackers li.is-logged .paper-tracker-text { color: #596253; }
-.paper-append-heading { display: flex; align-items: baseline; justify-content: space-between; gap: .12in; margin-bottom: .055in; break-after: avoid-page; }
-.paper-append-heading h3 { margin: 0; color: #252b22; font: 700 6.5pt/1.1 Inter, Arial, sans-serif; letter-spacing: .08em; text-transform: uppercase; }
-.paper-append-heading small { color: #72796d; font-size: 5.4pt; }
-.paper-today-trackers, .paper-pinned-todos { margin-top: .11in; padding-top: .075in; border-top: 1px solid #b8bdb2; }
+.paper-today-trackers { margin-top: .11in; padding-top: .075in; border-top: 1px solid #b8bdb2; }
 .paper-weekly-todos { flex: 1 1 auto; border-top: 1px solid #272c24; padding-top: .12in; page-break-inside: auto; break-inside: auto; }
 .paper-today-trackers { page-break-inside: avoid; break-inside: avoid-page; }
 .paper-details-masthead { min-height: .55in; display: flex; align-items: end; justify-content: space-between; gap: .3in; border-bottom: 2px solid #252b22; padding-bottom: .11in; margin-bottom: .14in; }
@@ -814,19 +811,13 @@ button.editable-object-content:focus-visible, button.todo-item-content:focus-vis
 .paper-todo-groups { display: grid; gap: .09in; margin-top: .08in; }
 .paper-todo-group { display: grid; gap: .045in; page-break-inside: avoid; break-inside: avoid-page; }
 .paper-todo-group > h3 { margin: 0; padding-bottom: .018in; border-bottom: 1px solid #80877c; color: #252b22; font: 700 6.4pt/1.1 Inter, Arial, sans-serif; letter-spacing: .08em; text-transform: uppercase; break-after: avoid; }
-.paper-todo-empty-lines { display: grid; grid-template-rows: repeat(3, .18in); }
-.paper-todo-empty-lines span { border-bottom: 1px solid #d5d8d0; }
-.paper-todo-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .055in; margin: 0; padding: 0; list-style: none; }
-.paper-todo-card { min-width: 0; min-height: .32in; display: grid; grid-template-columns: .12in minmax(0, 1fr); align-items: start; gap: .055in; padding: .045in .06in .035in; border: 1px solid #484d45; border-radius: .04in; break-inside: avoid; }
+.paper-todo-cards { display: grid; gap: .035in; margin: 0; padding: 0; list-style: none; }
+.paper-todo-card { min-width: 0; min-height: .34in; display: grid; grid-template-columns: .12in minmax(0, 2fr) minmax(0, 3fr); align-items: center; gap: .08in; padding: .025in 0; break-inside: avoid; }
 .paper-todo-check { box-sizing: border-box; width: .11in; height: .11in; display: grid; place-items: center; margin-top: .005in; border: 1px solid #60675d; color: #4f6544; font-size: 6pt; font-weight: 800; line-height: 1; }
-.paper-todo-card > div { min-width: 0; }
-.paper-todo-card header { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(1.2in, .75fr); align-items: start; gap: .08in; }
-.paper-todo-card header:not(.has-details) > strong { grid-column: 1 / -1; }
+.paper-todo-card header { min-width: 0; display: grid; gap: .02in; }
 .paper-todo-card strong { font: 600 7.2pt/1.15 "Newsreader", Georgia, serif; }
-.paper-todo-card small { color: #70776b; font-size: 5.3pt; line-height: 1.1; }
-.paper-todo-relationships { grid-column: 2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.paper-handwriting-space { min-height: .13in; flex: 1 1 auto; position: relative; margin-top: .015in; border-bottom: 1px solid #d5d8d0; }
-.paper-handwriting-space > span { position: absolute; left: 0; bottom: -.01in; color: #a4492e; font: 400 15pt/.72 "Newsreader", Georgia, serif; transform: scaleX(.72); transform-origin: left bottom; }
+.paper-todo-relationships { color: #70776b; font-size: 5.3pt; line-height: 1.1; overflow-wrap: anywhere; }
+.paper-handwriting-space { min-height: .24in; align-self: stretch; border-bottom: 1px solid #9ba396; }
 .daily-paper--preview[contenteditable="true"] { outline: 1px dashed transparent; outline-offset: 4px; }
 .daily-paper--preview[contenteditable="true"]:focus { outline-color: #9ba593; }
 

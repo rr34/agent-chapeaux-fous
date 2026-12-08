@@ -1636,13 +1636,6 @@ const server = http.createServer(async (request, response) => {
       ));
       return;
     }
-    const todoGroupDailyPaperPinMatch = /^\/api\/todo-groups\/(\d+)\/daily-paper-pin$/.exec(url.pathname);
-    if (request.method === "POST" && todoGroupDailyPaperPinMatch) {
-      sendJson(response, 200, organizer.setTodoGroupDailyPaperPinned(
-        todoGroupDailyPaperPinMatch[1], await readJson(request),
-      ));
-      return;
-    }
     const todoGroupReorderMatch = /^\/api\/todo-groups\/(\d+)\/reorder$/.exec(url.pathname);
     if (request.method === "POST" && todoGroupReorderMatch) {
       sendJson(response, 200, {

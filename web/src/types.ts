@@ -137,7 +137,6 @@ export interface DailyPaperTodoGroup {
   id: number;
   name: string;
   sortPosition: number;
-  dailyPaperPinned: boolean;
   todos: LinkedTodo[];
 }
 

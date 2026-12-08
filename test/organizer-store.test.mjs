@@ -1275,7 +1275,7 @@ test("to-do group sequence mode assigns stable next numbers only while enabled",
       organizer.listTodos({ scope: "all" })
         .filter(({ groupId }) => groupId === group.id)
         .map(({ sequence }) => sequence),
-      [10, 9, 8, 7],
+      [10, 8, 9, 7],
     );
 
     const reassigned = organizer.assignNextTodoSequence(first.id, {
@@ -1333,36 +1333,38 @@ test("to-do group reordering atomically moves whole groups", () => {
   }
 });
 
-test("to-do groups own their daily-paper pin and expose open pinned-list contents", () => {
+test("weekly paper selects pinned open tasks in each group's manual order", () => {
   const temporary = temporaryDatabase();
   const organizer = new OrganizerStore(temporary.target);
   try {
     const shopping = organizer.createTodoGroup({ name: "Shopping" });
-    const empty = organizer.createTodoGroup({ name: "Packing" });
-    const coffee = organizer.createTodo({ text: "Coffee beans", groupId: shopping.id });
-    organizer.createTodo({ text: "Already bought", groupId: shopping.id, status: "complete" });
+    organizer.createTodoGroup({ name: "Packing" });
+    const coffee = organizer.createTodo({ text: "Coffee beans", groupId: shopping.id, sequence: 1 });
+    const filters = organizer.createTodo({ text: "Coffee filters", groupId: shopping.id, sequence: 2 });
+    organizer.createTodo({ text: "Sugar", groupId: shopping.id, sequence: 3 });
+    const bought = organizer.createTodo({ text: "Already bought", groupId: shopping.id, status: "complete" });
 
-    assert.equal(shopping.dailyPaperPinned, false);
-    assert.equal(organizer.setTodoGroupDailyPaperPinned(shopping.id, {
-      dailyPaperPinned: true,
-    }).changed, true);
-    organizer.setTodoGroupDailyPaperPinned(empty.id, { dailyPaperPinned: true });
+    assert.equal(coffee.dailyPaperPinned, false);
+    assert.deepEqual(organizer.listDailyPaperTodoGroups(), []);
+    organizer.updateTodo(coffee.id, { dailyPaperPinned: true, version: coffee.version });
+    organizer.updateTodo(filters.id, { dailyPaperPinned: true, version: filters.version });
+    organizer.updateTodo(bought.id, { dailyPaperPinned: true, version: bought.version });
+    organizer.reorderTodos(shopping.id, { orderedTodoIds: [coffee.id, filters.id] });
 
     const pinned = organizer.listDailyPaperTodoGroups();
-    assert.deepEqual(pinned.map(({ name, dailyPaperPinned, todos }) => ({
-      name, dailyPaperPinned, todoIds: todos.map(({ id }) => id),
-    })), [
-      { name: "Shopping", dailyPaperPinned: true, todoIds: [coffee.id] },
-      { name: "Packing", dailyPaperPinned: true, todoIds: [] },
-    ]);
-    assert.equal(organizer.listTodoGroups().find(({ id }) => id === shopping.id).dailyPaperPinned, true);
-    assert.equal(organizer.setTodoGroupDailyPaperPinned(shopping.id, {
-      dailyPaperPinned: true,
-    }).changed, false);
+    assert.deepEqual(pinned.map(({ name, todos }) => ({
+      name, todoIds: todos.map(({ id }) => id),
+    })), [{ name: "Shopping", todoIds: [coffee.id, filters.id] }]);
+    const pinnedCoffee = organizer.getTodo(coffee.id);
+    const pinnedFilters = organizer.getTodo(filters.id);
+    assert.equal(pinnedCoffee.dailyPaperPinned, true);
     assert.throws(
-      () => organizer.setTodoGroupDailyPaperPinned(shopping.id, { dailyPaperPinned: "yes" }),
+      () => organizer.updateTodo(coffee.id, { dailyPaperPinned: "yes", version: pinnedCoffee.version }),
       /must be true or false/u,
     );
+    organizer.updateTodo(coffee.id, { dailyPaperPinned: false, version: pinnedCoffee.version });
+    organizer.updateTodo(filters.id, { dailyPaperPinned: false, version: pinnedFilters.version });
+    assert.deepEqual(organizer.listDailyPaperTodoGroups(), []);
   } finally {
     organizer.close();
     temporary.cleanup();

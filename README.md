@@ -714,8 +714,7 @@ does not independently query or add hidden to-dos while printing.
 
 The **Calendar** screen composes a shared React weekly-paper component from the
 authoritative two-week calendar, the Monday-to-Sunday week containing the
-selected date, and active to-do groups pinned to the paper. Pinned groups
-contribute all open tasks and remain as writable sections when empty. Calendar
+selected date, and individually pinned open to-dos. Calendar
 events and personal to-dos remain separate first-class objects; neither owns a
 relationship to the other.
 Calendar events may opt into a milestone display anchored to their start or
@@ -732,11 +731,12 @@ it, giving every day in that week matching writing room.
 Timed event chips place the end time below the start time. For an event spanning
 multiple days, each day shows only its local boundary: `start-`, `-end`, or `-`
 when the event both started before and ends after that day.
-Below it, a full-width **Pinned to-do groups** section contains the open tasks
-from every group pinned to the paper. Each group's to-do cards use a two-column
-grid by default and wrap their text within the card. The print preview is a
-transient editable copy for browser printing; source calendar and to-do records
-remain unchanged.
+Below it, the full-width **Pinned to-dos** section shows pinned open tasks
+under their group headings and skips groups without any matching tasks. The
+priority controls on the To do screen set the order within each group, including
+numbered groups. Tasks stack on the left with a writing line to the right. The
+print preview is a transient editable copy for browser printing; source calendar and
+to-do records remain unchanged.
 Choose Letter or A4 and click **Download weekly PDF**
 to render, store, and download the current weekly snapshot. The agent can invoke
 the same behavior through the compatibility tool identity
@@ -1112,7 +1112,7 @@ controls which exact tool schemas are callable.
   local network targets are rejected, DNS is pinned for the request, and binary
   responses are not returned to the model.
 - `todo_group_list`, `todo_group_create`, `todo_group_update`,
-  `todo_group_sequence_set`, `todo_group_daily_paper_pin_set`,
+  `todo_group_sequence_set`,
   `todo_list`, `todo_add`,
   `todo_position_set`, and `todo_update` provide the native personal to-do path
   without requiring the model to invent SQL. The agent inspects existing groups before

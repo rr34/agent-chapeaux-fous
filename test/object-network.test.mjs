@@ -39,7 +39,7 @@ function fixture() {
         };
         if (/SELECT todo_group_id, name/u.test(sql)) return {
           todo_group_id: 3, name: "Construction", uses_sequence: 0,
-          daily_paper_pinned: 0, archived_at_utc: null,
+          archived_at_utc: null,
         };
         if (/SELECT calendar_event_id, title/u.test(sql)) return {
           calendar_event_id: 9, title: "Kitchen walk-through", description: null,
@@ -52,7 +52,7 @@ function fixture() {
       all() {
         if (/FROM todo_groups WHERE todo_group_id IN/u.test(sql)) return [{
           todo_group_id: 3, name: "Construction", uses_sequence: 0,
-          daily_paper_pinned: 0, archived_at_utc: null,
+          archived_at_utc: null,
         }];
         if (/FROM calendar_events WHERE calendar_event_id IN/u.test(sql)) return [{
           calendar_event_id: 9, title: "Kitchen walk-through", description: null,

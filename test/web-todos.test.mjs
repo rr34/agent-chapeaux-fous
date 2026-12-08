@@ -40,7 +40,7 @@ test("the React to-do page prints exactly its visible filtered groups as a PDF c
 
 test("completed to-dos keep each group's intended ordering", () => {
   assert.match(appSource, /String\(leftGroupId\) !== String\(rightGroupId\)\) return 0/);
-  assert.match(appSource, /compareSequenceValuesDescending\(\s*readKey\(left, "sequence"\), readKey\(right, "sequence"\)/);
+  assert.match(appSource, /if \(!leftComplete\) return 0;\s*const sequenceDifference = compareSequenceValuesDescending\(\s*readKey\(left, "sequence"\), readKey\(right, "sequence"\)/);
   assert.match(appSource, /const todos = \[\.\.\.filteredTodos\]\.sort\(compareTodoDisplayOrder\)/);
   assert.match(appSource, /if \(leftComplete !== rightComplete\) return leftComplete \? -1 : 1/);
   assert.match(appSource, /rightCompletedAt > leftCompletedAt \? 1 : -1/);
@@ -73,12 +73,13 @@ test("to-do cards use the workspace-wide Agent selection instead of a section-on
   assert.doesNotMatch(styles, /\.todo-selection-bar/);
 });
 
-test("the React to-do page pins group containers rather than individual tasks", () => {
-  assert.match(appSource, /\/api\/todo-groups\/\$\{groupId\}\/daily-paper-pin/);
-  assert.match(appSource, /JSON\.stringify\(\{ dailyPaperPinned \}\)/);
-  assert.match(appSource, /group\.dailyPaperPinned \? "Pinned to paper" : "Pin to paper"/);
+test("the React to-do page pins individual tasks through the versioned to-do update", () => {
+  assert.match(appSource, /await api\(`\/api\/todos\/\$\{todo.id\}`/);
+  assert.doesNotMatch(serverSource, /daily-paper-pin/);
+  assert.match(appSource, /JSON\.stringify\(\{ dailyPaperPinned: !todo.dailyPaperPinned, version: todo.version \}\)/);
+  assert.match(appSource, /todo\.dailyPaperPinned \? "Pinned to paper" : "Pin to paper"/);
   assert.match(appSource, /for \(const group of groupData\?\.groups \|\| \[\]\)/);
-  assert.match(styles, /\.todo-group-pin\.is-pinned/);
+  assert.match(styles, /\.todo-paper-pin\.is-pinned/);
 });
 
 test("the React to-do group editor exposes the existing safe delete operation", () => {
@@ -107,7 +108,8 @@ test("each React to-do card moves that item within its group by one step or to e
   assert.match(appSource, /nextTodoIds\.splice\(targetIndex, 0, todoId\)/);
   assert.match(appSource, /api\(`\/api\/todo-groups\/\$\{groupId\}\/reorder`/);
   assert.match(appSource, /JSON\.stringify\(\{ orderedTodoIds: nextTodoIds \}\)/);
-  assert.match(appSource, /<TodoItem[\s\S]*cardControls=\{group\.groupId != null \? <TodoPriorityControls/);
+  assert.match(appSource, /const orderedTodoIds = group\.todos\.filter\(\(todo\) => todo\.status !== "complete"\)/);
+  assert.match(appSource, /<TodoItem[\s\S]*cardControls=\{[\s\S]*group\.groupId != null && todo\.status !== "complete" && <TodoPriorityControls/);
   assert.match(appSource, /<TodoGroupCard[\s\S]*details=\{<div className="todo-group-management"><TodoPriorityControls/);
   assert.match(styles, /\.todo-priority-controls/);
   assert.match(styles, /\.todo-priority-button/);

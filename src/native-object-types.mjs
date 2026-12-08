@@ -54,7 +54,6 @@ export const nativeFirstClassObjectTypes = Object.freeze([
     display: field("name", "Human-facing to-do group name."),
     qualifiers: [
       field("open_task_count", "Current number of non-terminal tasks in the group."),
-      field("daily_paper_pinned", "Whether the group always appears on the daily paper."),
     ],
     relationships: [relationship("tasks", "todos.personal_task", "Personal to-dos contained by this group.")],
     idFields: ["todo_group_id", "todoGroupId"], displayFields: ["group_name", "name"],
@@ -74,6 +73,7 @@ export const nativeFirstClassObjectTypes = Object.freeze([
       field("sequence", "Stable user-facing number within the owning to-do group when that group uses sequences."),
       field("status", "Current to-do status."),
       field("group_name", "Owning to-do group name."),
+      field("daily_paper_pinned", "Whether the task appears on the weekly paper while open."),
     ],
     relationships: [
       relationship("group", "todos.todo_group", "Group containing this personal to-do."),

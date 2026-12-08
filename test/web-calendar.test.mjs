@@ -115,7 +115,7 @@ test("calendar event chips show day-aware start and end times on separate lines"
   assert.match(calendarSource, /<CalendarGrid[\s\S]*timeZone=\{model\.timeZone\}[\s\S]*ariaLabel="Weekly printable calendar"/);
 });
 
-test("the printed calendar contains only events and keeps pinned groups below it", () => {
+test("the printed calendar contains only events and keeps pinned to-dos below it", () => {
   const paperLayout = calendarSource.slice(calendarSource.indexOf("export function DailyPaper"));
   assert.match(calendarSource, /days=\{model\.printCalendarDays\}/);
   assert.doesNotMatch(calendarSource, /calendar-chip-todos|showLinkedTodos/);
@@ -140,32 +140,32 @@ test("the reusable calendar event card owns concise date and time edge labels", 
   assert.match(styles, /\.calendar-event-time--end \{[^}]*border-top:/s);
 });
 
-test("weekly paper replaces the daily plan with pinned to-do groups", () => {
+test("weekly paper displays individually pinned to-dos grouped by list", () => {
   const paperLayout = calendarSource.slice(calendarSource.indexOf("export function DailyPaper"));
   assert.doesNotMatch(calendarSource, /TodoWorksheet|Handwriting sheets follow|TODOS_PER_WORKSHEET/);
   assert.match(paperLayout, /paper-week-page/);
   assert.doesNotMatch(paperLayout, /paper-details-page|Today’s plan|Follow-through/);
-  assert.match(paperLayout, /<h2>Pinned to-do groups<\/h2>/);
+  assert.match(paperLayout, /<h2>Pinned to-dos<\/h2>/);
   assert.doesNotMatch(calendarSource, /PrintableScheduledTodos|scheduledTodos/);
   assert.match(calendarSource, /<PrintablePinnedTodoGroups groups=\{model\.printableTodoGroups\} \/>/);
-  assert.match(calendarSource, /className="paper-todo-empty-lines"/);
+  assert.doesNotMatch(calendarSource, /className="paper-todo-empty-lines"/);
   assert.match(calendarSource, /className="paper-todo-group"/);
+  assert.match(calendarSource, /\{group\.todos\.map\(\(todo\) => <PrintableTodoCard/);
+  const pinnedTodoQuery = organizerSource.slice(organizerSource.indexOf("  listDailyPaperTodoGroups() {"),
+    organizerSource.indexOf("  getCalendarRoutine("));
+  assert.match(pinnedTodoQuery, /ORDER BY todo_group\.sort_position, todo_group\.todo_group_id,\s*task\.sort_position, task\.personal_task_id/);
   assert.doesNotMatch(calendarSource, /paper-todo-cluster/);
   assert.match(organizerSource, /related_contact\.display_name AS related_contact_name/);
   assert.doesNotMatch(organizerSource, /calendar_events_todo_join|linkedTodos: links\.get/);
   assert.doesNotMatch(calendarSource, /personal_task_id|todoPrintIdentifier|data-object-reference|paper-todo-id/);
-  assert.match(calendarSource, /Blank writing area for \$\{todoTitle\(todo\)\}/);
+  assert.match(calendarSource, /Blank writing area for \$\{title\}/);
   assert.match(calendarSource, /className="paper-handwriting-space"/);
   assert.match(styles, /\.paper-weekly-todos \{[^}]*border-top: 1px solid/s);
   assert.match(styles, /\.paper-todo-group > h3 \{/);
-  assert.match(styles, /\.paper-todo-cards \{[^}]*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/s);
-  assert.match(styles, /\.paper-todo-card \{[^}]*min-width: 0;/s);
-  assert.match(styles, /\.paper-todo-card \{[^}]*border: 1px solid/s);
-  assert.match(calendarSource, /<strong className="multiline-item-text">\{todoTitle\(todo\)\}<\/strong>[\s\S]*className="paper-todo-relationships"/);
-  assert.match(styles, /\.paper-todo-card header \{[^}]*grid-template-columns: minmax\(0, 1\.25fr\) minmax\(1\.2in, \.75fr\);/s);
-  assert.match(styles, /\.paper-todo-card header:not\(\.has-details\) > strong \{[^}]*grid-column: 1 \/ -1;/s);
+  assert.match(styles, /\.paper-todo-card \{[^}]*grid-template-columns: \.12in minmax\(0, 2fr\) minmax\(0, 3fr\);/s);
+  assert.match(styles, /\.paper-handwriting-space \{[^}]*border-bottom: 1px solid/s);
+  assert.match(calendarSource, /<strong className="multiline-item-text">\{title\}<\/strong>[\s\S]*className="paper-todo-relationships"/);
   assert.doesNotMatch(styles, /\.paper-todo-id/);
-  assert.match(styles, /\.paper-todo-relationships \{[^}]*grid-column: 2;/s);
   assert.match(styles, /\.paper-todo-group \{[^}]*break-inside: avoid-page;/s);
   assert.match(paperLayout, /contentEditable=\{preview\}/);
 });

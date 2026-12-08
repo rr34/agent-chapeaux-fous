@@ -141,17 +141,16 @@ function compactPinnedTodo(todo, group) {
   };
 }
 
-function buildPrintableTodoGroups(pinnedGroups) {
-  return pinnedGroups
+function buildPrintableTodoGroups(groups) {
+  return groups
+    .filter((group) => group.todos.length > 0)
     .map((group) => ({
       id: Number(group.id),
       name: group.name,
       sortPosition: Number(group.sortPosition),
-      dailyPaperPinned: true,
-      todos: (group.todos || []).map((todo) => compactPinnedTodo(todo, group)),
+      todos: group.todos.map((todo) => compactPinnedTodo(todo, group)),
     }))
-    .sort((left, right) => left.sortPosition - right.sortPosition || left.name.localeCompare(right.name))
-    .map((group) => ({ ...group, todos: [...group.todos] }));
+    .sort((left, right) => left.sortPosition - right.sortPosition || left.name.localeCompare(right.name));
 }
 
 function formatLocalDate(localDate, options) {

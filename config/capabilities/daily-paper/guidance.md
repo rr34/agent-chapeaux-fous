@@ -4,15 +4,12 @@ heads the document with the Monday-to-Sunday week containing the supplied date
 and shows that week followed by the next week. Do not
 reconstruct an equivalent document through generic reads.
 
-The document automatically includes every active to-do group pinned to the
-paper, all open tasks in those groups, and an empty writable section when a
-pinned group has no open tasks. The two-week calendar contains only events.
-Beneath it, the full-width to-do section contains the pinned groups and their
-open tasks.
+The two-week calendar contains only events. The section beneath it shows
+individually pinned open to-dos grouped by their lists. Groups with no pinned
+open tasks are omitted.
 
 Resolve relative dates such as “this week” in the user's IANA time zone and
-pass any exact local date within that week. Exclude completed to-dos unless the
-user asks to include them. Use `letter` unless the user requests A4 or a durable
+pass any exact local date within that week. Use `letter` unless the user requests A4 or a durable
 profile fact establishes A4 as the preference.
 
 If the user also requests calendar or to-do changes, perform those through their

@@ -19,7 +19,7 @@ const generated = {
     todayEvents: [{ id: 1 }],
     printCalendarDays: [{ events: [{ id: 1 }, { id: 5 }] }],
     printableTodoGroups: [{
-      id: 7, name: "Shopping", sortPosition: 1, dailyPaperPinned: true,
+      id: 7, name: "Shopping", sortPosition: 1,
       todos: [{ todoId: 4 }],
     }],
     scheduledTrackers: [{ trackerId: 3 }],

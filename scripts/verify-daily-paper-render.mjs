@@ -116,18 +116,17 @@ model.printableTodoGroups = [{
   id: 9,
   name: "Shopping",
   sortPosition: 3,
-  dailyPaperPinned: true,
   todos: [{
     todoId: 21, title: "Buy coffee beans", status: "todo",
-    groupId: 9, groupName: "Shopping", groupSortPosition: 3, sortPosition: 1,
+    groupId: 9, groupName: "Shopping", groupSortPosition: 3, sequence: 1, sortPosition: 1,
     relatedContact: null,
+  }, {
+    todoId: 22,
+    title: "Check the pantry for next week's groceries and make a list of anything we need to replace",
+    status: "todo",
+    groupId: 9, groupName: "Shopping", groupSortPosition: 3, sequence: 2, sortPosition: 2,
+    relatedContact: { contactId: 11, displayName: "Jane Smith" },
   }],
-}, {
-  id: 10,
-  name: "Packing",
-  sortPosition: 4,
-  dailyPaperPinned: true,
-  todos: [],
 }];
 const serveStatic = createStaticHandler({ repositoryRoot, publicRoot: path.join(repositoryRoot, "public") });
 const server = http.createServer(async (request, response) => {
@@ -164,12 +163,14 @@ try {
   await page.goto(`${origin}/app?paper=daily&date=2026-10-04&timeZone=America%2FNew_York&paperSize=letter`, { waitUntil: "networkidle", timeout: 60_000 });
   await page.waitForFunction(() => window.__DAILY_PAPER_READY__ === true, null, { timeout: 60_000 });
   const groupLabels = await page.locator(".paper-todo-group > h3").allTextContents();
-  if (groupLabels.join("|") !== "Shopping|Packing") throw new Error(`Unexpected pinned to-do groups: ${groupLabels.join("|")}`);
-  if (await page.locator(".paper-todo-empty-lines").count() !== 1) {
-    throw new Error("Expected one empty pinned to-do group checklist");
+  if (groupLabels.join("|") !== "Shopping") throw new Error(`Unexpected group headings: ${groupLabels.join("|")}`);
+  const tasks = page.locator(".paper-weekly-todos .paper-todo-card");
+  if (await tasks.count() !== 2) {
+    throw new Error("Expected two pinned to-dos below the calendar");
   }
-  if (await page.locator(".paper-pinned-todos .paper-todo-card").count() !== 1) {
-    throw new Error("Expected one to-do from the pinned groups");
+  const titles = await tasks.locator("header strong").allTextContents();
+  if (titles.some((title, index) => title !== model.printableTodoGroups[0].todos[index].title)) {
+    throw new Error("Expected the tasks to retain their manual priority order");
   }
   if (await page.locator(".two-week-grid--compact .calendar-cell").count() !== 14) {
     throw new Error("Expected the headed week followed by the next week in the printed calendar");
@@ -181,6 +182,17 @@ try {
     throw new Error("Expected the ISO week heading and compact date range");
   }
   await page.emulateMedia({ media: "print" });
+  const rows = await tasks.evaluateAll((items) => items.map((item) => ({
+    row: item.getBoundingClientRect().toJSON(),
+    task: item.querySelector("header").getBoundingClientRect().toJSON(),
+    line: item.querySelector(".paper-handwriting-space").getBoundingClientRect().toJSON(),
+  })));
+  if (rows[0].row.bottom > rows[1].row.top || rows[0].task.left !== rows[1].task.left
+    || rows[0].line.left !== rows[1].line.left
+    || rows.some(({ row, task, line }) => line.left < task.right || line.width <= row.width / 2
+      || Math.abs(line.right - row.right) > 1)) {
+    throw new Error("Expected stacked task labels with aligned writing lines across the right side");
+  }
   const calendarOverflow = await page.locator(".two-week-grid--compact .calendar-cell").evaluateAll((cells) => cells
     .map((cell, index) => {
       const lastEvent = cell.querySelector(".calendar-chip:last-child");

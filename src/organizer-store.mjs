@@ -11,7 +11,7 @@ import {
 } from "./contact-duplicates.mjs";
 import { redactText, safeJson } from "./redaction.mjs";
 import {
-  archiveEmptyTodoGroup, nextTopTodoSortPosition, renameTodoGroup, setTodoGroupDailyPaperPinned,
+  archiveEmptyTodoGroup, nextTopTodoSortPosition, renameTodoGroup,
   setTodoGroupSequenceMode,
 } from "./todo-group-operations.mjs";
 import { renameJournalGroup } from "./journal-group-operations.mjs";
@@ -867,6 +867,7 @@ function publicTodo(row) {
     relatedContactStatus: row.related_contact_status ?? null,
     text: row.text,
     status: row.status,
+    dailyPaperPinned: Boolean(row.daily_paper_pinned),
     sortPosition: row.sort_position,
     completedAtUtc: row.completed_at_utc,
     source: row.source,
@@ -936,7 +937,6 @@ function publicTodoGroup(row) {
     name: row.name,
     sortPosition: row.sort_position,
     usesSequence: Boolean(row.uses_sequence),
-    dailyPaperPinned: Boolean(row.daily_paper_pinned),
     archivedAtUtc: row.archived_at_utc,
     createdAtUtc: row.created_at_utc,
     updatedAtUtc: row.updated_at_utc,
@@ -2663,8 +2663,6 @@ export class OrganizerStore {
       ORDER BY
         todo_group.sort_position,
         todo_group.todo_group_id,
-        task.sequence IS NULL,
-        task.sequence DESC,
         task.sort_position,
         task.personal_task_id
       LIMIT ?
@@ -2681,32 +2679,31 @@ export class OrganizerStore {
   }
 
   listDailyPaperTodoGroups() {
-    const groups = this.database.prepare(`
-      SELECT *
-      FROM todo_groups
-      WHERE archived_at_utc IS NULL AND daily_paper_pinned = 1
-      ORDER BY sort_position, todo_group_id
-    `).all().map(publicTodoGroup);
-    if (groups.length === 0) return [];
-    const groupIds = groups.map(({ id }) => Number(id));
-    const todos = this.database.prepare(`
+    const rows = this.database.prepare(`
       SELECT task.*, todo_group.name AS group_name,
-             todo_group.archived_at_utc AS group_archived_at_utc,
+             todo_group.sort_position AS group_sort_position,
              related_contact.display_name AS related_contact_name,
              related_contact.status AS related_contact_status
       FROM todo_personal AS task
       JOIN todo_groups AS todo_group USING (todo_group_id)
       LEFT JOIN contacts AS related_contact ON related_contact.contact_id = task.related_contact_id
-      WHERE task.todo_group_id IN (${groupIds.map(() => "?").join(", ")})
+      WHERE task.daily_paper_pinned = 1
         AND task.status IN ('todo', 'ai_suggested')
+        AND todo_group.archived_at_utc IS NULL
       ORDER BY todo_group.sort_position, todo_group.todo_group_id,
-               task.sequence IS NULL, task.sequence DESC,
                task.sort_position, task.personal_task_id
-    `).all(...groupIds).map(publicTodo);
-    return groups.map((group) => ({
-      ...group,
-      todos: todos.filter(({ groupId }) => Number(groupId) === Number(group.id)),
-    }));
+    `).all();
+    const groups = new Map();
+    for (const row of rows) {
+      const id = Number(row.todo_group_id);
+      if (!groups.has(id)) {
+        groups.set(id, {
+          id, name: row.group_name, sortPosition: Number(row.group_sort_position), todos: [],
+        });
+      }
+      groups.get(id).todos.push(publicTodo(row));
+    }
+    return [...groups.values()];
   }
 
   getCalendarRoutine(idValue) {
@@ -3044,31 +3041,6 @@ export class OrganizerStore {
         subjectType: "todo_group",
         subjectId: id,
         contentText: `${result.group.name}: ${result.group.usesSequence ? "automatic sequence on" : "automatic sequence off"}`,
-        payload: result,
-      });
-      this.database.exec("COMMIT");
-      return result;
-    } catch (error) {
-      this.database.exec("ROLLBACK");
-      throw error;
-    }
-  }
-
-  setTodoGroupDailyPaperPinned(idValue, input) {
-    const id = identifier(idValue, "to-do group id");
-    this.database.exec("START TRANSACTION");
-    try {
-      const result = setTodoGroupDailyPaperPinned(this.database, {
-        groupId: id,
-        dailyPaperPinned: input?.dailyPaperPinned,
-      });
-      this.#activity({
-        eventType: "personal_todo_group.daily_paper_pin_set",
-        status: "complete",
-        name: "Personal to-do group daily-paper pin set",
-        subjectType: "todo_group",
-        subjectId: id,
-        contentText: `${result.group.name}: ${result.group.dailyPaperPinned ? "pinned" : "unpinned"}`,
         payload: result,
       });
       this.database.exec("COMMIT");
@@ -5436,6 +5408,9 @@ export class OrganizerStore {
     if (input?.version !== before.version) {
       throw new OrganizerInputError("This todo changed after you opened it. Refresh and try again.", 409);
     }
+    if (input.dailyPaperPinned !== undefined && typeof input.dailyPaperPinned !== "boolean") {
+      throw new OrganizerInputError("dailyPaperPinned must be true or false.");
+    }
     const after = {
       ...before,
       groupId: input.groupId === undefined ? before.groupId : identifier(input.groupId, "group id"),
@@ -5444,6 +5419,7 @@ export class OrganizerStore {
         ? before.relatedContactId
         : (input.relatedContactId == null ? null : identifier(input.relatedContactId, "related contact id")),
       text: input.text === undefined ? before.text : requiredText(input.text, "text", 10_000),
+      dailyPaperPinned: input.dailyPaperPinned ?? before.dailyPaperPinned,
       status: input.status === undefined
         ? before.status
         : enumValue(input.status, todoStatuses, "status", before.status),
@@ -5455,14 +5431,14 @@ export class OrganizerStore {
       "SELECT name FROM todo_groups WHERE todo_group_id = ? AND archived_at_utc IS NULL",
     ).get(after.groupId);
     if (!selectedAfterGroup) throw new OrganizerInputError("To-do group not found.", 404);
-    if (after.relatedContactId !== null && !this.database.prepare(
+    if (input.relatedContactId !== undefined && after.relatedContactId !== null && !this.database.prepare(
       "SELECT 1 FROM contacts WHERE contact_id = ? AND status = 'active'",
     ).get(after.relatedContactId)) throw new OrganizerInputError("Related contact not found.", 404);
     if (after.status === "complete" && before.status !== "complete") after.completedAtUtc = new Date().toISOString();
     if (after.status !== "complete" && before.status === "complete") after.completedAtUtc = null;
     const changes = changedFields(before, after, [
       "groupId", "sequence", "relatedContactId", "text", "status", "sortPosition",
-      "completedAtUtc",
+      "completedAtUtc", "dailyPaperPinned",
     ]);
     if (Object.keys(changes).length === 0) return before;
     const updatedAt = new Date().toISOString();
@@ -5473,13 +5449,13 @@ export class OrganizerStore {
         UPDATE todo_personal
         SET todo_group_id = ?, sequence = ?, related_contact_id = ?,
             text = ?, status = ?, sort_position = ?, completed_at_utc = ?,
-            updated_at_utc = ?
+            daily_paper_pinned = ?, updated_at_utc = ?
         WHERE personal_task_id = ?
           AND COALESCE(updated_at_utc, created_at_utc) = ?
       `).run(
         after.groupId, after.sequence, after.relatedContactId,
         after.text, after.status, after.sortPosition, after.completedAtUtc,
-        updatedAt, id, before.version,
+        after.dailyPaperPinned ? 1 : 0, updatedAt, id, before.version,
       );
       if (result.changes !== 1) {
         throw new OrganizerInputError("This todo changed while you were saving it. Refresh and try again.", 409);

@@ -664,6 +664,23 @@ test("daily-paper group pin integrity requires a default-false column and check"
   );
 });
 
+test("weekly-paper task pin integrity requires the new column and removal of the old pin", async () => {
+  const column = { TABLE_NAME: "p_todo_personal", DATA_TYPE: "tinyint", IS_NULLABLE: "NO", COLUMN_DEFAULT: "0" };
+  const check = { CHECK_CLAUSE: "`daily_paper_pinned` in (0,1)" };
+  const verify = (columns, checks = [check]) => assertMigrationSpecificIntegrity({
+    async query(sql) {
+      if (sql.includes("information_schema.COLUMNS")) return [columns];
+      if (sql.includes("information_schema.CHECK_CONSTRAINTS")) return [checks];
+      assert.match(sql, /^SELECT daily_paper_pinned FROM (?:open_)?todo_personal LIMIT 0$/u);
+      return [[]];
+    },
+  }, { version: 82 }, "test_database");
+  await verify([column]);
+  await assert.rejects(verify([column, { ...column, TABLE_NAME: "p_todo_groups" }]), /replace group pins/u);
+  await assert.rejects(verify([{ ...column, COLUMN_DEFAULT: "1" }]), /default-false task pin/u);
+  await assert.rejects(verify([column], []), /missing the task pin check constraint/u);
+});
+
 test("to-do content join integrity requires the table, columns, and both parent relationships", async () => {
   const expectedColumns = [
     { TABLE_NAME: "todo_content_join", COLUMN_NAME: "personal_task_id" },
@@ -1030,7 +1047,7 @@ test("Journal migration failures identify the exact leftover constraint without 
 
 test("the migration ledger is newest-first and returned oldest-first for execution", () => {
   const migrations = readMigrationLedger(migrationsFilename);
-  assert.deepEqual(migrations.map(({ version }) => version), [30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81]);
+  assert.deepEqual(migrations.map(({ version }) => version), [30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82]);
   const latest = migrations.at(-1).version;
   for (let current = 29; current <= latest; current += 1) {
     assert.deepEqual(

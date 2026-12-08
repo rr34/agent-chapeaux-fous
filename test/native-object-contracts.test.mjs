@@ -239,10 +239,12 @@ test("native ID consumers publish bindings for singleton and batch inputs", () =
     { path: "/todo_group_id", objectType: "todos.todo_group", value: "id", role: "subject" },
     { path: "/related_contact_id", objectType: "contacts.contact", value: "id", role: "subject" },
   ]);
-  assert.deepEqual(bindings("todo_group_daily_paper_pin_set"), [{
-    path: "/updates/*/todo_group_id", objectType: "todos.todo_group",
-    value: "id", role: "subject",
-  }]);
+  assert.equal(definitions.has("todo_group_daily_paper_pin_set"), false);
+  assert.deepEqual(bindings("todo_update")[0], {
+    path: "/updates/*/personal_task_id", objectType: "todos.personal_task", value: "id", role: "subject",
+  });
+  assert.deepEqual(definitions.get("todo_update").inputSchema.properties.updates.items.properties.daily_paper_pinned,
+    { type: "boolean" });
   assert.deepEqual(bindings("todo_group_update"), [{
     path: "/updates/*/todo_group_id", objectType: "todos.todo_group",
     value: "id", role: "subject",

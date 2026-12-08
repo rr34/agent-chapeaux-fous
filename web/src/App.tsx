@@ -251,14 +251,14 @@ function compareTodoDisplayOrder(left: Entity, right: Entity) {
   const leftGroupId = readKey(left, "groupId");
   const rightGroupId = readKey(right, "groupId");
   if (leftGroupId == null || rightGroupId == null || String(leftGroupId) !== String(rightGroupId)) return 0;
-  const sequenceDifference = compareSequenceValuesDescending(
-    readKey(left, "sequence"), readKey(right, "sequence"),
-  );
-  if (sequenceDifference !== 0) return sequenceDifference;
   const leftComplete = left.status === "complete";
   const rightComplete = right.status === "complete";
   if (leftComplete !== rightComplete) return leftComplete ? -1 : 1;
   if (!leftComplete) return 0;
+  const sequenceDifference = compareSequenceValuesDescending(
+    readKey(left, "sequence"), readKey(right, "sequence"),
+  );
+  if (sequenceDifference !== 0) return sequenceDifference;
   const leftCompletedAt = todoCompletionTime(left);
   const rightCompletedAt = todoCompletionTime(right);
   return leftCompletedAt === rightCompletedAt ? 0 : rightCompletedAt > leftCompletedAt ? 1 : -1;
@@ -1649,6 +1649,8 @@ function TodoScreen() {
   const [editingGroup, setEditingGroup] = useState<EditableGroup | null>(null);
   const [reorderingTodoId, setReorderingTodoId] = useState<number | null>(null);
   const [reorderError, setReorderError] = useState("");
+  const [pinningTodo, setPinningTodo] = useState(false);
+  const [pinError, setPinError] = useState("");
   const [generatingPdf, setGeneratingPdf] = useState(false);
   const [pdfError, setPdfError] = useState<unknown>(null);
   const statusTodos = (data?.todos || []).filter((todo) =>
@@ -1670,12 +1672,21 @@ function TodoScreen() {
     : statusTodos.filter((todo) => String(readKey(todo, "groupId")) === selectedGroupId);
   const filteredTodos = groupTodos.filter((todo) => matchesSearch(todo, filterQuery));
   const todos = [...filteredTodos].sort(compareTodoDisplayOrder);
-  const setDailyPaperPinned = async (groupId: number, dailyPaperPinned: boolean) => {
-    await api(`/api/todo-groups/${groupId}/daily-paper-pin`, {
-      method: "POST",
-      body: JSON.stringify({ dailyPaperPinned }),
-    });
-    await reloadGroups();
+  const setDailyPaperPinned = async (todo: Entity) => {
+    setPinError("");
+    setPinningTodo(true);
+    try {
+      await api(`/api/todos/${todo.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ dailyPaperPinned: !todo.dailyPaperPinned, version: todo.version }),
+      });
+      await reload();
+    } catch (caught) {
+      setPinError(caught instanceof Error ? caught.message : "Could not change the weekly paper pin.");
+      await reload();
+    } finally {
+      setPinningTodo(false);
+    }
   };
   const reorderGroups = async (groupId: number, movement: TodoPriorityMovement) => {
     const ids = (groupData?.groups || []).map((group) => Number(group.id));
@@ -1728,7 +1739,7 @@ function TodoScreen() {
   };
   const groups = useMemo(() => {
     const grouped = new Map<string, {
-      id: string; groupId: number | null; name: string; dailyPaperPinned: boolean; usesSequence: boolean; todos: Entity[];
+      id: string; groupId: number | null; name: string; usesSequence: boolean; todos: Entity[];
     }>();
     for (const group of groupData?.groups || []) {
       const groupId = Number(group.id);
@@ -1738,7 +1749,6 @@ function TodoScreen() {
         id: `id:${groupId}`,
         groupId,
         name: textKey(group, "name") || "Untitled group",
-        dailyPaperPinned: Boolean(group.dailyPaperPinned),
         usesSequence: Boolean(group.usesSequence),
         todos: [],
       });
@@ -1751,7 +1761,6 @@ function TodoScreen() {
         id,
         groupId: groupId == null ? null : Number(groupId),
         name,
-        dailyPaperPinned: false,
         usesSequence: false,
         todos: [],
       };
@@ -1800,26 +1809,34 @@ function TodoScreen() {
   };
   return <><PageHeading eyebrow="Unscheduled work" title="To do" detail={`${todos.length} ${showCompleted ? "open and completed" : "open"} ${todos.length === 1 ? "item" : "items"} across ${groups.length} ${groups.length === 1 ? "list" : "lists"}.`} groupFilter={<GroupButtonFilter value={selectedGroupId} onChange={setSelectedGroupId} options={todoGroupOptions} totalCount={statusTodos.length} disabled={groupsLoading} />} actions={<><button className="button button--quiet" type="button" onClick={() => setAddingGroup(true)}>Add group</button><button className="button" type="button" onClick={() => setAddingTodo(true)}>Add to-do</button><button className="button button--quiet" type="button" onClick={() => void generatePdf()} disabled={generatingPdf || loading || groupsLoading || Boolean(error || groupError)}>{generatingPdf ? "Making PDF…" : "Print PDF"}</button></>} />
     <SectionFilter query={filterQuery} onChange={setFilterQuery} onSearch={searchTodos} searching={loading} count={todos.length} noun="to-do" controls={<><SectionSelectFilter label="Contact" value={selectedContactId} onChange={setSelectedContactId}><option value="all">All contacts</option><option value="none">No related contact</option>{(contactData?.contacts || []).map((contact) => <option value={String(contact.id)} key={String(contact.id)}>{String(contact.displayName)}</option>)}</SectionSelectFilter><label className="todo-completed-filter"><input type="checkbox" checked={showCompleted} onChange={(event) => setShowCompleted(event.target.checked)} />Show completed</label></>} />
-    {loading && <Loading />}{error && <ErrorState error={error} retry={reload} />}{groupError && <ErrorState error={groupError} retry={reloadGroups} />}{pdfError && <ErrorState error={pdfError} retry={() => void generatePdf()} dismiss={() => setPdfError(null)} />}{reorderError && <p className="inline-error" role="alert">{reorderError}</p>}{!loading && !error && !groups.length && <Empty>{filterQuery.trim() ? "No to-do groups or items match the filter." : showCompleted ? "No to-do groups yet." : "No to-do groups yet."}</Empty>}<div className="group-list">{groups.map((group) => {
-      const orderedTodoIds = group.todos.map((todo) => Number(todo.id));
+    {loading && <Loading />}{error && <ErrorState error={error} retry={reload} />}{groupError && <ErrorState error={groupError} retry={reloadGroups} />}{pdfError && <ErrorState error={pdfError} retry={() => void generatePdf()} dismiss={() => setPdfError(null)} />}{reorderError && <p className="inline-error" role="alert">{reorderError}</p>}{pinError && <p className="inline-error" role="alert">{pinError}</p>}{!loading && !error && !groups.length && <Empty>{filterQuery.trim() ? "No to-do groups or items match the filter." : showCompleted ? "No to-do groups yet." : "No to-do groups yet."}</Empty>}<div className="group-list">{groups.map((group) => {
+      const orderedTodoIds = group.todos.filter((todo) => todo.status !== "complete").map((todo) => Number(todo.id));
+      const completedCount = group.todos.length - orderedTodoIds.length;
       return <section className="todo-group" key={group.id} aria-label={`${group.name} to-do group`}>
         {group.groupId != null ? <TodoGroupCard
-          object={{ id: group.groupId, type: "todos.todo_group", label: "To-do group", display: group.name, attributes: [{ label: "Items", value: String(group.todos.length) }], badges: [group.dailyPaperPinned ? "Pinned to paper" : "Active"] }}
+          object={{ id: group.groupId, type: "todos.todo_group", label: "To-do group", display: group.name, attributes: [{ label: "Items", value: String(group.todos.length) }], badges: ["Active"] }}
           controls={<ObjectSelectionControls identity={todoGroupIdentity({ id: group.groupId, name: group.name })} subject={`to-do group ${group.name}`} />}
-          details={<div className="todo-group-management"><TodoPriorityControls todoId={group.groupId} todoText={`${group.name} group`} todoIndex={(groupData?.groups || []).findIndex((candidate) => Number(candidate.id) === group.groupId)} todoCount={(groupData?.groups || []).length} busy={false} onMove={(_, movement) => void reorderGroups(group.groupId!, movement)} /><button className="button button--quiet group-edit-button" type="button" aria-label={`Edit ${group.name} group`} onClick={() => setEditingGroup({ id: group.groupId!, name: group.name, resource: "todo-groups", nameEditable: group.name.toLowerCase() !== "inbox", usesSequence: group.usesSequence })}>Edit</button><button className={`button button--quiet todo-group-pin${group.dailyPaperPinned ? " is-pinned" : ""}`} type="button" aria-pressed={group.dailyPaperPinned} onClick={() => void setDailyPaperPinned(group.groupId!, !group.dailyPaperPinned)}><PaperPinIcon />{group.dailyPaperPinned ? "Pinned to paper" : "Pin to paper"}</button></div>}
+          details={<div className="todo-group-management"><TodoPriorityControls todoId={group.groupId} todoText={`${group.name} group`} todoIndex={(groupData?.groups || []).findIndex((candidate) => Number(candidate.id) === group.groupId)} todoCount={(groupData?.groups || []).length} busy={false} onMove={(_, movement) => void reorderGroups(group.groupId!, movement)} /><button className="button button--quiet group-edit-button" type="button" aria-label={`Edit ${group.name} group`} onClick={() => setEditingGroup({ id: group.groupId!, name: group.name, resource: "todo-groups", nameEditable: group.name.toLowerCase() !== "inbox", usesSequence: group.usesSequence })}>Edit</button></div>}
         /> : <header className="todo-group-heading"><h2>{group.name}</h2></header>}
         <div className="todo-group-items">{group.todos.map((todo, todoIndex) => <TodoItem
           todo={todo}
           groups={groupData?.groups || []}
           onChanged={reload}
-          cardControls={group.groupId != null ? <TodoPriorityControls
+          cardControls={<>{todo.groupArchivedAtUtc == null && <button
+            className={`button button--quiet todo-paper-pin${todo.dailyPaperPinned ? " is-pinned" : ""}`}
+            type="button"
+            aria-label={`Pin ${textKey(todo, "text", "title") || "task"} to paper`}
+            aria-pressed={Boolean(todo.dailyPaperPinned)}
+            disabled={pinningTodo}
+            onClick={() => void setDailyPaperPinned(todo)}
+          ><PaperPinIcon />{todo.dailyPaperPinned ? "Pinned to paper" : "Pin to paper"}</button>}{group.groupId != null && todo.status !== "complete" && <TodoPriorityControls
             todoId={Number(todo.id)}
             todoText={textKey(todo, "text", "title") || "Task"}
-            todoIndex={todoIndex}
-            todoCount={group.todos.length}
+            todoIndex={todoIndex - completedCount}
+            todoCount={orderedTodoIds.length}
             busy={reorderingTodoId != null}
             onMove={(todoId, movement) => void moveTodo(group.groupId!, orderedTodoIds, todoId, movement)}
-          /> : undefined}
+          />}</>}
           key={String(todo.id)}
         />)}</div>
       </section>;

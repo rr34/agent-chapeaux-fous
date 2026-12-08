@@ -122,25 +122,25 @@ test("daily paper adds deterministic weather without making the core calendar bu
   assert.deepEqual(weatherRequests, [{ date: "2026-10-04", timeZone: "America/New_York" }]);
 });
 
-test("daily paper includes pinned groups, their open tasks, and empty group containers", () => {
+test("daily paper groups pinned tasks and omits empty groups", () => {
   const service = new DailyPaperService({
     organizer: {
       listCalendar: () => events(),
       listDailyPaperTodoGroups: () => [{
-        id: 4, name: "Writing", sortPosition: 2, dailyPaperPinned: true,
+        id: 4, name: "Writing", sortPosition: 2,
         todos: [{
           id: 17, text: "Bring the annotated draft", status: "todo",
           groupId: 4, sequence: 12, sortPosition: 3,
           relatedContactId: 8, relatedContactName: "Jane Smith",
         }],
       }, {
-        id: 5, name: "Shopping", sortPosition: 3, dailyPaperPinned: true,
+        id: 5, name: "Shopping", sortPosition: 3,
         todos: [{
           id: 19, text: "Coffee beans", status: "todo", groupId: 5,
           sequence: null, sortPosition: 1, relatedContactId: null,
         }],
       }, {
-        id: 6, name: "Packing", sortPosition: 4, dailyPaperPinned: true, todos: [],
+        id: 6, name: "Packing", sortPosition: 4, todos: [],
       }],
     },
     ledger: {},
@@ -150,12 +150,11 @@ test("daily paper includes pinned groups, their open tasks, and empty group cont
   });
 
   const model = service.build({ date: "2026-10-04" });
-  assert.deepEqual(model.printableTodoGroups.map(({ name, dailyPaperPinned, todos }) => ({
-    name, dailyPaperPinned, todoIds: todos.map(({ todoId }) => todoId),
+  assert.deepEqual(model.printableTodoGroups.map(({ name, todos }) => ({
+    name, todoIds: todos.map(({ todoId }) => todoId),
   })), [
-    { name: "Writing", dailyPaperPinned: true, todoIds: [17] },
-    { name: "Shopping", dailyPaperPinned: true, todoIds: [19] },
-    { name: "Packing", dailyPaperPinned: true, todoIds: [] },
+    { name: "Writing", todoIds: [17] },
+    { name: "Shopping", todoIds: [19] },
   ]);
 });
 

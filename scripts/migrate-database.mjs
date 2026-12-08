@@ -390,6 +390,24 @@ export async function assertMigrationSpecificIntegrity(
   connection, migration, databaseName, schemaVersion = migration.version,
 ) {
   if (schemaVersion >= 70 && migration.version < 70) return;
+  if (migration.version === 82) {
+    const [columns] = await connection.query(`SELECT TABLE_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_DEFAULT
+      FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND COLUMN_NAME = 'daily_paper_pinned'
+        AND TABLE_NAME IN ('p_todo_personal', 'p_todo_groups', 'todo_groups')`, [databaseName]);
+    const [column] = columns;
+    if (columns.length !== 1 || column.TABLE_NAME !== "p_todo_personal"
+      || column.DATA_TYPE !== "tinyint" || column.IS_NULLABLE !== "NO" || String(column.COLUMN_DEFAULT) !== "0") {
+      throw new Error("Migration 0082 must replace group pins with a default-false task pin");
+    }
+    const [checks] = await connection.query(`SELECT CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS
+      WHERE CONSTRAINT_SCHEMA = ? AND TABLE_NAME = 'p_todo_personal'
+        AND CONSTRAINT_NAME = 'todo_personal_daily_paper_pinned'`, [databaseName]);
+    if (!/daily_paper_pinned\s+in\s*\(0,\s*1\)/iu.test(String(checks[0]?.CHECK_CLAUSE).replaceAll("`", ""))) {
+      throw new Error("Migration 0082 is missing the task pin check constraint");
+    }
+    await connection.query("SELECT daily_paper_pinned FROM todo_personal LIMIT 0");
+    await connection.query("SELECT daily_paper_pinned FROM open_todo_personal LIMIT 0");
+  }
   if (migration.version === 81) {
     await connection.query("SELECT analysis_job_id, analysis_tool, analysis_first_frame FROM content_metadata_tracks LIMIT 0");
     const [fields] = await connection.query(`SELECT COLUMN_NAME FROM information_schema.STATISTICS

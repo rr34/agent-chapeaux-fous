@@ -1,5 +1,5 @@
 import {
-  archiveEmptyTodoGroup, nextTopTodoSortPosition, renameTodoGroup, setTodoGroupDailyPaperPinned,
+  archiveEmptyTodoGroup, nextTopTodoSortPosition, renameTodoGroup,
   setTodoGroupSequenceMode,
 } from "../todo-group-operations.mjs";
 import { selectedFields } from "./record-fields.mjs";
@@ -12,17 +12,6 @@ const toolDescriptions = Object.freeze({
   "todo_content_link_set": { "summary": "Atomically link or unlink up to 500 exact personal to-do and content-library item pairs." },
   "todo_group_update": { "summary": "Atomically rename or delete up to 100 exact native to-do groups; deletion requires every contained task to be terminal or moved elsewhere." },
   "todo_group_create": { "summary": "Create or reactivate one native to-do group after the user has confirmed it." },
-  "todo_group_daily_paper_pin_set": {
-    "protocol": "agent-slayer.tool-description",
-    "version": 1,
-    "summary": "Pin or unpin one or more exact native to-do groups on every daily-paper PDF.",
-    "actionClasses": [
-      "UPDATE"
-    ],
-    "effectClassifications": [
-      "MUTATING"
-    ]
-  },
   "todo_group_list": { "summary": "List active native to-do groups and their open counts so a new task can use the best existing group." },
   "todo_group_sequence_set": {
     "protocol": "agent-slayer.tool-description",
@@ -47,7 +36,7 @@ const toolDescriptions = Object.freeze({
       "MUTATING"
     ]
   },
-  "todo_update": { "summary": "Atomically update or archive up to 500 non-temporal native personal to-dos by stable ID, including their optional contact connection." }
+  "todo_update": { "summary": "Atomically update or archive up to 500 non-temporal native personal to-dos by stable ID, including weekly-paper pins and optional contact connections." }
 });
 
 const optionalText = { type: ["string", "null"] };
@@ -58,7 +47,7 @@ const todoFields = [
   "created_at_utc", "updated_at_utc",
 ];
 const groupFields = [
-  "todo_group_id", "name", "sort_position", "uses_sequence", "daily_paper_pinned", "archived_at_utc",
+  "todo_group_id", "name", "sort_position", "uses_sequence", "archived_at_utc",
   "created_at_utc", "updated_at_utc",
 ];
 const linkedContentFields = [
@@ -97,6 +86,7 @@ const todoTaskRecordSchema = {
     sequence: { description: "Stable user-facing number within the owning group, or null when that group is not sequenced." },
     ref: { description: "Stable Agent Slayer reference for this exact personal to-do." },
     group_name: { description: "Human-facing name of the owning to-do group." },
+    daily_paper_pinned: { type: "boolean", description: "Whether the task appears on the weekly paper while open." },
     related_contact: relatedContactRecordSchema,
     linked_content: { type: "array", items: linkedContentRecordSchema },
   },
@@ -164,6 +154,7 @@ function databaseTask(row, linkedContent = [], relatedContact = null) {
   if (!row) return null;
   return {
     ...selectedFields(row, todoFields),
+    daily_paper_pinned: Boolean(row.daily_paper_pinned),
     ref: `agent-slayer://todos/${Number(row.personal_task_id)}`,
     group_name: row.group_name,
     related_contact: relatedContact,
@@ -256,14 +247,13 @@ export function todoGroupContext(store, limit = 100) {
   const allRows = activeTodoGroupRows(store);
   const groups = allRows.slice(0, limit).map((row) => ({
     todoGroupId: Number(row.todo_group_id), name: row.name,
-    dailyPaperPinned: Boolean(row.daily_paper_pinned),
   }));
   return {
     heading: "Active to-do groups",
     text: groups.length
       ? ["Use these exact existing group names and IDs when they match the request.",
-          ...groups.map(({ todoGroupId, name, dailyPaperPinned }) => (
-            `- [group ${todoGroupId}] ${name}${dailyPaperPinned ? " (pinned to daily paper)" : ""}`
+          ...groups.map(({ todoGroupId, name }) => (
+            `- [group ${todoGroupId}] ${name}`
           ))].join("\n")
       : "No active to-do groups exist.",
     data: { groups, totalCount: allRows.length, omittedCount: allRows.length - groups.length },
@@ -511,57 +501,6 @@ export function registerTodoTools(registry, store, ledger) {
   });
 
   registry.register({
-    name: "todo_group_daily_paper_pin_set",
-    description: "Atomically pin or unpin one or more exact active to-do groups on the daily paper. A pinned group and all of its open tasks appear on every generated paper, including when the group is empty. Pinning never changes an individual task or its calendar links.",
-    outputSchema: { type: "object", additionalProperties: false, properties: {
-      updated_count: { type: "integer", minimum: 1 },
-      items: { type: "array", minItems: 1, items: { type: "object", additionalProperties: false,
-        properties: { changed: { type: "boolean" }, group: todoGroupRecordSchema },
-        required: ["changed", "group"] } },
-    }, required: ["updated_count", "items"] },
-    parameters: { type: "object", additionalProperties: false, properties: {
-      updates: { type: "array", minItems: 1, maxItems: 100, items: {
-        type: "object", additionalProperties: false, properties: {
-          todo_group_id: { type: "integer", minimum: 1 },
-          daily_paper_pinned: { type: "boolean" },
-        }, required: ["todo_group_id", "daily_paper_pinned"],
-      } },
-    }, required: ["updates"] },
-    async execute({ updates }, context) {
-      const database = store.requireReady();
-      const ids = updates.map(({ todo_group_id: id }) => id);
-      if (new Set(ids).size !== ids.length) {
-        throw new Error("Duplicate to-do group ID in daily-paper pin batch");
-      }
-      database.exec("START TRANSACTION");
-      try {
-        const items = updates.map(({ todo_group_id: id, daily_paper_pinned: pinned }) => {
-          const result = setTodoGroupDailyPaperPinned(database, {
-            groupId: id, dailyPaperPinned: pinned,
-          });
-          return {
-            changed: result.changed,
-            group: databaseGroup(database.prepare(
-              "SELECT * FROM todo_groups WHERE todo_group_id = ?",
-            ).get(id)),
-          };
-        });
-        appendLedger(ledger, context, {
-          type: "personal_todo_group.daily_paper_pin_set",
-          actorName: "todo_group_daily_paper_pin_set",
-          name: "To-do group daily-paper pins set",
-          content: `${items.length} ${items.length === 1 ? "group" : "groups"} updated`,
-          payload: { updated_count: items.length, items },
-          subjectType: "todo_group_set",
-          subjectId: ids.join(","),
-        });
-        database.exec("COMMIT");
-        return { updated_count: items.length, items };
-      } catch (error) { database.exec("ROLLBACK"); throw error; }
-    },
-  });
-
-  registry.register({
     name: "todo_group_update",
     description: "Atomically rename or delete one through 100 exact active to-do groups. Each update must supply either a complete new name or deleted: true, never both. Deletion removes an empty group from active use while retaining its stable historical identity; it fails while any active task remains. When correcting a mistakenly created group, first move its active tasks to their intended group, then delete the mistaken group with this tool. Inbox is permanent and cannot be renamed or deleted.",
     outputSchema: { type: "object", additionalProperties: false, properties: {
@@ -682,7 +621,7 @@ export function registerTodoTools(registry, store, ledger) {
 
   registry.register({
     name: "todo_update",
-    description: "Atomically update one or more non-temporal native personal to-dos. This is the owning action for setting or clearing a to-do's optional contact connection through related_contact_id or clear_related_contact. Calendar placement and deadlines must be changed through calendar events.",
+    description: "Atomically update one or more non-temporal native personal to-dos. This is the owning action for setting or clearing a to-do's optional contact connection through related_contact_id or clear_related_contact. Set daily_paper_pinned to true or false to pin or unpin that individual task on the weekly paper. Only open pinned tasks are printed. Calendar placement and deadlines must be changed through calendar events.",
     outputSchema: { type: "object", properties: { updated_count: { type: "integer" },
       items: { type: "array", items: { type: "object", properties: { task: todoTaskRecordSchema } } } } },
     parameters: { type: "object", additionalProperties: false, properties: {
@@ -690,6 +629,7 @@ export function registerTodoTools(registry, store, ledger) {
         type: "object", additionalProperties: false, properties: {
           personal_task_id: { type: "integer", minimum: 1 }, text: optionalText,
           todo_group_id: { type: ["integer", "null"], minimum: 1 },
+          daily_paper_pinned: { type: "boolean" },
           status: { type: ["string", "null"], enum: [...todoStatuses, null] },
           related_contact_id: { type: ["integer", "null"], minimum: 1 }, clear_related_contact: { type: "boolean" },
         }, required: ["personal_task_id"] },
@@ -712,6 +652,7 @@ export function registerTodoTools(registry, store, ledger) {
             values.status = input.status;
             values.completed_at_utc = input.status === "complete" ? now : null;
           }
+          if (input.daily_paper_pinned !== undefined) values.daily_paper_pinned = input.daily_paper_pinned ? 1 : 0;
           if (input.clear_related_contact) values.related_contact_id = null;
           else if (input.related_contact_id != null) {
             if (!database.prepare(

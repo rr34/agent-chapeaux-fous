@@ -5,7 +5,6 @@ import type {
 import { formatDisplayDate, formatDisplayTime, formatLocalDate } from "../date-format";
 import { CalendarEventItem } from "./EditableItems";
 import { matchesSearch, searchTerms } from "../search-filter";
-import { compareSequenceValuesDescending } from "../sequence-order";
 
 function localDateForTimeLabel(value: string, timeZone: string) {
   const parts = Object.fromEntries(new Intl.DateTimeFormat("en-CA", {
@@ -137,20 +136,14 @@ function todoTitle(todo: LinkedTodo) {
 }
 
 function PrintableTodoCard({ todo }: { todo: LinkedTodo }) {
-  const details = [
-    todo.relatedContact ? `Contact · ${todo.relatedContact.displayName}` : null,
-  ].filter(Boolean);
+  const title = todoTitle(todo);
   return <li className="paper-todo-card">
     <span className="paper-todo-check" aria-hidden="true">{todo.status === "complete" ? "✓" : ""}</span>
-    <div>
-      <header className={details.length ? "has-details" : undefined}>
-        <strong className="multiline-item-text">{todoTitle(todo)}</strong>
-        {details.length > 0 && <small className="paper-todo-relationships">{details.join(" · ")}</small>}
-      </header>
-      <div className="paper-handwriting-space" aria-label={`Blank writing area for ${todoTitle(todo)}`}>
-        <span aria-hidden="true">&#123;</span>
-      </div>
-    </div>
+    <header>
+      <strong className="multiline-item-text">{title}</strong>
+      {todo.relatedContact && <small className="paper-todo-relationships">Contact · {todo.relatedContact.displayName}</small>}
+    </header>
+    <div className="paper-handwriting-space" role="group" aria-label={`Blank writing area for ${title}`} />
   </li>;
 }
 
@@ -174,30 +167,13 @@ export function ScheduledTrackers({ trackers }: { trackers: ScheduledTracker[] }
   </ul>;
 }
 
-function compareTodoOrder(left: LinkedTodo, right: LinkedTodo) {
-  const sequenceDifference = compareSequenceValuesDescending(left.sequence, right.sequence);
-  if (sequenceDifference !== 0) return sequenceDifference;
-  return Number(left.sortPosition ?? Number.MAX_SAFE_INTEGER)
-    - Number(right.sortPosition ?? Number.MAX_SAFE_INTEGER)
-    || left.todoId - right.todoId;
-}
-
 function PrintablePinnedTodoGroups({ groups }: { groups: DailyPaperTodoGroup[] }) {
-  if (!groups.length) return null;
-  return <section className="paper-pinned-todos">
-    <header className="paper-append-heading">
-      <h3>Pinned to-do groups</h3>
-      <small>Always on the weekly printout</small>
-    </header>
-    <div className="paper-todo-groups">{groups.map((group) => <section className="paper-todo-group" key={group.id}>
-      <h3>{group.name}</h3>
-      {group.todos.length ? <ul className="paper-todo-cards">
-        {[...group.todos].sort(compareTodoOrder).map((todo) => <PrintableTodoCard todo={todo} key={todo.todoId} />)}
-      </ul> : <div className="paper-todo-empty-lines" aria-label={`Blank checklist for ${group.name}`}>
-        {Array.from({ length: 3 }, (_, index) => <span key={index} />)}
-      </div>}
-    </section>)}</div>
-  </section>;
+  return <div className="paper-todo-groups">{groups.map((group) => <section className="paper-todo-group" key={group.id}>
+    <h3>{group.name}</h3>
+    <ul className="paper-todo-cards">
+      {group.todos.map((todo) => <PrintableTodoCard todo={todo} key={todo.todoId} />)}
+    </ul>
+  </section>)}</div>;
 }
 
 export function DailyPaper({ model, preview = false }: { model: DailyPaperModel; preview?: boolean }) {
@@ -223,12 +199,12 @@ export function DailyPaper({ model, preview = false }: { model: DailyPaperModel;
         ariaLabel="Weekly printable calendar"
       />
 
-      <section className="paper-section paper-weekly-todos">
+      {model.printableTodoGroups.length > 0 && <section className="paper-section paper-weekly-todos">
         <header className="paper-section-heading">
-          <span>01</span><h2>Pinned to-do groups</h2><small>Open tasks from pinned groups</small>
+          <h2>Pinned to-dos</h2>
         </header>
         <PrintablePinnedTodoGroups groups={model.printableTodoGroups} />
-      </section>
+      </section>}
 
       <footer className="paper-footer">
         <span>Printed {formatDisplayDate(model.generatedAtUtc, { timeZone: model.timeZone })}</span>

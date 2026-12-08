@@ -12,6 +12,19 @@ integrity checks succeed. Applied blocks remain in the ledger and are skipped
 on later runs. Versions are immutable after application, and pending versions
 must be sequential with no gaps.
 
+## Version 82: Pin individual to-dos to the weekly paper
+
+Adds the default-false `todo_personal.daily_paper_pinned` preference and
+exposes it through the person-scoped task view. Drops the former group pin
+column and its check constraint. Existing tasks and groups are preserved, old
+group pins are discarded, and every task starts unpinned.
+
+Stop Agent writers and verify a recoverable backup. Run
+`SLAYER_MIGRATION_BACKUP_CONFIRMED=1 SLAYER_MIGRATION_WRITERS_STOPPED=1 npm run db:migrate`
+on the server. Table alterations and view replacements take metadata locks.
+If interrupted, keep writers stopped and rerun the migration. Run
+`npm run db:verify` before starting the matching application.
+
 ## Version 80: Metadata track update ownership
 
 Adds the missing ownership trigger on updates to `p_metadata_tracks`.

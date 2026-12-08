@@ -18,9 +18,9 @@ const definitions = new Map(nativeFirstClassObjectTypes
 const objectReaderSql = Object.freeze({
   "contacts.contact": ["contact_id", `SELECT contact_id, display_name, contact_kind, organization_name,
     status, birth_date, notes FROM contacts`],
-  "todos.todo_group": ["todo_group_id", `SELECT todo_group_id, name, uses_sequence, daily_paper_pinned,
+  "todos.todo_group": ["todo_group_id", `SELECT todo_group_id, name, uses_sequence,
     archived_at_utc FROM todo_groups`],
-  "todos.personal_task": ["personal_task_id", `SELECT personal_task_id, text, status, sequence FROM todo_personal`],
+  "todos.personal_task": ["personal_task_id", `SELECT personal_task_id, text, status, sequence, daily_paper_pinned FROM todo_personal`],
   "things.physical_item_group": ["physical_item_group_id", `SELECT physical_item_group_id, name,
     sort_position, archived_at_utc FROM physical_item_groups`],
   "things.physical_item": ["physical_item_id", `SELECT physical_item_id, name, description, personal_notes,
@@ -214,13 +214,13 @@ export class ObjectNetworkService {
     if (type === "todos.todo_group") {
       return this.#card(definition, id, row.name, { attributes: [
         attribute("Numbered", row.uses_sequence ? "Yes" : "No"),
-        attribute("Daily paper", row.daily_paper_pinned ? "Pinned" : null),
         attribute("Status", row.archived_at_utc ? "Archived" : "Active"),
       ] });
     }
     if (type === "todos.personal_task") {
       return this.#card(definition, id, row.text, { attributes: [
         attribute("Status", row.status), attribute("Sequence", row.sequence),
+        attribute("Weekly paper", row.daily_paper_pinned ? "Pinned" : null),
       ] });
     }
     if (type === "things.physical_item_group") {

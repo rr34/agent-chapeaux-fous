@@ -16,6 +16,41 @@
 --   <schema and data SQL>
 --   -- end migration 0032
 
+-- migration 0082: pin-individual-todos-to-weekly-paper
+-- writer downtime: required while changing the task and group views.
+-- locking: the table alterations and view replacements take metadata locks.
+-- recovery: keep writers stopped and rerun this replayable block. Group pins
+-- are discarded; use the verified backup if those preferences must be recovered.
+
+ALTER TABLE p_todo_personal
+  ADD COLUMN IF NOT EXISTS daily_paper_pinned TINYINT NOT NULL DEFAULT 0
+    COMMENT 'Whether this individual task appears on the weekly paper while open.',
+  ADD CONSTRAINT IF NOT EXISTS todo_personal_daily_paper_pinned CHECK (daily_paper_pinned IN (0, 1));
+
+CREATE OR REPLACE ALGORITHM=MERGE SQL SECURITY INVOKER VIEW todo_personal AS
+SELECT personal_task_id, todo_group_id, sequence, related_contact_id, text, status,
+       sort_position, completed_at_utc, source, external_id, source_event_id, created_at_utc, updated_at_utc,
+       t3_ref_owner_48b4e2aa93931f77, t3_ref_owner_2342a1904dddf9d5, daily_paper_pinned
+FROM p_todo_personal
+WHERE person_id = timev3_current_person_id()
+WITH CASCADED CHECK OPTION;
+
+CREATE OR REPLACE VIEW open_todo_personal AS
+SELECT * FROM todo_personal WHERE status IN ('todo', 'ai_suggested');
+
+CREATE OR REPLACE ALGORITHM=MERGE SQL SECURITY INVOKER VIEW todo_groups AS
+SELECT todo_group_id, name, archived_at_utc, created_at_utc, updated_at_utc, sort_position, uses_sequence
+FROM p_todo_groups
+WHERE person_id = timev3_current_person_id()
+WITH CASCADED CHECK OPTION;
+
+ALTER TABLE p_todo_groups
+  DROP CONSTRAINT IF EXISTS todo_groups_daily_paper_pinned,
+  DROP COLUMN IF EXISTS daily_paper_pinned,
+  COMMENT='Defines the named groups that organize the user''s personal to-do list. uses_sequence controls automatic task numbering. Sensitivity: Group names may reveal the user''s private projects and areas of responsibility.';
+
+-- end migration 0082
+
 -- migration 0081: content-metadata-tracks-and-audio-analysis
 -- writer downtime: required during rename and view replacement.
 -- locking: the rename takes metadata locks and the new index scans existing tracks.
