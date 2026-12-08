@@ -1698,6 +1698,22 @@ Completed analysis is reusable for the same recording. For older jobs,
 **Move analysis files to metadata** verifies and imports their existing
 JSON before retiring those Files entries and removing the R2 copies.
 
+**Analyze harmony** is an optional CPU RunPod job for a selected range of
+1 second to 8 minutes. Use the short start and end fields to choose the range.
+The worker reads the main recording's audio for that range and measures
+the 12 pitch classes, 252 constant-Q bins from C1 through B7 at three bins
+per semitone, up to eight spectral peaks in Hz per frame, and RMS level.
+Frame timestamps use the recording clock. Director estimates a consistent
+tuning offset from spectral peaks and centers the note bins on that offset.
+Set **Tuning offset (cents)** to override it. The JSON preserves the effective
+A4 reference, and spectral peaks retain their measured frequencies. Estimated chord spans include
+their template similarity scores. In Director, inspect a frame at the
+playhead or seek to an estimated chord. Download the original JSON for
+all time samples and the frequency grid. Director saves the results as
+searchable recording metadata and removes the temporary R2 uploads
+after committing. This analysis can run independently of speech analysis
+and video generation.
+
 **Transcribe audio with word timestamps** runs multilingual Whisper
 `large-v3` in FP16 on the GPU RunPod endpoint. Choose an audio source when
 running transcription alone. When audio extraction and transcription are

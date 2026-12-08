@@ -517,7 +517,7 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
         {duration > 0 && <>
           <Timeline duration={duration} position={position} lanes={lanes} seek={seek} shortRange={shortRange} setShortRange={setShortRange} />
           <DirectorShort contentId={contentId} recordingId={recordingId} duration={duration} position={position}
-            range={shortRange} setRange={setShortRange} play={playShort} onSaved={onTracksSaved}
+            range={shortRange} setRange={setShortRange} play={playShort} seek={seek} onSaved={onTracksSaved}
             tracks={speechTracks.map(({ track }) => track).filter(({ id, revision }) =>
               activities[id]?.revision === revision && activities[id].recording?.fileId === recordingId)} />
         </>}

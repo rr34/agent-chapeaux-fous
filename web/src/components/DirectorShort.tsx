@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { useApi } from "../hooks";
+import { DirectorHarmony } from "./DirectorHarmony";
 import type { DirectorTrack } from "./DirectorMetadata";
 
 export type ShortRange = [number | null, number | null];
@@ -21,10 +22,10 @@ const labels = { preparing: "Submitting to RunPod", rendering: "On RunPod", comp
 const pending = ({ status }: Pick<ShortJob, "status">) => status === "preparing" || status === "rendering";
 const second = 1_000_000;
 
-export function DirectorShort({ contentId, recordingId, duration, position, range, setRange, tracks, play, onSaved }: {
+export function DirectorShort({ contentId, recordingId, duration, position, range, setRange, tracks, play, seek, onSaved }: {
   contentId: number; recordingId: number; duration: number; position: number; range: ShortRange;
   setRange: (range: ShortRange) => void; tracks: DirectorTrack[]; play: (start: number, end: number) => Promise<void>;
-  onSaved: () => Promise<void>;
+  seek: (microseconds: number) => void; onSaved: () => Promise<void>;
 }) {
   const { data, error, reload, setData } = useApi<{ configured: boolean; jobs: ShortJob[] }>(`${endpoint}?contentId=${contentId}`);
   const analysisList = useApi<{ configured: boolean; jobs: AnalysisJob[] }>(`${analysisEndpoint}?contentId=${contentId}`);
@@ -50,6 +51,7 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
   const [start, end] = range;
   const validRange = start != null && end != null && start >= 0 && end > start && end <= duration;
   const renderable = validRange && end - start >= second && end - start <= 120 * second;
+  const harmonyRange = validRange && end - start >= second && end - start <= 480 * second;
   const setAnalyses = analysisList.setData;
 
   useEffect(() => {
@@ -174,6 +176,9 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
       <button type="button" className="button button--quiet" disabled={!validRange}
         onClick={() => void play(start!, end!).catch(() => setFailure("Could not play the selected range."))}>Play selection</button>
     </div>
+    <DirectorHarmony contentId={contentId} recordingId={recordingId}
+      startMs={harmonyRange ? Math.round(start / 1000) : null} endMs={harmonyRange ? Math.round(end / 1000) : null}
+      positionMs={Math.round(position / 1000)} seek={seek} />
     <div className="director-actions">
       {tracks.length > 0 && <label>Speech transcript<select value={track?.id ?? ""} onChange={(event) => setTrackId(Number(event.target.value))}>
         {tracks.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}

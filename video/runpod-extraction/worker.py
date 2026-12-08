@@ -547,6 +547,46 @@ def seekable_recording(source_url):
             serving.join()
 
 
+def run_harmony_analysis(spec):
+    from harmony import SAMPLE_RATE, write_harmony
+
+    request_id, source_id = spec.get("requestId"), spec.get("sourceFileId")
+    start, end = spec.get("startMs"), spec.get("endMs")
+    tuning_cents = spec.get("tuningCents")
+    if (spec.get("version") != 1 or not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9-]{36}", request_id)
+            or type(source_id) is not int or source_id < 1
+            or type(start) is not int or type(end) is not int or not 0 <= start < end <= 86_400_000
+            or not 1000 <= end - start <= 480_000):
+        raise ExtractionError("Choose a music range of 1 second to 8 minutes.")
+    if tuning_cents is not None and (type(tuning_cents) is not int or not -100 <= tuning_cents <= 100):
+        raise ExtractionError("Choose automatic tuning or a whole-cent offset from -100 to 100.")
+    urls = spec.get("outputUrls") or {}
+    source_url, result_url, receipt_url = (r2_url(url) for url in (
+        spec.get("sourceUrl"), urls.get("harmony"), urls.get("receipt"),
+    ))
+    with TemporaryDirectory(prefix="director-harmony-") as directory:
+        root = Path(directory)
+        audio, result, receipt = (root / name for name in ("selection.wav", "harmony.json", "result.json"))
+        try:
+            with seekable_recording(source_url) as url:
+                subprocess.run([
+                    os.environ.get("FFMPEG", "ffmpeg"), "-nostdin", "-hide_banner", "-v", "error",
+                    "-protocol_whitelist", "http,tcp", "-rw_timeout", "120000000",
+                    "-ss", str(start / 1000), "-i", url, "-t", str((end - start) / 1000),
+                    "-map", "0:a:0", "-vn", "-af", f"aresample={SAMPLE_RATE}:async=1:first_pts=0",
+                    "-ac", "1", "-c:a", "pcm_s16le", str(audio),
+                ], check=True, capture_output=True, timeout=300)
+            write_harmony(audio, result, source_id, start, end, tuning_cents)
+        except (OSError, subprocess.SubprocessError, ValueError, ImportError) as error:
+            raise ExtractionError(f"Could not analyze the selected audio for harmony ({type(error).__name__}).") from None
+        report = {"version": 1, "requestId": request_id, "sourceFileId": source_id, "startMs": start, "endMs": end,
+                  "harmony": {"bytes": result.stat().st_size, "sha256": digest(result)}}
+        put(result_url, result, "application/json")
+        receipt.write_text(json.dumps(report), encoding="utf-8")
+        put(receipt_url, receipt, "application/json")
+        return report
+
+
 def run_audio_analysis(spec):
     from audio_analysis import TOOLS, analyze_audio
 
@@ -754,6 +794,8 @@ def handler(event):
             return render_short(spec)
         if task == "session.analyze-audio":
             return run_audio_analysis(spec)
+        if task == "session.analyze-harmony":
+            return run_harmony_analysis(spec)
         raise ExtractionError("Unsupported CPU worker job.")
     except ExtractionError as error:
         return {"error": str(error)}

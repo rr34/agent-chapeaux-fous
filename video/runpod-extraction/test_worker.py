@@ -1,4 +1,5 @@
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -184,6 +185,49 @@ class ExtractionTest(unittest.TestCase):
         self.assertEqual(frames[0], [0.6, 0.5, 0.0, 0.04])
         with self.assertRaisesRegex(worker.ExtractionError, "wrong frame"):
             worker.clip_audio_features({**analysis, "firstFrame": 15}, 2000, 1000)
+
+    @unittest.skipUnless(importlib.util.find_spec("librosa"), "librosa is available in the CPU worker image")
+    def test_harmony_preserves_octaves_hz_and_recording_time(self):
+        import numpy as np
+        from scipy.io import wavfile
+
+        from harmony import SAMPLE_RATE, write_harmony
+
+        with TemporaryDirectory() as directory:
+            audio, output = (Path(directory) / name for name in ("music.wav", "harmony.json"))
+            time = np.arange(2 * SAMPLE_RATE) / SAMPLE_RATE
+            tones = [261.63, 329.63, 392]
+            tuning = 50
+            shifted = [hz * 2 ** (tuning / 1200) for hz in tones]
+            mix = sum(np.sin(2 * np.pi * hz * time) for hz in shifted)
+            wavfile.write(audio, SAMPLE_RATE, np.int16(mix * 4500))
+            write_harmony(audio, output, 42, 7000, 9000, tuning)
+            report = json.loads(output.read_text())
+            wavfile.write(audio, SAMPLE_RATE, np.int16(sum(np.sin(2 * np.pi * hz * 2 ** (35 / 1200) * time)
+                                                           for hz in tones) * 4500))
+            write_harmony(audio, output, 42, 7000, 9000)
+            automatic = json.loads(output.read_text())
+        frame_ms, _, chroma, cqt, peaks = report["frames"][36]
+        self.assertEqual(frame_ms, 7836)
+        self.assertEqual(len(cqt), 252)
+        self.assertEqual(set(np.argsort(chroma)[-3:]), {0, 4, 7})
+        self.assertEqual(report["cqt"]["tuningMethod"], "manual")
+        self.assertAlmostEqual(report["cqt"]["effectiveA4Hz"], 452.8929841, places=4)
+        self.assertEqual(automatic["cqt"]["tuningMethod"], "estimated")
+        self.assertAlmostEqual(automatic["cqt"]["tuningCents"], 35, delta=2)
+        for actual, expected in zip(sorted(hz for hz, _ in peaks[:3]), shifted):
+            self.assertAlmostEqual(actual, expected, delta=1)
+        self.assertEqual([(chord["symbol"], chord["startMs"], chord["endMs"])
+                          for chord in report["chordSegments"]], [("C", 7000, 9000)])
+
+    def test_tuning_handles_peaks_on_both_sides_of_the_semitone_boundary(self):
+        from harmony import tuning_from_peaks
+
+        peaks = [[(440 * 2 ** (cents / 1200), -14)] for cents in [49, -49, 48, -48]]
+        cents, method = tuning_from_peaks([-20] * 4, peaks)
+        self.assertEqual(method, "estimated")
+        self.assertAlmostEqual(abs(cents), 50, delta=0.1)
+        self.assertEqual(tuning_from_peaks([-90] * 4, peaks), (0, "concert_pitch_fallback"))
 
     def test_rejects_odd_crop_and_other_bucket(self):
         with self.assertRaises(worker.ExtractionError):

@@ -379,7 +379,8 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
       {query && !results.loading && results.data && visibleTracks.length === 0 && <p>No matching tracks.</p>}
       {visibleTracks.map((track) => track.kind === "audio_analysis"
         ? <DirectorRow key={track.id} title={track.label} detail={"Audio analysis"}>
-          <a href={`/api/director/audio-analysis/${track.analysisJobId}/download/${track.analysisTool}`}>Download {track.label} JSON</a>
+          <a href={track.analysisTool === "harmony" ? `/api/director/harmony/${track.analysisJobId}/download`
+            : `/api/director/audio-analysis/${track.analysisJobId}/download/${track.analysisTool}`}>Download {track.label} JSON</a>
         </DirectorRow>
         : <DirectorTrackRow key={track.id} endpoint={tracksUrl} keyboardTextEndpoint={keyboardTextUrl}
           track={track} onSaved={refreshAll} onDeleted={trackDeleted} />)}

@@ -2247,12 +2247,15 @@ const server = http.createServer(async (request, response) => {
       return;
     }
     const audioMetadataDownload = /^\/api\/director\/audio-analysis\/(\d+)\/download\/(\w+)$/u.exec(url.pathname);
-    if (request.method === "GET" && audioMetadataDownload) {
+    const harmonyMetadataDownload = /^\/api\/director\/harmony\/(\d+)\/download$/u.exec(url.pathname);
+    if (request.method === "GET" && (audioMetadataDownload || harmonyMetadataDownload)) {
       if (request.timev3Auth?.person.experience !== "full") {
         throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
       }
       if (!directorExtractions) throw Object.assign(new Error("Audio analysis is unavailable."), { statusCode: 503 });
-      const { filename, bytes, chunks } = directorExtractions.downloadAudioAnalysis(Number(audioMetadataDownload[1]), audioMetadataDownload[2]);
+      const { filename, bytes, chunks } = harmonyMetadataDownload
+        ? directorExtractions.downloadHarmony(Number(harmonyMetadataDownload[1]))
+        : directorExtractions.downloadAudioAnalysis(Number(audioMetadataDownload[1]), audioMetadataDownload[2]);
       response.writeHead(200, {
         "Content-Type": "application/json",
         "Content-Length": bytes,
@@ -2263,25 +2266,28 @@ const server = http.createServer(async (request, response) => {
       await pipeline(Readable.from(chunks), response);
       return;
     }
-    const audioComparisonRoute = /^\/api\/director\/audio-analysis\/(\d+)\/frame$/u.exec(url.pathname);
+    const audioComparisonRoute = /^\/api\/director\/(audio-analysis|harmony)\/(\d+)\/frame$/u.exec(url.pathname);
     if (request.method === "GET" && audioComparisonRoute) {
       if (request.timev3Auth?.person.experience !== "full") {
         throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
       }
       if (!directorExtractions) throw Object.assign(new Error("Audio analysis needs a configured R2 bucket."), { statusCode: 503 });
-      const sourceMs = url.searchParams.get("sourceMs");
-      sendJson(response, 200, await directorExtractions.compareAudioAnalysis(Number(audioComparisonRoute[1]), sourceMs == null ? NaN : Number(sourceMs)));
+      const rawSourceMs = url.searchParams.get("sourceMs");
+      const sourceMs = rawSourceMs == null ? NaN : Number(rawSourceMs);
+      const id = Number(audioComparisonRoute[2]);
+      sendJson(response, 200, audioComparisonRoute[1] === "harmony"
+        ? directorExtractions.compareHarmony(id, sourceMs) : await directorExtractions.compareAudioAnalysis(id, sourceMs));
       return;
     }
-    const directorJobRoute = /^\/api\/director\/(extractions|transcriptions|keyboard-sync|audio-analysis|shorts)(?:\/(\d+))?$/u.exec(url.pathname);
+    const directorJobRoute = /^\/api\/director\/(extractions|transcriptions|keyboard-sync|audio-analysis|harmony|shorts)(?:\/(\d+))?$/u.exec(url.pathname);
     if (directorJobRoute && ["GET", "POST"].includes(request.method)) {
       if (request.timev3Auth?.person.experience !== "full") {
         throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
       }
       const [, jobType, jobId] = directorJobRoute;
-      const transcription = jobType === "audio-analysis" ? "analysis"
+      const transcription = jobType === "harmony" ? "harmony" : jobType === "audio-analysis" ? "analysis"
         : jobType === "shorts" ? "short" : jobType === "keyboard-sync" ? "sync" : jobType === "transcriptions";
-      const label = transcription === "analysis" ? "audio analysis" : transcription === "short" ? "short render"
+      const label = transcription === "harmony" ? "harmony analysis" : transcription === "analysis" ? "audio analysis" : transcription === "short" ? "short render"
         : transcription === "sync" ? "keyboard sync" : transcription ? "transcription" : "extraction";
       if (request.method === "GET" && !jobId) {
         const contentId = url.searchParams.get("contentId");
@@ -2308,7 +2314,8 @@ const server = http.createServer(async (request, response) => {
         if (!rate.allowed) throw Object.assign(new Error(`Too many ${jobType} started. Try again later.`), { statusCode: 429 });
         const input = (await readJson(request, 8192)) ?? {};
         if (transcription) organizer.directorContent(input.contentId);
-        const job = await (transcription === "analysis" ? directorExtractions.createAudioAnalysis(input)
+        const job = await (transcription === "harmony" ? directorExtractions.createHarmony(input)
+          : transcription === "analysis" ? directorExtractions.createAudioAnalysis(input)
           : transcription === "short" ? directorExtractions.createShort(input) : transcription === "sync" ? directorExtractions.sync(input)
           : transcription ? directorExtractions.transcribe(input) : directorExtractions.create(input));
         sendJson(response, 202, { job });

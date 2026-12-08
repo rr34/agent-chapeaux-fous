@@ -5,6 +5,7 @@
 !video/runpod-extraction/
 !video/runpod-extraction/worker.py
 !video/runpod-extraction/audio_analysis.py
+!video/runpod-extraction/harmony.py
 !video/runpod-extraction/analyser-node.mjs
 !video/src/
 !video/src/session-render-worker.mjs

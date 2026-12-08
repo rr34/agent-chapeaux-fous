@@ -9,16 +9,19 @@ import { speechWordsInRange } from "./director-speech.mjs";
 import { analysisTools, audioMeasurementDownload, audioMeasurementRows, saveAudioMeasurements,
   stageAudioMeasurements } from "./director-audio-metadata.mjs";
 
+import { harmonyDownload, harmonyFilename, harmonyFrame, maxHarmonyMs, readHarmonyResult, saveHarmonyMetadata } from "./director-harmony.mjs";
+
 const template = "director-extraction-v1";
 const transcriptTemplate = "director-transcription-v1";
 const syncTemplate = "director-keyboard-sync-v1";
 const shortTemplate = "director-speech-short-v1";
 const analysisTemplate = "director-audio-analysis-v1";
+const harmonyTemplate = "director-harmony-v1";
 const jobKinds = { [template]: "extraction", [transcriptTemplate]: "transcription", [syncTemplate]: "keyboard sync",
-  [shortTemplate]: "short render", [analysisTemplate]: "audio analysis" };
-const templateFor = (type) => type === "analysis" ? analysisTemplate : type === "short" ? shortTemplate
+  [shortTemplate]: "short render", [analysisTemplate]: "audio analysis", [harmonyTemplate]: "harmony analysis" };
+const templateFor = (type) => type === "harmony" ? harmonyTemplate : type === "analysis" ? analysisTemplate : type === "short" ? shortTemplate
   : type === "sync" ? syncTemplate : type ? transcriptTemplate : template;
-const typeFor = (jobTemplate) => jobTemplate === analysisTemplate ? "analysis" : jobTemplate === shortTemplate ? "short"
+const typeFor = (jobTemplate) => jobTemplate === harmonyTemplate ? "harmony" : jobTemplate === analysisTemplate ? "analysis" : jobTemplate === shortTemplate ? "short"
   : jobTemplate === syncTemplate ? "sync" : jobTemplate === transcriptTemplate;
 const rendererFor = (jobTemplate) => jobTemplate === shortTemplate ? "remotion" : "other";
 
@@ -132,6 +135,9 @@ function publicJob(row, includeActivityRanges = true) {
   if (row.template === shortTemplate) return { ...common, startMs: input.startMs, endMs: input.endMs,
     orientation: input.orientation, trackId: input.trackId, trackRevision: input.trackRevision, outputFileId: outputId,
     analysisJobId: input.analysisJobId ?? null };
+  if (row.template === harmonyTemplate) return { ...common, startMs: input.startMs, endMs: input.endMs,
+    measurements: input.harmony ? { pitchClasses: input.harmony.pitchClasses, cqt: input.harmony.cqt,
+      chordSegments: input.harmony.chordSegments } : null };
   if (row.template === analysisTemplate) return { ...common, audioFileId: input.audioFileId ?? null,
     artifacts: input.analysis?.artifacts ?? null, storedAsMetadata: input.analysis?.storage === "metadata",
     sourceDurationMs: input.timing?.sourceDurationMs ?? null };
@@ -321,12 +327,13 @@ export class DirectorExtractions {
   pendingIds() {
     return this.database.prepare(`
       SELECT video_job_id, template FROM video_jobs
-      WHERE (((renderer = 'other' AND template IN (?, ?, ?, ?)) OR (renderer = 'remotion' AND template = ?))
+      WHERE (((renderer = 'other' AND template IN (?, ?, ?, ?, ?)) OR (renderer = 'remotion' AND template = ?))
           AND status IN ('preparing', 'rendering'))
-        OR (renderer = 'other' AND template = ? AND status = 'complete'
-          AND JSON_VALUE(input_json, '$.audioStagingPending') IS NOT NULL)
+        OR (renderer = 'other' AND status = 'complete' AND (
+          (template = ? AND JSON_VALUE(input_json, '$.audioStagingPending') IS NOT NULL)
+          OR (template = ? AND JSON_VALUE(input_json, '$.harmonyStagingPending') IS NOT NULL)))
       ORDER BY video_job_id
-    `).all(template, transcriptTemplate, syncTemplate, analysisTemplate, shortTemplate, analysisTemplate).map((row) => ({
+    `).all(template, transcriptTemplate, syncTemplate, analysisTemplate, harmonyTemplate, shortTemplate, analysisTemplate, harmonyTemplate).map((row) => ({
       id: Number(row.video_job_id), transcription: typeFor(row.template),
     }));
   }
@@ -563,6 +570,102 @@ export class DirectorExtractions {
     return this.submit(id, input, { version: 1, task: "session.analyze-audio", requestId, sourceFileId, sourceBytes, sourceUrl,
       outputUrls: Object.fromEntries(Object.keys(keys).map((role, index) => [role, uploads[index].url])),
     }, analysisTemplate, now, worker);
+  }
+
+  async createHarmony({ requestId, contentId, sourceFileId, startMs, endMs, tuningCents = null } = {}) {
+    if (!requestIdPattern.test(requestId ?? "") || ![contentId, sourceFileId].every((id) => Number.isSafeInteger(id) && id > 0)
+      || !Number.isSafeInteger(startMs) || !Number.isSafeInteger(endMs) || startMs < 0 || endMs > ttlMs
+      || endMs - startMs < 1000 || endMs - startMs > maxHarmonyMs) {
+      throw inputError("Choose a music range of 1 second to 8 minutes.");
+    }
+    if (tuningCents !== null && (!Number.isInteger(tuningCents) || Math.abs(tuningCents) > 100)) {
+      throw inputError("Choose automatic tuning or a whole-cent offset from -100 to 100.");
+    }
+    const tuningSignature = tuningCents === null ? "auto" : String(tuningCents);
+    const source = this.ledger.file(sourceFileId);
+    if (!source || source.media_kind !== "video" || source.mime_type !== "video/mp4"
+      || source.storage_provider !== "r2" || source.storage_bucket !== this.r2.bucket || source.purged_at_utc) {
+      throw inputError("Choose an uploaded MP4 recording in R2.", 404);
+    }
+    if (source.duration_ms != null && endMs > Number(source.duration_ms)) {
+      throw inputError("Choose a range within the recording.");
+    }
+    const find = () => this.database.prepare(`
+      SELECT * FROM video_jobs WHERE renderer = 'other' AND template = ? AND content_id = ?
+        AND (JSON_VALUE(input_json, '$.requestId') = ? OR (
+          JSON_VALUE(input_json, '$.sourceFileId') = ? AND (status IN ('preparing', 'rendering')
+            OR (status = 'complete' AND JSON_VALUE(input_json, '$.startMs') = ? AND JSON_VALUE(input_json, '$.endMs') = ?
+              AND JSON_VALUE(input_json, '$.tuningSignature') = ?))))
+      ORDER BY JSON_VALUE(input_json, '$.requestId') = ? DESC, video_job_id DESC LIMIT 1
+    `).get(harmonyTemplate, contentId, requestId, sourceFileId, startMs, endMs, tuningSignature, requestId);
+    const replay = (row) => {
+      const saved = data(row);
+      if (saved.sourceFileId !== sourceFileId || saved.startMs !== startMs || saved.endMs !== endMs || saved.tuningSignature !== tuningSignature) {
+        throw inputError("A harmony analysis is already active or this request ID was used for another range.", 409);
+      }
+      return publicJob(row);
+    };
+    const previous = find();
+    if (previous) return replay(previous);
+    const worker = this.workerForSubmission(false);
+    const prefix = `director/${currentPersonId()}/harmony/${requestId}`;
+    const keys = { harmony: `${prefix}/harmony.json`, receipt: `${prefix}/result.json` };
+    const expiresInSeconds = 36 * 60 * 60;
+    const [sourceUrl, harmony, receipt] = await Promise.all([
+      this.r2.signDownload(source.storage_path, { expiresInSeconds }),
+      this.r2.signUpload(keys.harmony, { contentType: "application/json", expiresInSeconds }),
+      this.r2.signUpload(keys.receipt, { contentType: "application/json", expiresInSeconds }),
+    ]);
+    const input = { version: 1, requestId, sourceFileId, startMs, endMs, tuningCents, tuningSignature, keys,
+      sourceFilename: source.original_filename || `recording-${sourceFileId}.mp4`, providerEndpointId: worker.endpointId, requestedAtMs: this.now() };
+    const now = new Date(input.requestedAtMs).toISOString();
+    const database = this.database;
+    let id;
+    database.exec("START TRANSACTION");
+    try {
+      const item = database.prepare(`SELECT primary_file_id, parent_content_id, director_json FROM content_items
+        WHERE content_id = ? FOR UPDATE`).get(contentId);
+      const currentFile = database.prepare("SELECT file_id FROM files WHERE file_id = ? AND purged_at_utc IS NULL FOR UPDATE").get(sourceFileId);
+      if (Number(item?.primary_file_id) !== sourceFileId || !currentFile) throw inputError("The main source video changed.", 409);
+      const range = item.parent_content_id == null ? null : JSON.parse(item.director_json ?? "null")?.source;
+      if (range && (startMs < range.startMs || endMs > range.endMs)) throw inputError("Choose a range within this clip.");
+      const existing = find();
+      if (existing) {
+        const job = replay(existing);
+        database.exec("COMMIT");
+        return job;
+      }
+      const job = database.prepare(`INSERT INTO video_jobs (renderer, template, status, input_json, started_at_utc, content_id)
+        VALUES ('other', ?, 'preparing', ?, ?, ?) RETURNING video_job_id`)
+        .get(harmonyTemplate, JSON.stringify(input), now, contentId);
+      id = Number(job.video_job_id);
+      const event = this.recordEvent(id, "requested", "Music harmony analysis requested", "queued",
+        { sourceFileId, startMs, endMs }, sourceFileId, harmonyTemplate);
+      database.prepare("UPDATE video_jobs SET request_event_id = ? WHERE video_job_id = ?").run(event, id);
+      database.exec("COMMIT");
+    } catch (error) {
+      database.exec("ROLLBACK");
+      throw error;
+    }
+    return this.submit(id, input, { version: 1, task: "session.analyze-harmony", requestId, sourceFileId,
+      startMs, endMs, tuningCents, sourceUrl, outputUrls: { harmony: harmony.url, receipt: receipt.url } }, harmonyTemplate, now, worker);
+  }
+
+  savedHarmony(id) {
+    const row = this.row(id, harmonyTemplate);
+    const input = data(row);
+    if (row.status !== "complete" || !input.harmony) throw inputError("Saved harmony measurements are unavailable.", 404);
+    return input;
+  }
+
+  downloadHarmony(id) {
+    const input = this.savedHarmony(id);
+    return { filename: harmonyFilename(input), bytes: input.harmony.bytes,
+      chunks: harmonyDownload(this.database, id, input.harmony.frameCount) };
+  }
+
+  compareHarmony(id, sourceMs) {
+    return harmonyFrame(this.database, id, this.savedHarmony(id), sourceMs);
   }
 
   async createShort({ requestId, contentId, sourceFileId, trackId, trackRevision, analysisJobId, startMs, endMs, orientation } = {}) {
@@ -915,7 +1018,7 @@ export class DirectorExtractions {
       }
       return { ...report, matches: validateSyncMatches(report.matches, input.patterns, report.sourceDurationMs) };
     }
-    if (transcription === "short" || transcription === "analysis") return report;
+    if (["short", "analysis", "harmony"].includes(transcription)) return report;
     return transcription ? validateTranscriptionReceipt(report, input) : validateReceipt(report, input);
   }
 
@@ -935,6 +1038,7 @@ export class DirectorExtractions {
     const row = this.row(id, templateFor(transcription));
     if (terminal.has(row.status)) {
       if (transcription === "analysis" && data(row).audioStagingPending) await this.removeAudioStaging(id, data(row));
+      if (transcription === "harmony" && data(row).harmonyStagingPending) await this.removeHarmonyStaging(id, data(row));
       return publicJob(row);
     }
     const running = this.refreshing.get(id);
@@ -954,6 +1058,7 @@ export class DirectorExtractions {
       if (transcription === "sync") return this.finishSync(id, input, receipt);
       if (transcription === "short") return this.finishShort(id, input, receipt);
       if (transcription === "analysis") return this.finishAudioAnalysis(id, input, receipt);
+      if (transcription === "harmony") return this.finishHarmony(id, input, receipt);
       return transcription ? this.finishTranscription(id, input, receipt) : this.finish(id, input, receipt);
     };
     const fail = (message) => this.fail(id, message, row.template);
@@ -1199,6 +1304,49 @@ export class DirectorExtractions {
     } catch (error) {
       database.exec("ROLLBACK");
       throw error;
+    }
+  }
+
+  async finishHarmony(id, input, receipt) {
+    let result;
+    try {
+      result = await readHarmonyResult(this.r2, input, receipt);
+    } catch (error) {
+      const row = this.row(id, harmonyTemplate);
+      if (terminal.has(row.status)) return publicJob(row);
+      if (error.statusCode === 422) return this.fail(id, error.message, harmonyTemplate);
+      throw error;
+    }
+    const database = this.database;
+    let job;
+    database.exec("START TRANSACTION");
+    try {
+      const row = this.row(id, harmonyTemplate, true);
+      if (!terminal.has(row.status)) {
+        saveHarmonyMetadata(database, id, input, result);
+        const now = new Date(this.now()).toISOString();
+        database.prepare(`UPDATE video_jobs SET status = 'complete', input_json = ?, error_text = NULL,
+          completed_at_utc = ?, updated_at_utc = ? WHERE video_job_id = ?`).run(
+          JSON.stringify({ ...data(row), harmony: result.summary, harmonyStagingPending: true }), now, now, id);
+        this.recordEvent(id, "completed", "Music harmony measurements saved", "complete",
+          { sourceFileId: input.sourceFileId, startMs: input.startMs, endMs: input.endMs,
+            frames: result.summary.frameCount, chordSegments: result.summary.chordSegments.length }, input.sourceFileId, harmonyTemplate);
+      }
+      job = publicJob(this.row(id, harmonyTemplate));
+      database.exec("COMMIT");
+    } catch (error) {
+      database.exec("ROLLBACK");
+      throw error;
+    }
+    if (job.status === "complete") await this.removeHarmonyStaging(id, input);
+    return job;
+  }
+
+  async removeHarmonyStaging(id, input) {
+    const removed = await Promise.allSettled(Object.values(input.keys).map((key) => this.r2.remove(key)));
+    if (removed.every(({ status }) => status === "fulfilled")) {
+      this.database.prepare(`UPDATE video_jobs SET input_json = JSON_REMOVE(input_json, '$.harmonyStagingPending')
+        WHERE video_job_id = ? AND template = ? AND status = 'complete'`).run(id, harmonyTemplate);
     }
   }
 
