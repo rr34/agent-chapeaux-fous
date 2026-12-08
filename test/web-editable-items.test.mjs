@@ -40,8 +40,8 @@ test("one reusable to-do item keeps completion separate from click-to-edit", () 
   assert.match(styles, /\.todo-check\.todo-check--mark-complete[^\{]*\{[^}]*place-content: center;[^}]*text-align: center;/);
   assert.match(styles, /\.paper-todos li \{[^}]*grid-template-columns: auto minmax\(0, 1fr\) auto;/);
   assert.match(items, /<TodoCard[\s\S]+type: "todos\.personal_task"/);
-  assert.match(items, /const contactLabel = typeof contactName === "string" && contactName\.trim\(\) \? `Contact · \$\{contactName\}` : null/);
-  assert.match(items, /display: text,\s*body: contactLabel/);
+  assert.match(items, /const contactLabel = typeof contactName === "string" && contactName\.trim\(\) \? `For \$\{contactName\}` : null/);
+  assert.match(items, /label: contactLabel \?\? "To-do", display: text/);
   assert.match(items, /onEdit=\{editable \? \(\) => setEditing\(true\) : undefined\}/);
   assert.match(items, /label: "Sequence", value: `#\$\{sequence\}`/);
   assert.match(items, /const sequence = todo\.sequence != null \? String\(todo\.sequence\) : null/);
@@ -153,7 +153,7 @@ test("events, to-dos, and routines preserve authored newlines everywhere they di
   assert.ok(items.includes("body: routine.description"));
   assert.ok(calendarEventCard.includes("display: event.title"));
   assert.ok(calendarEventCard.includes("body: event.description"));
-  assert.ok(items.includes('type: "todos.personal_task", label: "To-do", display: text'));
+  assert.match(items, /type: "todos\.personal_task",[^\n]*display: text/);
   assert.match(styles, /\.first-class-object-title \{[^}]*white-space: pre-wrap;/);
   assert.match(styles, /\.first-class-object-body \{[^}]*white-space: pre-wrap;/);
   assert.ok(styles.includes(".calendar-chip span { min-width: 0; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }"));

@@ -164,7 +164,7 @@ test("weekly paper displays individually pinned to-dos grouped by list", () => {
   assert.match(styles, /\.paper-todo-group > h3 \{/);
   assert.match(styles, /\.paper-todo-card \{[^}]*grid-template-columns: \.12in minmax\(0, 2fr\) minmax\(0, 3fr\);/s);
   assert.match(styles, /\.paper-handwriting-space \{[^}]*border-bottom: 1px solid/s);
-  assert.match(calendarSource, /<strong className="multiline-item-text">\{title\}<\/strong>[\s\S]*className="paper-todo-relationships"/);
+  assert.match(calendarSource, /className="paper-todo-relationships">For \{todo\.relatedContact\.displayName\}<\/small>\}\s*<strong className="multiline-item-text">\{title\}<\/strong>/);
   assert.doesNotMatch(styles, /\.paper-todo-id/);
   assert.match(styles, /\.paper-todo-group \{[^}]*break-inside: avoid-page;/s);
   assert.match(paperLayout, /contentEditable=\{preview\}/);

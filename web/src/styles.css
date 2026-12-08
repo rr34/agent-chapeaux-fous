@@ -816,7 +816,7 @@ button.editable-object-content:focus-visible, button.todo-item-content:focus-vis
 .paper-todo-check { box-sizing: border-box; width: .11in; height: .11in; display: grid; place-items: center; margin-top: .005in; border: 1px solid #60675d; color: #4f6544; font-size: 6pt; font-weight: 800; line-height: 1; }
 .paper-todo-card header { min-width: 0; display: grid; gap: .02in; }
 .paper-todo-card strong { font: 600 7.2pt/1.15 "Newsreader", Georgia, serif; }
-.paper-todo-relationships { color: #70776b; font-size: 5.3pt; line-height: 1.1; overflow-wrap: anywhere; }
+.paper-todo-relationships { color: #4f6049; font-size: 6.2pt; font-weight: 750; line-height: 1.15; overflow-wrap: anywhere; }
 .paper-handwriting-space { min-height: .24in; align-self: stretch; border-bottom: 1px solid #9ba396; }
 .daily-paper--preview[contenteditable="true"] { outline: 1px dashed transparent; outline-offset: 4px; }
 .daily-paper--preview[contenteditable="true"]:focus { outline-color: #9ba593; }
@@ -971,6 +971,7 @@ button.request-object-reference { display: inline; margin: 0; padding: 0; appear
 .contact-card-notes h4 { margin: 0 0 4px; color: var(--olive); font-size: 10px; letter-spacing: .08em; text-transform: uppercase; }
 .contact-card-notes p { margin: 0; color: var(--ink); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; }
 .todo-card-leading { display: flex; align-items: center; gap: 9px; }
+.todo-card--has-contact .first-class-object-label { font-size: 13px; letter-spacing: normal; text-transform: none; overflow-wrap: anywhere; }
 .todo-card.is-complete .first-class-object-title { color: var(--muted); text-decoration: line-through; }
 .journal-row-schedule .tracker-schedule,
 .first-class-object-details .tracker-schedule { margin-top: 0; padding-top: 0; border-top: 0; }

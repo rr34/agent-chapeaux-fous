@@ -140,8 +140,8 @@ function PrintableTodoCard({ todo }: { todo: LinkedTodo }) {
   return <li className="paper-todo-card">
     <span className="paper-todo-check" aria-hidden="true">{todo.status === "complete" ? "✓" : ""}</span>
     <header>
+      {todo.relatedContact && <small className="paper-todo-relationships">For {todo.relatedContact.displayName}</small>}
       <strong className="multiline-item-text">{title}</strong>
-      {todo.relatedContact && <small className="paper-todo-relationships">Contact · {todo.relatedContact.displayName}</small>}
     </header>
     <div className="paper-handwriting-space" role="group" aria-label={`Blank writing area for ${title}`} />
   </li>;

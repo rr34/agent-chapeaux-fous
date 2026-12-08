@@ -1297,7 +1297,7 @@ export function TodoItem({
   const linkedContactName = linkedContact && typeof linkedContact === "object" && "displayName" in linkedContact
     ? linkedContact.displayName : null;
   const contactName = relatedContactName ?? linkedContactName;
-  const contactLabel = typeof contactName === "string" && contactName.trim() ? `Contact · ${contactName}` : null;
+  const contactLabel = typeof contactName === "string" && contactName.trim() ? `For ${contactName}` : null;
 
   const toggle = async () => {
     if (!onChanged || !editable) return;
@@ -1316,9 +1316,9 @@ export function TodoItem({
   const card = <TodoCard
     as="article"
     mode="full"
+    className={contactLabel ? "todo-card--has-contact" : undefined}
     object={{
-      id, type: "todos.personal_task", label: "To-do", display: text,
-      body: contactLabel,
+      id, type: "todos.personal_task", label: contactLabel ?? "To-do", display: text,
       attributes: [
         { label: "Status", value: status },
         ...(sequence ? [{ label: "Sequence", value: `#${sequence}` }] : []),
