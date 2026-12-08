@@ -3,7 +3,7 @@ import { api } from "../api";
 import { buildSpeechClock, findSpeechMatches, speechCursorAt, speechWordParts, speechWordText,
   type SpeechCursor, type SpeechMatch, type SpeechSegment } from "../director-speech-time";
 import { useApi } from "../hooks";
-import type { DirectorTrack, TrackDetails } from "./DirectorMetadata";
+import { DirectorTrackDelete, type DirectorTrack, type TrackDetails } from "./DirectorMetadata";
 
 type SpeechSource = { track: DirectorTrack; offsetMs: number };
 type EditedWord = { segment: number; word: number; value: string };
@@ -25,13 +25,14 @@ function showInTranscript(panel: HTMLElement | null, target: HTMLElement | null)
   if (word.top < box.top || word.bottom > box.bottom) panel.scrollTop += word.top - box.top - box.height * 0.35;
 }
 
-export function DirectorSpeechTranscript({ contentId, sources, player, seek, onSaved }: {
+export function DirectorSpeechTranscript({ contentId, sources, player, seek, onSaved, onDeleted }: {
   contentId: number; sources: SpeechSource[]; player: RefObject<HTMLVideoElement | null>;
-  seek: (microseconds: number) => void; onSaved: () => Promise<void>;
+  seek: (microseconds: number) => void; onSaved: () => Promise<void>; onDeleted: (id: number) => Promise<void>;
 }) {
   const [selectedId, setSelectedId] = useState(() => sources.at(-1)!.track.id);
   const source = sources.find(({ track }) => track.id === selectedId) ?? sources.at(-1)!;
-  const path = `/api/content-items/${contentId}/metadata-tracks/${source.track.id}`;
+  const endpoint = `/api/content-items/${contentId}/metadata-tracks`;
+  const path = `${endpoint}/${source.track.id}`;
   const { data, setData, loading, error, reload } = useApi<{ track: TrackDetails }>(`${path}?revision=${source.track.revision}`);
   const track = data?.track.id === source.track.id ? data.track : null;
   const segments = track?.data.segments ?? emptySegments;
@@ -58,6 +59,8 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
   const [showRemoved, setShowRemoved] = useState(false);
   const hasRemoved = useMemo(() => segments.some(({ words }) => words.some(({ corrected }) => corrected === "")), [segments]);
   const [busy, setBusy] = useState(false);
+  const [deletingId, setDeletingId] = useState<number | null>(null);
+  const deleting = deletingId === source.track.id;
   const [failure, setFailure] = useState("");
   const [message, setMessage] = useState("");
   const panel = useRef<HTMLDivElement>(null);
@@ -151,7 +154,7 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
   }, [edit, busy]);
 
   function openWord(segment: number, word: number, startMs: number, button: HTMLButtonElement) {
-    if (busy || !track || hasCorrection) return;
+    if (busy || deleting || !track || hasCorrection) return;
     wordButton.current = button;
     player.current?.pause();
     seek((startMs + source.offsetMs) * 1000);
@@ -244,7 +247,7 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
   return <section className="director-speech-transcript" aria-label="Speech transcript">
     <div className="director-actions">
       <h4>Speech transcript</h4>
-      {sources.length > 1 && <select aria-label="Speech track" value={source.track.id} disabled={busy || Boolean(edit)}
+      {sources.length > 1 ? <select aria-label="Speech track" value={source.track.id} disabled={busy || deleting || Boolean(edit)}
         onChange={(event) => {
           setSelectedId(Number(event.target.value));
           setBrowsePage(null);
@@ -253,7 +256,10 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
           setMessage("");
         }}>
         {sources.map(({ track }) => <option key={track.id} value={track.id}>{track.label} · #{track.id}</option>)}
-      </select>}
+      </select> : <span>{source.track.label} · #{source.track.id}</span>}
+      <DirectorTrackDelete key={source.track.id} endpoint={endpoint}
+        track={track ?? source.track} disabled={busy || Boolean(edit)} onDeleted={onDeleted}
+        onConfirmingChange={(confirming) => setDeletingId(confirming ? source.track.id : null)} />
     </div>
     {!track && loading && <p role="status">Loading transcript…</p>}
     {error != null && <div className="director-actions">
@@ -305,7 +311,7 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
               const selected = edit?.words.some((entry) => entry.segment === position && entry.word === index) ?? false;
               if (!parts.length) return showRemoved && <Fragment key={index}>{" "}
                 <button type="button" className="director-speech-word director-speech-removed"
-                  aria-label={`Restore ${word.word.trim()}`} aria-pressed={selected} disabled={busy || hasCorrection}
+                  aria-label={`Restore ${word.word.trim()}`} aria-pressed={selected} disabled={busy || deleting || hasCorrection}
                   onClick={(event) => openWord(position, index, word.startMs, event.currentTarget)}>{word.word.trim()}</button>
               </Fragment>;
               return <Fragment key={index}>{parts.map(({ text, part, startMs }) => {
@@ -314,7 +320,7 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
                   {text.match(/^\s*/u)?.[0]}
                   <button type="button" ref={active ? activeWord : undefined} className="director-speech-word"
                     aria-current={active ? "true" : undefined} aria-pressed={selected}
-                    aria-label={`Edit ${text.trim()}`} disabled={busy || hasCorrection}
+                    aria-label={`Edit ${text.trim()}`} disabled={busy || deleting || hasCorrection}
                     onClick={(event) => openWord(position, index, startMs, event.currentTarget)}>{highlighted(text.trim(), `${position}:${index}:${part}`)}</button>
                 </Fragment>;
               })}</Fragment>;

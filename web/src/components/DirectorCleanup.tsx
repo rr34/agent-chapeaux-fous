@@ -57,11 +57,11 @@ function sameSyncPoint(left: Anchor, right: Anchor) {
   return left.keyboardUs === right.keyboardUs && left.sourceUs === right.sourceUs;
 }
 
-export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, syncEnabled, jobList, videoActivity, keyboardId, onKeyboardChange, busy, onSave, onReload, onTracksSaved, deletedTrackId }: {
+export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, syncEnabled, jobList, videoActivity, keyboardId, onKeyboardChange, busy, onSave, onReload, onTracksSaved, onTrackDeleted, deletedTrackId }: {
   contentId: number; recordingId: number | null; files: TimelineFile[]; tracks: DirectorTrack[]; saved?: CleanupState;
   syncEnabled: boolean; jobList: KeyboardSyncJobs; keyboardId: number | null;
   videoActivity: VideoActivity | null;
-  onKeyboardChange: (value: number | null) => void; busy: boolean; onSave: (values: CleanupState, scope: "keyboard" | "cleanup") => Promise<void>; onReload: () => void; onTracksSaved: () => Promise<void>; deletedTrackId: number | null;
+  onKeyboardChange: (value: number | null) => void; busy: boolean; onSave: (values: CleanupState, scope: "keyboard" | "cleanup") => Promise<void>; onReload: () => void; onTracksSaved: () => Promise<void>; onTrackDeleted: (id: number) => Promise<void>; deletedTrackId: number | null;
 }) {
   const alignment = saved?.keyboard?.recordingFileId === recordingId ? saved?.keyboard : undefined;
   const keyboardTracks = tracks.filter((track) => track.kind === "keyboard");
@@ -540,7 +540,7 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
             onClick={() => setStillLimit((limit) => limit + 20)}>Show more ranges</button>}
         </div>}
         {speechTracks.length > 0 && <DirectorSpeechTranscript contentId={contentId} sources={speechTracks}
-          player={video} seek={seek} onSaved={onTracksSaved} />}
+          player={video} seek={seek} onSaved={onTracksSaved} onDeleted={onTrackDeleted} />}
         {speechTracks.length === 0 && tracks.some(({ id, kind }) => kind === "speech" && activities[id]) &&
           <p className="object-editor-note">Transcribe the recording’s extracted audio to review words in sync with the video.</p>}
         {activityFailure && <p className="object-editor-note" role="status">{activityFailure}</p>}

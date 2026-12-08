@@ -118,6 +118,49 @@ export function DirectorTextImport({ endpoint, onSaved, sourceKind, children }: 
     </form>;
 }
 
+export function DirectorTrackDelete({ endpoint, track, onDeleted, disabled, onConfirmingChange }: {
+  endpoint: string; track: DirectorTrack; onDeleted: (id: number) => Promise<void>;
+  disabled?: boolean; onConfirmingChange?: (confirming: boolean) => void;
+}) {
+  const [revision, setRevision] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState("");
+  const transcript = track.kind === "speech" || track.kind === "chat" || track.kind === "terminal";
+  const action = transcript ? "Delete transcript" : "Delete track";
+
+  function confirm(value: boolean) {
+    setFailure("");
+    setRevision(value ? track.revision : null);
+    onConfirmingChange?.(value);
+  }
+
+  async function remove() {
+    if (revision == null || busy || disabled) return;
+    setBusy(true);
+    setFailure("");
+    try {
+      await api(`${endpoint}/${track.id}`, { method: "DELETE", body: JSON.stringify({ revision }) });
+      await onDeleted(track.id);
+      confirm(false);
+    } catch (error) { setFailure(errorMessage(error)); }
+    finally { setBusy(false); }
+  }
+
+  if (revision == null) return <button type="button" className="button button--quiet" disabled={disabled}
+    aria-label={`${action} ${track.label} · #${track.id}`} onClick={() => confirm(true)}>{action}</button>;
+  return <section className="group-delete-confirmation" role="alertdialog" aria-label={`Confirm deletion of ${track.label} · #${track.id}`}>
+    <p>Delete {track.label} · #{track.id} and its saved edits?
+      {track.fileId != null && " This removes the track from every Library item that uses it. The source file stays available."}</p>
+    <div>
+      <button type="button" className="button button--quiet" disabled={busy} onClick={() => confirm(false)}>Cancel</button>
+      <button type="button" className="button button--danger" disabled={busy || disabled} onClick={() => void remove()}>
+        {busy ? "Deleting…" : action}
+      </button>
+    </div>
+    {failure && <p className="inline-error" role="alert">{failure}</p>}
+  </section>;
+}
+
 export function DirectorTrackRow({ endpoint, track, onSaved, onDeleted, keyboardTextEndpoint }: {
   endpoint: string; track: DirectorTrack; onSaved: () => Promise<void>; onDeleted: (id: number) => Promise<void>; keyboardTextEndpoint: string;
 }) {
@@ -127,10 +170,10 @@ export function DirectorTrackRow({ endpoint, track, onSaved, onDeleted, keyboard
   const [failure, setFailure] = useState("");
   const [busy, setBusy] = useState(false);
   const details = data?.track;
-  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   async function save(correction: object) {
-    if (!details || busy) return;
+    if (!details || busy || deleting) return;
     setBusy(true);
     setFailure("");
     try {
@@ -139,17 +182,6 @@ export function DirectorTrackRow({ endpoint, track, onSaved, onDeleted, keyboard
       });
       setData(result);
       await onSaved();
-    } catch (caught) { setFailure(errorMessage(caught)); }
-    finally { setBusy(false); }
-  }
-
-  async function remove() {
-    if (busy) return;
-    setBusy(true);
-    setFailure("");
-    try {
-      await api(path, { method: "DELETE", body: JSON.stringify({ revision: details?.revision ?? track.revision }) });
-      await onDeleted(track.id);
     } catch (caught) { setFailure(errorMessage(caught)); }
     finally { setBusy(false); }
   }
@@ -163,32 +195,22 @@ export function DirectorTrackRow({ endpoint, track, onSaved, onDeleted, keyboard
         ? <a href={`${path}/data`}>Download timed transcript</a>
         : <a href={`${path}/original`}>{track.kind === "keyboard" ? "Download raw capture" : "Download original text"}</a>}
       {track.kind === "keyboard" && <a href={`${path}/data`}>Download keyboard transcript JSON</a>}
-      <button type="button" className="button button--quiet" disabled={busy || confirmingDelete}
-        onClick={() => { setFailure(""); setConfirmingDelete(true); }}>Delete track</button>
+      <DirectorTrackDelete endpoint={endpoint} track={details ?? track} disabled={busy} onDeleted={onDeleted}
+        onConfirmingChange={setDeleting} />
     </div>
-    {confirmingDelete && <section className="group-delete-confirmation" role="alertdialog" aria-label="Confirm track deletion">
-      <p>Delete {track.label} · #{track.id} and its saved edits?
-        {track.fileId != null && " This removes the track from every Library item that uses it. The source file stays available."}</p>
-      <div>
-        <button type="button" className="button button--quiet" disabled={busy} onClick={() => setConfirmingDelete(false)}>Cancel</button>
-        <button type="button" className="button button--danger" disabled={busy} onClick={() => void remove()}>
-          {busy ? "Deleting…" : "Delete track"}
-        </button>
-      </div>
-    </section>}
     {open && loading && <p role="status">Loading track…</p>}
     {open && error != null && <p className="inline-error" role="alert">{errorMessage(error)}</p>}
     {open && details && (details.kind === "speech"
-      ? <SpeechReview track={details} busy={busy} save={save} />
+      ? <SpeechReview track={details} busy={busy || deleting} save={save} />
       : details.kind === "keyboard"
-        ? <KeyboardReview key={details.revision} track={details} path={path} busy={busy} save={save}
+        ? <KeyboardReview key={details.revision} track={details} path={path} busy={busy || deleting} save={save}
           extract={async () => {
             await api(keyboardTextEndpoint, { method: "POST", body: JSON.stringify({ trackId: track.id }) });
             setData(await api<{ track: TrackDetails }>(path));
             await onSaved();
           }} />
-        : <TextReview key={details.revision} track={details} busy={busy} save={save} />)}
-    {(open || confirmingDelete) && failure && <p className="inline-error" role="alert">{failure}</p>}
+        : <TextReview key={details.revision} track={details} busy={busy || deleting} save={save} />)}
+    {open && failure && <p className="inline-error" role="alert">{failure}</p>}
   </DirectorRow>;
 }
 

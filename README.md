@@ -1618,8 +1618,9 @@ for corrections and source facts. The review UI loads a track's payload
 on demand and can download the original text. The indexed search in
 Director covers original text and the searchable projection of working
 text and transcripts.
-Sources groups chat and terminal imports under **Transcripts**. Both accept
-pasted text or a text file. Plain text and keyboard captures appear under
+Sources lists audio, chat, and terminal tracks under **Transcripts**, with a
+track number and **Delete transcript** action for each. Chat and terminal
+imports accept pasted text or a text file. Plain text and keyboard captures appear under
 **Text sources**.
 
 The Director plan is application-validated JSON text in
@@ -1762,9 +1763,9 @@ lets you save up to five neighboring word corrections together. Clear a field
 to remove the word or enter two words to split it. Split parts share the
 original interval, with estimated boundaries. Director keeps the original
 words, timings, and confidence scores and shows punctuation from the source
-transcript when it can match it to the timed words. **Delete track** removes
-the selected metadata track and its saved edits. Its source media stays in
-the Library.
+transcript when it can match it to the timed words. **Delete transcript** in
+the speech review removes the selected track and its saved edits from every
+item using it. Its source audio stays in the Library.
 
 For **3D speech shorts**, zoom the cleanup timeline with a drag or the
 zoom buttons. Use the visible range, set the start and end from the

@@ -3,7 +3,7 @@ import { uploadDirectorSource } from "../r2-multipart";
 import { DirectorExtraction, type VideoActivity } from "./DirectorExtraction";
 import { api } from "../api";
 import { useApi } from "../hooks";
-import { DirectorKeyboardFileExtraction, DirectorRow, DirectorTextImport, DirectorTrackRow, trackKinds, type DirectorTrackList } from "./DirectorMetadata";
+import { DirectorKeyboardFileExtraction, DirectorRow, DirectorTextImport, DirectorTrackDelete, DirectorTrackRow, trackKinds, type DirectorTrackList } from "./DirectorMetadata";
 import { syncUrl, type SyncJob } from "./DirectorCleanup";
 import { DirectorPlan } from "./DirectorPlan";
 
@@ -205,6 +205,15 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
     await Promise.all([sources.reload(), catalog.reload(), searchResults.reload()]);
   }, [sources.reload, catalog.reload, searchResults.reload]);
 
+  async function trackDeleted(id: number) {
+    setDeletedTrackId(id);
+    const withoutDeleted = (list: DirectorTrackList | null) =>
+      list && { ...list, tracks: list.tracks.filter((track) => track.id !== id) };
+    catalog.setData(withoutDeleted);
+    searchResults.setData(withoutDeleted);
+    await refreshAll();
+  }
+
   async function attachRecording(fileId: number) {
     if (attaching.current) return;
     attaching.current = true;
@@ -258,9 +267,12 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
   const otherFiles = attachedFiles.filter((file) => !videoSources.includes(file) && !audioSources.includes(file) && !textFiles.includes(file));
 
   function sourceTextLink(track: typeof tracks[number]) {
-    return <SourceDetails key={track.id} title={trackKinds[track.kind]} href={`${tracksUrl}/${track.id}/original`}
-      downloadLabel={track.originalFilename ?? track.label} byteSize={track.byteSize}
-      duration={track.durationMs == null ? undefined : sourceDuration(track.durationMs)} />;
+    const speech = track.kind === "speech";
+    return <SourceDetails key={track.id} title={`${trackKinds[track.kind]} · #${track.id}`}
+      href={`${tracksUrl}/${track.id}/${speech ? "data" : "original"}`}
+      downloadLabel={speech ? `Download ${track.label}` : track.originalFilename ?? track.label} byteSize={track.byteSize}
+      duration={track.durationMs == null ? undefined : sourceDuration(track.durationMs)}
+      action={<DirectorTrackDelete endpoint={tracksUrl} track={track} onDeleted={trackDeleted} />} />;
   }
 
   function sourceFile(file: DirectorFile, title = fileNames[file.role] ?? file.role) {
@@ -295,6 +307,7 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
         </DirectorTextImport>
       </DirectorRow>
       <DirectorRow title="Transcripts">
+        {tracks.filter((track) => track.kind === "speech").map(sourceTextLink)}
         {textFiles.filter((file) => file.role === "transcript").map((file) => sourceFile(file))}
         {(["chat", "terminal"] as const).map((kind) => <DirectorTextImport key={kind} sourceKind={kind}
           endpoint={tracksUrl} onSaved={refreshAll}>
@@ -310,7 +323,7 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
 
     <DirectorPlan contentId={contentId} recordingId={attachedId} tracks={tracks} files={attachedFiles} syncEnabled={syncKeyboard}
       keyboardSyncJobs={keyboardSyncJobs} videoActivity={videoActivity}
-      syncTrackId={syncTrackId} onSyncTrackChange={setSyncTrackId} onTracksSaved={refreshAll} deletedTrackId={deletedTrackId} cleanup={<>
+      syncTrackId={syncTrackId} onSyncTrackChange={setSyncTrackId} onTracksSaved={refreshAll} onTrackDeleted={trackDeleted} deletedTrackId={deletedTrackId} cleanup={<>
       <DirectorRow title="Metadata extraction">
         <label className="object-editor-check"><input type="checkbox" checked={extractVideo}
           onChange={(event) => setExtractVideo(event.target.checked)} />Extract a crop</label>
@@ -365,10 +378,7 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
       {results.error != null && <p className="inline-error" role="alert">{String(results.error)}</p>}
       {query && !results.loading && results.data && visibleTracks.length === 0 && <p>No matching tracks.</p>}
       {visibleTracks.map((track) => <DirectorTrackRow key={track.id} endpoint={tracksUrl} keyboardTextEndpoint={keyboardTextUrl}
-        track={track} onSaved={refreshAll} onDeleted={async (id) => {
-          setDeletedTrackId(id);
-          await refreshAll();
-        }} />)}
+        track={track} onSaved={refreshAll} onDeleted={trackDeleted} />)}
       {results.data?.hasMore && <p className="object-editor-note">Showing the first 200 tracks. Search to narrow the list.</p>}
     </>} />
   </div>;
