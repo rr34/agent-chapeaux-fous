@@ -2241,14 +2241,26 @@ const server = http.createServer(async (request, response) => {
       sendJson(response, 200, { file });
       return;
     }
-    const directorJobRoute = /^\/api\/director\/(extractions|transcriptions|keyboard-sync|shorts)(?:\/(\d+))?$/u.exec(url.pathname);
+    const audioComparisonRoute = /^\/api\/director\/audio-analysis\/(\d+)\/frame$/u.exec(url.pathname);
+    if (request.method === "GET" && audioComparisonRoute) {
+      if (request.timev3Auth?.person.experience !== "full") {
+        throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
+      }
+      if (!directorExtractions) throw Object.assign(new Error("Audio analysis needs a configured R2 bucket."), { statusCode: 503 });
+      const sourceMs = url.searchParams.get("sourceMs");
+      sendJson(response, 200, await directorExtractions.compareAudioAnalysis(Number(audioComparisonRoute[1]), sourceMs == null ? NaN : Number(sourceMs)));
+      return;
+    }
+    const directorJobRoute = /^\/api\/director\/(extractions|transcriptions|keyboard-sync|audio-analysis|shorts)(?:\/(\d+))?$/u.exec(url.pathname);
     if (directorJobRoute && ["GET", "POST"].includes(request.method)) {
       if (request.timev3Auth?.person.experience !== "full") {
         throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
       }
       const [, jobType, jobId] = directorJobRoute;
-      const transcription = jobType === "shorts" ? "short" : jobType === "keyboard-sync" ? "sync" : jobType === "transcriptions";
-      const label = transcription === "short" ? "short render" : transcription === "sync" ? "keyboard sync" : transcription ? "transcription" : "extraction";
+      const transcription = jobType === "audio-analysis" ? "analysis"
+        : jobType === "shorts" ? "short" : jobType === "keyboard-sync" ? "sync" : jobType === "transcriptions";
+      const label = transcription === "analysis" ? "audio analysis" : transcription === "short" ? "short render"
+        : transcription === "sync" ? "keyboard sync" : transcription ? "transcription" : "extraction";
       if (request.method === "GET" && !jobId) {
         const contentId = url.searchParams.get("contentId");
         if (transcription || contentId !== null) organizer.directorContent(contentId);
@@ -2274,7 +2286,8 @@ const server = http.createServer(async (request, response) => {
         if (!rate.allowed) throw Object.assign(new Error(`Too many ${jobType} started. Try again later.`), { statusCode: 429 });
         const input = (await readJson(request, 8192)) ?? {};
         if (transcription) organizer.directorContent(input.contentId);
-        const job = await (transcription === "short" ? directorExtractions.createShort(input) : transcription === "sync" ? directorExtractions.sync(input)
+        const job = await (transcription === "analysis" ? directorExtractions.createAudioAnalysis(input)
+          : transcription === "short" ? directorExtractions.createShort(input) : transcription === "sync" ? directorExtractions.sync(input)
           : transcription ? directorExtractions.transcribe(input) : directorExtractions.create(input));
         sendJson(response, 202, { job });
       } else {

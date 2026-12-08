@@ -1683,6 +1683,16 @@ Director reports the measured loudness and gain, or 0 dB gain if the track
 has no measurable loudness. Normalization preserves the WAV timing and
 applies to the derivative.
 
+**Analyze recording audio** runs on the CPU worker for the full main source
+video. It normalizes a separate WAV automatically and saves it under Audio
+sources. Four JSON files record FFmpeg levels, SciPy levels and frequency
+bands, librosa pitch and onsets, and Chromium AnalyserNode frequency bands.
+The analysis job ties the WAV and measurements to the source file. Each JSON
+file records the analyzer version, settings, columns, and a shared 64 ms
+measurement grid on the recording clock. Director can download the four
+files or compare their nearest measurement at the playhead. Completed
+analysis is reusable for the same recording, including subsequent shorts.
+
 **Transcribe audio with word timestamps** runs multilingual Whisper
 `large-v3` in FP16 on the GPU RunPod endpoint. Choose an audio source when
 running transcription alone. When audio extraction and transcription are
@@ -1756,13 +1766,14 @@ For **3D speech shorts**, zoom the cleanup timeline with a drag or the
 zoom buttons. Use the visible range, set the start and end from the
 playhead, or enter exact seconds. The short range stays anchored while the
 timeline zooms, and **Play selection** previews it on the recording.
-Choose a speech transcript aligned to that recording and render 1 to 120
-seconds. The CPU RunPod worker reads the requested MP4 range from R2,
-stages that excerpt for Remotion, and renders the original picture and
-audio with Three.js extruded words, synced to the corrected transcript.
-The frame-based animation uses the audio envelope to drive the string and
-word motion. Director records the source range and transcript revision
-with the render job and links the MP4 to the same Library item as an export.
+After the recording's audio analysis completes, choose a speech transcript
+aligned to that recording and render 1 to 120 seconds. The CPU RunPod worker
+reads the requested video and normalized audio ranges from R2 and retrieves
+only the corresponding saved measurement rows. Remotion renders the footage
+with Three.js extruded words timed to the corrected transcript. Levels,
+frequency bands, pitch, and onsets drive the word and string motion. Director
+records the analysis job, source range, and transcript revision with the
+render job and links the MP4 to the same Library item as an export.
 
 See [RunPod worker deployment](#runpod-worker-deployment) for the publish
 command. Remote frame previews use `GET` from the Agent web origin in the
@@ -1945,9 +1956,10 @@ sudo -H bash scripts/publish-runpod-worker.sh registry.timev3tech.com
 Each command prints its tagged image address. Use
 `agent-director-transcription` on the **gpu** Queue endpoint and
 `agent-director-extraction` on **cpu**. The CPU image includes Chromium and
-Remotion for 3D speech shorts. Both images support audio extraction and
-loudness normalization. The GPU image uses CUDA 12.9 and
-cuDNN 9. For cached model weights, set the GPU endpoint’s **Model** field
+Remotion for 3D speech shorts. Its audio analysis uses FFmpeg, SciPy,
+librosa, and Chromium's AnalyserNode. Both images support audio extraction
+and loudness normalization. The GPU image uses CUDA 12.9 and cuDNN 9. For cached model
+weights, set the GPU endpoint’s **Model** field
 to `https://huggingface.co/Systran/faster-whisper-large-v3`. The image can
 also download the public model at runtime.
 

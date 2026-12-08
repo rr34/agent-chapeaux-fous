@@ -8,10 +8,17 @@ type ShortJob = {
   id: number; sourceFileId: number; startMs: number; endMs: number; outputFileId: number | null;
   status: "preparing" | "rendering" | "complete" | "error" | "cancelled"; error: string | null;
 };
+const analyzers = { ffmpeg: "FFmpeg", scipy: "SciPy", librosa: "librosa", analyserNode: "AnalyserNode" };
+type AnalysisTool = keyof typeof analyzers;
+type AnalysisJob = Pick<ShortJob, "id" | "sourceFileId" | "status" | "error"> & {
+  audioFileId: number | null; artifacts: Record<AnalysisTool, { fileId: number }> | null;
+};
+type Comparison = { sourceMs: number; measurements: { tool: AnalysisTool; columns: string[]; values: (number | null)[] }[] };
 
 const endpoint = "/api/director/shorts";
+const analysisEndpoint = "/api/director/audio-analysis";
 const labels = { preparing: "Submitting to RunPod", rendering: "On RunPod", complete: "Ready", error: "Failed", cancelled: "Cancelled" };
-const pending = (job: ShortJob) => job.status === "preparing" || job.status === "rendering";
+const pending = ({ status }: Pick<ShortJob, "status">) => status === "preparing" || status === "rendering";
 const second = 1_000_000;
 
 export function DirectorShort({ contentId, recordingId, duration, position, range, setRange, tracks, play, onSaved }: {
@@ -20,6 +27,11 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
   onSaved: () => Promise<void>;
 }) {
   const { data, error, reload, setData } = useApi<{ configured: boolean; jobs: ShortJob[] }>(`${endpoint}?contentId=${contentId}`);
+  const analysisList = useApi<{ configured: boolean; jobs: AnalysisJob[] }>(`${analysisEndpoint}?contentId=${contentId}`);
+  const analyses = analysisList.data?.jobs.filter((job) => job.sourceFileId === recordingId) ?? [];
+  const prepared = analyses.find((job) => job.status === "complete" && job.artifacts);
+  const analysisRunning = analyses.find(pending);
+  const analysisUpdate = useApi<{ job: AnalysisJob }>(analysisRunning ? `${analysisEndpoint}/${analysisRunning.id}` : null, 5000);
   const jobs = data?.jobs ?? [];
   const active = jobs.find(pending);
   const update = useApi<{ job: ShortJob }>(active ? `${endpoint}/${active.id}` : null, 5000);
@@ -27,12 +39,18 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
   const [orientation, setOrientation] = useState<"portrait" | "landscape">("portrait");
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
+  const [analyzing, setAnalyzing] = useState(false);
+  const [analysisFailure, setAnalysisFailure] = useState("");
+  const [comparison, setComparison] = useState<Comparison | null>(null);
+  const [comparing, setComparing] = useState(false);
   const [preview, setPreview] = useState<number | null>(null);
   const request = useRef<{ key: string; requestId: string } | null>(null);
+  const analysisRequest = useRef<string | null>(null);
   const track = tracks.find(({ id }) => id === trackId) ?? tracks[0];
   const [start, end] = range;
   const validRange = start != null && end != null && start >= 0 && end > start && end <= duration;
   const renderable = validRange && end - start >= second && end - start <= 120 * second;
+  const setAnalyses = analysisList.setData;
 
   useEffect(() => {
     const job = update.data?.job;
@@ -41,6 +59,37 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
     if (job.status === "complete") void onSaved();
   }, [active?.id, update.data, setData, onSaved]);
 
+  useEffect(() => {
+    const job = analysisUpdate.data?.job;
+    if (!job || job.id !== analysisRunning?.id || pending(job)) return;
+    setAnalyses((current) => current && { ...current, jobs: current.jobs.map((old) => old.id === job.id ? job : old) });
+    if (job.status === "complete") void onSaved();
+  }, [analysisRunning?.id, analysisUpdate.data, setAnalyses, onSaved]);
+
+  async function analyze() {
+    if (analyzing || prepared || analysisRunning || !analysisList.data?.configured) return;
+    analysisRequest.current ??= crypto.randomUUID();
+    setAnalyzing(true);
+    setAnalysisFailure("");
+    try {
+      const { job } = await api<{ job: AnalysisJob }>(analysisEndpoint, { method: "POST",
+        body: JSON.stringify({ requestId: analysisRequest.current, contentId, sourceFileId: recordingId }) });
+      setAnalyses((current) => current && { ...current, jobs: [job, ...current.jobs.filter((old) => old.id !== job.id)] });
+      if (job.status === "complete") void onSaved();
+      analysisRequest.current = null;
+    } catch (caught) { setAnalysisFailure(caught instanceof Error ? caught.message : String(caught)); }
+    finally { setAnalyzing(false); }
+  }
+
+  async function compare() {
+    if (!prepared || comparing) return;
+    setComparing(true);
+    setAnalysisFailure("");
+    try { setComparison(await api<Comparison>(`${analysisEndpoint}/${prepared.id}/frame?sourceMs=${Math.round(position / 1000)}`)); }
+    catch (caught) { setComparison(null); setAnalysisFailure(caught instanceof Error ? caught.message : String(caught)); }
+    finally { setComparing(false); }
+  }
+
   function mark(edge: 0 | 1, time: number | null) {
     const value = time != null && Number.isFinite(time) ? Math.round(time / 1000) * 1000 : null;
     setRange(edge === 0 ? [value, end] : [start, value]);
@@ -48,9 +97,9 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
   }
 
   async function render() {
-    if (!renderable || !track || active || busy || !data?.configured) return;
+    if (!renderable || !track || !prepared || active || busy || !data?.configured) return;
     const input = { contentId, sourceFileId: recordingId, trackId: track.id, trackRevision: track.revision,
-      startMs: Math.round(start / 1000), endMs: Math.round(end / 1000), orientation };
+      startMs: Math.round(start / 1000), endMs: Math.round(end / 1000), orientation, analysisJobId: prepared.id };
     const key = JSON.stringify(input);
     if (request.current?.key !== key) request.current = { key, requestId: crypto.randomUUID() };
     setFailure("");
@@ -68,6 +117,35 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
   }
 
   return <div className="director-operation">
+    <div className="director-actions" aria-live="polite">
+      {prepared?.artifacts ? <>
+        <strong>Audio analysis ready</strong>
+        {prepared.audioFileId != null && <a href={`/api/files/${prepared.audioFileId}/download`}>Normalized WAV</a>}
+        {(Object.keys(analyzers) as AnalysisTool[]).map((tool) => <a key={tool}
+          href={`/api/files/${prepared.artifacts![tool].fileId}/download`}>{analyzers[tool]} JSON</a>)}
+        <button type="button" className="button button--quiet" disabled={comparing} onClick={() => void compare()}>
+          {comparing ? "Reading…" : "Compare at playhead"}
+        </button>
+      </> : <>
+        <button type="button" className="button button--quiet" disabled={analyzing || !!analysisRunning || !analysisList.data?.configured}
+          onClick={() => void analyze()}>{analyzing ? "Submitting…" : "Analyze recording audio"}</button>
+        {analysisRunning ? <span>{labels[analysisRunning.status]}</span>
+          : <span className="object-editor-note">Normalizes the whole recording and saves four JSON tracks for rendering.</span>}
+      </>}
+    </div>
+    {(analysisFailure || (!prepared && (analyses[0]?.error || analysisList.error != null || analysisUpdate.error != null))) &&
+      <p className="inline-error" role="alert">{analysisFailure || analyses[0]?.error || String(analysisList.error ?? analysisUpdate.error)}
+        {analysisList.error != null && <button type="button" className="button button--quiet"
+          onClick={() => void analysisList.reload()}>Reload audio analysis</button>}</p>}
+    {comparison && <div className="director-audio-comparison">
+      <table>
+        <caption>Audio measurements at {comparison.sourceMs / 1000} s</caption>
+        <thead><tr>{comparison.measurements.map(({ tool }) => <th scope="col" key={tool}>{analyzers[tool]}</th>)}</tr></thead>
+        <tbody><tr>{comparison.measurements.map(({ tool, columns, values }) => <td key={tool}><dl>
+          {columns.map((column, index) => <div key={column}><dt>{column}</dt><dd>{values[index] ?? "—"}</dd></div>)}
+        </dl></td>)}</tr></tbody>
+      </table>
+    </div>}
     <div className="director-actions">
       {(["Short start", "Short end"] as const).map((label, index) => {
         const edge = index === 0 ? 0 : 1;
@@ -88,7 +166,7 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
       <label>Short orientation<select value={orientation} onChange={(event) => setOrientation(event.target.value === "landscape" ? "landscape" : "portrait")}>
         <option value="portrait">Portrait (2:3)</option><option value="landscape">Landscape (3:2)</option>
       </select></label>
-      <button type="button" className="button" disabled={!renderable || !track || busy || !!active || !data?.configured}
+      <button type="button" className="button" disabled={!renderable || !track || !prepared || busy || !!active || !data?.configured}
         onClick={() => void render()}>{busy ? "Submitting…" : "Render 3D speech short"}</button>
     </div>
     {validRange && <p className="object-editor-note">{((end - start) / second).toFixed(3)} s selected{renderable ? "" : " · Choose 1 to 120 seconds to render"}.</p>}

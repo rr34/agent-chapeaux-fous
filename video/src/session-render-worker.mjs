@@ -94,8 +94,15 @@ export function normalizeSessionRender(manifest, durationMs) {
   }
   if (manifest.style != null && manifest.style !== "speech-3d") throw new Error("Unknown render style.");
   if (manifest.style === "speech-3d" && endMs - startMs > 120_000) throw new Error("Choose a short of up to two minutes.");
+  const audioFeatures = manifest.audioFeatures;
+  if (audioFeatures != null && (manifest.style !== "speech-3d" || !Array.isArray(audioFeatures)
+      || audioFeatures.length !== Math.ceil(endMs * fps / 1000) - Math.floor(startMs * fps / 1000)
+      || !audioFeatures.every((row) => Array.isArray(row) && row.length === 4 && row.every((value, index) =>
+        Number.isFinite(value) && value >= (index === 2 ? -1 : 0) && value <= 1)))) {
+    throw new Error("Saved audio measurements do not match the clip frames.");
+  }
   return {
-    source: manifest.source, coverImage: manifest.coverImage ?? null, title, startMs, endMs, orientation, style: manifest.style,
+    source: manifest.source, coverImage: manifest.coverImage ?? null, title, startMs, endMs, orientation, style: manifest.style, audioFeatures,
     hook: label(manifest.hook, "thumbnail hook", 200, title) || title,
     opening: label(manifest.opening, "opening text", 300, title) || title,
     credits: label(manifest.credits, "credits", 1200, "Thanks for watching"),
@@ -152,7 +159,7 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
   }
 
   const input = normalizeSessionRender(manifest, media.durationMs);
-  if (input.style === "speech-3d") input.audioLevels = await speechLevels(source, input, ffmpeg);
+  if (input.style === "speech-3d" && !input.audioFeatures) input.audioLevels = await speechLevels(source, input, ffmpeg);
   // Stage only referenced assets. The composition can never see sibling job files.
   const working = await fs.mkdtemp(path.join(output, ".session-"));
   try {

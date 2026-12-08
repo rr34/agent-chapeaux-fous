@@ -9,7 +9,7 @@ const points = 100;
 const wordHeight = 1.4;
 const accents = [0x68dec6, 0x86cafa, 0xffbd7e];
 
-export function SpeechWords({ width, height, word, wordIndex, ageMs, energy, frame }) {
+export function SpeechWords({ width, height, word, wordIndex, ageMs, energy, brightness, pitch, onset, frame }) {
   const canvas = useRef(null);
   const graphics = useRef(null);
 
@@ -68,23 +68,24 @@ export function SpeechWords({ width, height, word, wordIndex, ageMs, energy, fra
     letters.visible = Boolean(word);
     letters.material.color.setHex(color);
     letters.scale.setScalar((graphics.current.fit ?? 1) * (0.72 + 0.28 * eased) * (1 + 0.05 * energy));
-    letters.position.y = -0.68 + 0.92 * eased + Math.sin(frame * 0.77) * energy * 0.12;
+    letters.position.y = -0.68 + 0.92 * eased + pitch * 0.2 + Math.sin(frame * 0.77) * energy * 0.12;
     letters.rotation.set(0.11 + energy * Math.cos(frame * 0.6) * 0.08,
       -0.23 + 0.30 * eased + energy * Math.sin(frame * 0.54) * 0.09, 0);
     const wave = 0.03 + (word ? 0.38 * energy : 0);
     for (let index = 0; index < points; index++) {
       const fraction = index / (points - 1);
       position.setXYZ(index, (fraction - 0.5) * (viewWidth - 0.55),
-        -1.02 + Math.sin(fraction * Math.PI) * Math.sin(fraction * 24 - frame * 0.48) * wave, 0);
+        -1.02 + Math.sin(fraction * Math.PI) * Math.sin(fraction * 24 - frame * 0.48) * wave
+        + Math.sin(fraction * 51 - frame * 0.9) * energy * brightness * 0.08, 0);
     }
     position.needsUpdate = true;
     const spread = Math.max(0, ageMs) / 420;
     ripple.visible = Boolean(word && spread < 1);
     ripple.scale.set(0.25 + spread * 3, 0.12 + spread * 0.46, 1);
     ripple.material.color.setHex(color);
-    ripple.material.opacity = Math.max(0, 1 - spread) * (0.16 + energy * 0.46);
+    ripple.material.opacity = Math.max(0, 1 - spread) * (0.16 + energy * 0.36 + onset * 0.28);
     renderer.render(scene, camera);
-  }, [width, height, word, wordIndex, ageMs, energy, frame]);
+  }, [width, height, word, wordIndex, ageMs, energy, brightness, pitch, onset, frame]);
 
   return <canvas ref={canvas} style={{ display: "block", width: "100%", height: "100%" }} />;
 }

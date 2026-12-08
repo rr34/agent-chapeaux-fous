@@ -105,6 +105,7 @@ function SpeechShort({ input, frames }) {
   const wordIndex = lastCueAt(input.captions, time + 0.01);
   const cue = input.captions[wordIndex];
   const word = cue && time < cue.endMs + 130 ? cue.text : "";
+  const [energy, brightness, pitch, onset] = input.audioFeatures?.[frame] ?? [input.audioLevels?.[frame] ?? 0, 0, 0, 0];
   const landscape = width > height;
   return <AbsoluteFill style={{ display: "grid", padding: 36, gap: 18,
     background: "radial-gradient(ellipse at 50% 75%, #153747, #100f1b 72%)",
@@ -116,7 +117,7 @@ function SpeechShort({ input, frames }) {
     <div style={{ placeSelf: "center stretch", height: landscape ? 470 : "100%" }}>
       <SpeechWords width={landscape ? Math.floor((width - 90) * 0.9 / 1.9) : width - 72} height={470}
         word={word} wordIndex={wordIndex} ageMs={cue ? time - cue.startMs : 0}
-        energy={input.audioLevels?.[frame] ?? 0} frame={frame} />
+        energy={energy} brightness={brightness} pitch={pitch} onset={onset} frame={frame} />
     </div>
   </AbsoluteFill>;
 }

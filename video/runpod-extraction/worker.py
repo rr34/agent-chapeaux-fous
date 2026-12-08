@@ -2,7 +2,7 @@
 
 from array import array
 from bisect import bisect_left
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hashlib
 from http.client import IncompleteRead
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -531,6 +531,102 @@ def seekable_recording(source_url):
             serving.join()
 
 
+def run_audio_analysis(spec):
+    from audio_analysis import TOOLS, analyze_audio
+
+    request_id, source_id, size = (spec.get(key) for key in ("requestId", "sourceFileId", "sourceBytes"))
+    if (spec.get("version") != 1 or not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9-]{36}", request_id)
+            or type(source_id) is not int or source_id < 1 or type(size) is not int or not 0 < size <= MAX_SOURCE_BYTES):
+        raise ExtractionError("Invalid audio analysis request.")
+    source_url = r2_url(spec.get("sourceUrl"))
+    output = spec.get("outputUrls") or {}
+    urls = {tool: r2_url(output.get(tool)) for tool in (*TOOLS, "audio", "receipt")}
+    with TemporaryDirectory(prefix="director-audio-analysis-") as directory:
+        work = Path(directory)
+        recording, audio = work / "recording.mp4", work / "normalized.wav"
+        download(source_url, recording, size)
+        probe = media_probe(recording)
+        if probe[0] is None or not 0 < probe[2] <= 86_400_000:
+            raise ExtractionError("Choose a recording with a known duration of up to 24 hours.")
+        timing = extract(recording, None, audio, None, probe, True)
+        recording.unlink()
+        try:
+            grid, outputs = analyze_audio(audio, work, source_id, timing["audioStartMs"])
+        except (OSError, ValueError, subprocess.SubprocessError, ImportError) as error:
+            raise ExtractionError(f"Could not complete the four audio analyses ({type(error).__name__}).") from None
+        artifacts = {}
+        for tool, artifact in outputs.items():
+            filename = artifact["path"]
+            artifacts[tool] = {"bytes": filename.stat().st_size, "sha256": digest(filename), "frameDataOffset": artifact["frameDataOffset"]}
+            put(urls[tool], filename, "application/json")
+        audio_file = {"bytes": audio.stat().st_size, "sha256": digest(audio)}
+        put(urls["audio"], audio, "audio/wav")
+        report = {"version": 1, "requestId": request_id, "sourceFileId": source_id, **timing,
+                  "grid": grid, "artifacts": artifacts, "audio": audio_file}
+        receipt = work / "result.json"
+        receipt.write_text(json.dumps(report), encoding="utf-8")
+        put(urls["receipt"], receipt, "application/json")
+        return report
+
+
+def clip_audio_features(analysis, start, duration):
+    import math
+
+    from audio_analysis import COLUMNS, HOP_MS, ROW_BYTES, TOOLS
+
+    origin, count = analysis["audioStartMs"], analysis["frameCount"]
+    if (type(origin) is not int or type(count) is not int or not 1 <= count <= 1_350_000
+            or analysis.get("hopMs") != HOP_MS or analysis.get("rowBytes") != ROW_BYTES):
+        raise ExtractionError("Saved audio analysis has an invalid recording clock.")
+    first = max(0, math.floor((start - origin) / HOP_MS) - 1)
+    stop = min(count, math.ceil((start + duration - origin) / HOP_MS) + 1)
+    if stop <= first:
+        raise ExtractionError("Saved audio analysis does not cover the selected speech.")
+    rows = {}
+    for tool in TOOLS:
+        source = analysis["artifacts"][tool]
+        offset = source["frameDataOffset"]
+        if type(offset) is not int or not 1 <= offset <= 4096:
+            raise ExtractionError("Saved audio analysis has an invalid frame index.")
+        left, right = offset + first * ROW_BYTES, offset + stop * ROW_BYTES
+        request = Request(r2_url(source["url"]), headers={"Range": f"bytes={left}-{right - 1}"})
+        with HTTP.open(request, timeout=90) as response:
+            if response.status != 206 or not response.headers.get("Content-Range", "").startswith(f"bytes {left}-{right - 1}/"):
+                raise ExtractionError("Could not seek to the selected audio measurements.")
+            body = response.read(right - left + 1)
+        if len(body) != right - left:
+            raise ExtractionError("The selected audio measurements were incomplete.")
+        values = [json.loads(row.lstrip(b" ,")) for row in body.splitlines()]
+        if len(values) != stop - first or any(not isinstance(row, list) or len(row) != len(COLUMNS[tool])
+                or any(value is not None and (type(value) not in (float, int) or not math.isfinite(value)) for value in row) for row in values):
+            raise ExtractionError("Saved audio measurements could not be read.")
+        rows[tool] = values
+
+    def frame_at(index):
+        ffmpeg, scipy, librosa, analyser = (rows[tool][index] for tool in TOOLS)
+        energy = min(1, 3 * (10 ** (ffmpeg[0] / 20) + 10 ** (scipy[0] / 20)))
+        brightness = 0
+        for bands in (scipy[2:], analyser):
+            powers = [10 ** (db / 10) for db in bands]
+            brightness += sum(powers[4:]) / sum(powers) / 2
+        hz, probability, onset = librosa
+        pitch = 0 if hz is None or probability is None else max(-1, min(1, math.log2(hz / 150))) * probability
+        return [energy, brightness, pitch, min(1, max(0, (onset or 0) / 5))]
+
+    controls = [frame_at(index) for index in range(stop - first)]
+    frames = []
+    for frame in range(math.ceil(duration * 30 / 1000)):
+        source_ms = start + frame * 1000 / 30
+        if not origin <= source_ms < origin + count * HOP_MS:
+            frames.append([0, 0, 0, 0])
+            continue
+        at = max(0, min(len(controls) - 1, (source_ms - origin) / HOP_MS - 1 - first))
+        index = math.floor(at)
+        frames.append([round(left + (right - left) * (at - index), 4) for left, right in
+                       zip(controls[index], controls[min(index + 1, len(controls) - 1)])])
+    return frames
+
+
 def render_short(spec):
     request_id = spec.get("requestId")
     start, end = spec.get("startMs"), spec.get("endMs")
@@ -549,17 +645,31 @@ def render_short(spec):
         staged.mkdir()
         rendered.mkdir()
         clip = staged / "source.mp4"
+        analysis = spec.get("analysis")
+        if analysis is not None and (not isinstance(analysis, dict) or type(analysis.get("audioStartMs")) is not int
+                                     or type(analysis.get("audioDurationMs")) is not int):
+            raise ExtractionError("The normalized audio is missing its recording offset.")
         # Seek against R2 using byte ranges. Only the short is staged for Remotion.
         try:
-            with seekable_recording(source_url) as local_url:
+            with ExitStack() as stack:
+                local_url = stack.enter_context(seekable_recording(source_url))
+                network = ["-protocol_whitelist", "http,tcp", "-rw_timeout", "120000000"]
+                audio_input, audio_map, audio_filter = [], "0:a:0", "aresample=async=1:first_pts=0"
+                if analysis is not None:
+                    audio_url = stack.enter_context(seekable_recording(r2_url(analysis["audioUrl"])))
+                    offset = analysis["audioStartMs"]
+                    if end <= offset or start >= offset + analysis["audioDurationMs"]:
+                        raise ExtractionError("The selected range does not contain normalized audio.")
+                    audio_input = [*network, "-ss", str(max(0, start - offset) / 1000), "-i", audio_url]
+                    audio_map = "1:a:0"
+                    audio_filter += f",adelay={max(0, offset - start)}:all=1,apad"
                 subprocess.run([
                     os.environ.get("FFMPEG", "ffmpeg"), "-nostdin", "-hide_banner", "-v", "error",
-                    "-protocol_whitelist", "http,tcp", "-rw_timeout", "120000000",
-                    "-ss", str(start / 1000), "-i", local_url, "-t", str((end - start) / 1000),
-                    "-map", "0:v:0", "-map", "0:a:0", "-vf",
+                    *network, "-ss", str(start / 1000), "-i", local_url, *audio_input, "-t", str((end - start) / 1000),
+                    "-map", "0:v:0", "-map", audio_map, "-vf",
                     "scale=w='min(iw,1620)':h='min(ih,1620)':force_original_aspect_ratio=decrease:force_divisible_by=2",
                     "-r", "30", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
-                    "-c:a", "aac", "-af", "aresample=async=1:first_pts=0", "-movflags", "+faststart", str(clip),
+                    "-c:a", "aac", "-af", audio_filter, "-movflags", "+faststart", str(clip),
                 ], check=True, capture_output=True, timeout=10 * 60)
         except (OSError, subprocess.SubprocessError):
             raise ExtractionError("Could not read the selected range of the recording from R2.") from None
@@ -577,11 +687,17 @@ def render_short(spec):
                 captions.append({**cue, "endMs": min(duration, cue["endMs"])})
         if not captions:
             raise ExtractionError("The selected range has no timed words.")
+        features = {}
+        if analysis is not None:
+            try:
+                features["audioFeatures"] = clip_audio_features(analysis, start, duration)
+            except (OSError, ValueError, KeyError, TypeError, ArithmeticError):
+                raise ExtractionError("The saved audio analysis could not be loaded for this range.") from None
         manifest = staged / "job.json"
         manifest.write_text(json.dumps({
             "version": 1, "task": "session.render", "style": "speech-3d", "source": clip.name,
             "title": "Speech short", "orientation": orientation, "startMs": 0, "endMs": duration,
-            "openingMs": 0, "creditsMs": 0, "captions": captions,
+            "openingMs": 0, "creditsMs": 0, "captions": captions, **features,
         }), encoding="utf-8")
         try:
             subprocess.run(["node", "/worker/video/src/session-render-worker.mjs", str(manifest), str(staged), str(rendered)],
@@ -612,6 +728,8 @@ def handler(event):
             return run_extraction(spec)
         if task == "session.render-3d-short":
             return render_short(spec)
+        if task == "session.analyze-audio":
+            return run_audio_analysis(spec)
         raise ExtractionError("Unsupported CPU worker job.")
     except ExtractionError as error:
         return {"error": str(error)}
