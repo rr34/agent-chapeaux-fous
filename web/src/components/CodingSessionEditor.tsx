@@ -7,6 +7,7 @@ import { useApi } from "../hooks";
 import { DirectorKeyboardFileExtraction, DirectorRow, DirectorTextImport, DirectorTrackRow, DirectorTrackTitle, trackKinds, type DirectorTrackList } from "./DirectorMetadata";
 import { syncUrl, type SyncJob, pendingStatus, type SourceUploadKind, type SourceLaneActions } from "./DirectorCleanup";
 import { DirectorScreenOcr, useDirectorScreenOcrJobs } from "./DirectorScreenOcr";
+import { DirectorGpuJob, type GpuJob } from "./DirectorGpuJob";
 import { DirectorPlan } from "./DirectorPlan";
 
 type DirectorFile = {
@@ -531,7 +532,7 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
           extractAudio={extractAudio} normalizeAudio={extractAudio && normalizeAudio}
           detectActivity={detectActivity}
           syncEnabled={Boolean(keyboard && syncKeyboard)} keyboardTrack={keyboard}
-          keyboardSyncJobs={keyboardSyncJobs} audioSources={audioSources} videoSourceKey={videoSources.map(({ fileId }) => fileId).join(",")}
+          keyboardSyncJobs={keyboardSyncJobs} audioSources={audioSources} videoSourceIds={videoSources.map(({ fileId }) => fileId)}
           localUrl={recordingUrl} uploadedId={uploadedRecordingId}
           contentId={contentId} attachedId={attachedId} onAttach={async (fileId) => {
             try { await attachRecording(fileId); }
@@ -543,7 +544,6 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
         endpoint={keyboardTextUrl} fileId={fileId} onSaved={refreshAll} />)}
     </>} gpu={
       <DirectorGpuPass contentId={contentId} recordingId={attachedId} audio={audioSources} screen={screenCrops}
-        expectAudio={extractAudio} expectScreen={extractVideo && extractScreen}
         screenJobs={screenOcrJobs} onRunningChange={setGpuRunning} vocabulary={vocabulary} hasSpeech={tracks.filter(({ kind }) => kind === "speech")}
         onSaved={refreshAll} deletedTrackId={deletedTrackId}>
         <label>Preferred spellings (comma separated)
@@ -571,28 +571,21 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
   </div>;
 }
 
-type TranscriptJob = {
-  id: number; sourceFileId: number; status: "queued" | "preparing" | "rendering" | "complete" | "error" | "cancelled";
-  sourceFilename: string; transcriptFileId: number | null; trackId: number | null; wordCount: number | null; error: string | null;
-};
 const transcriptionEndpoint = "/api/director/transcriptions";
-const transcriptionLabels = {
-  queued: "Queued", preparing: "Submitting to RunPod", rendering: "On RunPod",
-  complete: "Transcript saved", error: "Failed", cancelled: "Cancelled",
-};
 
-function DirectorGpuPass({ contentId, recordingId, audio, screen, expectAudio, expectScreen, screenJobs, vocabulary, hasSpeech, onRunningChange, onSaved, deletedTrackId, children }: {
+function DirectorGpuPass({ contentId, recordingId, audio, screen, screenJobs, vocabulary, hasSpeech, onRunningChange, onSaved, deletedTrackId, children }: {
   contentId: number; recordingId: number | null; audio: DirectorFile[]; screen: DirectorFile[];
-  expectAudio: boolean; expectScreen: boolean;
   screenJobs: ReturnType<typeof useDirectorScreenOcrJobs>; vocabulary: string[];
   hasSpeech: DirectorTrackList["tracks"]; onRunningChange: (running: boolean) => void; onSaved: () => Promise<void>; deletedTrackId: number | null; children: ReactNode;
 }) {
-  const { data, error, setData, reload } = useApi<{ configured: boolean; jobs: TranscriptJob[] }>(
+  const { data, error, setData, reload } = useApi<{ configured: boolean; jobs: GpuJob[] }>(
     `${transcriptionEndpoint}?contentId=${contentId}`,
   );
   const wav = audio.find((file) => file.role === "extracted_audio" && file.sourceVideoFileId === recordingId)
     ?? audio.find((file) => recordingId != null && file.sourceOffsetMs != null) ?? audio[0];
-  const screenFile = screen.find((file) => file.fileId === recordingId) ?? screen.find((file) => file.sourceOffsetMs != null) ?? screen[0];
+  const [screenId, setScreenId] = useState<number | null>(null);
+  const screenFile = screen.find((file) => file.fileId === screenId)
+    ?? screen.find((file) => file.fileId === recordingId) ?? screen.find((file) => file.sourceOffsetMs != null) ?? screen[0];
   const jobs = data?.jobs ?? [];
   const pending = jobs.find(({ status }) => pendingStatus.has(status));
   const pendingId = pending?.id;
@@ -600,16 +593,23 @@ function DirectorGpuPass({ contentId, recordingId, audio, screen, expectAudio, e
   const voiceReady = hasSpeech.some((track) => track.fileId === wav?.fileId);
   const screenReady = screenJobs.data?.jobs.some((job) => job.screenFileId === screenFile?.fileId && job.status === "complete");
   const [busy, setBusy] = useState(false);
+  const [includeWhisper, setIncludeWhisper] = useState(true);
+  const [includeOcr, setIncludeOcr] = useState(true);
   const [failure, setFailure] = useState("");
   const requests = useRef(new Map<string, string>());
-  const missingSources = [!wav && expectAudio && "an audio track", !screenFile && expectScreen && "a screen video"].filter(Boolean);
+  const whisperSelected = includeWhisper && !voiceReady;
+  const missingSources = [whisperSelected && !wav && "an audio track", includeOcr && !screenFile && "a screen video"].filter(Boolean);
   const sourceNote = missingSources.length
     ? `Add ${missingSources.join(" and ")}, or generate ${missingSources.length === 1 ? "it" : "them"} in the CPU pass.`
-    : !wav && !screenFile ? "Add an audio track or a screen video to run the GPU pass." : null;
+    : null;
   const sourceNoteId = useId();
-  const transcribe = Boolean(wav && !voiceReady && data?.configured);
-  const recognize = Boolean(screenFile && screenJobs.data?.configured);
-  const canStart = !missingSources.length && !pending && !screenPending && !busy && (transcribe || recognize);
+  const needsWhisper = whisperSelected && !pending && Boolean(wav);
+  const needsOcr = includeOcr && !screenPending && Boolean(screenFile);
+  const transcribe = needsWhisper && data?.configured === true;
+  const recognize = needsOcr && screenJobs.data?.configured === true;
+  const requiresGpu = (needsWhisper && data?.configured === false) || (needsOcr && screenJobs.data?.configured === false);
+  const canStart = !missingSources.length && !busy && (!needsWhisper || transcribe) && (!needsOcr || recognize)
+    && (transcribe || recognize);
 
   useEffect(() => { onRunningChange(busy || Boolean(pending || screenPending)); }, [busy, pending, screenPending, onRunningChange]);
   useEffect(() => { if (deletedTrackId != null) void reload(); }, [deletedTrackId, reload]);
@@ -619,7 +619,7 @@ function DirectorGpuPass({ contentId, recordingId, audio, screen, expectAudio, e
     let timer: number;
     async function poll() {
       try {
-        const { job } = await api<{ job: TranscriptJob }>(`${transcriptionEndpoint}/${pendingId}`, { signal: controller.signal });
+        const { job } = await api<{ job: GpuJob }>(`${transcriptionEndpoint}/${pendingId}`, { signal: controller.signal });
         if (controller.signal.aborted) return;
         setData((current) => current && { ...current, jobs: current.jobs.map((old) => old.id === job.id ? job : old) });
         if (job.status === "complete") void onSaved();
@@ -648,7 +648,7 @@ function DirectorGpuPass({ contentId, recordingId, audio, screen, expectAudio, e
     setFailure("");
     try {
       const outcomes = await Promise.allSettled([
-        transcribe && wav && submit<TranscriptJob>(transcriptionEndpoint, { contentId, sourceFileId: wav.fileId, vocabulary }).then((job) => {
+        transcribe && wav && submit<GpuJob>(transcriptionEndpoint, { contentId, sourceFileId: wav.fileId, vocabulary }).then((job) => {
           setData((current) => current && { ...current, jobs: [job, ...current.jobs.filter((old) => old.id !== job.id)] });
           if (job.status === "complete") void onSaved();
         }),
@@ -658,11 +658,24 @@ function DirectorGpuPass({ contentId, recordingId, audio, screen, expectAudio, e
           if (job.status === "complete") void onSaved();
         }),
       ]);
-      setFailure(outcomes.flatMap((result) => result.status === "rejected" ? [String(result.reason)] : []).join(" "));
+      setFailure(outcomes.flatMap((result, index) => result.status === "rejected"
+        ? [`${index === 0 ? "Whisper" : "Screen OCR"} · ${result.reason instanceof Error ? result.reason.message : String(result.reason)}`]
+        : []).join(" "));
     } finally { setBusy(false); }
   }
 
   return <div className="director-operation">
+    <p className="director-status-note">Whisper and Screen OCR run as separate GPU jobs.</p>
+    <div className="director-actions">
+      <label className="object-editor-check">
+        <input type="checkbox" checked={whisperSelected} disabled={busy || voiceReady}
+          onChange={(event) => setIncludeWhisper(event.target.checked)} />Whisper audio transcription
+      </label>
+      {voiceReady && <span className="director-status-note">Transcript already saved.</span>}
+    </div>
+    <label className="object-editor-check">
+      <input type="checkbox" checked={includeOcr} disabled={busy} onChange={(event) => setIncludeOcr(event.target.checked)} />Screen OCR
+    </label>
     <div className="director-actions">
       <button type="button" className="button" disabled={!canStart} aria-describedby={sourceNote ? sourceNoteId : undefined}
         onClick={() => void start()}>
@@ -670,21 +683,12 @@ function DirectorGpuPass({ contentId, recordingId, audio, screen, expectAudio, e
       </button>
     </div>
     {sourceNote && <p id={sourceNoteId} className="director-status-note">{sourceNote}</p>}
-    {data?.configured === false && <p className="director-status-note">Configure the RunPod GPU endpoint.</p>}
+    {requiresGpu && <p className="director-status-note">Configure the RunPod GPU endpoint.</p>}
     {children}
     {(failure || error != null) && <p className="inline-error" role="alert">{failure || String(error)}</p>}
-    <DirectorScreenOcr crops={screen} list={screenJobs} onSaved={onSaved} />
-    {jobs.length > 0 && <ul className="director-jobs" aria-label="Transcription jobs" aria-live="polite">{jobs.map((job) => <li key={job.id}>
-      <div className="director-job-row">
-        <strong className="director-job-source" title={job.sourceFilename}>{job.sourceFilename}</strong>
-        <span className="director-job-status" data-status={job.status}>{transcriptionLabels[job.status]}</span>
-        <div className="director-job-detail">
-          {job.error && <span className="director-job-note" title={job.error}>{job.error}</span>}
-          {job.wordCount != null && <span className="director-job-note">{job.wordCount.toLocaleString()} words</span>}
-          {job.trackId && job.trackId !== deletedTrackId && <a href={`/api/content-items/${contentId}/metadata-tracks/${job.trackId}/data`}>Download timed transcript</a>}
-          {job.transcriptFileId && <a href={`/api/files/${job.transcriptFileId}/download`}>Download transcript JSON</a>}
-        </div>
-      </div>
-    </li>)}</ul>}
+    <DirectorScreenOcr crops={screen} screenId={screenFile?.fileId} onSelectScreen={setScreenId} list={screenJobs} onSaved={onSaved} />
+    {jobs.length > 0 && <ul className="director-jobs" aria-label="Whisper transcription jobs" aria-live="polite">
+      {jobs.map((job) => <DirectorGpuJob key={job.id} job={job} task="Whisper" />)}
+    </ul>}
   </div>;
 }

@@ -1,93 +1,53 @@
-import { formatDirectorTime } from "../director-time";
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { useApi } from "../hooks";
+import { DirectorGpuJob, type GpuJob } from "./DirectorGpuJob";
 
 const endpoint = "/api/director/screen-ocr";
-type ScreenCrop = { fileId: number; title: string | null; filename: string | null; sourceOffsetMs: number | null };
-type Job = {
-  id: number; sourceFileId: number; screenFileId: number; sourceFilename: string; sourceOffsetMs: number;
-  status: "preparing" | "rendering" | "complete" | "error" | "cancelled"; error: string | null;
+type ScreenCrop = { fileId: number; title: string | null; filename: string | null };
+type Job = GpuJob & {
+  sourceFileId: number; screenFileId: number; sourceOffsetMs: number;
   result: { snapshots: number; pages: number } | null;
 };
 export type Snapshots = {
   page: number; pages: number; snapshots: { sourceMs: number; lines: { text: string; box: number[] }[] }[];
 };
 export const screenSnapshotUrl = (id: number, page: number) => `${endpoint}/${id}/snapshots?page=${page}`;
-const pending = ({ status }: Job) => status === "preparing" || status === "rendering";
-
-function ScreenOcrReview({ id, pages, savedOffsetMs, currentOffsetMs }: {
-  id: number; pages: number; savedOffsetMs: number; currentOffsetMs: number | null;
-}) {
-  const [page, setPage] = useState(0);
-  const result = useApi<Snapshots>(screenSnapshotUrl(id, page));
-  return <div className="director-operation">
-    <small>{currentOffsetMs == null ? "Screen video time" : "Master clock time"}</small>
-    {pages > 1 && <div className="director-actions">
-      <button className="button button--quiet" type="button" disabled={page === 0 || result.loading}
-        onClick={() => setPage(page - 1)}>Previous page</button>
-      <span>Page {page + 1} of {pages}</span>
-      <button className="button button--quiet" type="button" disabled={page + 1 >= pages || result.loading}
-        onClick={() => setPage(page + 1)}>Next page</button>
-    </div>}
-    {result.loading && <p role="status">Loading screen text…</p>}
-    {result.error != null && <p className="inline-error" role="alert">{String(result.error)}</p>}
-    {result.data?.page === page && <ul className="director-ocr-snapshots">{result.data.snapshots.map(({ sourceMs, lines }) => <li key={sourceMs}>
-      <details>
-        <summary>{formatDirectorTime(sourceMs - savedOffsetMs + (currentOffsetMs ?? 0))} · {lines.length} lines</summary>
-        <pre>{lines.length ? lines.map(({ text }) => text).join("\n") : "No text detected in this snapshot."}</pre>
-      </details>
-    </li>)}</ul>}
-  </div>;
-}
+const pending = ({ status }: Job) => status === "queued" || status === "preparing" || status === "rendering";
 
 export function useDirectorScreenOcrJobs(contentId: number, hasCrops: boolean) {
   return useApi<{ configured: boolean; jobs: Job[] }>(hasCrops ? `${endpoint}?contentId=${contentId}` : null);
 }
 
-export function DirectorScreenOcr({ crops, list, onSaved }: {
-  crops: ScreenCrop[];
+export function DirectorScreenOcr({ crops, screenId, onSelectScreen, list, onSaved }: {
+  crops: ScreenCrop[]; screenId: number | undefined; onSelectScreen: (id: number) => void;
   list: ReturnType<typeof useDirectorScreenOcrJobs>; onSaved: () => Promise<void>;
 }) {
   const jobs = list.data?.jobs.filter(({ screenFileId }) => crops.some(({ fileId }) => fileId === screenFileId)) ?? [];
   const active = jobs.find(pending);
   const update = useApi<{ job: Job }>(active ? `${endpoint}/${active.id}` : null, 5000);
   const setJobs = list.setData;
-  const [selected, setSelected] = useState<number | null>(null);
-  const [review, setReview] = useState<number | null>(null);
-  const crop = crops.find(({ fileId }) => fileId === selected) ?? crops[0];
-  const job = jobs.find(({ screenFileId }) => screenFileId === crop?.fileId);
-  const result = job?.result;
 
   useEffect(() => {
     const fresh = update.data?.job;
-    if (!fresh || fresh.id !== active?.id || pending(fresh)) return;
+    if (!fresh || fresh.id !== active?.id) return;
     setJobs((current) => current && { ...current, jobs: current.jobs.map((old) => old.id === fresh.id ? fresh : old) });
     if (fresh.status === "complete") void onSaved();
   }, [active?.id, update.data, setJobs, onSaved]);
 
-  if (!crop) return null;
+  if (screenId == null || (crops.length < 2 && !jobs.length && list.error == null && update.error == null)) return null;
 
-  return <section className="director-operation" aria-label="Screen text recognition">
-    <div className="director-actions" aria-live="polite">
-      {crops.length > 1 && <label>Screen crop<select value={crop.fileId} onChange={(event) => {
-        setSelected(Number(event.target.value));
-      }}>
+  return <section className="director-operation" aria-label="Screen OCR jobs">
+    {crops.length > 1 && <div className="director-actions">
+      <label>Screen video<select aria-label="Screen video" value={screenId}
+        onChange={(event) => onSelectScreen(Number(event.target.value))}>
         {crops.map(({ fileId, title, filename }) => <option value={fileId} key={fileId}>{title || filename || `Screen crop #${fileId}`}</option>)}
-      </select></label>}
-      {crops.length === 1 && <span>{crop.title || crop.filename || `Screen crop #${crop.fileId}`}</span>}
-      {active && <span>{active.status === "preparing" ? "Submitting to RunPod…" : "Recognizing screen text on RunPod…"}</span>}
-      {list.data?.configured === false && <span className="object-editor-note">Configure the RunPod GPU endpoint.</span>}
-      {result && job && <>
-        <span>{result.snapshots} screen text snapshots saved</span>
-        {result.snapshots > 0 && <button className="button button--quiet" type="button" aria-expanded={review === job.id}
-          onClick={() => setReview(review === job.id ? null : job.id)}>{review === job.id ? "Hide screen text" : "Review screen text"}</button>}
-        <a href={`${endpoint}/${job.id}/download`}>Download screen text JSONL</a>
-      </>}
-    </div>
-    {(job?.error || list.error != null || update.error != null) && <p className="inline-error" role="alert">
-      {job?.error || String(list.error ?? update.error)}
+      </select></label>
+    </div>}
+    {jobs.length > 0 && <ul className="director-jobs" aria-label="Screen OCR job activity" aria-live="polite">
+      {jobs.map((job) => <DirectorGpuJob key={job.id} job={job} task="Screen OCR" />)}
+    </ul>}
+    {(list.error != null || update.error != null) && <p className="inline-error" role="alert">
+      {String(list.error ?? update.error)}
     </p>}
-    {job && result && review === job.id && <ScreenOcrReview key={job.id} id={job.id} pages={result.pages}
-      savedOffsetMs={job.sourceOffsetMs ?? 0} currentOffsetMs={crop.sourceOffsetMs} />}
   </section>;
 }

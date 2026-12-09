@@ -16,7 +16,8 @@ type ShortJob = {
 export const analyzers = { ffmpeg: "FFmpeg", scipy: "SciPy", librosa: "librosa", analyserNode: "AnalyserNode" };
 type AnalysisTool = keyof typeof analyzers;
 type AnalysisJob = Pick<ShortJob, "id" | "sourceFileId" | "status" | "error"> & {
-  audioFileId: number | null; storedAsMetadata?: boolean; artifacts: Record<AnalysisTool, { fileId?: number }> | null;
+  audioFileId: number | null; storedAsMetadata?: boolean; tools: AnalysisTool[];
+  artifacts: Partial<Record<AnalysisTool, { fileId?: number }>> | null;
 };
 type Comparison = { sourceMs: number; measurements: { tool: AnalysisTool; columns: string[]; values: (number | null)[] }[] };
 
@@ -25,6 +26,7 @@ const analysisEndpoint = "/api/director/audio-analysis";
 const labels = { preparing: "Submitting to RunPod", rendering: "On RunPod", complete: "Ready", error: "Failed", cancelled: "Cancelled" };
 const pending = ({ status }: Pick<ShortJob, "status">) => status === "preparing" || status === "rendering";
 const second = 1_000_000;
+const analysisTools = Object.keys(analyzers) as AnalysisTool[];
 
 export function useDirectorAudioAnalysisJobs(contentId: number, enabled: boolean) {
   return useApi<{ configured: boolean; jobs: AnalysisJob[] }>(enabled ? `${analysisEndpoint}?contentId=${contentId}` : null);
@@ -41,7 +43,14 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
 }) {
   const { data, error, reload, setData } = useApi<{ configured: boolean; jobs: ShortJob[] }>(`${endpoint}?contentId=${contentId}`);
   const analyses = analysisList.data?.jobs.filter((job) => job.sourceFileId === recordingId) ?? [];
-  const prepared = analyses.find((job) => job.status === "complete" && job.artifacts);
+  const saved = analyses.filter((job) => job.status === "complete" && job.artifacts);
+  const results = analysisTools.flatMap((tool) => {
+    const job = saved.find(({ artifacts }) => artifacts?.[tool]);
+    return job ? [{ tool, job }] : [];
+  });
+  const prepared = saved[0];
+  const renderAnalysis = saved.find(({ audioFileId }) => analysisTools.every((tool) =>
+    saved.some((job) => job.audioFileId === audioFileId && job.artifacts?.[tool])));
   const analysisRunning = analyses.find(pending);
   const analysisUpdate = useApi<{ job: AnalysisJob }>(analysisRunning ? `${analysisEndpoint}/${analysisRunning.id}` : null, 5000);
   const jobs = data?.jobs ?? [];
@@ -52,24 +61,35 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
   const [analyzing, setAnalyzing] = useState(false);
+  const [excludedTools, setExcludedTools] = useState<AnalysisTool[]>([]);
+  const [selectedHarmony, setSelectedHarmony] = useState<string | null>(null);
   const [analysisFailure, setAnalysisFailure] = useState("");
   const [comparison, setComparison] = useState<Comparison | null>(null);
   const [comparing, setComparing] = useState(false);
   const [preview, setPreview] = useState<number | null>(null);
   const request = useRef<{ key: string; requestId: string } | null>(null);
-  const analysisRequest = useRef<string | null>(null);
+  const analysisRequest = useRef<{ key: string; requestId: string } | null>(null);
   const harmonyRequest = useRef<{ key: string; requestId: string } | null>(null);
-  const [harmonyStarting, setHarmonyStarting] = useState(false);
-  const [harmonyFailure, setHarmonyFailure] = useState("");
   const track = tracks.find(({ id }) => id === trackId) ?? tracks[0];
   const [start, end] = range;
   const validRange = start != null && end != null && start >= 0 && end > start && end <= duration;
   const renderable = validRange && end - start >= second && end - start <= 120 * second;
+  const wholeRecording = start == null && end == null;
+  const musicStart = wholeRecording ? 0 : Math.round((start ?? 0) / 1000);
+  const musicEnd = Math.round((wholeRecording ? duration : end ?? 0) / 1000);
+  const musicDuration = musicEnd - musicStart;
+  const musicRange = (wholeRecording || validRange) && musicDuration >= 1000 && musicDuration <= 480_000;
+  const musicKey = `${musicStart}:${musicEnd}`;
   const harmonies = harmonyList.data?.jobs.filter((job) => job.sourceFileId === recordingId) ?? [];
   const harmonyRunning = harmonies.some(pending);
-  const harmonyReady = harmonies.some((job) => job.status === "complete" && job.startMs === Math.round((start ?? -1000) / 1000) && job.endMs === Math.round((end ?? -1000) / 1000));
+  const harmonyReady = musicRange && harmonies.some((job) =>
+    job.status === "complete" && job.startMs === musicStart && job.endMs === musicEnd);
+  const harmonyAvailable = musicRange && harmonyList.data?.configured && !harmonyRunning && !harmonyReady;
+  const runHarmony = harmonyAvailable && selectedHarmony === musicKey;
+  const selectedTools = analysisTools.filter((tool) => !results.some((result) => result.tool === tool) && !excludedTools.includes(tool));
+  const runMeasurements = analysisList.data?.configured && selectedTools.length > 0;
   const canAnalyze = !gpuRunning && !analyzing && !placementBusy && !analysisRunning
-    && ((!prepared && analysisList.data?.configured) || hasSelectedTranscripts);
+    && !harmonyRunning && (runMeasurements || runHarmony || hasSelectedTranscripts);
   const setAnalyses = analysisList.setData;
 
   useEffect(() => {
@@ -91,14 +111,16 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
     setAnalyzing(true);
     setAnalysisFailure("");
     const outcomes = await Promise.allSettled([
-      !prepared && analysisList.data?.configured && (async () => {
-        analysisRequest.current ??= crypto.randomUUID();
+      runMeasurements && (async () => {
+        const key = selectedTools.join(",");
+        if (analysisRequest.current?.key !== key) analysisRequest.current = { key, requestId: crypto.randomUUID() };
         const { job } = await api<{ job: AnalysisJob }>(analysisEndpoint, { method: "POST",
-          body: JSON.stringify({ requestId: analysisRequest.current, contentId, sourceFileId: recordingId }) });
+          body: JSON.stringify({ requestId: analysisRequest.current.requestId, contentId, sourceFileId: recordingId, tools: selectedTools }) });
         setAnalyses((current) => current && { ...current, jobs: [job, ...current.jobs.filter((old) => old.id !== job.id)] });
         if (job.status === "complete") void onSaved();
         analysisRequest.current = null;
       })(),
+      runHarmony && startHarmony(),
       hasSelectedTranscripts && onPlaceTranscripts(),
     ]);
     setAnalysisFailure(outcomes.flatMap((result) => result.status === "rejected" ? [String(result.reason)] : []).join(" "));
@@ -106,22 +128,15 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
   }
 
   async function startHarmony() {
-    if (!renderable || !harmonyList.data?.configured || harmonyRunning || harmonyStarting || harmonyReady) return;
-    const startMs = Math.round(start / 1000);
-    const endMs = Math.round(end / 1000);
-    const key = `${startMs}:${endMs}`;
-    if (harmonyRequest.current?.key !== key) harmonyRequest.current = { key, requestId: crypto.randomUUID() };
-    setHarmonyStarting(true);
-    setHarmonyFailure("");
-    try {
-      const { job } = await api<{ job: Harmony }>(harmonyEndpoint, {
-        method: "POST",
-        body: JSON.stringify({ requestId: harmonyRequest.current.requestId, contentId, sourceFileId: recordingId, startMs, endMs }),
-      });
-      harmonyList.setData((current) => current && { ...current, jobs: [job, ...current.jobs.filter((old) => old.id !== job.id)] });
-      harmonyRequest.current = null;
-    } catch (error) { setHarmonyFailure(error instanceof Error ? error.message : String(error)); }
-    finally { setHarmonyStarting(false); }
+    if (harmonyRequest.current?.key !== musicKey) harmonyRequest.current = { key: musicKey, requestId: crypto.randomUUID() };
+    const { job } = await api<{ job: Harmony }>(harmonyEndpoint, {
+      method: "POST",
+      body: JSON.stringify({ requestId: harmonyRequest.current.requestId, contentId, sourceFileId: recordingId,
+        startMs: musicStart, endMs: musicEnd }),
+    });
+    harmonyList.setData((current) => current && { ...current, jobs: [job, ...current.jobs.filter((old) => old.id !== job.id)] });
+    setSelectedHarmony(null);
+    harmonyRequest.current = null;
   }
 
   async function storeAnalysis() {
@@ -140,7 +155,14 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
     if (!prepared || comparing) return;
     setComparing(true);
     setAnalysisFailure("");
-    try { setComparison(await api<Comparison>(`${analysisEndpoint}/${prepared.id}/frame?sourceMs=${Math.round(position / 1000)}`)); }
+    try {
+      const comparable = results.filter(({ job }) => job.audioFileId === prepared.audioFileId);
+      const ids = [...new Set(comparable.map(({ job }) => job.id))];
+      const frames = await Promise.all(ids.map((id) =>
+        api<Comparison>(`${analysisEndpoint}/${id}/frame?sourceMs=${Math.round(position / 1000)}`)));
+      setComparison({ sourceMs: frames[0].sourceMs, measurements: comparable.flatMap(({ tool, job }) =>
+        frames[ids.indexOf(job.id)].measurements.filter((measurement) => measurement.tool === tool)) });
+    }
     catch (caught) { setComparison(null); setAnalysisFailure(caught instanceof Error ? caught.message : String(caught)); }
     finally { setComparing(false); }
   }
@@ -151,9 +173,9 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
   }
 
   async function render() {
-    if (!renderable || !track || !prepared || active || busy || !data?.configured) return;
+    if (!renderable || !track || !renderAnalysis || active || busy || !data?.configured) return;
     const input = { contentId, sourceFileId: recordingId, trackId: track.id, trackRevision: track.revision,
-      startMs: Math.round(start / 1000), endMs: Math.round(end / 1000), orientation, analysisJobId: prepared.id };
+      startMs: Math.round(start / 1000), endMs: Math.round(end / 1000), orientation, analysisJobId: renderAnalysis.id };
     const key = JSON.stringify(input);
     if (request.current?.key !== key) request.current = { key, requestId: crypto.randomUUID() };
     setFailure("");
@@ -171,30 +193,58 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
   }
 
   return <div className="director-operation">
+    <ul className="director-analysis-options" aria-label="Audio analyses">
+      {analysisTools.map((tool) => {
+        const result = results.find((item) => item.tool === tool)?.job;
+        const running = analysisRunning && (analysisRunning.tools ?? analysisTools).includes(tool);
+        return <li key={tool}>
+          <label className="object-editor-check">
+            <input type="checkbox" checked={selectedTools.includes(tool)}
+              disabled={!!result || analyzing || !!analysisRunning || !analysisList.data?.configured}
+              onChange={(event) => {
+                const checked = event.target.checked;
+                setExcludedTools((current) => checked ? current.filter((item) => item !== tool) : [...current, tool]);
+              }} />
+            {analyzers[tool]}
+            {result && <strong className="director-analysis-saved">Saved</strong>}
+            {running && !result && <span>{labels[analysisRunning.status]}</span>}
+          </label>
+          {result && <a href={result.storedAsMetadata ? `${analysisEndpoint}/${result.id}/download/${tool}`
+            : `/api/files/${result.artifacts?.[tool]?.fileId}/download`}>Download {analyzers[tool]} JSON</a>}
+        </li>;
+      })}
+      <li>
+        <label className="object-editor-check">
+          <input type="checkbox" checked={!!runHarmony} disabled={!harmonyAvailable || analyzing}
+            onChange={(event) => setSelectedHarmony(event.target.checked ? musicKey : null)} />
+          Music harmony analysis
+          {harmonyReady && <strong className="director-analysis-saved">Saved</strong>}
+          {harmonyRunning && <span>On RunPod</span>}
+        </label>
+        <span className="object-editor-note">{musicRange
+          ? wholeRecording ? "Full recording" : `${formatDirectorTime(musicStart)}–${formatDirectorTime(musicEnd)}`
+          : "Requires a recording or In/Out range from 0:01 to 8:00."}</span>
+      </li>
+    </ul>
     <div className="director-actions" aria-live="polite">
       <button type="button" className="button" disabled={!canAnalyze} onClick={() => void startAnalysis()}>
-        {analyzing ? "Running CPU analysis…" : "Run CPU analysis"}
+        {analyzing || analysisRunning || harmonyRunning ? "Running CPU analysis…"
+          : !runMeasurements && !runHarmony && hasSelectedTranscripts ? "Place selected transcripts" : "Run CPU analysis"}
       </button>
       {gpuRunning && <span className="object-editor-note">Waiting for the GPU pass to finish.</span>}
+      {results.length === analysisTools.length && <span role="status">All four audio measurements saved.</span>}
     </div>
     <div className="director-actions" aria-live="polite">
       {prepared?.artifacts ? <>
-        <strong>Audio analysis ready</strong>
         {prepared.audioFileId != null && <a href={`/api/files/${prepared.audioFileId}/download`}>Normalized WAV</a>}
-        {(Object.keys(analyzers) as AnalysisTool[]).map((tool) => <a key={tool}
-          href={prepared.storedAsMetadata ? `${analysisEndpoint}/${prepared.id}/download/${tool}`
-            : `/api/files/${prepared.artifacts![tool].fileId}/download`}>{analyzers[tool]} JSON</a>)}
         {!prepared.storedAsMetadata && <button type="button" className="button button--quiet" disabled={analyzing || !!active}
           onClick={() => void storeAnalysis()}>{analyzing ? "Moving to metadata…" : "Move analysis files to metadata"}</button>}
         <button type="button" className="button button--quiet" disabled={comparing} onClick={() => void compare()}>
           {comparing ? "Reading…" : "Compare at playhead"}
         </button>
-      </> : <>
-        {analysisRunning ? <span>{labels[analysisRunning.status]}</span>
-          : <span className="object-editor-note">Saves four measurement tracks. Reuses the recording’s normalized WAV when available.</span>}
-      </>}
+      </> : <span className="object-editor-note">Reuses the recording’s normalized WAV when available.</span>}
     </div>
-    {(analysisFailure || (!prepared && (analyses[0]?.error || analysisList.error != null || analysisUpdate.error != null))) &&
+    {(analysisFailure || analyses[0]?.error || analysisList.error != null || analysisUpdate.error != null) &&
       <p className="inline-error" role="alert">{analysisFailure || analyses[0]?.error || String(analysisList.error ?? analysisUpdate.error)}
         {analysisList.error != null && <button type="button" className="button button--quiet"
           onClick={() => void analysisList.reload()}>Reload audio analysis</button>}</p>}
@@ -223,12 +273,6 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
       <button type="button" className="button button--quiet" disabled={!validRange}
         onClick={() => void play(start!, end!).catch(() => setFailure("Could not play the selected range."))}>Play selection</button>
     </div>
-    <div className="director-actions">
-      <button type="button" className="button button--quiet"
-        disabled={!renderable || harmonyStarting || harmonyRunning || harmonyReady || !harmonyList.data?.configured}
-        onClick={() => void startHarmony()}>{harmonyStarting ? "Submitting…" : harmonyReady ? "Harmony ready" : "Analyze short harmony"}</button>
-    </div>
-    {harmonyFailure && <p className="inline-error" role="alert">{harmonyFailure}</p>}
     <DirectorHarmony recordingId={recordingId} list={harmonyList} positionMs={Math.round(position / 1000)} seek={seek} />
     <div className="director-actions">
       {tracks.length > 0 && <label>Speech transcript<select value={track?.id ?? ""} onChange={(event) => setTrackId(Number(event.target.value))}>
@@ -237,11 +281,12 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
       <label>Short orientation<select value={orientation} onChange={(event) => setOrientation(event.target.value === "landscape" ? "landscape" : "portrait")}>
         <option value="portrait">Portrait (2:3)</option><option value="landscape">Landscape (3:2)</option>
       </select></label>
-      <button type="button" className="button" disabled={!renderable || !track || !prepared || busy || !!active || !data?.configured}
+      <button type="button" className="button" disabled={!renderable || !track || !renderAnalysis || busy || !!active || !data?.configured}
         onClick={() => void render()}>{busy ? "Submitting…" : "Render 3D speech short"}</button>
     </div>
     {validRange && <p className="object-editor-note">{formatDirectorTime((end - start) / 1000)} selected{renderable ? "" : " · Choose 0:01.000 to 2:00.000 to render"}.</p>}
     {tracks.length === 0 && <p className="object-editor-note">Transcribe this recording’s extracted audio to render timed speech.</p>}
+    {!renderAnalysis && <p className="object-editor-note">Save all four audio measurements to render a 3D speech short.</p>}
     {data?.configured === false && <p className="object-editor-note">Configure the RunPod CPU endpoint to render a short.</p>}
     {(failure || error != null || update.error != null) && <p className="inline-error" role="alert">{failure || String(error ?? update.error)}
       {error != null && <button className="button button--quiet" type="button" onClick={() => void reload()}>Reload render jobs</button>}</p>}

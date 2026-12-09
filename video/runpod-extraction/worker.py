@@ -276,8 +276,10 @@ def run_extraction(spec, write_transcription=None):
     extract_audio = spec.get("extractAudio", extract_crop)
     normalize_audio = spec.get("normalizeAudio", False)
     detect_activity = spec.get("detectActivity", False)
-    if (any(type(flag) is not bool for flag in (extract_crop, extract_audio, normalize_audio, detect_activity))
+    per_video_activity = spec.get("perVideoActivity", False)
+    if (any(type(flag) is not bool for flag in (extract_crop, extract_audio, normalize_audio, detect_activity, per_video_activity))
             or not (extract_crop or extract_audio or detect_activity)
+            or (per_video_activity and not (detect_activity and extract_crop))
             or ((normalize_audio or write_transcription) and not extract_audio)):
         raise ExtractionError("Invalid media operations.")
     if extract_crop or crop is not None:
@@ -344,7 +346,21 @@ def run_extraction(spec, write_transcription=None):
         report = {"version": 1, "requestId": request_id, **metadata, **tracks, **sync_result,
                   "downloadMs": round((downloaded - started) * 1000),
                   "extractMs": round((extracted - downloaded) * 1000)}
-        if detect_activity:
+        if per_video_activity:
+            reports, errors = {}, {}
+            activity_sources = [("source", recording)]
+            activity_sources.extend((role, path) for role, (path, _) in video_outputs.items())
+            for role, path in activity_sources:
+                try:
+                    reports[role] = analyze_video_activity(path, None, probe if role == "source" else media_probe(path))
+                except ExtractionError as error:
+                    errors[role] = str(error)
+                except Exception:
+                    errors[role] = "Could not analyze visual changes in this video."
+            report["videoActivities"] = reports
+            if errors:
+                report["videoActivityErrors"] = errors
+        elif detect_activity:
             try:
                 report["videoActivity"] = analyze_video_activity(recording, crop, probe)
             except ExtractionError as error:
@@ -362,7 +378,7 @@ def run_extraction(spec, write_transcription=None):
         receipt.write_text(json.dumps(report), encoding="utf-8")
         put(urls["receipt"], receipt, ALLOWED_OUTPUTS["receipt"])
         # Keep the range data in the R2 receipt. The RunPod status response only needs the summary.
-        return {key: value for key, value in report.items() if key != "videoActivity"}
+        return {key: value for key, value in report.items() if key not in ("videoActivity", "videoActivities")}
 
 
 def audio_transients(source, start_ms, end_ms):
@@ -640,7 +656,12 @@ def run_audio_analysis(spec):
         raise ExtractionError("Invalid audio analysis request.")
     source_url = r2_url(spec.get("sourceUrl"))
     output = spec.get("outputUrls") or {}
-    urls = {tool: r2_url(output.get(tool)) for tool in (*TOOLS, "audio", "receipt")}
+    requested = spec.get("tools", list(TOOLS))
+    if (not isinstance(requested, list) or not 1 <= len(requested) <= len(TOOLS)
+            or any(tool not in TOOLS for tool in requested) or len(set(requested)) != len(requested)):
+        raise ExtractionError("Choose valid audio analyzers.")
+    tools = tuple(tool for tool in TOOLS if tool in requested)
+    urls = {tool: r2_url(output.get(tool)) for tool in (*tools, "audio", "receipt")}
     saved = spec.get("audioSource")
     with TemporaryDirectory(prefix="director-audio-analysis-") as directory:
         work = Path(directory)
@@ -670,9 +691,9 @@ def run_audio_analysis(spec):
             timing["audioNormalization"] = saved["normalization"]
             audio_file = {"bytes": saved["bytes"], "sha256": saved["sha256"]}
         try:
-            grid, outputs = analyze_audio(audio, work, source_id, timing["audioStartMs"])
+            grid, outputs = analyze_audio(audio, work, source_id, timing["audioStartMs"], tools)
         except (OSError, ValueError, subprocess.SubprocessError, ImportError) as error:
-            raise ExtractionError(f"Could not complete the four audio analyses ({type(error).__name__}).") from None
+            raise ExtractionError(f"Could not complete the selected audio analyses ({type(error).__name__}).") from None
         artifacts = {}
         for tool, artifact in outputs.items():
             filename = artifact["path"]

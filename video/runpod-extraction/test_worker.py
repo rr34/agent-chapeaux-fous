@@ -48,15 +48,17 @@ class ExtractionTest(unittest.TestCase):
         audio_bytes = b"fixed saved wav"
         normalization = {"integratedLufs": None, "targetLufs": -16, "gainDb": 0}
         timing = {"sourceDurationMs": 3000, "audioDurationMs": 2900, "audioStartMs": 100}
+        selected_tools = ("ffmpeg", "scipy")
 
         def download(url, path, size):
             self.assertEqual((url, size), ("saved-wav", len(audio_bytes)))
             path.write_bytes(audio_bytes)
 
-        def analyze(path, work, source_id, offset_ms):
+        def analyze(path, work, source_id, offset_ms, tools):
             self.assertEqual((path.read_bytes(), source_id, offset_ms), (audio_bytes, 42, 100))
+            self.assertEqual(tools, selected_tools)
             outputs = {}
-            for tool in audio_analysis.TOOLS:
+            for tool in tools:
                 artifact = work / f"{tool}.json"
                 artifact.write_text("{}")
                 outputs[tool] = {"path": artifact, "frameDataOffset": 1}
@@ -69,13 +71,30 @@ class ExtractionTest(unittest.TestCase):
             report = worker.run_audio_analysis({
                 "version": 1, "requestId": "c9e68d36-77cd-4b70-bd4d-5e8c1205194f",
                 "sourceFileId": 42, "sourceBytes": 100, "sourceUrl": "recording",
+                "tools": list(reversed(selected_tools)),
                 "audioSource": {"fileId": 51, "url": "saved-wav", "bytes": len(audio_bytes),
                                 "sha256": hashlib.sha256(audio_bytes).hexdigest(), "timing": timing,
                                 "normalization": normalization},
-                "outputUrls": {name: name for name in (*audio_analysis.TOOLS, "audio", "receipt")},
+                "outputUrls": {name: name for name in (*selected_tools, "audio", "receipt")},
             })
         self.assertEqual(report["audioSourceFileId"], 51)
-        self.assertEqual([call.args[0] for call in upload.call_args_list], [*audio_analysis.TOOLS, "receipt"])
+        self.assertEqual(tuple(report["artifacts"]), selected_tools)
+        self.assertEqual([call.args[0] for call in upload.call_args_list], [*selected_tools, "receipt"])
+
+    @unittest.skipUnless(importlib.util.find_spec("scipy"), "SciPy is not installed")
+    def test_scipy_only_produces_one_measurement_track(self):
+        with TemporaryDirectory() as directory:
+            work = Path(directory)
+            audio = work / "audio.wav"
+            with wave.open(str(audio), "wb") as wav:
+                wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+                wav.writeframes(b"\0" * 32000)
+            grid, outputs = audio_analysis.analyze_audio(audio, work, 42, 100, ("scipy",))
+            self.assertEqual(tuple(outputs), ("scipy",))
+            report = json.loads(outputs["scipy"]["path"].read_text())
+            self.assertEqual(len(report["frames"]), grid["frameCount"])
+            self.assertEqual(report["firstFrameMs"], 164)
+            self.assertEqual(sorted(path.name for path in work.iterdir()), ["audio.wav", "scipy.json"])
 
     def test_tap_matching_uses_the_local_extracted_audio_before_upload(self):
         timing = {"sourceDurationMs": 3000, "audioDurationMs": 2900, "audioStartMs": 100}
@@ -106,7 +125,7 @@ class ExtractionTest(unittest.TestCase):
         self.assertEqual(report["syncMatches"], {"first": [], "last": []})
         self.assertEqual([call.args[0] for call in upload.call_args_list], ["audio", "receipt"])
 
-    def test_returns_two_crops_and_one_audio_from_one_download(self):
+    def test_returns_two_crops_one_audio_and_separate_activity_reports_from_one_download(self):
         width, height = 160, 90
         ffmpeg = os.environ.get("FFMPEG", "ffmpeg")
         account = "a" * 32
@@ -139,18 +158,23 @@ class ExtractionTest(unittest.TestCase):
 
             with (patch.dict(os.environ, {"R2_ACCOUNT_ID": account, "R2_BUCKET": bucket}),
                   patch.object(worker, "download", side_effect=download) as retrieved,
-                  patch.object(worker, "put", side_effect=put)):
+                  patch.object(worker, "put", side_effect=put),
+                  patch.object(worker, "analyze_video_activity", wraps=worker.analyze_video_activity) as scan):
                 result = worker.run_extraction({
                     "version": 1, "task": "session.extract", "requestId": "c9e68d36-77cd-4b70-bd4d-5e8c1205194f",
                     "sourceBytes": source.stat().st_size, "sourceUrl": signed["source"], "crop": crop, "detectActivity": True,
-                    "screenCrop": screen_crop,
+                    "screenCrop": screen_crop, "perVideoActivity": True,
                     "outputUrls": {name: signed[name] for name in worker.ALLOWED_OUTPUTS},
                 })
                 retrieved.assert_called_once()
+                self.assertEqual([(call.args[0].name, call.args[1]) for call in scan.call_args_list], [
+                    ("source.mp4", None), ("face.mp4", None), ("screen.mp4", None),
+                ])
 
             self.assertEqual(uploaded, ["face", "screen", "audio", "receipt"], result)
             report = json.loads((root / "result.json").read_text())
-            self.assertEqual(report.pop("videoActivity"), {"version": 1, "coverageMs": [0, 1000], "stillRangesMs": []})
+            self.assertEqual(report.pop("videoActivities"), {role: {"version": 1, "coverageMs": [0, 1000], "stillRangesMs": []}
+                                                             for role in ("source", "face", "screen")})
             self.assertEqual(result, report)
             for name, dimensions in (("face", (80, 46)), ("screen", (60, 90))):
                 video, audio, duration, _ = worker.media_probe(root / f"{name}.mp4")

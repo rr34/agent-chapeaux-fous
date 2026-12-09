@@ -111,9 +111,7 @@ def librosa_frames(samples, count):
         yield from zip(pitch[left:right], probability[left:right], onsets[left:right])
 
 
-def analyze_audio(audio, work, source_id, audio_start):
-    import librosa
-    import scipy
+def analyze_audio(audio, work, source_id, audio_start, tools=TOOLS):
     from scipy.io import wavfile
 
     rate, samples = wavfile.read(audio, mmap=True)
@@ -127,18 +125,25 @@ def analyze_audio(audio, work, source_id, audio_start):
         offset = write_frames(filename, tool, version, source_id, audio_start, count, settings, frames)
         results[tool] = {"path": filename, "frameDataOffset": offset}
 
-    version, frames = ffmpeg_levels(audio, work)
-    save("ffmpeg", version, {"filter": "astats", "windowSamples": HOP}, frames)
-    save("scipy", scipy.__version__, {"fftSize": FFT, "window": "blackman", "bandEdgesHz": BANDS}, scipy_frames(samples, count))
-    save("librosa", librosa.__version__, {"pitch": "pYIN", "pitchMinHz": 60, "pitchMaxHz": 520,
-         "fftSize": FFT, "onsets": "melSpectralFlux"}, librosa_frames(samples, count))
+    if "ffmpeg" in tools:
+        version, frames = ffmpeg_levels(audio, work)
+        save("ffmpeg", version, {"filter": "astats", "windowSamples": HOP}, frames)
+    if "scipy" in tools:
+        import scipy
 
-    runner = Path(__file__).with_name("analyser-node.mjs")
-    raw = work / "analyser-rows.jsonl"
-    result = subprocess.run(["node", str(runner), str(audio), str(raw), json.dumps({
-        "hop": HOP, "fftSize": FFT, "bandEdgesHz": BANDS, "sampleRate": RATE,
-    })], check=True, capture_output=True, text=True, timeout=45 * 60)
-    with raw.open() as rows:
-        save("analyserNode", result.stdout.strip(), {"fftSize": FFT, "window": "blackman",
-             "smoothingTimeConstant": 0, "bandEdgesHz": BANDS}, (json.loads(row) for row in rows))
+        save("scipy", scipy.__version__, {"fftSize": FFT, "window": "blackman", "bandEdgesHz": BANDS}, scipy_frames(samples, count))
+    if "librosa" in tools:
+        import librosa
+
+        save("librosa", librosa.__version__, {"pitch": "pYIN", "pitchMinHz": 60, "pitchMaxHz": 520,
+             "fftSize": FFT, "onsets": "melSpectralFlux"}, librosa_frames(samples, count))
+    if "analyserNode" in tools:
+        runner = Path(__file__).with_name("analyser-node.mjs")
+        raw = work / "analyser-rows.jsonl"
+        result = subprocess.run(["node", str(runner), str(audio), str(raw), json.dumps({
+            "hop": HOP, "fftSize": FFT, "bandEdgesHz": BANDS, "sampleRate": RATE,
+        })], check=True, capture_output=True, text=True, timeout=45 * 60)
+        with raw.open() as rows:
+            save("analyserNode", result.stdout.strip(), {"fftSize": FFT, "window": "blackman",
+                 "smoothingTimeConstant": 0, "bandEdgesHz": BANDS}, (json.loads(row) for row in rows))
     return {"frameCount": count, "hopMs": HOP_MS, "rowBytes": ROW_BYTES}, results

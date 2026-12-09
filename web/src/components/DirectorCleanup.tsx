@@ -1,7 +1,7 @@
 import { formatDirectorTime, normalizeDirectorTime, parseDirectorTime } from "../director-time";
 import { createDirectorFrameIndex } from "../director-frames";
 import { DirectorTimeInput } from "./DirectorTimeInput";
-import { useEffect, useMemo, useRef, useState, useId, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, useId, type HTMLAttributes, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { keyboardClock, type Anchor } from "../../../src/director-keyboard-clock.mjs";
 import { api } from "../api";
@@ -113,6 +113,7 @@ export type KeyboardSyncJobs = ReturnType<typeof useApi<{ configured: boolean; j
 const usPerSecond = 1_000_000;
 const timelineTime = (value: number) => formatDirectorTime(value / 1000);
 const failureMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
+type PlaybackFocus = Pick<HTMLAttributes<HTMLElement>, "onFocus" | "onBlur" | "onKeyDown">;
 
 export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tracks, saved, jobList, screenOcrJobs, videoActivity, timelineHost, shortHost, sources, extraction, gpu, keyboardId, busy, onSave, onReload, onTracksSaved, onTrackDeleted, deletedTrackId, detachedTrackIds }: {
   gpuRunning: boolean; contentId: number; recordingId: number | null; files: TimelineFile[]; tracks: DirectorTrack[]; saved?: CleanupState;
@@ -138,6 +139,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   const frameSteps = useRef<Promise<void> | null>(null);
   const seekVersion = useRef(0);
   const [playbackError, setPlaybackError] = useState("");
+  const [shortcutsActive, setShortcutsActive] = useState(false);
   const [textSource, setTextSource] = useState("");
   const textSourceLabel = useId();
   const pendingSeek = useRef<number | null>(null);
@@ -300,7 +302,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
     setShortRange(([start, end]) => edge === 0 ? [value, end] : [start, value]);
   };
 
-  function onPlaybackKey(event: KeyboardEvent<HTMLButtonElement>) {
+  function onPlaybackKey(event: KeyboardEvent<HTMLElement>) {
     const player = video.current;
     if (!player || event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
     const key = event.key.toLowerCase();
@@ -322,6 +324,12 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
       stepFrames(direction * (event.shiftKey || key === "<" || key === ">" ? 5 : 1));
     }
   }
+
+  const playbackFocus: PlaybackFocus = {
+    onFocus: () => setShortcutsActive(true),
+    onBlur: () => setShortcutsActive(false),
+    onKeyDown: onPlaybackKey,
+  };
 
   function seekForReview(us: number) {
     seek(us);
@@ -601,7 +609,9 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
           </select>
         </label>}
         <div className="director-player-layout" data-text={previewingText}>
-          <video key={recordingId} ref={video} controls preload="metadata" aria-label="Main source video" src={`/api/files/${recordingId}/preview`}
+          <video key={recordingId} ref={video} controls tabIndex={0} preload="metadata" aria-label="Main source video"
+            src={`/api/files/${recordingId}/preview`} {...playbackFocus}
+            onClick={(event) => event.currentTarget.focus({ preventScroll: true })}
             onLoadedMetadata={(event) => {
               const player = event.currentTarget;
               if (Number.isFinite(player.duration)) setDetectedDuration(Math.round(player.duration * 1000));
@@ -632,7 +642,8 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
         </div>
       </> : <p className="object-editor-note">Attach a video source to establish the recording clock.</p>}
       {playbackError && <p className="inline-error" role="alert">{playbackError}</p>}
-      <Timeline duration={duration} position={position} groups={laneGroups} sources={sources} seek={seek} onPlaybackKey={onPlaybackKey}
+      <Timeline duration={duration} position={position} groups={laneGroups} sources={sources} seek={seek}
+        playbackFocus={playbackFocus} shortcutsActive={shortcutsActive}
         shortRange={shortRange} setShortRange={setShortRange} setPoint={setPoint} seekControls={recordingId ? <>
       <button className="button button--quiet" type="button" onClick={() => seek(0)}>Go to start</button>
       <button className="button button--quiet" type="button" disabled={!canSkip} onClick={() => skip(-1)}>
@@ -663,7 +674,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
     <section className="director-workflow-stage" aria-labelledby="director-analysis-stage">
       <h2 id="director-analysis-stage">4. CPU analysis and transcript placement</h2>
       {recordingId && duration > 0 && <DirectorRow title="Audio analyses">
-          <DirectorShort contentId={contentId} recordingId={recordingId} duration={duration} position={position}
+          <DirectorShort key={recordingId} contentId={contentId} recordingId={recordingId} duration={duration} position={position}
             range={shortRange} setRange={setShortRange} setPoint={setPoint} play={playShort} seek={seek} onSaved={onTracksSaved}
             analysisList={analysisList} harmonyList={harmonyList} renderHost={shortHost}
             gpuRunning={gpuRunning} hasSelectedTranscripts={selectedTranscripts.length > 0}
@@ -672,7 +683,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
               activities[id]?.revision === revision && activities[id].recording?.fileId === recordingId)} />
       </DirectorRow>}
     {transcriptTracks.length > 0 && <DirectorRow title="Transcript placement">
-      <p className="director-status-note">Run CPU analysis to place and save the checked transcripts.</p>
+      <p className="director-status-note">The CPU pass places and saves the checked transcripts.</p>
       {transcriptTracks.map(({ id, label }) => <div key={id} className="director-actions">
         <label className="object-editor-check">
           <input type="checkbox" checked={!excludedTranscripts.has(id)} disabled={matching || busy}
@@ -760,13 +771,14 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   </>;
 }
 
-function Timeline({ duration, position, groups, sources, seek, shortRange, setShortRange, setPoint, seekControls, onPlaybackKey }: {
+function Timeline({ duration, position, groups, sources, seek, shortRange, setShortRange, setPoint, seekControls, playbackFocus, shortcutsActive }: {
   duration: number; position: number; groups: LaneGroup[]; sources: TimelineSources; seekControls: ReactNode;
   seek: (time: number) => void; shortRange: ShortRange; setShortRange: (value: ShortRange) => void;
   setPoint: SetSelectionPoint;
-  onPlaybackKey: (event: KeyboardEvent<HTMLButtonElement>) => void;
+  playbackFocus: PlaybackFocus; shortcutsActive: boolean;
 }) {
   const timelineId = useId();
+  const shortcutGuide = useRef<HTMLDivElement>(null);
   const [expandedLanes, setExpandedLanes] = useState<Set<string>>(() => new Set());
   const [zoom, setZoom] = useState<Range | null>(null);
   const [selection, setSelection] = useState<Range | null>(null);
@@ -867,7 +879,7 @@ function Timeline({ duration, position, groups, sources, seek, shortRange, setSh
       </div>
       <button type="button" className="director-timeline-bar" disabled={duration <= 0}
         aria-label={`Seek in ${label}${description ? ` · ${description}` : ""}`}
-        onKeyDown={onPlaybackKey}
+        {...playbackFocus}
         onPointerDown={(event) => {
           if (!event.isPrimary || event.button !== 0) return;
           event.currentTarget.focus({ preventScroll: true });
@@ -922,19 +934,26 @@ function Timeline({ duration, position, groups, sources, seek, shortRange, setSh
       <button className="button button--quiet" type="button" disabled={outPoint == null}
         onClick={() => { if (outPoint != null) seek(outPoint); }}>Go to Out point</button>
       {zoomed && <button className="button button--quiet" type="button" onClick={() => setZoom(null)}>Full recording</button>}
-      <details className="director-playback-shortcuts">
-        <summary className="button button--quiet">Playback shortcuts</summary>
-        <div>
-          <p>Click the timeline ruler or a track bar, or Tab to it.</p>
-          <dl>
-            <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Back or forward by the skip interval</dd>
-            <dt><kbd>Space</kbd></dt><dd>Play or pause</dd>
-            <dt><kbd>,</kbd> <kbd>.</kbd></dt><dd>Back or forward one frame while paused</dd>
-            <dt><kbd>&lt;</kbd> <kbd>&gt;</kbd></dt><dd>Back or forward five frames while paused</dd>
-            <dt><kbd>I</kbd> <kbd>O</kbd></dt><dd>Set the In or Out point at the playhead</dd>
-          </dl>
-        </div>
-      </details>
+      <div className="director-shortcut-status">
+        <details className="director-playback-shortcuts" onToggle={(event) => {
+          if (event.currentTarget.open) shortcutGuide.current?.focus({ preventScroll: true });
+        }}>
+          <summary className="button button--quiet">Playback shortcuts</summary>
+          <div ref={shortcutGuide} tabIndex={-1} role="region" aria-label="Playback shortcut guide" {...playbackFocus}>
+            <p>Click the video, ruler, or a track bar to use these keys.</p>
+            <dl>
+              <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Back or forward by the skip interval</dd>
+              <dt><kbd>Space</kbd></dt><dd>Play or pause</dd>
+              <dt><kbd>,</kbd> <kbd>.</kbd></dt><dd>Back or forward one frame while paused</dd>
+              <dt><kbd>&lt;</kbd> <kbd>&gt;</kbd></dt><dd>Back or forward five frames while paused</dd>
+              <dt><kbd>I</kbd> <kbd>O</kbd></dt><dd>Set the In or Out point at the playhead</dd>
+            </dl>
+          </div>
+        </details>
+        <small className="director-shortcut-indicator" data-active={shortcutsActive} role="status">
+          {shortcutsActive ? "Shortcuts active" : "Shortcuts inactive"}
+        </small>
+      </div>
     </div>}
     {duration > 0 && <div>
       <div className="director-timeline-tools director-range-tools" role="group" aria-label="Time range">
@@ -968,7 +987,7 @@ function Timeline({ duration, position, groups, sources, seek, shortRange, setSh
         onClick={() => setExpandedLanes(new Set())}>Collapse all</button>
     </div>
     {duration > 0 && <button type="button" className="director-timeline-labels" aria-label="Timeline ruler"
-      onKeyDown={onPlaybackKey} onClick={(event) => {
+      {...playbackFocus} onClick={(event) => {
         event.currentTarget.focus({ preventScroll: true });
         if (event.detail > 0) seek(timeAtPointer(event));
       }}><span>{timelineTime(left)}</span><span>{timelineTime(right)}</span></button>}

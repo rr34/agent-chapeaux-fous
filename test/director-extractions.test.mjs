@@ -97,15 +97,15 @@ test("Agent Director recovers a verified receipt without a RunPod job ID", async
   await assert.rejects(dualService.receipt({ ...input, screenCrop: { ...screenCrop, width: 2398 } }), /did not match/u);
 });
 
-test("Agent Director routes a recovered transcript to transcription finalization", async () => {
-  const input = { requestId, keys: { receipt: "job/result.json" }, sourceFileId: 24 };
+test("Director recovers a transcript even when RunPod status is unavailable", async () => {
+  const input = { requestId, keys: { receipt: "job/result.json" }, sourceFileId: 24, providerEndpointId: "gpu", providerJobId: "job-1" };
   const receipt = { version: 1, requestId, durationMs: 1400, wordCount: 2,
     transcript: { bytes: 450, sha256: "b".repeat(64) } };
   const body = Buffer.from(JSON.stringify(receipt));
-  const service = new DirectorExtractions({ r2: {
-    async stat() { return { byte_size: body.length }; },
-    async open() { return [body]; },
-  } });
+  const service = new DirectorExtractions({
+    runpodGpu: { endpointId: "gpu", async status() { throw new Error("RunPod unavailable"); } },
+    r2: { async stat() { return { byte_size: body.length }; }, async open() { return [body]; } },
+  });
   service.finishTranscription = async (id, submitted, result) => ({ id, submitted, result });
   assert.deepEqual(await service.refresh({
     template: "director-transcription-v1", video_job_id: "26", input_json: JSON.stringify(input),
@@ -113,8 +113,9 @@ test("Agent Director routes a recovered transcript to transcription finalization
   await assert.rejects(service.receipt({ ...input, requestId: "wrong" }, true), /did not match the submitted job/u);
 });
 
-test("transcription verifies the staged bytes and commits the track before removing R2 staging", async () => {
+test("transcription preserves RunPod timings when it verifies and commits the staged result", async () => {
   const input = { requestId, sourceFileId: 24, sourceFilename: "voice.wav",
+    providerEndpointId: "gpu", providerJobId: "job-1",
     keys: { transcript: "job/transcript.json", receipt: "job/result.json" } };
   const payload = { version: 1, requestId, sourceAudioFileId: 24, timebase: "audio_elapsed_ms",
     durationMs: 1200, text: "", segments: [] };
@@ -125,13 +126,25 @@ test("transcription verifies the staged bytes and commits the track before remov
   let row = { video_job_id: 9, content_id: 4, template: "director-transcription-v1",
     status: "rendering", input_json: JSON.stringify(input) };
   let committed = false;
+  let receiptReady = false;
+  let providerStatus = { status: "IN_QUEUE", delayTime: 100, executionTime: 0 };
   const removed = [];
   const database = {
     exec(sql) { if (sql === "COMMIT") committed = true; },
-    prepare() { return { run: (json) => { row = { ...row, status: "complete", input_json: json }; } }; },
+    prepare(sql) {
+      return {
+        all: () => [row],
+        run(json) {
+          if (sql.includes("JSON_SET")) {
+            row.input_json = JSON.stringify({ ...JSON.parse(row.input_json), runpod: JSON.parse(json) });
+          } else if (sql.includes("UPDATE video_jobs")) row = { ...row, status: "complete", input_json: json };
+        },
+      };
+    },
   };
   const director = new DirectorExtractions({
     store: { requireReady: () => database },
+    runpodGpu: { endpointId: "gpu", async status() { return providerStatus; } },
     tracks: {
       attachAudio: (contentId, fileId) => assert.deepEqual([contentId, fileId], [4, 24]),
       saveTranscription: (fileId, _label, data) => {
@@ -148,18 +161,27 @@ test("transcription verifies the staged bytes and commits the track before remov
   });
   director.recordEvent = () => {};
   director.row = () => row;
+  director.receipt = async () => receiptReady ? receipt : null;
   await assert.rejects(director.finishTranscription(9, input, {
     ...receipt, transcript: { ...receipt.transcript, sha256: "f".repeat(64) },
   }), /integrity/u);
   assert.equal(committed, false);
-  const job = await director.finishTranscription(9, input, receipt);
+  assert.deepEqual((await director.status(9, true)).runpod, { status: "IN_QUEUE" });
+  providerStatus = { status: "IN_PROGRESS", delayTime: 0, executionTime: "unknown" };
+  assert.deepEqual((await director.status(9, true)).runpod, { status: "IN_PROGRESS", delayMs: 0 });
+  providerStatus = { status: "COMPLETED", executionTime: 12123, output: { private: "worker output" } };
+  receiptReady = true;
+  const job = await director.status(9, true);
   assert.equal(job.trackId, 19);
   assert.equal(job.transcriptFileId, null);
+  assert.deepEqual(job.runpod, { status: "COMPLETED", delayMs: 0, executionMs: 12123 });
+  assert.deepEqual(director.list(4, true)[0].runpod, job.runpod);
   assert.deepEqual(removed, Object.values(input.keys));
 });
 
-test("the combined pass saves two video crops, one WAV, the transcript, and keyboard candidates", async () => {
+test("the combined pass saves activity for the recording and both crops on their own clocks", async () => {
   const input = { requestId, sourceFileId: 42, sourceFilename: "source.mp4", transcribe: true, detectActivity: true,
+    perVideoActivity: true,
     screenCrop: { x: 0, y: 0, width: 8, height: 6, sourceWidth: 12, sourceHeight: 8 },
     keyboardSync: {
       trackId: 78, trackRevision: 2,
@@ -171,9 +193,13 @@ test("the combined pass saves two video crops, one WAV, the transcript, and keyb
   const bytes = Buffer.from(JSON.stringify(payload));
   const result = {
     face: { bytes: 80 }, audio: { bytes: 90 }, sourceDurationMs: 8000, faceDurationMs: 8000,
-    screen: { bytes: 110, width: 8, height: 6, durationMs: 8000 },
+    screen: { bytes: 110, width: 8, height: 6, durationMs: 7500 },
     audioDurationMs: 7900, audioStartMs: 100, width: 4, height: 4,
-    videoActivity: { version: 1, coverageMs: [0, 8000], stillRangesMs: [[1000, 8000]] },
+    videoActivities: {
+      source: { version: 1, coverageMs: [0, 8000], stillRangesMs: [[1000, 8000]] },
+      face: { version: 1, coverageMs: [0, 8000], stillRangesMs: [] },
+      screen: { version: 1, coverageMs: [0, 7500], stillRangesMs: [[0, 7500]] },
+    },
     syncMatches: { first: [{ keyboardUs: 10_000, sourceUs: 190_000, score: 0.8 }], last: [], checks: [] },
     transcription: { version: 1, requestId, durationMs: 7900, wordCount: 0,
       transcript: { bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") } },
@@ -222,7 +248,11 @@ test("the combined pass saves two video crops, one WAV, the transcript, and keyb
   assert.deepEqual([job.faceFileId, job.screenFileId, job.audioFileId], [44, 45, 46]);
   assert.deepEqual(registered.map(({ originalFilename }) => originalFilename), ["source-face-crop.mp4", "source-screen-crop.mp4", "source-audio.wav"]);
   assert.equal(job.trackId, 19);
-  assert.deepEqual(job.videoActivity, result.videoActivity);
+  assert.deepEqual(job.videoActivityFiles, [
+    { sourceFileId: 42, crop: null, ...result.videoActivities.source },
+    { sourceFileId: 44, crop: null, ...result.videoActivities.face },
+    { sourceFileId: 45, crop: null, ...result.videoActivities.screen },
+  ]);
   assert.deepEqual(JSON.parse(row.input_json).keyboardSync.matches, result.syncMatches);
   assert.deepEqual(links, [[4, 42, "recording"], [4, 44, "face_crop"], [4, 45, "face_crop"], [4, 46, "extracted_audio"]]);
   assert.deepEqual(removed, ["transcript.json"]);
@@ -262,6 +292,7 @@ test("activity-only extraction persists verified ranges without creating media o
   assert.equal(job.faceFileId, null);
   assert.equal(job.audioFileId, null);
   assert.deepEqual(job.videoActivity, activity);
+  assert.deepEqual(job.videoActivityFiles, [{ sourceFileId: 42, crop: null, ...activity }]);
   assert.deepEqual(director.list(4)[0].videoActivity, { version: 1, coverageMs: [1000, 60_000] });
   assert.deepEqual((await director.status(9)).videoActivity, activity);
 });
@@ -373,12 +404,59 @@ test("audio analysis verifies, stores searchable chunks, and deletes only stagin
   assert.equal(files.get(1).purged_at_utc, undefined);
   assert.equal(removed.length, 5);
 
+  const partial = { ...input, tools: ["scipy"], keys: { audio: "audio.wav", receipt: "result.json", scipy: "scipy.json" } };
+  row = { ...row, video_job_id: 11, status: "rendering", input_json: JSON.stringify(partial) };
+  const selected = await service.finishAudioAnalysis(11, partial, { ...receipt, artifacts: { scipy: artifacts.scipy } });
+  assert.deepEqual(selected.tools, ["scipy"]);
+  assert.deepEqual(Object.keys(selected.artifacts), ["scipy"]);
+  assert.deepEqual((await service.compareAudioAnalysis(11, 364)).measurements.map(({ tool }) => tool), ["scipy"]);
+  assert.throws(() => service.downloadAudioAnalysis(11, "ffmpeg"), /unavailable/u);
+});
+
+test("audio analysis submits only missing selections and reuses the saved WAV", async () => {
+  const audioNormalization = { integratedLufs: null, targetLufs: -16, gainDb: 0 };
+  const timing = { sourceDurationMs: 3000, audioDurationMs: 2900, audioStartMs: 100 };
+  const row = { video_job_id: 9, template: "director-audio-analysis-v1", status: "complete", input_json: JSON.stringify({
+    sourceFileId: 42, audioFileId: 51, timing, audioNormalization, analysis: { storage: "metadata", artifacts: { ffmpeg: {} } },
+  }) };
+  const database = {
+    exec() {},
+    prepare(sql) {
+      return {
+        get: () => sql.includes("INSERT INTO video_jobs") ? { video_job_id: 10 } : { primary_file_id: 42 },
+        run() {},
+      };
+    },
+  };
+  const service = new DirectorExtractions({
+    store: { requireReady: () => database },
+    ledger: { file: (id) => ({
+      storage_provider: "r2", storage_bucket: "test", storage_path: String(id), byte_size: 1000,
+      media_kind: id === 42 ? "video" : "audio", mime_type: id === 42 ? "video/mp4" : "audio/wav",
+      sha256: "a".repeat(64),
+    }) },
+    r2: { bucket: "test", stat: async () => ({ byte_size: 1000 }), signDownload: async (key) => key,
+      signUpload: async (key) => ({ url: key }) },
+  });
+  service.audioAnalysisRows = () => [row];
+  service.workerForSubmission = () => ({ endpointId: "cpu" });
+  service.recordEvent = () => {};
+  const submitted = [];
+  service.submit = async (...args) => { submitted.push(args[2]); return { id: args[0] }; };
+  const options = { requestId, contentId: 4, sourceFileId: 42 };
+  assert.equal((await service.createAudioAnalysis({ ...options, tools: ["ffmpeg"] })).id, 9);
+  assert.equal(submitted.length, 0);
+  assert.equal((await service.createAudioAnalysis({ ...options, tools: ["ffmpeg", "scipy"] })).id, 10);
+  assert.deepEqual(submitted[0].tools, ["scipy"]);
+  assert.equal(submitted[0].audioSource.fileId, 51);
+  assert.deepEqual(Object.keys(submitted[0].outputUrls), ["audio", "receipt", "scipy"]);
 });
 
 test("short render uses saved analysis, takes corrected words from the selected range, and saves the export", async () => {
   let job;
   let receipt;
   let metadata = false;
+  const measurementJobs = new Map();
   const submissions = [];
   const links = [];
   const track = { kind: "speech", revision: 3, data: { recording: { fileId: 42, audioStartMs: 1000 }, segments: [
@@ -412,6 +490,7 @@ test("short render uses saved analysis, takes corrected words from the selected 
           get(...values) {
             if (sql.includes("FROM content_items")) return { primary_file_id: 42 };
             if (sql.includes("SELECT original_text FROM content_metadata_tracks")) {
+              measurementJobs.set(values[1], values[0]);
               return { original_text: " ".repeat(400) + (" [1]".padEnd(127) + "\n").repeat(2048) };
             }
             if (sql.includes("INSERT INTO video_jobs")) {
@@ -433,13 +512,15 @@ test("short render uses saved analysis, takes corrected words from the selected 
   const artifacts = { ffmpeg: { fileId: 51, frameDataOffset: 400 }, scipy: { fileId: 52, frameDataOffset: 410 },
     librosa: { fileId: 53, frameDataOffset: 420 }, analyserNode: { fileId: 54, frameDataOffset: 430 } };
   service.audioAnalysisRows = (sourceFileId, id) => {
-    assert.deepEqual([sourceFileId, id], [42, 18]);
-    return [{ video_job_id: id, status: "complete", input_json: JSON.stringify({ audioFileId: 50,
+    assert.equal(sourceFileId, 42);
+    const report = (jobId, tools) => ({ video_job_id: jobId, status: "complete", input_json: JSON.stringify({ audioFileId: 50,
       timing: { audioStartMs: 1000, audioDurationMs: 799000 }, analysis: {
         grid: { frameCount: 12485, hopMs: 64, rowBytes: 128 },
-        ...(metadata ? { storage: "metadata", artifacts: Object.fromEntries(Object.keys(artifacts).map((tool) =>
+        ...(metadata ? { storage: "metadata", artifacts: Object.fromEntries(tools.map((tool) =>
           [tool, { columns: ["value"], frameDataOffset: 400 }])) } : { artifacts }),
-      } }) }];
+      } }) });
+    const first = report(18, ["ffmpeg", "scipy"]);
+    return id ? [first] : [first, report(19, ["librosa", "analyserNode"])];
   };
   const readJob = service.row.bind(service);
   service.row = (id, kind, lock) => id === 18 ? service.audioAnalysisRows(42, id)[0] : readJob(id, kind, lock);
@@ -467,6 +548,7 @@ test("short render uses saved analysis, takes corrected words from the selected 
   assert.equal(submissions[1].analysis.firstFrame, 116);
   assert.equal(submissions[1].analysis.artifacts, undefined);
   assert.deepEqual(submissions[1].analysis.measurements.ffmpeg, Array.from({ length: 50 }, () => [1]));
+  assert.deepEqual(Object.fromEntries(measurementJobs), { ffmpeg: 18, scipy: 18, librosa: 19, analyserNode: 19 });
 
 });
 
@@ -550,7 +632,7 @@ test("status polls the submission endpoint after an endpoint change and keeps le
     runpod: makeWorker("cpu-endpoint"), runpodGpu: makeWorker("new-gpu-endpoint"),
     runpodForEndpoint: makeWorker, r2: { stat: async () => null },
   });
-  const input = { providerJobId: "run-1", keys: { receipt: "job/result.json" } };
+  const input = { providerJobId: "run-1", keys: { receipt: "job/result.json" }, runpod: { status: "IN_PROGRESS" } };
   const row = { template: "director-transcription-v1", video_job_id: 99, status: "rendering" };
   await director.refresh({ ...row, input_json: JSON.stringify(input) });
   await director.refresh({ ...row, input_json: JSON.stringify({ ...input, providerEndpointId: "previous-gpu-endpoint" }) });

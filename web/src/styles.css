@@ -568,6 +568,10 @@ button.editable-object-content:focus-visible, button.todo-item-content:focus-vis
   align-items: baseline; gap: 10px; padding: 4px 0; font-size: 13px;
 }
 .director-job-source, .director-job-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.director-analysis-options { display: grid; gap: 7px; list-style: none; margin: 0; padding: 0; }
+.director-analysis-options li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.director-analysis-options label:has(input:disabled):not(:has(.director-analysis-saved)) { color: var(--muted); }
+.director-analysis-saved { color: #216440; }
 .director-audio-comparison { overflow-x: auto; }
 .director-audio-comparison table { width: 100%; text-align: left; font-size: 13px; }
 .director-audio-comparison caption { text-align: left; }
@@ -576,6 +580,7 @@ button.editable-object-content:focus-visible, button.todo-item-content:focus-vis
 .director-audio-comparison dl div { display: flex; gap: 8px; justify-content: space-between; }
 .director-audio-comparison dd { margin: 0; font-variant-numeric: tabular-nums; }
 .director-job-detail { display: flex; align-items: baseline; min-width: 0; gap: 8px; }
+.director-gpu-job .director-job-detail { flex-wrap: wrap; }
 .director-job-detail a, .director-job-toggle { flex: none; }
 .director-job-detail a { white-space: nowrap; }
 .director-job-status { font-weight: 600; }
@@ -1245,7 +1250,6 @@ button.request-object-reference { display: inline; margin: 0; padding: 0; appear
 
 .director-placement { display: grid; gap: 6px; padding-block: 8px; border-bottom: 1px solid var(--line); }
 .director-placement pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.director-ocr-snapshots pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24rem; overflow: auto; }
 .director-screen-matches { display: grid; gap: 8px; margin: 0; padding-inline-start: 20px; overflow-wrap: anywhere; }
 .director-screen-matches p { margin-block: 0 4px; }
 .director-recording { display: grid; gap: 10px; min-width: 0; }
@@ -1304,7 +1308,13 @@ button.request-object-reference { display: inline; margin: 0; padding: 0; appear
   width: 8ch; box-sizing: content-box; padding: 5px 7px; font-variant-numeric: tabular-nums;
 }
 .director-seek-tools .button, .director-range-tools .button { min-height: 32px; padding: 5px 8px; font-size: 12px; }
-.director-playback-shortcuts { position: relative; }
+.director-shortcut-status { display: flex; align-items: flex-start; gap: 6px; min-width: 0; }
+.director-shortcut-indicator {
+  align-self: flex-start; margin-block: 6px; padding: 2px 5px; border-radius: 4px;
+  color: var(--muted); font-size: 12px; white-space: nowrap;
+}
+.director-shortcut-indicator[data-active="true"] { color: var(--olive-dark); background: var(--olive-soft); font-weight: 700; }
+.director-playback-shortcuts { position: relative; min-width: 0; }
 .director-playback-shortcuts > summary { display: list-item; cursor: pointer; }
 .director-playback-shortcuts > div {
   position: absolute; z-index: 2; inset-inline-end: 0; width: max-content; max-width: min(300px, calc(100vw - 3rem));
@@ -1315,8 +1325,8 @@ button.request-object-reference { display: inline; margin: 0; padding: 0; appear
 .director-playback-shortcuts dl { display: grid; grid-template-columns: auto 1fr; gap: 5px 10px; margin: 0; }
 .director-playback-shortcuts dd { margin: 0; }
 @media (max-width: 640px) {
-  .director-playback-shortcuts[open] { flex-basis: 100%; }
-  .director-playback-shortcuts > div { position: static; }
+  .director-shortcut-status:has(details[open]) { flex-basis: 100%; }
+  .director-playback-shortcuts > div { position: static; width: auto; max-width: 100%; }
 }
 .director-timeline-lane { display: grid; grid-template-columns: var(--director-lane-label-width) minmax(0, 1fr); align-items: center; gap: 10px; }
 .director-timeline-lane-label { display: grid; grid-template-columns: 18px auto minmax(0, 1fr); align-items: start; gap: 6px; overflow-wrap: anywhere; }
@@ -1356,7 +1366,10 @@ button.director-source-status:focus-visible { outline: 2px solid var(--accent); 
   padding: 0; border: 0; background: none; cursor: crosshair; color: var(--muted); font-variant-numeric: tabular-nums;
 }
 .director-timeline-bar { position: relative; cursor: crosshair; padding: 0; min-height: 24px; overflow: hidden; touch-action: pan-y; user-select: none; }
-.director-timeline-labels:focus, .director-timeline-bar:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+.director-timeline-labels:focus, .director-timeline-bar:focus,
+.director-player-layout > video:focus, .director-playback-shortcuts > div:focus {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
 .director-timeline-bar:disabled { cursor: default; }
 .director-timeline-bar i { position: absolute; pointer-events: none; top: 0; bottom: 0; }
 .director-timeline-coverage { background: currentColor; opacity: .20; }

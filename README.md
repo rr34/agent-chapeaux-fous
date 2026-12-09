@@ -1713,10 +1713,12 @@ Director reports the measured loudness and gain, or 0 dB gain if the track
 has no measurable loudness. Normalization preserves the WAV timing and
 applies to the derivative.
 
-**Run CPU analysis** runs the four audio analyzers on the full main source
-video. It reuses the saved normalized WAV from the extraction pass when
-available, or extracts and normalizes the recording on demand. FFmpeg, SciPy,
-librosa, and Chromium AnalyserNode upload their JSON measurements to
+**Run CPU analysis** runs the checked audio analyzers across the full main
+recording. FFmpeg, SciPy, librosa, and Chromium AnalyserNode are selected by
+default. Saved measurements are marked **Saved** and skipped in later runs.
+The worker reuses the saved normalized WAV from extraction or an earlier
+analysis when available, or extracts and normalizes the recording on demand.
+The selected analyzers upload their JSON measurements to
 temporary R2 keys with a size and hash receipt. Director verifies the
 uploads, commits the original text in time-indexed chunks on the source
 video's metadata, then removes the staging objects. Only the WAV gets a
@@ -1727,9 +1729,10 @@ Completed analysis is reusable for the same recording. For older jobs,
 **Move analysis files to metadata** verifies and imports their existing
 JSON before retiring those Files entries and removing the R2 copies.
 
-**Analyze short harmony** under **3D speech shorts** runs on the selected
-short range. The harmony worker reads that range of the main recording's audio
-and measures
+**Music harmony analysis** is optional and starts unchecked. It uses the
+marked In/Out range or the full recording when both points are unset.
+Its input must be between one second and eight minutes. The worker reads
+that range of the main recording's audio and measures
 the 12 pitch classes, 252 constant-Q bins from C1 through B7 at three bins
 per semitone, up to eight spectral peaks in Hz per frame, and RMS level.
 Frame timestamps use the recording clock. Director estimates a consistent
@@ -1743,7 +1746,14 @@ searchable recording metadata and removes the temporary R2 uploads
 after committing. This analysis can run independently of speech analysis
 and video generation.
 
-**Transcribe stored audio** runs multilingual Whisper `large-v3` in FP16
+**Run GPU pass** submits Whisper and Screen OCR as separate jobs on the GPU
+endpoint. Both are selected by default when needed. Uncheck either job to run
+the other on its own. Only selected jobs require their source files. Director
+reuses an existing speech transcript for the same audio. The GPU pass shows
+job status and the queue delay and execution time reported by RunPod.
+Use the timeline tracks to review or download the results.
+
+**Whisper audio transcription** runs multilingual Whisper `large-v3` in FP16
 on the GPU RunPod endpoint. Director defaults to extracted audio from the
 current recording when available. The GPU worker loads the model from the
 RunPod cache or downloads it on first use. Crop and audio extraction, video
@@ -1781,13 +1791,13 @@ Director commits text to metadata before
 removing the temporary R2 uploads. Crop extraction still uses the
 standard CPU worker when selected by itself.
 
-**Detect video activity** compares downscaled frames twice per second and
-records spans of at least five seconds with little visual change. When
-combined with **Extract a crop**, it analyzes that rectangle on the same
-downloaded recording. On its own, it can analyze the full frame or a
-drawn region on any attached source video. The worker writes a versioned
-report with the analyzed coverage and ranges on that video's clock. Director
-validates and saves it with the job. Each video lane shows its own latest scan,
+**Detect video activity** in the first CPU pass compares downscaled frames
+twice per second and records spans of at least five seconds with little visual
+change. The default pass scans each attached source video. When it creates
+face or screen crops, the same job scans the full recording and the new local
+crop files. To scan a single attached video or a drawn region, select it
+for an activity-only run. Each report uses its video's own clock.
+Director validates and saves the reports with their jobs. Each video lane shows its own latest scan,
 mapped onto the master clock when the video's offset is known. Change the minimum review duration from its default of
 60 seconds or seek to a range without another RunPod job.
 
@@ -1831,12 +1841,13 @@ The timeline shows media
 coverage and track activity, with short extensions outside the recording
 for aligned activity. Click a lane to seek, or drag across a lane to zoom
 all lanes to that time range. The Director time fields use minutes and seconds
-with millisecond precision. Focusing the ruler or a track bar enables the
-keys listed in **Playback shortcuts**. Frame stepping reads MP4 sample timing
+with millisecond precision. Open **Playback shortcuts** or focus the main
+video, the ruler, or a track bar to enable Director's playback keys. The
+indicator shows when the shortcuts are active. Frame stepping reads MP4 sample timing
 through bounded byte ranges on the existing authenticated preview route.
 The **In** and **Out** fields in **Time range** accept total minutes and
 seconds or plain seconds. For example, `70:00` becomes `70:00.000` and
-`110.1` becomes `1:50.100`. With the ruler or a track focused, press
+`110.1` becomes `1:50.100`. With playback shortcuts active, press
 **I** or **O** to set that point at the playhead. **Go to In point** and
 **Go to Out point** seek to the marked times. **Show range** fits the
 timeline to the marked segment. **Full recording** restores the full view.
@@ -1862,7 +1873,7 @@ item using it. Its source audio stays in the Library.
 Set them at the playhead, enter exact times, or use the visible range.
 The points stay anchored while the timeline zooms, and **Play selection**
 previews the segment on the recording.
-After the recording's audio analysis completes, choose a speech transcript
+After all four audio measurements are saved, choose a speech transcript
 aligned to that recording and render 1 to 120 seconds. The CPU RunPod worker
 reads the requested video and normalized audio ranges from R2. Director
 sends only the saved measurement rows overlapping that range. Remotion renders the footage
