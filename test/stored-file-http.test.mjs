@@ -39,6 +39,20 @@ test("stored browser files redirect directly to R2 without proxying the bytes", 
   });
 });
 
+test("frame timing reads proxy only a bounded byte range", async () => {
+  const valid = fixture({ headers: { range: "bytes=1-3" } });
+  await valid.serve({ maxProxyRangeBytes: 3 });
+  assert.equal(valid.response.status, 206);
+  assert.deepEqual(valid.state(), { signed: undefined, range: { start: 1, end: 3 }, bytes: "abc" });
+  for (const headers of [{}, { range: "bytes=1-4" }]) {
+    const invalid = fixture({ headers });
+    await invalid.serve({ maxProxyRangeBytes: 3 });
+    assert.equal(invalid.response.status, 416);
+    assert.equal(invalid.state().range, undefined);
+    assert.equal(invalid.state().signed, undefined);
+  }
+});
+
 test("bearer clients opt in via URL resolution so their credentials never reach R2", async () => {
   const headers = { authorization: "Bearer private-device-key", range: "bytes=1-3" };
   const legacy = fixture({ headers });

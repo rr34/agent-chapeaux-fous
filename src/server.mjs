@@ -1944,7 +1944,9 @@ const server = http.createServer(async (request, response) => {
         sendJson(response, 404, { error: "This file has no media preview." });
         return;
       }
-      await sendStoredFile(request, response, file, { disposition: preview ? "inline" : "attachment" });
+      const frameIndex = preview && file.mime_type === "video/mp4" && url.searchParams.get("delivery") === "frame-index";
+      await sendStoredFile(request, response, file, { disposition: preview ? "inline" : "attachment",
+        maxProxyRangeBytes: frameIndex ? 4 * 1024 ** 2 : 0 });
       return;
     }
     const keyboardTextRoute = /^\/api\/content-items\/(\d+)\/keyboard-text$/u.exec(url.pathname);

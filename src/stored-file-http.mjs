@@ -22,7 +22,7 @@ export function byteRange(header, size) {
 export async function writeStoredFile({ request, response, file, fileStorage, publicUrl, sendJson }, {
   missingMessage = "The stored file is missing", disposition = "attachment",
   fallbackType = "application/octet-stream", fallbackName = `file-${file.file_id}`,
-  remainingSeconds = Infinity,
+  remainingSeconds = Infinity, maxProxyRangeBytes = 0,
 } = {}) {
   const requestUrl = new URL(request.url, publicUrl);
   const delivery = requestUrl.searchParams.get("delivery");
@@ -40,7 +40,13 @@ export async function writeStoredFile({ request, response, file, fileStorage, pu
   }
   // Existing device clients may forward bearer headers across redirects.
   // Updated device clients resolve a URL first and omit credentials on R2.
-  if (delivery === "url" || !request.headers.authorization) {
+  const range = byteRange(request.headers.range, stat.size);
+  if (maxProxyRangeBytes && (!range || range.end - range.start + 1 > maxProxyRangeBytes)) {
+    response.writeHead(416, { "Content-Range": `bytes */${stat.size}` });
+    response.end();
+    return;
+  }
+  if (!maxProxyRangeBytes && (delivery === "url" || !request.headers.authorization)) {
     const expiresInSeconds = Math.min(remainingSeconds, disposition === "inline" ? 2 * 60 * 60 : 15 * 60);
     const direct = expiresInSeconds >= 1 ? await fileStorage.directDownload(file, {
       expiresInSeconds,
@@ -58,7 +64,6 @@ export async function writeStoredFile({ request, response, file, fileStorage, pu
       return;
     }
   }
-  const range = byteRange(request.headers.range, stat.size);
   if (range === false) {
     response.writeHead(416, {
       "Content-Range": `bytes */${stat.size}`,

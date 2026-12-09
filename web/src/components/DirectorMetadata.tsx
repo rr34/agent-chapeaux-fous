@@ -174,7 +174,7 @@ export function DirectorTextImport({ endpoint, onSaved, sourceKind }: {
         <label>Name (optional)<input value={label} onChange={(event) => setLabel(event.target.value)} maxLength={255} disabled={busy} /></label>
         <label>Import text file<input ref={fileInput} type="file" accept=".txt,.log,.json,.jsonl,.ndjson"
           disabled={busy || Boolean(paste)} onChange={(event) => setFilename(event.target.files?.[0] ?? null)} /></label>
-        <label>Paste text<textarea rows={4} value={paste} disabled={busy || Boolean(filename)}
+        <label className="director-text-paste">Paste text<textarea rows={sourceKind === "transcript" ? 14 : 4} value={paste} disabled={busy || Boolean(filename)}
           onChange={(event) => setPaste(event.target.value)} /></label>
       </div>
     </form>;

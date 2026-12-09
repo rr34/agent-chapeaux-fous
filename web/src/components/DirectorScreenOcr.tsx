@@ -64,17 +64,18 @@ export function DirectorScreenOcr({ crops, list, onSaved }: {
     if (fresh.status === "complete") void onSaved();
   }, [active?.id, update.data, setJobs, onSaved]);
 
+  if (!crop) return null;
+
   return <section className="director-operation" aria-label="Screen text recognition">
     <div className="director-actions" aria-live="polite">
-      {crops.length > 1 && <label>Screen crop<select value={crop?.fileId} onChange={(event) => {
+      {crops.length > 1 && <label>Screen crop<select value={crop.fileId} onChange={(event) => {
         setSelected(Number(event.target.value));
       }}>
         {crops.map(({ fileId, title, filename }) => <option value={fileId} key={fileId}>{title || filename || `Screen crop #${fileId}`}</option>)}
       </select></label>}
-      {crops.length === 1 && crop && <span>{crop.title || crop.filename || `Screen crop #${crop.fileId}`}</span>}
+      {crops.length === 1 && <span>{crop.title || crop.filename || `Screen crop #${crop.fileId}`}</span>}
       {active && <span>{active.status === "preparing" ? "Submitting to RunPod…" : "Recognizing screen text on RunPod…"}</span>}
-      {!crop && <span className="object-editor-note">Upload or extract a screen video to recognize its text.</span>}
-      {crop && list.data?.configured === false && <span className="object-editor-note">Configure the RunPod GPU endpoint.</span>}
+      {list.data?.configured === false && <span className="object-editor-note">Configure the RunPod GPU endpoint.</span>}
       {result && job && <>
         <span>{result.snapshots} screen text snapshots saved</span>
         {result.snapshots > 0 && <button className="button button--quiet" type="button" aria-expanded={review === job.id}
@@ -86,6 +87,6 @@ export function DirectorScreenOcr({ crops, list, onSaved }: {
       {job?.error || String(list.error ?? update.error)}
     </p>}
     {job && result && review === job.id && <ScreenOcrReview key={job.id} id={job.id} pages={result.pages}
-      savedOffsetMs={job.sourceOffsetMs ?? 0} currentOffsetMs={crop?.sourceOffsetMs ?? null} />}
+      savedOffsetMs={job.sourceOffsetMs ?? 0} currentOffsetMs={crop.sourceOffsetMs} />}
   </section>;
 }

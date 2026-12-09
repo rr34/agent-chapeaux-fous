@@ -1826,7 +1826,10 @@ revisions with placements and review status. The timeline shows media
 coverage and track activity, with short extensions outside the recording
 for aligned activity. Click a lane to seek, or drag across a lane to zoom
 all lanes to that time range. The Director time fields use minutes and seconds
-with millisecond precision. The **Time range** row accepts total minutes and
+with millisecond precision. Focusing the ruler or a track bar enables the
+keys listed in **Playback shortcuts**. Frame stepping reads MP4 sample timing
+through bounded byte ranges on the existing authenticated preview route.
+The **Time range** row accepts total minutes and
 seconds or plain seconds. For example, `70:00` becomes `70:00.000` and
 `110.1` becomes `1:50.100`. Use the playhead to fill either field.
 **Full recording** restores

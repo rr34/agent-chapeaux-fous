@@ -1,6 +1,7 @@
 import { formatDirectorTime, normalizeDirectorTime, parseDirectorTime } from "../director-time";
+import { createDirectorFrameIndex } from "../director-frames";
 import { DirectorTimeInput } from "./DirectorTimeInput";
-import { useEffect, useRef, useState, useId, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, useId, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { keyboardClock, type Anchor } from "../../../src/director-keyboard-clock.mjs";
 import { api } from "../api";
@@ -132,6 +133,10 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   const [minimumStillTime, setMinimumStillTime] = useState("1:00.000");
   const [stillLimit, setStillLimit] = useState(20);
   const video = useRef<HTMLVideoElement>(null);
+  const frameIndex = useRef<ReturnType<typeof createDirectorFrameIndex> | null>(null);
+  const frameSteps = useRef<Promise<void> | null>(null);
+  const seekVersion = useRef(0);
+  const [playbackError, setPlaybackError] = useState("");
   const pendingSeek = useRef<number | null>(null);
   const previewEnd = useRef<number | null>(null);
   const [activities, setActivities] = useState<Record<number, Activity>>({});
@@ -168,6 +173,14 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   const currentAlignment = alignment && keyboardTracks.some((track) => track.id === alignment.trackId
     && (alignment.trackRevision == null || (track.timingRevision ?? track.revision) === alignment.trackRevision)) ? alignment : undefined;
   const savedClock = currentAlignment && keyboardClock(currentAlignment);
+
+  useEffect(() => () => {
+    frameIndex.current?.dispose();
+    frameIndex.current = null;
+    frameSteps.current = null;
+    seekVersion.current += 1;
+    pendingSeek.current = null;
+  }, [recordingId]);
 
   useEffect(() => {
     if (deletedTrackId == null && !detachedTrackIds.length) return;
@@ -229,8 +242,12 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [pendingId, updateJobs, onReload]);
 
-  function seek(us: number) {
+  function seek(us: number, frameStep = false) {
     if (!video.current) return;
+    if (!frameStep) {
+      seekVersion.current += 1;
+      frameSteps.current = null;
+    }
     previewEnd.current = null;
     const time = Math.max(0, duration > 0 ? Math.min(duration, us) : us) / usPerSecond;
     if (video.current.readyState > 0) video.current.currentTime = time;
@@ -243,6 +260,57 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
     if (!player || !canSkip) return;
     const currentUs = Math.round((pendingSeek.current ?? player.currentTime) * usPerSecond);
     seek(currentUs + direction * skipUs);
+  }
+
+  function stepFrames(count: number) {
+    const player = video.current;
+    if (!recordingId || !player?.paused || !Number.isFinite(player.duration) || player.duration <= 0) return;
+    const version = seekVersion.current;
+    const run = async () => {
+      if (version !== seekVersion.current || video.current !== player || !player.paused) return;
+      const time = player.currentTime;
+      frameIndex.current ??= createDirectorFrameIndex(recordingId);
+      try {
+        const target = await frameIndex.current.step(time, count, player.duration);
+        if (version === seekVersion.current && player === video.current && player.paused && player.currentTime === time && target != null) {
+          seek(target, true);
+        }
+      } catch {
+        if (version === seekVersion.current && player === video.current) {
+          frameIndex.current?.dispose();
+          frameIndex.current = null;
+          setPlaybackError("Could not read frame timing for this recording.");
+        }
+      }
+    };
+    const next = (frameSteps.current ?? Promise.resolve()).then(run);
+    frameSteps.current = next;
+    void next.finally(() => { if (frameSteps.current === next) frameSteps.current = null; });
+  }
+
+  function onPlaybackKey(event: KeyboardEvent<HTMLButtonElement>) {
+    const player = video.current;
+    if (!player || event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
+    const key = event.key.toLowerCase();
+    if (![" ", "arrowleft", "arrowright", ",", ".", "<", ">", "i", "o"].includes(key)) return;
+    event.preventDefault();
+    setPlaybackError("");
+    if (key === " ") {
+      if (event.repeat) return;
+      seekVersion.current += 1;
+      frameSteps.current = null;
+      if (player.paused) void player.play().catch(() => setPlaybackError("Could not play the recording."));
+      else player.pause();
+    } else if (key === "arrowleft" || key === "arrowright") {
+      skip(key === "arrowleft" ? -1 : 1);
+    } else if (key === "i" || key === "o") {
+      const time = Math.round((pendingSeek.current ?? player.currentTime) * 1000) * 1000;
+      const bound = Math.min(duration || time, Math.max(0, time));
+      setShortRange(([start, end]) => key === "i" ? [bound, end] : [start, bound]);
+    } else {
+      const direction = key === "," || key === "<" ? -1 : 1;
+      stepFrames(direction * (event.shiftKey || key === "<" || key === ">" ? 5 : 1));
+    }
   }
 
   function seekForReview(us: number) {
@@ -495,7 +563,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   return <>
     {timelineHost && createPortal(<div className="director-recording">
       {recordingId ? <>
-        <video ref={video} controls preload="metadata" aria-label="Main source video" src={`/api/files/${recordingId}/preview`}
+        <video key={recordingId} ref={video} controls preload="metadata" aria-label="Main source video" src={`/api/files/${recordingId}/preview`}
           onLoadedMetadata={(event) => {
             const player = event.currentTarget;
             if (Number.isFinite(player.duration)) setDetectedDuration(Math.round(player.duration * 1000));
@@ -513,7 +581,8 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
             } else setPosition(time);
           }} />
       </> : <p className="object-editor-note">Attach a video source to establish the recording clock.</p>}
-      <Timeline duration={duration} position={position} groups={laneGroups} sources={sources} seek={seek}
+      {playbackError && <p className="inline-error" role="alert">{playbackError}</p>}
+      <Timeline duration={duration} position={position} groups={laneGroups} sources={sources} seek={seek} onPlaybackKey={onPlaybackKey}
         shortRange={shortRange} setShortRange={setShortRange} seekControls={recordingId ? <>
       <button className="button button--quiet" type="button" onClick={() => seek(0)}>Go to start</button>
       <button className="button button--quiet" type="button" disabled={!canSkip} onClick={() => skip(-1)}>
@@ -623,9 +692,10 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   </>;
 }
 
-function Timeline({ duration, position, groups, sources, seek, shortRange, setShortRange, seekControls }: {
+function Timeline({ duration, position, groups, sources, seek, shortRange, setShortRange, seekControls, onPlaybackKey }: {
   duration: number; position: number; groups: LaneGroup[]; sources: TimelineSources; seekControls: ReactNode;
   seek: (time: number) => void; shortRange: ShortRange; setShortRange: (value: ShortRange) => void;
+  onPlaybackKey: (event: KeyboardEvent<HTMLButtonElement>) => void;
 }) {
   const timelineId = useId();
   const [expandedLanes, setExpandedLanes] = useState<Set<string>>(() => new Set());
@@ -656,7 +726,7 @@ function Timeline({ duration, position, groups, sources, seek, shortRange, setSh
     left: `${percent(Math.max(left, start))}%`,
     width: `${percent(Math.min(right, end)) - percent(Math.max(left, start))}%`,
   });
-  const timeAtPointer = (event: PointerEvent<HTMLButtonElement>) => {
+  const timeAtPointer = (event: { currentTarget: HTMLButtonElement; clientX: number }) => {
     const rect = event.currentTarget.getBoundingClientRect();
     const fraction = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
     return fraction === 1 ? right : left + fraction * (right - left);
@@ -746,8 +816,10 @@ function Timeline({ duration, position, groups, sources, seek, shortRange, setSh
       </div>
       <button type="button" className="director-timeline-bar" disabled={duration <= 0}
         aria-label={`Seek in ${label}${description ? ` · ${description}` : ""}`}
+        onKeyDown={onPlaybackKey}
         onPointerDown={(event) => {
           if (!event.isPrimary || event.button !== 0) return;
+          event.currentTarget.focus({ preventScroll: true });
           drag.current = { id: event.pointerId, x: event.clientX, time: timeAtPointer(event), selecting: false };
           event.currentTarget.setPointerCapture(event.pointerId);
         }}
@@ -798,6 +870,19 @@ function Timeline({ duration, position, groups, sources, seek, shortRange, setSh
           onClick={() => zoomAroundPlayhead(2)}>Zoom out</button>
         {zoomed && <button className="button button--quiet" type="button" onClick={() => applyZoom(null)}>Full recording</button>}
       </>}
+      <details className="director-playback-shortcuts">
+        <summary className="button button--quiet">Playback shortcuts</summary>
+        <div>
+          <p>Click the timeline ruler or a track bar, or Tab to it.</p>
+          <dl>
+            <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Back or forward by the skip interval</dd>
+            <dt><kbd>Space</kbd></dt><dd>Play or pause</dd>
+            <dt><kbd>,</kbd> <kbd>.</kbd></dt><dd>Back or forward one frame while paused</dd>
+            <dt><kbd>&lt;</kbd> <kbd>&gt;</kbd></dt><dd>Back or forward five frames while paused</dd>
+            <dt><kbd>I</kbd> <kbd>O</kbd></dt><dd>Mark the short’s in or out point</dd>
+          </dl>
+        </div>
+      </details>
     </div>}
     {duration > 0 && <div>
       <form key={`${left}:${right}`} className="director-timeline-tools director-range-tools" aria-label="Time range"
@@ -841,7 +926,11 @@ function Timeline({ duration, position, groups, sources, seek, shortRange, setSh
       <button className="button button--quiet" type="button" disabled={!expandableKeys.some((key) => expandedLanes.has(key))}
         onClick={() => setExpandedLanes(new Set())}>Collapse all</button>
     </div>
-    {duration > 0 && <div className="director-timeline-labels"><span>{timelineTime(left)}</span><span>{timelineTime(right)}</span></div>}
+    {duration > 0 && <button type="button" className="director-timeline-labels" aria-label="Timeline ruler"
+      onKeyDown={onPlaybackKey} onClick={(event) => {
+        event.currentTarget.focus({ preventScroll: true });
+        if (event.detail > 0) seek(timeAtPointer(event));
+      }}><span>{timelineTime(left)}</span><span>{timelineTime(right)}</span></button>}
     {search && !visibleGroups.length && <p role="status">No matching timeline tracks.</p>}
     {visibleGroups.map(({ title, lanes, transcripts }) => <section className="director-timeline-group" aria-label={title} key={title}>
       <h3>{title}</h3>

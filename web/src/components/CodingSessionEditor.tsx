@@ -1,5 +1,5 @@
 import { formatDirectorTime, normalizeDirectorTime, parseDirectorTime } from "../director-time";
-import { useCallback, useMemo, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useId, useMemo, useEffect, useRef, useState, type ReactNode } from "react";
 import { uploadDirectorSource } from "../r2-multipart";
 import { DirectorExtraction, type VideoActivity } from "./DirectorExtraction";
 import { api } from "../api";
@@ -602,10 +602,14 @@ function DirectorGpuPass({ contentId, recordingId, audio, screen, expectAudio, e
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
   const requests = useRef(new Map<string, string>());
-  const waitingForSources = (!wav && expectAudio) || (!screenFile && expectScreen);
+  const missingSources = [!wav && expectAudio && "an audio track", !screenFile && expectScreen && "a screen video"].filter(Boolean);
+  const sourceNote = missingSources.length
+    ? `Add ${missingSources.join(" and ")}, or generate ${missingSources.length === 1 ? "it" : "them"} in the CPU pass.`
+    : !wav && !screenFile ? "Add an audio track or a screen video to run the GPU pass." : null;
+  const sourceNoteId = useId();
   const transcribe = Boolean(wav && !voiceReady && data?.configured);
   const recognize = Boolean(screenFile && screenJobs.data?.configured);
-  const canStart = !waitingForSources && !pending && !screenPending && !busy && (transcribe || recognize);
+  const canStart = !missingSources.length && !pending && !screenPending && !busy && (transcribe || recognize);
 
   useEffect(() => { onRunningChange(busy || Boolean(pending || screenPending)); }, [busy, pending, screenPending, onRunningChange]);
   useEffect(() => { if (deletedTrackId != null) void reload(); }, [deletedTrackId, reload]);
@@ -660,12 +664,13 @@ function DirectorGpuPass({ contentId, recordingId, audio, screen, expectAudio, e
 
   return <div className="director-operation">
     <div className="director-actions">
-      <button type="button" className="button" disabled={!canStart} onClick={() => void start()}>
+      <button type="button" className="button" disabled={!canStart} aria-describedby={sourceNote ? sourceNoteId : undefined}
+        onClick={() => void start()}>
         {busy ? "Submitting…" : "Start GPU pass"}
       </button>
-      {waitingForSources && <span className="object-editor-note">Add the required audio and screen video, or generate them in the CPU pass.</span>}
-      {data?.configured === false && <span className="object-editor-note">Configure the RunPod GPU endpoint.</span>}
     </div>
+    {sourceNote && <p id={sourceNoteId} className="director-gpu-note">{sourceNote}</p>}
+    {data?.configured === false && <p className="director-gpu-note">Configure the RunPod GPU endpoint.</p>}
     {children}
     {(failure || error != null) && <p className="inline-error" role="alert">{failure || String(error)}</p>}
     <DirectorScreenOcr crops={screen} list={screenJobs} onSaved={onSaved} />
