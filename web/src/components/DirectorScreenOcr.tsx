@@ -3,7 +3,6 @@ import { useApi } from "../hooks";
 import { DirectorGpuJob, type GpuJob } from "./DirectorGpuJob";
 
 const endpoint = "/api/director/screen-ocr";
-type ScreenCrop = { fileId: number; title: string | null; filename: string | null };
 type Job = GpuJob & {
   sourceFileId: number; screenFileId: number; sourceOffsetMs: number;
   result: { snapshots: number; pages: number } | null;
@@ -18,8 +17,8 @@ export function useDirectorScreenOcrJobs(contentId: number, hasCrops: boolean) {
   return useApi<{ configured: boolean; jobs: Job[] }>(hasCrops ? `${endpoint}?contentId=${contentId}` : null);
 }
 
-export function DirectorScreenOcr({ crops, screenId, onSelectScreen, list, onSaved }: {
-  crops: ScreenCrop[]; screenId: number | undefined; onSelectScreen: (id: number) => void;
+export function DirectorScreenOcr({ crops, list, onSaved }: {
+  crops: { fileId: number }[];
   list: ReturnType<typeof useDirectorScreenOcrJobs>; onSaved: () => Promise<void>;
 }) {
   const jobs = list.data?.jobs.filter(({ screenFileId }) => crops.some(({ fileId }) => fileId === screenFileId)) ?? [];
@@ -34,15 +33,9 @@ export function DirectorScreenOcr({ crops, screenId, onSelectScreen, list, onSav
     if (fresh.status === "complete") void onSaved();
   }, [active?.id, update.data, setJobs, onSaved]);
 
-  if (screenId == null || (crops.length < 2 && !jobs.length && list.error == null && update.error == null)) return null;
+  if (!jobs.length && list.error == null && update.error == null) return null;
 
   return <section className="director-operation" aria-label="Screen OCR jobs">
-    {crops.length > 1 && <div className="director-actions">
-      <label>Screen video<select aria-label="Screen video" value={screenId}
-        onChange={(event) => onSelectScreen(Number(event.target.value))}>
-        {crops.map(({ fileId, title, filename }) => <option value={fileId} key={fileId}>{title || filename || `Screen crop #${fileId}`}</option>)}
-      </select></label>
-    </div>}
     {jobs.length > 0 && <ul className="director-jobs" aria-label="Screen OCR job activity" aria-live="polite">
       {jobs.map((job) => <DirectorGpuJob key={job.id} job={job} task="Screen OCR" />)}
     </ul>}

@@ -1749,8 +1749,8 @@ and video generation.
 **Run GPU pass** submits Whisper and Screen OCR as separate jobs on the GPU
 endpoint. Both are selected by default when needed. Uncheck either job to run
 the other on its own. Only selected jobs require their source files. Director
-reuses an existing speech transcript for the same audio. The GPU pass shows
-job status and the queue delay and execution time reported by RunPod.
+marks saved transcripts and screen text by source and skips them in the GPU
+pass. The pass shows job status and the queue delay and execution time reported by RunPod.
 Use the timeline tracks to review or download the results.
 
 **Whisper audio transcription** runs multilingual Whisper `large-v3` in FP16
@@ -1779,7 +1779,7 @@ The GPU worker samples twice per second, lets
 changes settle briefly, and sends batches of selected frames to
 PaddleOCR's PP-OCRv6 Small detector and recognizer. Saved keyboard alignment
 also lets it keep a sampled frame just before a window loses focus.
-**Refresh screen text using keyboard timing** reuses the current results
+Under **Screen OCR options**, **Refresh screen text using keyboard timing** reuses the current results
 when the focus hints match the latest OCR run. Stable or repeated
 recognized text is deduplicated. Each snapshot records the original
 recording time, text, crop-relative bounding boxes, and OCR confidence.

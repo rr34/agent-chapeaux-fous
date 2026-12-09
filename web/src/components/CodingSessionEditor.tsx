@@ -598,18 +598,22 @@ function DirectorGpuPass({ contentId, recordingId, audio, screen, screenJobs, vo
   const [failure, setFailure] = useState("");
   const requests = useRef(new Map<string, string>());
   const whisperSelected = includeWhisper && !voiceReady;
-  const missingSources = [whisperSelected && !wav && "an audio track", includeOcr && !screenFile && "a screen video"].filter(Boolean);
+  const ocrSelected = includeOcr && !screenReady;
+  const missingSources = [whisperSelected && !wav && "an audio track", ocrSelected && !screenFile && "a screen video"].filter(Boolean);
   const sourceNote = missingSources.length
     ? `Add ${missingSources.join(" and ")}, or generate ${missingSources.length === 1 ? "it" : "them"} in the CPU pass.`
     : null;
   const sourceNoteId = useId();
   const needsWhisper = whisperSelected && !pending && Boolean(wav);
-  const needsOcr = includeOcr && !screenPending && Boolean(screenFile);
+  const needsOcr = ocrSelected && !screenPending && Boolean(screenFile);
   const transcribe = needsWhisper && data?.configured === true;
   const recognize = needsOcr && screenJobs.data?.configured === true;
   const requiresGpu = (needsWhisper && data?.configured === false) || (needsOcr && screenJobs.data?.configured === false);
   const canStart = !missingSources.length && !busy && (!needsWhisper || transcribe) && (!needsOcr || recognize)
     && (transcribe || recognize);
+  const canRefresh = screenReady && !busy && !screenPending && screenJobs.data?.configured === true;
+  const runLabel = busy ? "Submitting…" : !canStart && (pending || screenPending) ? "GPU jobs running…"
+    : voiceReady && screenReady ? "GPU pass complete" : "Run GPU pass";
 
   useEffect(() => { onRunningChange(busy || Boolean(pending || screenPending)); }, [busy, pending, screenPending, onRunningChange]);
   useEffect(() => { if (deletedTrackId != null) void reload(); }, [deletedTrackId, reload]);
@@ -642,18 +646,18 @@ function DirectorGpuPass({ contentId, recordingId, audio, screen, screenJobs, vo
     return job;
   }
 
-  async function start() {
-    if (!canStart) return;
+  async function start(refreshOcr = false) {
+    if (refreshOcr ? !canRefresh : !canStart) return;
     setBusy(true);
     setFailure("");
     try {
       const outcomes = await Promise.allSettled([
-        transcribe && wav && submit<GpuJob>(transcriptionEndpoint, { contentId, sourceFileId: wav.fileId, vocabulary }).then((job) => {
+        !refreshOcr && transcribe && wav && submit<GpuJob>(transcriptionEndpoint, { contentId, sourceFileId: wav.fileId, vocabulary }).then((job) => {
           setData((current) => current && { ...current, jobs: [job, ...current.jobs.filter((old) => old.id !== job.id)] });
           if (job.status === "complete") void onSaved();
         }),
-        recognize && screenFile && submit<NonNullable<typeof screenJobs.data>["jobs"][number]>("/api/director/screen-ocr",
-          { contentId, screenFileId: screenFile.fileId, refresh: Boolean(screenReady) }).then((job) => {
+        (refreshOcr || recognize) && screenFile && submit<NonNullable<typeof screenJobs.data>["jobs"][number]>("/api/director/screen-ocr",
+          { contentId, screenFileId: screenFile.fileId, ...(refreshOcr && { refresh: true }) }).then((job) => {
           screenJobs.setData((current) => current && { ...current, jobs: [job, ...current.jobs.filter((old) => old.id !== job.id)] });
           if (job.status === "complete") void onSaved();
         }),
@@ -671,22 +675,35 @@ function DirectorGpuPass({ contentId, recordingId, audio, screen, screenJobs, vo
         <input type="checkbox" checked={whisperSelected} disabled={busy || voiceReady}
           onChange={(event) => setIncludeWhisper(event.target.checked)} />Whisper audio transcription
       </label>
-      {voiceReady && <span className="director-status-note">Transcript already saved.</span>}
+      {voiceReady && <span className="director-job-status" data-status="complete">Transcript saved</span>}
     </div>
-    <label className="object-editor-check">
-      <input type="checkbox" checked={includeOcr} disabled={busy} onChange={(event) => setIncludeOcr(event.target.checked)} />Screen OCR
-    </label>
+    <div className="director-actions">
+      <label className="object-editor-check">
+        <input type="checkbox" checked={ocrSelected} disabled={busy || screenReady}
+          onChange={(event) => setIncludeOcr(event.target.checked)} />Screen OCR
+      </label>
+      {screenReady && <span className="director-job-status" data-status="complete">Screen text saved</span>}
+      {screen.length > 1 && <label>Screen video<select value={screenFile?.fileId}
+        onChange={(event) => setScreenId(Number(event.target.value))}>
+        {screen.map(({ fileId, title, filename }) => <option value={fileId} key={fileId}>{title || filename || `Screen video #${fileId}`}</option>)}
+      </select></label>}
+    </div>
     <div className="director-actions">
       <button type="button" className="button" disabled={!canStart} aria-describedby={sourceNote ? sourceNoteId : undefined}
         onClick={() => void start()}>
-        {busy ? "Submitting…" : "Run GPU pass"}
+        {runLabel}
       </button>
     </div>
     {sourceNote && <p id={sourceNoteId} className="director-status-note">{sourceNote}</p>}
     {requiresGpu && <p className="director-status-note">Configure the RunPod GPU endpoint.</p>}
     {children}
     {(failure || error != null) && <p className="inline-error" role="alert">{failure || String(error)}</p>}
-    <DirectorScreenOcr crops={screen} screenId={screenFile?.fileId} onSelectScreen={setScreenId} list={screenJobs} onSaved={onSaved} />
+    <DirectorScreenOcr crops={screen} list={screenJobs} onSaved={onSaved} />
+    {screenReady && <details>
+      <summary>Screen OCR options</summary>
+      <button type="button" className="button button--quiet" disabled={!canRefresh}
+        onClick={() => void start(true)}>Refresh screen text using keyboard timing</button>
+    </details>}
     {jobs.length > 0 && <ul className="director-jobs" aria-label="Whisper transcription jobs" aria-live="polite">
       {jobs.map((job) => <DirectorGpuJob key={job.id} job={job} task="Whisper" />)}
     </ul>}

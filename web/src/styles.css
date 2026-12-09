@@ -584,6 +584,7 @@ button.editable-object-content:focus-visible, button.todo-item-content:focus-vis
 .director-job-detail a, .director-job-toggle { flex: none; }
 .director-job-detail a { white-space: nowrap; }
 .director-job-status { font-weight: 600; }
+.director-job-status[data-status="complete"] { color: #216440; }
 .director-job-status[data-status="error"] { color: #8c3025; }
 .director-job-note { color: var(--muted); }
 .director-job-toggle {
