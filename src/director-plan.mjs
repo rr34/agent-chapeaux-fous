@@ -9,6 +9,18 @@ export function directorSourceMatches(left, right) {
   return left.fileId === right.fileId && left.startMs === right.startMs && left.endMs === right.endMs;
 }
 
+export function automaticTapAlignment(patterns, matches) {
+  if (!patterns?.marked) return null;
+  const reliable = (values = []) => {
+    const [best, next] = [...values].sort((left, right) => right.score - left.score);
+    return best && best.score >= 0.75 && (!next || best.score - next.score >= 0.12)
+      ? { keyboardUs: best.keyboardUs, sourceUs: best.sourceUs } : null;
+  };
+  const first = reliable(matches?.first);
+  const last = reliable(matches?.last);
+  return first && last && first.keyboardUs < last.keyboardUs && first.sourceUs < last.sourceUs ? { first, last } : null;
+}
+
 export function validateDirectorStudio(input) {
   if (!isObject(input) || !["portrait", "landscape"].includes(input.orientation)) {
     throw invalid("Choose an output orientation.");

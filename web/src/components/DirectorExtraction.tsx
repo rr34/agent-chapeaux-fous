@@ -277,10 +277,10 @@ export function DirectorExtraction({ open, extractCrop, extractScreen, extractAu
     if (!canStart) return;
     setBusy(true);
     setError("");
-    const input = syncOnly ? { sourceFileId, contentId, trackId: syncTrack?.id, audioFileId }
+    const input = syncOnly ? { sourceFileId, contentId, trackId: syncTrack?.id, audioFileId, autoAlignKeyboard: true }
       : { sourceFileId, contentId, crop: needsCrop ? crop : null, extractCrop, extractAudio, normalizeAudio, detectActivity,
         ...(extractScreen && { screenCrop }),
-        keyboardTrackId: syncTrack?.id ?? null,
+        keyboardTrackId: syncTrack?.id ?? null, autoAlignKeyboard: Boolean(syncTrack),
         ...(syncTrack && !extractAudio && { syncAudioFileId: audioFileId }) };
     const key = JSON.stringify({ ...input, trackRevision: syncTrack?.revision });
     if (submission.current?.key !== key) submission.current = { key, requestId: crypto.randomUUID() };
@@ -341,7 +341,7 @@ export function DirectorExtraction({ open, extractCrop, extractScreen, extractAu
     {syncOnly && !attachedId && <p className="object-editor-note">Attach a main source video to find tap patterns.</p>}
     {mediaEnabled && localUrl && !sourceFileId && <p className="object-editor-note">Upload the selected MP4 before running the pass.</p>}
     <div className="director-actions"><button className="button" type="button" disabled={!canStart} onClick={() => void start()}>
-      {busy ? "Submitting…" : syncPending ? "Finding tap patterns…" : mediaEnabled ? "Run extraction pass" : "Run tap matching"}
+      {busy ? "Submitting…" : syncPending ? "Finding tap patterns…" : "Start CPU extraction"}
     </button></div>
     </>}
     {error && <p className="inline-error" role="alert">{error}</p>}

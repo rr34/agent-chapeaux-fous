@@ -6,6 +6,29 @@ import { keyboardClockMapping } from "../video/src/session-timeline.mjs";
 import { downloadableKeyboardTrack } from "../src/director-keyboard-privacy.mjs";
 import { reconstructKeyboardText } from "../src/director-keyboard-text.mjs";
 
+test("renaming a transcript preserves its content revision and rejects stale titles", () => {
+  const row = { track_id: 5, content_id: 11, track_kind: "chat", label: "Codex Chat Markdown",
+    original_filename: "chat.txt", revision: 3 };
+  const writes = [];
+  const events = [];
+  const database = {
+    exec() {},
+    prepare(sql) {
+      if (sql.includes("FOR UPDATE")) return { get: () => ({ ...row }) };
+      assert.match(sql, /SET label = \?, updated_at_utc = \? WHERE track_id = \?/u);
+      return { run(label, _updatedAt, id) { writes.push(id); row.label = label; } };
+    },
+  };
+  const tracks = new DirectorTracks({ store: { requireReady: () => database }, ledger: { append: (event) => events.push(event) } });
+  const input = { label: "  Planning chat  ", previousLabel: row.label, revision: 3 };
+  assert.deepEqual(tracks.rename(11, 5, input), { id: 5, label: "Planning chat" });
+  assert.deepEqual(tracks.rename(11, 5, input), { id: 5, label: "Planning chat" });
+  assert.throws(() => tracks.rename(11, 5, { ...input, label: "Stale rename" }), { statusCode: 409 });
+  assert.equal(row.revision, 3);
+  assert.equal(events[0].type, "video.metadata_track.renamed");
+  assert.deepEqual(writes, [5]);
+});
+
 test("terminal tracks preserve pasted text and imported log filenames", () => {
   const inserts = [];
   const database = {

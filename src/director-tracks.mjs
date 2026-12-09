@@ -283,10 +283,11 @@ export class DirectorTracks {
         END AS source_duration_ms
       FROM content_metadata_tracks AS track WHERE ${inContent}
         AND (track.analysis_job_id IS NULL ${search ? "OR track.analysis_first_frame = 0 OR track.track_kind = 'screen_ocr'" : ""})
-      ${search ? `AND ((track.track_kind = 'keyboard' AND INSTR(LOWER(track.search_text), LOWER(?)) > 0)
+      ${search ? `AND (INSTR(LOWER(track.label), LOWER(?)) > 0
+        OR (track.track_kind = 'keyboard' AND INSTR(LOWER(track.search_text), LOWER(?)) > 0)
         OR (track.track_kind <> 'keyboard' AND MATCH(track.original_text, track.search_text) AGAINST (? IN NATURAL LANGUAGE MODE)))` : ""}
       ORDER BY track.track_id LIMIT 201
-    `).all(contentId, contentId, ...(search ? [search, search] : []));
+    `).all(contentId, contentId, ...(search ? [search, search, search] : []));
     return { tracks: rows.slice(0, 200).map(publicTrack), hasMore: rows.length > 200 };
   }
 
@@ -297,6 +298,35 @@ export class DirectorTracks {
     `).get(trackId, contentId, contentId);
     if (!row) throw invalid("Metadata track not found.", 404);
     return { ...publicTrack(row), originalText: row.original_text, data: JSON.parse(row.track_json) };
+  }
+
+  rename(contentId, trackId, input) {
+    const label = typeof input?.label === "string" ? input.label.trim() : "";
+    if (!label || label.length > 255 || !label.isWellFormed() || /[\x00-\x1f\x7f]/u.test(label)) {
+      throw invalid("Enter a title of 1 to 255 characters on one line.");
+    }
+    const database = this.database;
+    database.exec("START TRANSACTION");
+    try {
+      const row = database.prepare(`
+        SELECT ${trackColumns} FROM content_metadata_tracks AS track
+        WHERE track.track_id = ? AND track.analysis_job_id IS NULL AND ${inContent} FOR UPDATE
+      `).get(trackId, contentId, contentId);
+      if (!row) throw invalid("Metadata track not found.", 404);
+      if (row.label !== label) {
+        if (input.previousLabel !== row.label || input.revision !== Number(row.revision)) {
+          throw invalid("The track changed. Reopen the title before saving.", 409);
+        }
+        database.prepare("UPDATE content_metadata_tracks SET label = ?, updated_at_utc = ? WHERE track_id = ?")
+          .run(label, new Date().toISOString(), trackId);
+        this.event(publicTrack({ ...row, label }), "renamed", "Metadata track renamed");
+      }
+      database.exec("COMMIT");
+      return { id: Number(row.track_id), label };
+    } catch (error) {
+      database.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   importText(contentId, { kind, filename = null, label, text }) {

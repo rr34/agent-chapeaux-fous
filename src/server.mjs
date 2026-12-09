@@ -2028,6 +2028,10 @@ const server = http.createServer(async (request, response) => {
         sendJson(response, 200, { track: review(track) });
         return;
       }
+      if (request.method === "PATCH" && rawTrackId && !download) {
+        sendJson(response, 200, { track: directorTracks.rename(contentId, trackId, await readJson(request, 4096)) });
+        return;
+      }
       if (request.method === "DELETE" && rawTrackId && !download) {
         const input = await readJson(request, 1024);
         sendJson(response, 200, directorTracks.remove(contentId, trackId, input?.revision));

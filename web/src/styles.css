@@ -1280,6 +1280,18 @@ button.director-source-status:focus-visible { outline: 2px solid var(--accent); 
   font-size: 8px; line-height: 1;
 }
 .director-timeline-lane small { display: block; color: var(--muted); }
+.director-track-description { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 5px; }
+.director-track-title {
+  display: inline-flex; align-items: baseline; gap: 4px; min-width: 0; max-width: 100%; padding: 0;
+  border: 0; background: none; color: var(--olive-dark); text-align: start; font-size: 13px; font-weight: 600;
+}
+.director-track-title span { text-decoration: underline dotted; text-underline-offset: 2px; overflow-wrap: anywhere; }
+.director-track-title svg { align-self: center; flex: none; width: 13px; height: 13px; }
+.director-track-title:hover span { text-decoration-style: solid; }
+.director-track-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+.director-track-title-form { display: grid; gap: 5px; width: 100%; }
+.director-track-title-form input { min-width: 0; padding: 5px 7px; }
+.director-track-title-form .button { min-height: 28px; padding: 4px 7px; font-size: 12px; }
 .director-timeline-labels { display: flex; justify-content: space-between; margin-inline-start: calc(var(--director-lane-label-width) + 10px); color: var(--muted); }
 .director-timeline-bar { position: relative; cursor: crosshair; padding: 0; min-height: 24px; overflow: hidden; touch-action: pan-y; user-select: none; }
 .director-timeline-bar:disabled { cursor: default; }

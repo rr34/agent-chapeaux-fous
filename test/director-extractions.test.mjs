@@ -3,6 +3,26 @@ import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { createRunpodExtractionClient, DirectorExtractions, validateDirectorCrop } from "../src/director-extractions.mjs";
 
+test("automatic sync saves a marked fit on the current recording and ignores stale captures", () => {
+  let plan = { version: 1 };
+  let revision = 5;
+  const database = { prepare(sql) {
+    if (sql.includes("FROM content_items")) return { get: () => ({ primary_file_id: 12, director_json: JSON.stringify(plan) }) };
+    if (sql.includes("FROM content_metadata_tracks")) return { get: () => ({ track_id: 7, revision, timing_revision: 3 }) };
+    return { run: (text) => { plan = JSON.parse(text); } };
+  } };
+  const extraction = new DirectorExtractions({ store: { requireReady: () => database } });
+  extraction.recordEvent = () => {};
+  const sync = { trackId: 7, trackRevision: 5, patterns: { marked: true }, matches: {
+    first: [{ keyboardUs: 2_000_000, sourceUs: 1_000_000, score: 0.91 }],
+    last: [{ keyboardUs: 12_000_000, sourceUs: 11_001_000, score: 0.92 }],
+  } };
+  assert.deepEqual(extraction.saveAutomaticKeyboardAlignment(1, 2, 12, sync), { alignmentSaved: true });
+  assert.deepEqual(plan.studio.keyboard, { trackId: 7, trackRevision: 3, recordingFileId: 12,
+    first: { keyboardUs: 2_000_000, sourceUs: 1_000_000 }, last: { keyboardUs: 12_000_000, sourceUs: 11_001_000 } });
+  revision = 6;
+  assert.match(extraction.saveAutomaticKeyboardAlignment(1, 2, 12, sync).syncError, /capture changed/u);
+});
 const requestId = "c9e68d36-77cd-4b70-bd4d-5e8c1205194f";
 const crop = { x: 2400, y: 1070, width: 1440, height: 1080, sourceWidth: 3840, sourceHeight: 2160 };
 

@@ -1,5 +1,4 @@
-import { useEffect, useRef, useState } from "react";
-import { api } from "../api";
+import { useEffect, useState } from "react";
 import { useApi } from "../hooks";
 
 const endpoint = "/api/director/screen-ocr";
@@ -43,8 +42,8 @@ export function useDirectorScreenOcrJobs(contentId: number, hasCrops: boolean) {
   return useApi<{ configured: boolean; jobs: Job[] }>(hasCrops ? `${endpoint}?contentId=${contentId}` : null);
 }
 
-export function DirectorScreenOcr({ contentId, crops, list, onSaved }: {
-  contentId: number; crops: ScreenCrop[];
+export function DirectorScreenOcr({ crops, list, onSaved }: {
+  crops: ScreenCrop[];
   list: ReturnType<typeof useDirectorScreenOcrJobs>; onSaved: () => Promise<void>;
 }) {
   const jobs = list.data?.jobs.filter(({ screenFileId }) => crops.some(({ fileId }) => fileId === screenFileId)) ?? [];
@@ -53,9 +52,6 @@ export function DirectorScreenOcr({ contentId, crops, list, onSaved }: {
   const setJobs = list.setData;
   const [selected, setSelected] = useState<number | null>(null);
   const [review, setReview] = useState<number | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState("");
-  const request = useRef<{ fileId: number; id: string } | null>(null);
   const crop = crops.find(({ fileId }) => fileId === selected) ?? crops[0];
   const job = jobs.find(({ screenFileId }) => screenFileId === crop?.fileId);
   const result = job?.result;
@@ -67,31 +63,14 @@ export function DirectorScreenOcr({ contentId, crops, list, onSaved }: {
     if (fresh.status === "complete") void onSaved();
   }, [active?.id, update.data, setJobs, onSaved]);
 
-  async function recognize() {
-    if (!crop || busy || active || !list.data?.configured) return;
-    if (request.current?.fileId !== crop.fileId) request.current = { fileId: crop.fileId, id: crypto.randomUUID() };
-    setBusy(true);
-    setFailure("");
-    try {
-      const { job: fresh } = await api<{ job: Job }>(endpoint, { method: "POST",
-        body: JSON.stringify({ requestId: request.current.id, contentId, screenFileId: crop.fileId, refresh: Boolean(result) }) });
-      setJobs((current) => current && { ...current, jobs: [fresh, ...current.jobs.filter(({ id }) => id !== fresh.id)] });
-      if (fresh.status === "complete") void onSaved();
-      request.current = null;
-    } catch (error) { setFailure(error instanceof Error ? error.message : String(error)); }
-    finally { setBusy(false); }
-  }
-
   return <section className="director-operation" aria-label="Screen text recognition">
     <div className="director-actions" aria-live="polite">
       {crops.length > 1 && <label>Screen crop<select value={crop?.fileId} onChange={(event) => {
-        setSelected(Number(event.target.value)); setFailure("");
+        setSelected(Number(event.target.value));
       }}>
         {crops.map(({ fileId, title, filename }) => <option value={fileId} key={fileId}>{title || filename || `Screen crop #${fileId}`}</option>)}
       </select></label>}
       {crops.length === 1 && crop && <span>{crop.title || crop.filename || `Screen crop #${crop.fileId}`}</span>}
-      <button className="button button--quiet" type="button" disabled={!crop || busy || !!active || !list.data?.configured}
-        onClick={() => void recognize()}>{busy ? "Submitting…" : result ? "Refresh screen text using keyboard timing" : "Recognize screen text on GPU"}</button>
       {active && <span>{active.status === "preparing" ? "Submitting to RunPod…" : "Recognizing screen text on RunPod…"}</span>}
       {!crop && <span className="object-editor-note">Upload or extract a screen video to recognize its text.</span>}
       {crop && list.data?.configured === false && <span className="object-editor-note">Configure the RunPod GPU endpoint.</span>}
@@ -102,8 +81,8 @@ export function DirectorScreenOcr({ contentId, crops, list, onSaved }: {
         <a href={`${endpoint}/${job.id}/download`}>Download screen text JSONL</a>
       </>}
     </div>
-    {(failure || job?.error || list.error != null || update.error != null) && <p className="inline-error" role="alert">
-      {failure || job?.error || String(list.error ?? update.error)}
+    {(job?.error || list.error != null || update.error != null) && <p className="inline-error" role="alert">
+      {job?.error || String(list.error ?? update.error)}
     </p>}
     {job && result && review === job.id && <ScreenOcrReview key={job.id} id={job.id} pages={result.pages}
       savedOffsetMs={job.sourceOffsetMs ?? 0} currentOffsetMs={crop?.sourceOffsetMs ?? null} />}

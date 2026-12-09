@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { currentPersonId } from "./person-context.mjs";
 import { linkContentFile } from "./content-files.mjs";
 import { directorMediaClocks } from "./director-video-sources.mjs";
+import { automaticTapAlignment, validateDirectorStudio } from "./director-plan.mjs";
 import { keyboardClock } from "./director-keyboard-clock.mjs";
 import { filterKeyboardEvents } from "./director-keyboard-privacy.mjs";
 import { validateTranscription } from "./director-tracks.mjs";
@@ -111,7 +112,7 @@ function publicSyncJob(row) {
   return {
     id: Number(row.video_job_id), status: row.status, sourceFileId: input.sourceFileId, sourceFilename: input.sourceFilename,
     createdAt: row.created_at_utc, error: row.error_text ?? sync.syncError ?? null, trackId: sync.trackId,
-    trackRevision: sync.trackRevision, matches: sync.matches ?? null, sourceDurationMs: sync.sourceDurationMs ?? null,
+    trackRevision: sync.trackRevision, matches: sync.matches ?? null, sourceDurationMs: sync.sourceDurationMs ?? null, alignmentSaved: Boolean(sync.alignmentSaved),
   };
 }
 
@@ -366,7 +367,7 @@ export class DirectorExtractions {
 
   async create({ requestId, sourceFileId, contentId = null, crop: rawCrop, extractCrop = true, extractAudio = extractCrop,
     screenCrop: rawScreenCrop, normalizeAudio = false, detectActivity = false,
-    transcribe = false, vocabulary: rawVocabulary = [], keyboardTrackId = null, syncAudioFileId = null } = {}) {
+    transcribe = false, vocabulary: rawVocabulary = [], keyboardTrackId = null, syncAudioFileId = null, autoAlignKeyboard = false } = {}) {
     if (!requestIdPattern.test(requestId ?? "") || !Number.isSafeInteger(sourceFileId) || sourceFileId < 1
       || (contentId !== null && (!Number.isSafeInteger(contentId) || contentId < 1))) {
       throw inputError("A source file and extraction request ID are required.");
@@ -404,6 +405,7 @@ export class DirectorExtractions {
         || (input.extractCrop !== false) !== extractCrop || Boolean(input.detectActivity) !== detectActivity
         || extractsAudio(input) !== extractAudio || Boolean(input.normalizeAudio) !== normalizeAudio
         || (input.keyboardSync?.trackId ?? null) !== keyboardTrackId
+        || Boolean(input.keyboardSync?.autoAlignKeyboard) !== (keyboardTrackId != null && autoAlignKeyboard === true)
         || (input.keyboardSync?.audioFileId ?? null) !== syncAudioFileId
         || JSON.stringify(input.vocabulary ?? []) !== JSON.stringify(vocabulary)) {
         throw inputError("This extraction request ID belongs to another media pass.", 409);
@@ -414,7 +416,21 @@ export class DirectorExtractions {
     if (existing) return replay(existing);
     const activityOnly = detectActivity && !extractCrop && !extractAudio && keyboardTrackId == null;
     const worker = this.workerForSubmission(transcribe);
-    const keyboardSync = keyboardTrackId == null ? null : await this.syncPatterns(contentId, keyboardTrackId);
+    let keyboardSync = null;
+    if (keyboardTrackId != null) {
+      try {
+        keyboardSync = { ...await this.syncPatterns(contentId, keyboardTrackId), autoAlignKeyboard: autoAlignKeyboard === true };
+        if (keyboardSync.autoAlignKeyboard && !keyboardSync.patterns.marked) {
+          delete keyboardSync.patterns;
+          keyboardSync.syncError = "Automatic sync needs explicitly marked taps in the capture.";
+        }
+      } catch (error) {
+        if (autoAlignKeyboard !== true || error.statusCode !== 400) throw error;
+        const track = this.tracks.read(contentId, keyboardTrackId);
+        if (track.kind !== "keyboard") throw error;
+        keyboardSync = { trackId: track.id, trackRevision: track.revision, autoAlignKeyboard: true, syncError: error.message };
+      }
+    }
     const syncAudio = syncAudioFileId == null ? null : this.keyboardSyncAudio(contentId, sourceFileId, syncAudioFileId);
     const source = this.ledger.file(sourceFileId);
     if (!source || source.media_kind !== "video" || source.mime_type !== "video/mp4"
@@ -477,7 +493,7 @@ export class DirectorExtractions {
       version: 1, task: transcribe ? "session.extract-and-transcribe" : "session.extract", requestId, sourceFileId, sourceBytes, sourceUrl, crop, vocabulary,
       extractCrop, extractAudio, normalizeAudio, detectActivity,
       ...(screenCrop && { screenCrop }),
-      ...(keyboardSync && { syncPatterns: keyboardSync.patterns }),
+      ...(keyboardSync?.patterns && { syncPatterns: keyboardSync.patterns }),
       ...(syncAudio && { syncAudio: { fileId: syncAudio.fileId, url: syncAudioUrl, bytes: Number(syncAudio.file.byte_size), offsetMs: syncAudio.timing.audioStartMs } }),
       outputUrls: Object.fromEntries(Object.keys(keys).map((name, index) => [name, signed[index].url])),
     }, template, now, worker);
@@ -1106,7 +1122,7 @@ export class DirectorExtractions {
     return null;
   }
 
-  async sync({ requestId, contentId, sourceFileId, trackId, audioFileId } = {}) {
+  async sync({ requestId, contentId, sourceFileId, trackId, audioFileId, autoAlignKeyboard = false } = {}) {
     if (!requestIdPattern.test(requestId ?? "") || ![contentId, sourceFileId, trackId].every((id) => Number.isSafeInteger(id) && id > 0)) {
       throw inputError("Choose a recording and keyboard track.");
     }
@@ -1114,6 +1130,7 @@ export class DirectorExtractions {
     const content = this.database.prepare("SELECT primary_file_id FROM content_items WHERE content_id = ?").get(contentId);
     if (Number(content?.primary_file_id) !== sourceFileId) throw inputError("Select the current recording.", 409);
     const { patterns, trackRevision } = await this.syncPatterns(contentId, trackId);
+    if (autoAlignKeyboard === true && !patterns.marked) throw inputError("Automatic sync needs explicitly marked taps in the capture.");
     const audio = this.keyboardSyncAudio(contentId, sourceFileId, audioFileId);
     const audioOffsetMs = audio?.timing.audioStartMs ?? null;
     const source = audio?.file ?? this.ledger.file(sourceFileId);
@@ -1129,7 +1146,7 @@ export class DirectorExtractions {
       this.r2.signUpload(key, { contentType: "application/json", expiresInSeconds }),
     ]);
     const input = { version: 1, requestId, sourceFileId, sourceFilename: this.ledger.file(sourceFileId)?.original_filename,
-      trackId, trackRevision, patterns, audioFileId: audio?.fileId ?? null, providerEndpointId: worker.endpointId, keys: { receipt: key }, requestedAtMs: this.now() };
+      trackId, trackRevision, patterns, autoAlignKeyboard: autoAlignKeyboard === true, audioFileId: audio?.fileId ?? null, providerEndpointId: worker.endpointId, keys: { receipt: key }, requestedAtMs: this.now() };
     const now = new Date(input.requestedAtMs).toISOString();
     const database = this.database;
     let id;
@@ -1145,6 +1162,7 @@ export class DirectorExtractions {
       if (existing) {
         const previous = data(existing);
         if (previous.trackId !== trackId || previous.trackRevision !== trackRevision || previous.sourceFileId !== sourceFileId
+          || Boolean(previous.autoAlignKeyboard) !== (autoAlignKeyboard === true)
           || (audioFileId !== undefined && (previous.audioFileId ?? null) !== audioFileId)) {
           throw inputError("A keyboard sync job is already active. Wait for it to finish.", 409);
         }
@@ -1167,16 +1185,60 @@ export class DirectorExtractions {
       outputUrls: { receipt: receipt.url } }, syncTemplate, now, worker);
   }
 
+  saveAutomaticKeyboardAlignment(jobId, contentId, sourceFileId, sync, jobTemplate = template) {
+    const points = automaticTapAlignment(sync.patterns, sync.matches);
+    if (!points) return { syncError: sync.syncError || "The recording did not have two unambiguous marked tap matches." };
+    const db = this.database;
+    const item = db.prepare("SELECT primary_file_id, director_json FROM content_items WHERE content_id = ? FOR UPDATE").get(contentId);
+    if (Number(item?.primary_file_id) !== sourceFileId) return { syncError: "The master clock changed during keyboard sync." };
+    const track = db.prepare(`
+      SELECT track_id, revision, JSON_VALUE(track_json, '$.timingRevision') AS timing_revision
+      FROM content_metadata_tracks AS track WHERE track.track_id = ? AND track.track_kind = 'keyboard' AND (
+        track.content_id = ? OR EXISTS (SELECT 1 FROM content_files_join AS link JOIN files USING (file_id)
+          WHERE link.content_id = ? AND link.file_id = track.file_id AND files.purged_at_utc IS NULL)
+      ) FOR UPDATE
+    `).get(sync.trackId, contentId, contentId);
+    if (!track || Number(track.revision) !== sync.trackRevision) {
+      return { syncError: "The keyboard capture changed during sync." };
+    }
+    const plan = item.director_json ? JSON.parse(item.director_json) : { version: 1 };
+    const studio = plan.studio ?? { orientation: "portrait", trackIds: [], opening: "", credits: "", hook: "" };
+    const alignment = { trackId: Number(track.track_id), trackRevision: Number(track.timing_revision ?? track.revision), recordingFileId: sourceFileId, ...points };
+    if (studio.keyboard?.trackId === alignment.trackId && studio.keyboard.recordingFileId === sourceFileId
+      && studio.keyboard.trackRevision === alignment.trackRevision) return { alignmentSaved: true };
+    const now = new Date(this.now()).toISOString();
+    db.prepare("UPDATE content_items SET director_json = ?, updated_at_utc = ? WHERE content_id = ?")
+      .run(JSON.stringify({ ...plan, studio: validateDirectorStudio({ ...studio, keyboard: alignment }) }), now, contentId);
+    this.recordEvent(jobId, "keyboard_aligned", "Keyboard alignment saved", "complete",
+      { contentId, trackId: alignment.trackId, sourceFileId, ...points }, sourceFileId, jobTemplate);
+    return { alignmentSaved: true };
+  }
+
   finishSync(id, input, report) {
     const now = new Date(this.now()).toISOString();
-    const changed = this.database.prepare(`
-      UPDATE video_jobs SET status = 'complete', input_json = ?, error_text = NULL, completed_at_utc = ?, updated_at_utc = ?
-      WHERE video_job_id = ? AND status IN ('preparing', 'rendering')
-    `).run(JSON.stringify({ ...input, matches: report.matches, sourceDurationMs: report.sourceDurationMs }), now, now, id);
-    if (changed.changes === 1) {
-      this.recordEvent(id, "completed", "Keyboard sync suggestions ready", "complete", { trackId: input.trackId }, null, syncTemplate);
+    const db = this.database;
+    db.exec("START TRANSACTION");
+    try {
+      const row = this.row(id, syncTemplate, true);
+      if (terminal.has(row.status)) {
+        db.exec("COMMIT");
+        return publicJob(row);
+      }
+      const sync = { ...input, matches: report.matches, sourceDurationMs: report.sourceDurationMs };
+      if (sync.autoAlignKeyboard) Object.assign(sync, this.saveAutomaticKeyboardAlignment(id, Number(row.content_id), input.sourceFileId, sync, syncTemplate));
+      db.prepare(`
+        UPDATE video_jobs SET status = 'complete', input_json = ?, error_text = NULL, completed_at_utc = ?, updated_at_utc = ?
+        WHERE video_job_id = ?
+      `).run(JSON.stringify(sync), now, now, id);
+      this.recordEvent(id, "completed", sync.autoAlignKeyboard ? "Keyboard sync finished" : "Keyboard sync suggestions ready",
+        "complete", { trackId: input.trackId }, null, syncTemplate);
+      const job = publicJob(this.row(id, syncTemplate));
+      db.exec("COMMIT");
+      return job;
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
     }
-    return publicJob(this.row(id, syncTemplate));
   }
 
   async submit(id, input, spec, jobTemplate, now, worker) {
@@ -1412,8 +1474,8 @@ export class DirectorExtractions {
           keyboardSync.sourceDurationMs = result.sourceDurationMs;
         } catch (error) { keyboardSync.syncError = error.message; }
       } else {
-        keyboardSync.syncError = typeof result.syncError === "string" ? errorSummary({ message: result.syncError }, "keyboard sync")
-          : "The worker did not return keyboard sync suggestions.";
+        keyboardSync.syncError = keyboardSync.syncError ?? (typeof result.syncError === "string" ? errorSummary({ message: result.syncError }, "keyboard sync")
+          : "The worker did not return keyboard sync suggestions.");
       }
     }
     let videoActivity;
@@ -1468,6 +1530,8 @@ export class DirectorExtractions {
         faceDurationMs: result.faceDurationMs, screenDurationMs: result.screen?.durationMs, audioDurationMs: result.audioDurationMs,
         width: result.width, height: result.height, downloadMs: result.downloadMs, extractMs: result.extractMs,
       } : null;
+      if (keyboardSync?.autoAlignKeyboard) Object.assign(keyboardSync,
+        this.saveAutomaticKeyboardAlignment(id, Number(row.content_id), input.sourceFileId, keyboardSync));
       const now = new Date(this.now()).toISOString();
       database.prepare(`
         UPDATE video_jobs SET status = 'complete', output_file_id = ?, input_json = ?, error_text = NULL,

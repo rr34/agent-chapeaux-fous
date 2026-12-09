@@ -1,44 +1,37 @@
-import { useEffect, useRef, useState } from "react";
-import { api } from "../api";
+import { useEffect, useState } from "react";
 import { useApi } from "../hooks";
 
 type Chord = { symbol: string; startMs: number; endMs: number; score: number };
-type Harmony = {
+export type Harmony = {
   id: number; sourceFileId: number; startMs: number; endMs: number;
   status: "preparing" | "rendering" | "complete" | "error" | "cancelled"; error: string | null;
   measurements: { pitchClasses: string[]; cqt: { firstMidi: number; binsPerOctave: number; tuningCents?: number;
     tuningMethod?: "estimated" | "manual" | "concert_pitch_fallback"; effectiveA4Hz?: number }; chordSegments: Chord[] } | null;
 };
 type Frame = { sourceMs: number; rmsDbfs: number; chroma: number[]; cqtDb: number[]; spectralPeaksHzDbfs: [number, number][] };
-const endpoint = "/api/director/harmony";
+export const harmonyEndpoint = "/api/director/harmony";
 const pending = (job: Harmony) => job.status === "preparing" || job.status === "rendering";
 const seconds = (ms: number) => (ms / 1000).toFixed(3);
 const centsLabel = (cents: number) => `${cents > 0 ? "+" : ""}${cents}¢`;
 
 export function useDirectorHarmonyJobs(contentId: number, enabled: boolean) {
-  return useApi<{ configured: boolean; jobs: Harmony[] }>(enabled ? `${endpoint}?contentId=${contentId}` : null);
+  return useApi<{ configured: boolean; jobs: Harmony[] }>(enabled ? `${harmonyEndpoint}?contentId=${contentId}` : null);
 }
 
-export function DirectorHarmony({ contentId, recordingId, startMs, endMs, positionMs, seek, list }: {
-  contentId: number; recordingId: number; startMs: number | null; endMs: number | null;
+export function DirectorHarmony({ recordingId, positionMs, seek, list }: {
+  recordingId: number;
   positionMs: number; seek: (microseconds: number) => void; list: ReturnType<typeof useDirectorHarmonyJobs>;
 }) {
   const jobs = list.data?.jobs.filter(({ sourceFileId }) => sourceFileId === recordingId) ?? [];
   const running = jobs.find(pending);
-  const update = useApi<{ job: Harmony }>(running ? `${endpoint}/${running.id}` : null, 5000);
+  const update = useApi<{ job: Harmony }>(running ? `${harmonyEndpoint}/${running.id}` : null, 5000);
   const setJobs = list.setData;
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState("");
   const [selectedId, setSelectedId] = useState<number | null>(null);
-  const [tuningOffset, setTuningOffset] = useState("");
-  const tuningCents = tuningOffset.trim() ? Number(tuningOffset) : null;
-  const validTuning = tuningCents == null || (Number.isInteger(tuningCents) && Math.abs(tuningCents) <= 100);
-  const request = useRef<{ key: string; id: string } | null>(null);
   const completed = jobs.filter(({ status, measurements }) => status === "complete" && measurements);
   const selection = completed.find(({ id }) => id === selectedId) ?? completed[0];
   const [frameRequest, setFrameRequest] = useState<{ id: number; at: number } | null>(null);
   const activeFrame = frameRequest && frameRequest.id === selection?.id ? frameRequest : null;
-  const frameView = useApi<Frame>(activeFrame ? `${endpoint}/${activeFrame.id}/frame?sourceMs=${activeFrame.at}` : null);
+  const frameView = useApi<Frame>(activeFrame ? `${harmonyEndpoint}/${activeFrame.id}/frame?sourceMs=${activeFrame.at}` : null);
 
   useEffect(() => {
     const job = update.data?.job;
@@ -46,25 +39,6 @@ export function DirectorHarmony({ contentId, recordingId, startMs, endMs, positi
     setJobs((current) => current && { ...current, jobs: current.jobs.map((old) => old.id === job.id ? job : old) });
     if (job.status === "complete") setSelectedId(job.id);
   }, [running?.id, setJobs, update.data]);
-
-  async function analyze() {
-    if (busy || running || startMs == null || endMs == null || !validTuning || !list.data?.configured) return;
-    const input = { contentId, sourceFileId: recordingId, startMs, endMs, tuningCents };
-    const key = JSON.stringify(input);
-    if (request.current?.key !== key) request.current = { key, id: crypto.randomUUID() };
-    setBusy(true);
-    setFailure("");
-    try {
-      const { job } = await api<{ job: Harmony }>(endpoint, {
-        method: "POST", body: JSON.stringify({ ...input, requestId: request.current.id }),
-      });
-      setJobs((current) => current && { ...current, jobs: [job, ...current.jobs.filter(({ id }) => id !== job.id)] });
-      setSelectedId(job.id);
-      setFrameRequest(null);
-      request.current = null;
-    } catch (error) { setFailure(error instanceof Error ? error.message : String(error)); }
-    finally { setBusy(false); }
-  }
 
   const findings = selection?.measurements;
   const canInspect = selection && positionMs >= selection.startMs && positionMs < selection.endMs;
@@ -78,22 +52,10 @@ export function DirectorHarmony({ contentId, recordingId, startMs, endMs, positi
       return { note: `${findings.pitchClasses[midi % 12]}${Math.floor(midi / 12) - 1}`,
         db: Math.max(level, currentFrame.cqtDb[middle - 1] ?? -96, currentFrame.cqtDb[middle + 1] ?? -96) };
     }).sort((a, b) => b.db - a.db).slice(0, 8) : [];
-  const failureMessage = failure || jobs[0]?.error || (list.error || update.error ? String(list.error ?? update.error) : "");
+  const failureMessage = jobs[0]?.error || (list.error || update.error ? String(list.error ?? update.error) : "");
 
   return <section className="director-operation" aria-label="Harmony analysis">
-    <div className="director-actions" aria-live="polite">
-      <label>Tuning offset (cents)
-        <input type="number" min={-100} max={100} step={1} value={tuningOffset} placeholder="Auto"
-          aria-describedby="director-harmony-tuning" onChange={(event) => setTuningOffset(event.target.value)} />
-      </label>
-      <button className="button button--quiet" type="button" disabled={startMs == null || endMs == null || !validTuning || busy || Boolean(running) || !list.data?.configured}
-        onClick={() => void analyze()}>{busy ? "Submitting…" : "Analyze harmony"}</button>
-      {running ? <span>Analyzing {seconds(running.startMs)}–{seconds(running.endMs)} s on RunPod…</span>
-        : startMs == null && <span className="object-editor-note">Select 1 second to 8 minutes of music.</span>}
-    </div>
-    <p className="object-editor-note" id="director-harmony-tuning">{validTuning
-      ? "Leave blank to estimate tuning. Enter +50 for halfway sharp or −50 for halfway flat."
-      : "Enter a whole number from −100 to +100 cents."}</p>
+    {running && <p role="status">Analyzing harmony on RunPod…</p>}
     {failureMessage && <p className="inline-error" role="alert">{failureMessage}</p>}
     {selection && findings && <>
       <div className="director-actions">
@@ -105,7 +67,7 @@ export function DirectorHarmony({ contentId, recordingId, startMs, endMs, positi
             {seconds(startMs)}–{seconds(endMs)} s · {measurements?.cqt.tuningCents == null ? "A440" : centsLabel(measurements.cqt.tuningCents)}
           </option>)}
         </select></label>
-        <a href={`${endpoint}/${selection.id}/download`}>Download harmony JSON</a>
+        <a href={`${harmonyEndpoint}/${selection.id}/download`}>Download harmony JSON</a>
         <button type="button" className="button button--quiet" onClick={() => seek(selection.startMs * 1000)}>Go to music start</button>
         <button type="button" className="button button--quiet" disabled={!canInspect || frameView.loading} onClick={() => {
           if (activeFrame?.at === positionMs) void frameView.reload();

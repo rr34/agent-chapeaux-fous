@@ -1605,8 +1605,9 @@ primary key and loads its current group and sequence from the Library.
 The page opens with the recording and its parallel timeline lanes. The
 processing controls follow in order. Gather sources, extract crops and WAV
 and match keyboard taps on the CPU, run Whisper and screen OCR on the GPU,
-then run CPU analyses and match imported transcripts. Review and save the
-keyboard alignment in the CPU extraction stage. Each stage has its own
+then run CPU analyses and match imported transcripts. Director uses one
+keyboard capture and saves its alignment automatically when the two marked
+tap sequences match unambiguously. Each stage has its own
 controls and reuses the available sources. Short renders are under **Use in
 video**. The timeline lists supported
 streams even before sources are added and gives each available track its own
@@ -1637,6 +1638,8 @@ text and transcripts.
 Audio transcripts expand under their audio files. Chat and terminal
 transcripts, plain text, and keyboard captures have independent lanes.
 Transcripts show the track number and a **Delete transcript** action.
+Select a track's title or pencil in the timeline to rename it. Renaming
+preserves the source text, timing, and saved placements.
 
 The Director plan is application-validated JSON text in
 `content_items.director_json`. It stores selected tracks, keyboard
@@ -1669,7 +1672,7 @@ The keyboard log stays downloadable from Sources.
 
 Director reconstructs timed keyboard text entries on the Agent server when
 importing a capture or saving its edited event JSON. Older linked captures
-can run the same extraction from **Clean up**. Each entry uses the keyboard
+can run the same extraction from **CPU extraction and keyboard sync**. Each entry uses the keyboard
 clock and includes its window, available pasted text, and any unresolved
 edits. Reconstruction assumes a US keyboard layout because the capture does
 not record layout or field contents. The original JSONL stays intact.
@@ -1706,7 +1709,7 @@ Director reports the measured loudness and gain, or 0 dB gain if the track
 has no measurable loudness. Normalization preserves the WAV timing and
 applies to the derivative.
 
-**Analyze recording audio** runs on the CPU worker for the full main source
+**Start CPU analysis** runs the four audio analyzers on the full main source
 video. It reuses the saved normalized WAV from the extraction pass when
 available, or extracts and normalizes the recording on demand. FFmpeg, SciPy,
 librosa, and Chromium AnalyserNode upload their JSON measurements to
@@ -1720,14 +1723,15 @@ Completed analysis is reusable for the same recording. For older jobs,
 **Move analysis files to metadata** verifies and imports their existing
 JSON before retiring those Files entries and removing the R2 copies.
 
-**Analyze harmony** is an optional CPU RunPod job for a selected range of
-1 second to 8 minutes. Use the short start and end fields to choose the range.
-The worker reads the main recording's audio for that range and measures
+The CPU analysis pass also runs harmony on whole recordings from 1 second
+to 8 minutes. Longer recordings still run the four full-recording audio
+analyzers and transcript placement. The harmony worker reads the main
+recording's audio and measures
 the 12 pitch classes, 252 constant-Q bins from C1 through B7 at three bins
 per semitone, up to eight spectral peaks in Hz per frame, and RMS level.
 Frame timestamps use the recording clock. Director estimates a consistent
 tuning offset from spectral peaks and centers the note bins on that offset.
-Set **Tuning offset (cents)** to override it. The JSON preserves the effective
+The JSON preserves the effective
 A4 reference, and spectral peaks retain their measured frequencies. Estimated chord spans include
 their template similarity scores. In Director, inspect a frame at the
 playhead or seek to an estimated chord. Download the original JSON for
@@ -1784,8 +1788,8 @@ validates and saves it with the job. Each video lane shows its own latest scan,
 mapped onto the master clock when the video's offset is known. Change the minimum review duration from its default of
 60 seconds or seek to a range without another RunPod job.
 
-Under **Metadata extraction**, select **Find tap patterns on RunPod** and
-choose a keyboard capture. It uses the Space key-downs between matching
+**Synchronize keyboard capture** uses the first available keyboard capture
+and is enabled by default when one is attached. It uses the Space key-downs between matching
 `sync_start` and `sync_end` records. The first and last usable sequences
 provide the end anchors, and additional marked sequences can check the
 drift correction. Older captures use inferred tap patterns. RunPod searches
@@ -1795,21 +1799,19 @@ the locally generated WAV before the worker uploads the extracted files.
 Otherwise it uses the attached
 audio aligned to the main source video, with a picker if multiple aligned
 files are available, or the embedded audio if there is no aligned file.
-Review the candidates under **Keyboard synchronization** in **Clean up** or
-enter tap times manually, using the video playhead to set recording times.
-The first and last points define the correction by default. Include intermediate points
-to fit one linear correction across the selected points. Director previews
-the fit in the keyboard lane. Save the alignment to use it for transcript
-placement. Capture start and stop markers show coverage.
+The Agent server checks the returned matches and saves the recording-clock
+alignment from the first and last marked sequences. If either match is
+ambiguous or weak, Director keeps the capture available and reports that it
+could not save an automatic alignment. Successful alignment feeds transcript
+placement and OCR focus hints.
 
 **Transcript placement** matches chat prompts and terminal commands to
 reconstructed typing, paste content, and likely submits on the master clock.
 Chat replies use matching screen text or speech and can stay untimed.
 A terminal command's block can be placed at its submit time while the
 output lines remain part of that block.
-**Find screen-text sync points** suggests unique matches between the keyboard's
-reconstructed text and screen snapshots. Review and apply them as first,
-last, or intermediate keyboard sync points. **Ask AI about unmatched
+The CPU analysis pass matches imported transcripts with recording evidence.
+**Ask AI about unmatched
 passages** preserves existing timestamps and uses the configured model
 for a bounded set of unresolved blocks and
 their evidence excerpts. Each transcript retains its own order. Review
@@ -1820,7 +1822,7 @@ coverage and track activity, with short extensions outside the recording
 for aligned activity. Click a lane to seek, or drag across a lane to zoom
 all lanes to that time range. **Set zoom range** accepts times in seconds
 and can copy the playhead time into either field. **Full recording** restores
-the full view. Under **Clean up**, **Speech transcript** follows
+the full view. Under **CPU analysis and transcript placement**, **Speech transcript** follows
 the original recording and highlights the timed word during playback.
 **Find in transcript** highlights whole-word matches in the corrected speech.
 Move between matches to seek to the word or to the passage if word timing is unavailable.

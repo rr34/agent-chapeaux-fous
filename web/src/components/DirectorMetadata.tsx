@@ -1,5 +1,5 @@
-import { useRef, useState, type ReactNode } from "react";
-import { api } from "../api";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { api, ApiError } from "../api";
 import { useApi } from "../hooks";
 import { speechWordText, type SpeechSegment as TimedSpeechSegment } from "../director-speech-time";
 
@@ -47,6 +47,72 @@ export function DirectorRow({ title, detail, children }: { title: string; detail
     <header><h3>{title}</h3>{detail && <span>{detail}</span>}</header>
     <div className="director-row-body">{children}</div>
   </section>;
+}
+
+export function DirectorTrackTitle({ endpoint, track, onRenamed, onConflict }: {
+  endpoint: string; track: DirectorTrack; onRenamed: (id: number, title: string) => void; onConflict: () => void;
+}) {
+  const [draft, setDraft] = useState<{ title: string; previousLabel: string; revision: number } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const button = useRef<HTMLButtonElement>(null);
+  const restoreFocus = useRef(false);
+  useEffect(() => {
+    if (draft == null && restoreFocus.current) {
+      restoreFocus.current = false;
+      button.current?.focus();
+    }
+  }, [draft]);
+
+  function close() {
+    restoreFocus.current = true;
+    setDraft(null);
+    setError("");
+  }
+
+  if (draft == null) return <button ref={button} type="button" className="director-track-title" title="Edit title"
+    aria-label={`Edit title for ${track.label || `track #${track.id}`}`}
+    onClick={() => setDraft({ title: track.label, previousLabel: track.label, revision: track.revision })}>
+    <span>{track.label || "Untitled track"}</span>
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" aria-hidden="true">
+      <path d="m10.75 2.25 3 3L6 13l-4 1 1-4 7.75-7.75Zm-1.5 1.5 3 3" />
+    </svg>
+  </button>;
+
+  return <form className="director-track-title-form" onKeyDown={(event) => {
+    if (event.key === "Escape" && !busy) {
+      event.preventDefault();
+      close();
+    }
+  }} onSubmit={async (event) => {
+    event.preventDefault();
+    const label = draft.title.trim();
+    if (busy || !label) return;
+    if (label === draft.previousLabel) { close(); return; }
+    setBusy(true);
+    setError("");
+    try {
+      const { track: saved } = await api<{ track: Pick<DirectorTrack, "id" | "label"> }>(
+        `${endpoint}/${track.id}`, { method: "PATCH",
+          body: JSON.stringify({ label, previousLabel: draft.previousLabel, revision: draft.revision }) },
+      );
+      onRenamed(saved.id, saved.label);
+      close();
+    } catch (caught) {
+      setError(errorMessage(caught));
+      if (caught instanceof ApiError && caught.status === 409) onConflict();
+    } finally { setBusy(false); }
+  }}>
+    <input aria-label="Track title" autoFocus required maxLength={255} readOnly={busy} value={draft.title}
+      onChange={(event) => setDraft({ ...draft, title: event.target.value })} />
+    <div className="director-actions">
+      <button className="button button--quiet" type="submit" disabled={busy || !draft.title.trim()}>
+        {busy ? "Saving…" : "Save title"}
+      </button>
+      <button className="button button--quiet" type="button" disabled={busy} onClick={close}>Cancel</button>
+    </div>
+    {error && <span className="inline-error" role="alert">{error}</span>}
+  </form>;
 }
 
 export function DirectorTextImport({ endpoint, onSaved, sourceKind: kind }: {
@@ -147,8 +213,8 @@ export function DirectorTrackDelete({ endpoint, track, onDeleted, disabled, onCo
   </section>;
 }
 
-export function DirectorTrackRow({ endpoint, track, onSaved, onDeleted, keyboardTextEndpoint }: {
-  endpoint: string; track: DirectorTrack; onSaved: () => Promise<void>; onDeleted: (id: number) => Promise<void>; keyboardTextEndpoint: string;
+export function DirectorTrackRow({ endpoint, track, onSaved, onDeleted, keyboardTextEndpoint, embedded = false, extraAction }: {
+  endpoint: string; track: DirectorTrack; onSaved: () => Promise<void>; onDeleted: (id: number) => Promise<void>; keyboardTextEndpoint: string; embedded?: boolean; extraAction?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const path = `${endpoint}/${track.id}`;
@@ -172,8 +238,9 @@ export function DirectorTrackRow({ endpoint, track, onSaved, onDeleted, keyboard
     finally { setBusy(false); }
   }
 
-  return <DirectorRow title={track.label} detail={`${trackKinds[track.kind]} · #${track.id}`}>
+  const controls = <>
     <div className="director-actions">
+      {extraAction}
       <button type="button" className="button button--quiet" aria-expanded={open} onClick={() => { setFailure(""); setOpen(!open); }}>
         {open ? "Close review" : "Review track"}
       </button>
@@ -197,7 +264,9 @@ export function DirectorTrackRow({ endpoint, track, onSaved, onDeleted, keyboard
           }} />
         : <TextReview key={details.revision} track={details} busy={busy || deleting} save={save} />)}
     {open && failure && <p className="inline-error" role="alert">{failure}</p>}
-  </DirectorRow>;
+  </>;
+  return embedded ? <div className="director-operation">{controls}</div>
+    : <DirectorRow title={track.label} detail={`${trackKinds[track.kind]} · #${track.id}`}>{controls}</DirectorRow>;
 }
 
 function TextReview({ track, busy, save }: { track: TrackDetails; busy: boolean; save: (data: object) => Promise<void> }) {
