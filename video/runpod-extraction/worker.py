@@ -309,29 +309,7 @@ def run_extraction(spec, write_transcription=None):
             raise ExtractionError("The recording needs video and a known duration of up to 24 hours.")
         metadata = extract(recording, video_outputs, audio if extract_audio else None, probe, normalize_audio)
         extracted = time.monotonic()
-        tracks = {}
-        for name in roles:
-            file = audio if name == "audio" else video_outputs[name][0]
-            tracks[name] = {**metadata.pop(name, {}), "bytes": file.stat().st_size, "sha256": digest(file)}
-            put(urls[name], file, ALLOWED_OUTPUTS[name])
-        report = {"version": 1, "requestId": request_id, **metadata, **tracks,
-                  "downloadMs": round((downloaded - started) * 1000),
-                  "extractMs": round((extracted - downloaded) * 1000)}
-        if detect_activity:
-            try:
-                report["videoActivity"] = analyze_video_activity(recording, crop, probe)
-            except ExtractionError as error:
-                report["videoActivityError"] = str(error)
-            except Exception:
-                report["videoActivityError"] = "Could not analyze visual changes in the recording."
-        if "transcript" in urls:
-            try:
-                context = {**spec, "recording": {"fileId": spec["sourceFileId"], "audioStartMs": metadata["audioStartMs"]}}
-                report["transcription"] = write_transcription(audio, context, root / "transcript.json", urls["transcript"])
-            except ExtractionError as error:
-                report["transcriptionError"] = str(error)
-            except Exception:
-                report["transcriptionError"] = "Could not transcribe the extracted audio."
+        sync_result = {}
         if spec.get("syncPatterns"):
             try:
                 patterns = validate_patterns(spec["syncPatterns"])
@@ -350,14 +328,37 @@ def run_extraction(spec, write_transcription=None):
                     if not sound or not 0 < duration_ms <= 86_400_000:
                         raise ExtractionError("Tap matching needs playable audio with a known duration.")
                     offset_ms = sync_audio["offsetMs"]
-                    report["syncAudioFileId"] = sync_audio["fileId"]
-                report["syncMatches"] = analyze_keyboard_sync(
+                    sync_result["syncAudioFileId"] = sync_audio["fileId"]
+                sync_result["syncMatches"] = analyze_keyboard_sync(
                     sync_source, patterns, offset_ms, metadata["sourceDurationMs"], duration_ms,
                 )
             except ExtractionError as error:
-                report["syncError"] = str(error)
+                sync_result["syncError"] = str(error)
             except Exception:
-                report["syncError"] = "Could not match tap patterns against the extracted audio."
+                sync_result["syncError"] = "Could not match tap patterns against the extracted audio."
+        tracks = {}
+        for name in roles:
+            file = audio if name == "audio" else video_outputs[name][0]
+            tracks[name] = {**metadata.pop(name, {}), "bytes": file.stat().st_size, "sha256": digest(file)}
+            put(urls[name], file, ALLOWED_OUTPUTS[name])
+        report = {"version": 1, "requestId": request_id, **metadata, **tracks, **sync_result,
+                  "downloadMs": round((downloaded - started) * 1000),
+                  "extractMs": round((extracted - downloaded) * 1000)}
+        if detect_activity:
+            try:
+                report["videoActivity"] = analyze_video_activity(recording, crop, probe)
+            except ExtractionError as error:
+                report["videoActivityError"] = str(error)
+            except Exception:
+                report["videoActivityError"] = "Could not analyze visual changes in the recording."
+        if "transcript" in urls:
+            try:
+                context = {**spec, "recording": {"fileId": spec["sourceFileId"], "audioStartMs": metadata["audioStartMs"]}}
+                report["transcription"] = write_transcription(audio, context, root / "transcript.json", urls["transcript"])
+            except ExtractionError as error:
+                report["transcriptionError"] = str(error)
+            except Exception:
+                report["transcriptionError"] = "Could not transcribe the extracted audio."
         receipt.write_text(json.dumps(report), encoding="utf-8")
         put(urls["receipt"], receipt, ALLOWED_OUTPUTS["receipt"])
         # Keep the range data in the R2 receipt. The RunPod status response only needs the summary.
@@ -609,15 +610,34 @@ def run_audio_analysis(spec):
     source_url = r2_url(spec.get("sourceUrl"))
     output = spec.get("outputUrls") or {}
     urls = {tool: r2_url(output.get(tool)) for tool in (*TOOLS, "audio", "receipt")}
+    saved = spec.get("audioSource")
     with TemporaryDirectory(prefix="director-audio-analysis-") as directory:
         work = Path(directory)
         recording, audio = work / "recording.mp4", work / "normalized.wav"
-        download(source_url, recording, size)
-        probe = media_probe(recording)
-        if probe[0] is None or not 0 < probe[2] <= 86_400_000:
-            raise ExtractionError("Choose a recording with a known duration of up to 24 hours.")
-        timing = extract(recording, {}, audio, probe, True)
-        recording.unlink()
+        if saved is None:
+            download(source_url, recording, size)
+            probe = media_probe(recording)
+            if probe[0] is None or not 0 < probe[2] <= 86_400_000:
+                raise ExtractionError("Choose a recording with a known duration of up to 24 hours.")
+            timing = extract(recording, {}, audio, probe, True)
+            recording.unlink()
+            audio_file = {"bytes": audio.stat().st_size, "sha256": digest(audio)}
+        else:
+            if (not isinstance(saved, dict) or type(saved.get("fileId")) is not int or saved["fileId"] < 1
+                    or type(saved.get("bytes")) is not int or not 0 < saved["bytes"] < 5 * 1024 ** 3
+                    or not isinstance(saved.get("sha256"), str) or not re.fullmatch(r"[a-f0-9]{64}", saved["sha256"])
+                    or not isinstance(saved.get("timing"), dict) or not isinstance(saved.get("normalization"), dict)):
+                raise ExtractionError("Invalid saved WAV for audio analysis.")
+            timing = {name: saved["timing"].get(name) for name in ("sourceDurationMs", "audioDurationMs", "audioStartMs")}
+            if (any(type(value) is not int for value in timing.values())
+                    or any(not 0 < timing[name] <= 86_400_000 for name in ("sourceDurationMs", "audioDurationMs"))
+                    or abs(timing["audioStartMs"]) > 86_400_000):
+                raise ExtractionError("The saved WAV has invalid recording times.")
+            download(r2_url(saved.get("url")), audio, saved["bytes"])
+            if digest(audio) != saved["sha256"]:
+                raise ExtractionError("The downloaded WAV did not match the saved audio.")
+            timing["audioNormalization"] = saved["normalization"]
+            audio_file = {"bytes": saved["bytes"], "sha256": saved["sha256"]}
         try:
             grid, outputs = analyze_audio(audio, work, source_id, timing["audioStartMs"])
         except (OSError, ValueError, subprocess.SubprocessError, ImportError) as error:
@@ -627,10 +647,12 @@ def run_audio_analysis(spec):
             filename = artifact["path"]
             artifacts[tool] = {"bytes": filename.stat().st_size, "sha256": digest(filename), "frameDataOffset": artifact["frameDataOffset"]}
             put(urls[tool], filename, "application/json")
-        audio_file = {"bytes": audio.stat().st_size, "sha256": digest(audio)}
-        put(urls["audio"], audio, "audio/wav")
+        if saved is None:
+            put(urls["audio"], audio, "audio/wav")
         report = {"version": 1, "requestId": request_id, "sourceFileId": source_id, **timing,
                   "grid": grid, "artifacts": artifacts, "audio": audio_file}
+        if saved is not None:
+            report["audioSourceFileId"] = saved["fileId"]
         receipt = work / "result.json"
         receipt.write_text(json.dumps(report), encoding="utf-8")
         put(urls["receipt"], receipt, "application/json")

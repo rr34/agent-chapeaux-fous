@@ -1237,21 +1237,39 @@ button.request-object-reference { display: inline; margin: 0; padding: 0; appear
 .director-placement { display: grid; gap: 6px; padding-block: 8px; border-bottom: 1px solid var(--line); }
 .director-placement pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .director-ocr-snapshots pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24rem; overflow: auto; }
+.director-screen-matches { display: grid; gap: 8px; margin: 0; padding-inline-start: 20px; overflow-wrap: anywhere; }
+.director-screen-matches p { margin-block: 0 4px; }
 .director-recording { display: grid; gap: 10px; min-width: 0; }
-.director-timeline { display: grid; gap: 7px; }
-.director-timeline-group, .director-timeline-metadata > div { display: grid; gap: 7px; min-width: 0; }
+.director-workflow-stage { display: grid; gap: 10px; min-width: 0; }
+.director-workflow-stage > h3 { margin: 0; font-size: 18px; }
+.director-timeline { display: grid; gap: 7px; --director-lane-label-width: max(9.25rem, 25%); }
+.director-timeline-group, .director-timeline-children:not([hidden]) { display: grid; gap: 7px; min-width: 0; }
 .director-timeline-group { border-top: 1px solid var(--line); padding-block: 8px; }
 .director-timeline-group > h3 { margin: 0; font-size: 15px; }
-.director-timeline-metadata > summary { cursor: pointer; color: var(--muted); font-size: 13px; font-weight: 700; }
-.director-timeline-metadata[open] > summary { margin-bottom: 7px; }
-.director-timeline-metadata .director-timeline-lane > span { padding-inline-start: 14px; }
+.director-timeline-children { grid-column: 1 / -1; }
+.director-timeline-children .director-timeline-lane-label { padding-inline-start: 12px; }
 .director-timeline-tools { display: flex; flex-wrap: wrap; align-items: baseline; gap: 7px 12px; }
 .director-timeline-tools label { max-width: 9rem; }
 .director-zoom-bound { display: grid; gap: 6px; justify-items: start; }
-.director-timeline-lane { display: grid; grid-template-columns: minmax(7rem, 25%) minmax(0, 1fr); align-items: center; gap: 10px; }
-.director-timeline-lane > span { overflow-wrap: anywhere; }
+.director-timeline-lane { display: grid; grid-template-columns: var(--director-lane-label-width) minmax(0, 1fr); align-items: center; gap: 10px; }
+.director-timeline-lane-label { display: grid; grid-template-columns: 18px auto minmax(0, 1fr); align-items: start; gap: 6px; overflow-wrap: anywhere; }
+.director-lane-toggle { align-self: start; width: 18px; height: 23px; padding: 0; border: 0; background: transparent; color: var(--ink); }
+.director-lane-toggle span { display: block; }
+.director-lane-toggle[aria-expanded="true"] span { transform: rotate(90deg); }
+.director-lane-toggle:focus-visible { outline: 2px solid var(--accent); border-radius: 4px; }
+.director-source-status {
+  position: relative; display: grid; place-items: center; width: 21px; height: 21px; border-radius: 4px;
+  border: 1px solid var(--theme-border); color: var(--muted);
+}
+.director-source-status svg { width: 14px; height: 14px; }
+.director-source-status[data-present="true"] { background: #236346; border-color: #236346; color: white; }
+.director-source-status-check {
+  position: absolute; inset-inline-end: -4px; bottom: -4px; display: grid; place-items: center;
+  width: 12px; height: 12px; border-radius: 50%; border: 1px solid var(--paper); background: #236346;
+  font-size: 8px; line-height: 1;
+}
 .director-timeline-lane small { display: block; color: var(--muted); }
-.director-timeline-labels { display: flex; justify-content: space-between; margin-left: calc(max(7rem, 25%) + 10px); color: var(--muted); }
+.director-timeline-labels { display: flex; justify-content: space-between; margin-inline-start: calc(var(--director-lane-label-width) + 10px); color: var(--muted); }
 .director-timeline-bar { position: relative; cursor: crosshair; padding: 0; min-height: 24px; overflow: hidden; touch-action: pan-y; user-select: none; }
 .director-timeline-bar:disabled { cursor: default; }
 .director-timeline-bar i { position: absolute; pointer-events: none; top: 0; bottom: 0; }

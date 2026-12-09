@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { splitDirectorTranscript, suggestDirectorPlacements } from "../src/director-cleanup.mjs";
+import { matchKeyboardScreenText, splitDirectorTranscript, suggestDirectorPlacements } from "../src/director-cleanup.mjs";
+import { directorMediaClocks } from "../src/director-video-sources.mjs";
 import { keyboardClock } from "../src/director-keyboard-clock.mjs";
 import { validateDirectorStudio } from "../src/director-plan.mjs";
 import { DirectorTracks } from "../src/director-tracks.mjs";
@@ -125,4 +126,58 @@ test("cleanup saves parallel transcripts independently and rejects reversed plac
   assert.equal(validateDirectorStudio({ ...studio, cleanup }).cleanup.transcripts[1].placements[0].sourceUs, 3_000_000);
   cleanup.transcripts[0].placements.push({ ...placement, line: 4, endLine: 6, sourceUs: 1_000_000 });
   assert.throws(() => validateDirectorStudio({ ...studio, cleanup }), /source order/u);
+});
+
+test("an uploaded screen can become the clock while earlier derivatives retain their offsets", () => {
+  const plan = { videoSources: { roles: { 2: "screen", 3: "face" }, offsets: [{ fileId: 2, recordingFileId: 1, offsetMs: 800 }] } };
+  const jobs = [{ template: "director-extraction-v1", output_file_id: 4,
+    input_json: JSON.stringify({ sourceFileId: 1, screenFileId: 5, audioFileId: 6, timing: { videoStartMs: 100, audioStartMs: 200 } }) }];
+  const database = { prepare: () => ({ all: () => jobs }) };
+  const clocks = directorMediaClocks(database, 40, 2, plan);
+  assert.deepEqual([...clocks.screenFiles], [2, 5]);
+  assert.deepEqual([...clocks.uploadedVideos], [2, 3]);
+  assert.deepEqual([...clocks.sourceOffsets], [[2, 0], [1, -800], [4, -700], [5, -700], [6, -600]]);
+  assert.equal(clocks.audioOrigins.get(6), 1);
+});
+
+test("screen text locates transcript blocks and proposes only unique keyboard sync points", async () => {
+  const evidence = { trackId: 15, trackRevision: 1, kind: "screen", sourceUs: 9_500_000, screenOffsetMs: 0,
+    text: "Please inspect the Reactor migration" };
+  const keyboard = { data: { textEntries: [{ endUs: 11_000_000, text: evidence.text }] } };
+  const placements = await suggestDirectorPlacements({
+    track: chat, sources: [], recordingId: 5, durationMs: 30_000, studio, screenEvidence: [evidence],
+  });
+  assert.equal(placements[0].sourceUs, 9_500_000);
+  assert.deepEqual(placements[0].evidence, { trackId: 15, trackRevision: 1, kind: "screen", sourceUs: 9_500_000,
+    screenOffsetMs: 0, method: "matched" });
+  assert.deepEqual(matchKeyboardScreenText(keyboard, [evidence]), [{
+    keyboardUs: 11_000_000, sourceUs: 9_500_000, excerpt: "please inspect the reactor migration",
+  }]);
+  assert.deepEqual(matchKeyboardScreenText(keyboard, [evidence, { ...evidence, sourceUs: 22_000_000 }]), []);
+});
+
+test("chat replies use screen or speech evidence and existing placements constrain AI review", async () => {
+  const replyText = "The migration has already run.";
+  const keyboard = { id: 8, revision: 3, kind: "keyboard", data: { textEntries: [
+    { startUs: 20_000_000, endUs: 21_000_000, boundary: "enter", text: replyText },
+  ] } };
+  const fixed = [{ line: 1, sourceUs: 4_000_000 }];
+  const input = { track: chat, sources: [keyboard], recordingId: 5, durationMs: 30_000, studio, fixed };
+  const result = await suggestDirectorPlacements({ ...input, infer: async () => assert.fail("Keyboard evidence cannot time a reply.") });
+  assert.equal(result[0].sourceUs, 4_000_000);
+  assert.equal(result[1].sourceUs, null);
+  const matched = await suggestDirectorPlacements({ ...input, screenEvidence: [
+    { trackId: 14, trackRevision: 1, screenOffsetMs: 0, kind: "screen", sourceUs: 11_000_000, text: replyText },
+  ] });
+  assert.equal(matched[1].sourceUs, 11_000_000);
+});
+
+test("a terminal block uses its command's submission time while preserving output text", async () => {
+  const terminal = { kind: "terminal", data: { text: "$ ls\nalpha.txt\nbeta.txt" } };
+  const keyboard = { id: 8, revision: 3, kind: "keyboard", data: { textEntries: [
+    { startUs: 14_000_000, endUs: 15_000_000, boundary: "enter", text: "ls", window: { app: "terminal" } },
+  ] } };
+  const [placed] = await suggestDirectorPlacements({ track: terminal, sources: [keyboard], recordingId: 5, durationMs: 30_000, studio });
+  assert.equal(placed.sourceUs, 7_005_000);
+  assert.equal(placed.excerpt, "$ ls\nalpha.txt\nbeta.txt");
 });

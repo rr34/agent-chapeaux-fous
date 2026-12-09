@@ -6,7 +6,7 @@ import { pipeline } from "node:stream/promises";
 import path from "node:path";
 import { reviewSpeechData } from "./director-speech.mjs";
 import { downloadableKeyboardTrack } from "./director-keyboard-privacy.mjs";
-import { directorActivity, inferDirectorPlacements, splitDirectorTranscript, suggestDirectorPlacements } from "./director-cleanup.mjs";
+import { directorActivity, inferDirectorPlacements, matchKeyboardScreenText, splitDirectorTranscript, suggestDirectorPlacements } from "./director-cleanup.mjs";
 import { loadConfig } from "./config.mjs";
 import { createStaticHandler } from "./static-files.mjs";
 import { createGoogleMessagesExtensionArchive } from "./extension-archive.mjs";
@@ -2048,6 +2048,16 @@ const server = http.createServer(async (request, response) => {
       sendJson(response, 200, { fileId });
       return;
     }
+    const directorVideoSource = /^\/api\/content-items\/(\d+)\/director-video-source$/u.exec(url.pathname);
+    if (request.method === "PUT" && directorVideoSource) {
+      if (request.timev3Auth?.person.experience !== "full") {
+        throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
+      }
+      requireRequestOrigin(request, new URL(config.publicUrl).origin);
+      if (!fileStorage.r2) throw Object.assign(new Error("R2 storage is not configured."), { statusCode: 503 });
+      sendJson(response, 200, organizer.setDirectorVideoSource(directorVideoSource[1], await readJson(request, 8192), fileStorage.r2.bucket));
+      return;
+    }
     const directorCleanup = /^\/api\/content-items\/(\d+)\/director-cleanup\/(\d+)$/u.exec(url.pathname);
     if (directorCleanup && ["GET", "POST"].includes(request.method)) {
       if (request.timev3Auth?.person.experience !== "full") {
@@ -2057,11 +2067,23 @@ const server = http.createServer(async (request, response) => {
       const track = directorTracks.read(id, Number(directorCleanup[2]));
       const transcript = ["chat", "terminal"].includes(track.kind);
       if (request.method === "GET") {
+        if (url.searchParams.has("screenAnchors")) {
+          const durationMs = Number(url.searchParams.get("durationMs"));
+          if (track.kind !== "keyboard" || !primaryFileId || !Number.isSafeInteger(durationMs) || durationMs < 1 || durationMs > 86_400_000) {
+            throw Object.assign(new Error("Choose a keyboard capture and a master clock with a known duration."), { statusCode: 400 });
+          }
+          const evidence = directorExtractions?.screenAlignmentEvidence(id, organizer.directorFiles(id), durationMs) ?? [];
+          sendJson(response, 200, { matches: matchKeyboardScreenText(track, evidence) });
+          return;
+        }
         sendJson(response, 200, { activity: directorActivity(track), blocks: transcript ? splitDirectorTranscript(track) : [] });
         return;
       }
       requireRequestOrigin(request, new URL(config.publicUrl).origin);
-      const { durationMs: observedDuration, ai } = (await readJson(request, 1024)) ?? {};
+      const { durationMs: observedDuration, ai, fixed, revision } = (await readJson(request, 32 * 1024)) ?? {};
+      if (revision != null && revision !== track.revision) {
+        throw Object.assign(new Error("The source text changed. Reload the track before matching."), { statusCode: 409 });
+      }
       const file = primaryFileId && ledger.file(primaryFileId);
       const durationMs = file?.duration_ms == null ? observedDuration : Number(file.duration_ms);
       if (!transcript || !file || !Number.isSafeInteger(durationMs) || durationMs <= 0 || durationMs > 86_400_000) {
@@ -2074,8 +2096,9 @@ const server = http.createServer(async (request, response) => {
         if (!rate.allowed) throw Object.assign(new Error("Too many AI placement requests. Try again later."), { statusCode: 429 });
       }
       const studio = organizer.getDirectorPlan(id).plan?.studio;
-      const alignedAudio = new Set(organizer.directorFiles(id).filter(({ mediaKind, sourceOffsetMs }) =>
-        mediaKind === "audio" && sourceOffsetMs != null).map(({ fileId }) => fileId));
+      const files = organizer.directorFiles(id);
+      const alignedAudio = new Map(files.filter(({ mediaKind, sourceOffsetMs }) =>
+        mediaKind === "audio" && sourceOffsetMs != null).map(({ fileId, sourceOffsetMs }) => [fileId, sourceOffsetMs]));
       const sources = directorTracks.list(id).tracks.filter(({ kind, id: trackId, fileId }) =>
         (kind === "speech" && alignedAudio.has(fileId)) || (kind === "keyboard" && trackId === studio?.keyboard?.trackId));
       const infer = ai ? (items) => inferDirectorPlacements({
@@ -2083,7 +2106,7 @@ const server = http.createServer(async (request, response) => {
       }) : null;
       const placements = await suggestDirectorPlacements({
         track, sources: sources.map(({ id: trackId }) => directorTracks.read(id, trackId)), recordingId: primaryFileId,
-        durationMs, studio, infer,
+        durationMs, studio, infer, fixed, audioOffsets: alignedAudio, screenEvidence: directorExtractions?.screenAlignmentEvidence(id, files, durationMs),
       });
       sendJson(response, 200, { revision: track.revision, placements });
       return;
@@ -2306,7 +2329,7 @@ const server = http.createServer(async (request, response) => {
           configured: Boolean(directorExtractions && (transcription === true || transcription === "ocr" ? runpodTranscription : runpodExtraction)),
           transcriptionConfigured: Boolean(directorExtractions && runpodTranscription),
           jobs: directorExtractions?.list(contentId, transcription) ?? [],
-          ...(!transcription && contentId != null && { latestVideoActivityJobId: directorExtractions?.latestVideoActivityJobId(contentId) ?? null }),
+          ...(!transcription && contentId != null && { videoActivityJobs: directorExtractions?.latestVideoActivityJobs(contentId) ?? [] }),
           sources: (transcription === true ? directorExtractions?.audioSources(contentId) : !transcription ? directorExtractions?.sources(contentId) : []) ?? [],
         });
         return;

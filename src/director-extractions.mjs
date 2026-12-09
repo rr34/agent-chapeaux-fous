@@ -4,6 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { currentPersonId } from "./person-context.mjs";
 import { linkContentFile } from "./content-files.mjs";
+import { directorMediaClocks } from "./director-video-sources.mjs";
+import { keyboardClock } from "./director-keyboard-clock.mjs";
+import { filterKeyboardEvents } from "./director-keyboard-privacy.mjs";
 import { validateTranscription } from "./director-tracks.mjs";
 import { speechWordsInRange } from "./director-speech.mjs";
 import { analysisTools, audioMeasurementDownload, audioMeasurementRows, saveAudioMeasurements,
@@ -138,7 +141,7 @@ function publicJob(row, includeActivityRanges = true) {
   if (row.template === shortTemplate) return { ...common, startMs: input.startMs, endMs: input.endMs,
     orientation: input.orientation, trackId: input.trackId, trackRevision: input.trackRevision, outputFileId: outputId,
     analysisJobId: input.analysisJobId ?? null };
-  if (row.template === screenOcrTemplate) return { ...common, screenFileId: input.screenFileId,
+  if (row.template === screenOcrTemplate) return { ...common, screenFileId: input.screenFileId, sourceOffsetMs: input.sourceOffsetMs,
     result: input.ocr ? { snapshots: input.ocr.snapshots, pages: input.ocr.pages } : null };
   if (row.template === harmonyTemplate) return { ...common, startMs: input.startMs, endMs: input.endMs,
     measurements: input.harmony ? { pitchClasses: input.harmony.pitchClasses, cqt: input.harmony.cqt,
@@ -268,7 +271,13 @@ export class DirectorExtractions {
     `).all(id, syncTemplate, template).map(publicSyncJob);
     if (transcription === "analysis") {
       const recording = this.database.prepare("SELECT primary_file_id FROM content_items WHERE content_id = ?").get(id);
-      return recording?.primary_file_id == null ? [] : this.audioAnalysisRows(Number(recording.primary_file_id))
+      if (recording?.primary_file_id == null) return [];
+      const attached = this.database.prepare(`
+        SELECT * FROM video_jobs WHERE template = ? AND content_id = ? AND status = 'complete'
+        ORDER BY video_job_id DESC LIMIT 30
+      `).all(analysisTemplate, id);
+      const rows = [...this.audioAnalysisRows(Number(recording.primary_file_id)), ...attached];
+      return [...new Map(rows.map((row) => [row.video_job_id, row])).values()]
         .filter((row) => row.status !== "complete" || this.analysisFiles(row)).map((row) => publicJob(row));
     }
     const jobTemplate = templateFor(transcription);
@@ -288,15 +297,13 @@ export class DirectorExtractions {
     `).all(analysisTemplate, sourceFileId, analysisJobId, analysisJobId);
   }
 
-  latestVideoActivityJobId(contentId) {
-    const row = this.database.prepare(`
-      SELECT job.video_job_id FROM video_jobs AS job JOIN content_items AS item ON item.content_id = job.content_id
-      WHERE job.content_id = ? AND job.renderer = 'other' AND job.template = ? AND job.status = 'complete'
-        AND JSON_VALUE(job.input_json, '$.sourceFileId') = item.primary_file_id
-        AND JSON_VALUE(job.input_json, '$.videoActivity.version') = 1
-      ORDER BY job.video_job_id DESC LIMIT 1
-    `).get(Number(contentId), template);
-    return row ? Number(row.video_job_id) : null;
+  latestVideoActivityJobs(contentId) {
+    return this.database.prepare(`
+      SELECT JSON_VALUE(input_json, '$.sourceFileId') AS file_id, MAX(video_job_id) AS job_id
+      FROM video_jobs WHERE content_id = ? AND renderer = 'other' AND template = ? AND status = 'complete'
+        AND JSON_VALUE(input_json, '$.videoActivity.version') = 1
+      GROUP BY JSON_VALUE(input_json, '$.sourceFileId') ORDER BY job_id DESC LIMIT 100
+    `).all(Number(contentId), template).map((row) => ({ fileId: Number(row.file_id), id: Number(row.job_id) }));
   }
 
   sources(contentId) {
@@ -405,6 +412,7 @@ export class DirectorExtractions {
     };
     const existing = find();
     if (existing) return replay(existing);
+    const activityOnly = detectActivity && !extractCrop && !extractAudio && keyboardTrackId == null;
     const worker = this.workerForSubmission(transcribe);
     const keyboardSync = keyboardTrackId == null ? null : await this.syncPatterns(contentId, keyboardTrackId);
     const syncAudio = syncAudioFileId == null ? null : this.keyboardSyncAudio(contentId, sourceFileId, syncAudioFileId);
@@ -443,9 +451,15 @@ export class DirectorExtractions {
     database.exec("START TRANSACTION");
     try {
       if (contentId !== null && !database.prepare(`
-        SELECT content_id FROM content_items WHERE content_id = ? AND primary_file_id = ?
+        SELECT content_id FROM content_items AS item WHERE content_id = ?
           AND content_type IN ('video_promo', 'video_personal', 'video_tutorial')
-      `).get(contentId, sourceFileId)) throw inputError("Attach this recording to the Library video before extracting.", 409);
+          AND (primary_file_id = ? OR (? = 1 AND EXISTS (
+            SELECT 1 FROM content_files_join AS link WHERE link.content_id = item.content_id AND link.file_id = ?
+              AND link.file_role IN ('primary', 'recording', 'face_crop')
+          )))
+      `).get(contentId, sourceFileId, Number(activityOnly), sourceFileId)) {
+        throw inputError("Select the master clock for extraction, or choose an attached video to scan for activity.", 409);
+      }
       const row = database.prepare(`
         INSERT INTO video_jobs (renderer, template, status, input_json, started_at_utc, content_id)
         VALUES ('other', ?, 'preparing', ?, ?, ?) RETURNING video_job_id
@@ -548,17 +562,25 @@ export class DirectorExtractions {
     if (existing) return publicJob(existing);
     const worker = this.workerForSubmission(false);
     if ((await this.r2.stat(source.storage_path))?.byte_size !== sourceBytes) throw inputError("R2 recording size disagrees with the file record.", 409);
+    const extracted = this.keyboardSyncAudio(contentId, sourceFileId, undefined);
+    const reusableAudio = extracted?.file.mime_type === "audio/wav" && validNormalization(extracted.audioNormalization)
+      && Number.isSafeInteger(extracted.timing.audioDurationMs) && Number.isSafeInteger(extracted.timing.sourceDurationMs)
+      && /^[a-f0-9]{64}$/u.test(extracted.file.sha256 ?? "") ? extracted : null;
     const prefix = `director/${currentPersonId()}/audio-analysis/${sourceFileId}/${requestId}`;
     const keys = { audio: `${prefix}/normalized.wav`, receipt: `${prefix}/staging/result.json`,
       ...Object.fromEntries(analysisTools.map((tool) => [tool, `${prefix}/staging/${tool}.json`])) };
     const expiresInSeconds = 36 * 60 * 60;
-    const [sourceUrl, ...uploads] = await Promise.all([
+    const [sourceUrl, audioUrl, ...uploads] = await Promise.all([
       this.r2.signDownload(source.storage_path, { expiresInSeconds }),
+      reusableAudio ? this.r2.signDownload(reusableAudio.file.storage_path, { expiresInSeconds }) : null,
       ...Object.entries(keys).map(([role, key]) => this.r2.signUpload(key, {
         contentType: role === "audio" ? "audio/wav" : "application/json", expiresInSeconds,
       })),
     ]);
+    const audioSource = reusableAudio ? { fileId: reusableAudio.fileId, bytes: Number(reusableAudio.file.byte_size),
+      sha256: reusableAudio.file.sha256, timing: reusableAudio.timing, normalization: reusableAudio.audioNormalization } : null;
     const input = { version: 1, requestId, sourceFileId, sourceFilename: source.original_filename || `recording-${sourceFileId}.mp4`,
+      ...(audioSource && { audioSource }),
       keys, providerEndpointId: worker.endpointId, requestedAtMs: this.now() };
     const now = new Date(input.requestedAtMs).toISOString();
     const database = this.database;
@@ -585,49 +607,88 @@ export class DirectorExtractions {
       throw error;
     }
     return this.submit(id, input, { version: 1, task: "session.analyze-audio", requestId, sourceFileId, sourceBytes, sourceUrl,
+      ...(audioSource && { audioSource: { ...audioSource, url: audioUrl } }),
       outputUrls: Object.fromEntries(Object.keys(keys).map((role, index) => [role, uploads[index].url])),
     }, analysisTemplate, now, worker);
   }
 
   screenOcrSources(contentId, screenFileId = null) {
+    const item = this.database.prepare("SELECT primary_file_id, director_json FROM content_items WHERE content_id = ?").get(contentId);
+    if (!item) return [];
+    const recordingId = item.primary_file_id == null ? null : Number(item.primary_file_id);
+    const { screenFiles, sourceOffsets } = directorMediaClocks(this.database, contentId, recordingId,
+      item.director_json == null ? null : JSON.parse(item.director_json));
     return this.database.prepare(`
-      SELECT file.file_id, file.title, file.original_filename, file.storage_path, file.byte_size, file.duration_ms, file.width, file.height,
-        item.primary_file_id, job.input_json
-      FROM video_jobs AS job
-      JOIN content_items AS item ON item.content_id = job.content_id
-      JOIN content_files_join AS link ON link.content_id = item.content_id
-        AND link.file_id = JSON_VALUE(job.input_json, '$.screenFileId')
-      JOIN files AS file ON file.file_id = link.file_id
-      WHERE job.template = ? AND job.status = 'complete' AND item.content_id = ?
-        AND item.primary_file_id = JSON_VALUE(job.input_json, '$.sourceFileId')
+      SELECT file.file_id, file.title, file.original_filename, file.storage_path, file.byte_size, file.duration_ms, file.width, file.height
+      FROM content_files_join AS link JOIN files AS file USING (file_id)
+      WHERE link.content_id = ? AND link.file_role = 'face_crop'
         AND file.storage_provider = 'r2' AND file.storage_bucket = ? AND file.purged_at_utc IS NULL
-        AND file.media_kind = 'video' AND file.mime_type = 'video/mp4'
-        AND (? IS NULL OR file.file_id = ?)
-      ORDER BY job.video_job_id DESC LIMIT 100
-    `).all(template, contentId, this.r2.bucket, screenFileId, screenFileId).flatMap((row) => {
-      const sourceOffsetMs = data(row).timing?.videoStartMs;
-      const source = { screenFileId: Number(row.file_id), sourceFileId: Number(row.primary_file_id),
-        sourceFilename: row.title || row.original_filename || `Screen crop #${row.file_id}`, storagePath: row.storage_path,
-        sourceBytes: Number(row.byte_size), durationMs: Number(row.duration_ms), width: Number(row.width), height: Number(row.height), sourceOffsetMs };
-      return Number.isSafeInteger(sourceOffsetMs) && source.sourceBytes > 0 && source.sourceBytes <= maxSourceBytes
-        && source.durationMs > 0 && source.durationMs <= ttlMs && source.width > 0 && source.height > 0
-        && Math.max(source.width, source.height) <= 8192 ? [source] : [];
+        AND file.media_kind = 'video' AND file.mime_type = 'video/mp4' AND (? IS NULL OR file.file_id = ?)
+      ORDER BY file.file_id DESC
+    `).all(contentId, this.r2.bucket, screenFileId, screenFileId).flatMap((row) => {
+      const fileId = Number(row.file_id);
+      if (!screenFiles.has(fileId)) return [];
+      const offset = sourceOffsets.get(fileId);
+      const source = { screenFileId: fileId, sourceFileId: offset == null ? fileId : recordingId,
+        sourceFilename: row.title || row.original_filename || `Screen video #${fileId}`, storagePath: row.storage_path,
+        sourceBytes: Number(row.byte_size), durationMs: Number(row.duration_ms), width: Number(row.width), height: Number(row.height),
+        sourceOffsetMs: offset ?? 0 };
+      return source.sourceBytes > 0 && source.sourceBytes <= maxSourceBytes && source.durationMs > 0 && source.durationMs <= ttlMs
+        && source.width > 0 && source.height > 0 && Math.max(source.width, source.height) <= 8192 ? [source] : [];
     });
   }
 
-  async createScreenOcr({ requestId, contentId, screenFileId } = {}) {
+  async screenFocusFrames(contentId, clock) {
+    const item = this.database.prepare("SELECT primary_file_id, director_json FROM content_items WHERE content_id = ?").get(contentId);
+    const alignment = item?.director_json && JSON.parse(item.director_json).studio?.keyboard;
+    if (!alignment || alignment.recordingFileId !== clock.sourceFileId || Number(item.primary_file_id) !== clock.sourceFileId) return [];
+    let events;
+    try {
+      const track = this.tracks.read(contentId, alignment.trackId);
+      if (track.kind !== "keyboard" || (alignment.trackRevision != null
+        && alignment.trackRevision !== (track.timingRevision ?? track.revision))) return [];
+      events = filterKeyboardEvents(await this.tracks.keyboardWorkingEvents(track), track.data.privacy);
+    } catch (error) {
+      if (error.statusCode === 404) return [];
+      throw error;
+    }
+    const { at } = keyboardClock(alignment);
+    const frames = [];
+    let hasPreviousWindow = false;
+    for (const { type, elapsedUs } of events) {
+      if (type === "privacy_boundary") hasPreviousWindow = false;
+      if (type !== "window_initial" && type !== "window_change" && type !== "window_focus_change") continue;
+      if (hasPreviousWindow && type !== "window_initial") {
+        // Allow for display and capture latency. The worker takes a sampled frame at or before this point.
+        const localMs = Math.floor(at(elapsedUs) / 1000) - clock.sourceOffsetMs - 125;
+        if (localMs >= 0 && localMs < clock.durationMs && localMs >= (frames.at(-1) ?? -500) + 500) frames.push(localMs);
+      }
+      hasPreviousWindow = true;
+    }
+    return frames.length <= 2000 ? frames : Array.from({ length: 2000 },
+      (_, index) => frames[Math.floor(index * (frames.length - 1) / 1999)]);
+  }
+
+  async createScreenOcr({ requestId, contentId, screenFileId, refresh = false } = {}) {
     if (!requestIdPattern.test(requestId ?? "") || ![contentId, screenFileId].every((id) => Number.isSafeInteger(id) && id > 0)) {
-      throw inputError("Choose a screen crop for OCR.");
+      throw inputError("Choose a screen video for OCR.");
     }
     const source = this.screenOcrSources(contentId, screenFileId)[0];
-    if (!source) throw inputError("Choose a screen crop from the current recording.", 409);
+    if (!source) throw inputError("Choose an attached screen video with a known duration and frame size.", 409);
     const { storagePath, sourceBytes, ...clock } = source;
-    const find = () => this.database.prepare(`
-      SELECT * FROM video_jobs WHERE renderer = 'other' AND template = ? AND content_id = ?
-        AND (JSON_VALUE(input_json, '$.requestId') = ? OR (JSON_VALUE(input_json, '$.screenFileId') = ?
-          AND status IN ('preparing', 'rendering', 'complete')))
-      ORDER BY JSON_VALUE(input_json, '$.requestId') = ? DESC, video_job_id DESC LIMIT 1
-    `).get(screenOcrTemplate, contentId, requestId, screenFileId, requestId);
+    const focusFrames = await this.screenFocusFrames(contentId, clock);
+    const focusKey = focusFrames.length ? createHash("sha256").update(JSON.stringify(focusFrames)).digest("hex") : "";
+    const find = () => {
+      const row = this.database.prepare(`
+        SELECT * FROM video_jobs WHERE renderer = 'other' AND template = ? AND content_id = ?
+          AND (JSON_VALUE(input_json, '$.requestId') = ? OR (JSON_VALUE(input_json, '$.screenFileId') = ?
+            AND status IN ('preparing', 'rendering', 'complete')))
+        ORDER BY JSON_VALUE(input_json, '$.requestId') = ? DESC, status IN ('preparing', 'rendering') DESC, video_job_id DESC LIMIT 1
+      `).get(screenOcrTemplate, contentId, requestId, screenFileId, requestId);
+      if (!row || refresh !== true || row.status !== "complete") return row;
+      const previous = data(row);
+      return previous.requestId === requestId || (previous.focusKey ?? "") === focusKey ? row : null;
+    };
     const replay = (row) => {
       if (data(row).screenFileId !== screenFileId) throw inputError("This OCR request belongs to another screen crop.", 409);
       return publicJob(row);
@@ -644,15 +705,15 @@ export class DirectorExtractions {
       this.r2.signUpload(keys.ocr, { contentType: "application/x-ndjson", expiresInSeconds }),
       this.r2.signUpload(keys.receipt, { contentType: "application/json", expiresInSeconds }),
     ]);
-    const input = { version: 1, requestId, ...clock, keys, providerEndpointId: worker.endpointId, requestedAtMs: this.now() };
+    const input = { version: 1, requestId, ...clock, focusKey, keys, providerEndpointId: worker.endpointId, requestedAtMs: this.now() };
     const now = new Date(input.requestedAtMs).toISOString();
     const database = this.database;
     let id;
     database.exec("START TRANSACTION");
     try {
       const item = database.prepare("SELECT primary_file_id FROM content_items WHERE content_id = ? FOR UPDATE").get(contentId);
-      if (Number(item?.primary_file_id) !== clock.sourceFileId || !this.screenOcrSources(contentId, screenFileId).length) {
-        throw inputError("The screen crop or current recording changed.", 409);
+      if (!item || !this.screenOcrSources(contentId, screenFileId).length) {
+        throw inputError("The screen video changed.", 409);
       }
       const existing = find();
       if (existing) {
@@ -673,6 +734,7 @@ export class DirectorExtractions {
       throw error;
     }
     return this.submit(id, input, { version: 1, task: "session.screen-ocr", requestId, ...clock, sourceBytes,
+      ...(focusFrames.length && { focusFrames }),
       sourceUrl, outputUrls: { ocr: ocr.url, receipt: receipt.url } }, screenOcrTemplate, now, worker);
   }
 
@@ -691,6 +753,34 @@ export class DirectorExtractions {
 
   screenOcrPage(id, page) {
     return screenOcrPage(this.database, id, page, this.savedScreenOcr(id).ocr.pages);
+  }
+
+  screenAlignmentEvidence(contentId, files, durationMs) {
+    const evidence = [];
+    const find = this.database.prepare(`
+      SELECT job.input_json, job.video_job_id, track.track_id, track.revision
+      FROM video_jobs AS job JOIN content_metadata_tracks AS track
+        ON track.analysis_job_id = job.video_job_id AND track.analysis_first_frame = 0 AND track.analysis_tool = 'screen_ocr'
+      WHERE job.content_id = ? AND job.template = ? AND job.status = 'complete' AND track.file_id = ?
+      ORDER BY job.video_job_id DESC LIMIT 1
+    `);
+    for (const file of files) {
+      if (!file.screenCrop || file.sourceOffsetMs == null) continue;
+      const row = find.get(contentId, screenOcrTemplate, file.fileId);
+      if (!row) continue;
+      const input = data(row);
+      const adjustmentMs = file.sourceOffsetMs - input.sourceOffsetMs;
+      for (let page = 0; page < input.ocr.pages && evidence.length < 15_000; page += 1) {
+        for (const snapshot of screenOcrPage(this.database, Number(row.video_job_id), page, input.ocr.pages).snapshots) {
+          const sourceMs = snapshot.sourceMs + adjustmentMs;
+          if (sourceMs < 0 || sourceMs > durationMs || !snapshot.lines.length) continue;
+          evidence.push({ trackId: Number(row.track_id), trackRevision: Number(row.revision), kind: "screen", screenOffsetMs: file.sourceOffsetMs,
+            sourceUs: sourceMs * 1000, text: snapshot.lines.map(({ text }) => text).join(" ").slice(0, 1500) });
+          if (evidence.length >= 15_000) break;
+        }
+      }
+    }
+    return evidence;
   }
 
   async createHarmony({ requestId, contentId, sourceFileId, startMs, endMs, tuningCents = null } = {}) {
@@ -1003,13 +1093,13 @@ export class DirectorExtractions {
       ORDER BY job.video_job_id DESC
     `).all(template, analysisTemplate, contentId, sourceFileId, audioFileId ?? null, audioFileId ?? null);
     for (const row of rows) {
-      const { audioFileId: fileId, timing } = data(row);
+      const { audioFileId: fileId, timing, audioNormalization } = data(row);
       if (!Number.isSafeInteger(timing?.audioStartMs)) continue;
       const file = this.ledger.file(fileId);
       const bytes = Number(file?.byte_size);
       if (file?.media_kind === "audio" && file.storage_provider === "r2" && file.storage_bucket === this.r2.bucket
         && !file.purged_at_utc && Number.isSafeInteger(bytes) && bytes > 0 && bytes <= maxSourceBytes) {
-        return { fileId, file, timing };
+        return { fileId, file, timing, audioNormalization };
       }
     }
     if (audioFileId !== undefined) throw inputError("Choose audio aligned to the current main source video.", 409);
@@ -1368,7 +1458,7 @@ export class DirectorExtractions {
       database.prepare("UPDATE files SET duration_ms = ? WHERE file_id = ? AND duration_ms IS NULL")
         .run(result.sourceDurationMs, input.sourceFileId);
       if (row.content_id != null) {
-        linkContentFile(database, row.content_id, input.sourceFileId, "recording");
+        if (extractCrop || extractAudio) linkContentFile(database, row.content_id, input.sourceFileId, "recording");
         if (faceFile) linkContentFile(database, row.content_id, faceFile.fileId, "face_crop");
         if (screenFile) linkContentFile(database, row.content_id, screenFile.fileId, "face_crop");
         if (audioFile) linkContentFile(database, row.content_id, audioFile.fileId, "extracted_audio");
@@ -1528,7 +1618,7 @@ export class DirectorExtractions {
   }
 
   async finishAudioAnalysis(id, input, report) {
-    const { sourceDurationMs, audioStartMs, audioDurationMs, audioNormalization, grid, artifacts, audio } = report ?? {};
+    const { sourceDurationMs, audioStartMs, audioDurationMs, audioNormalization, grid, artifacts, audio, audioSourceFileId } = report ?? {};
     const duration = (value) => Number.isSafeInteger(value) && value > 0 && value <= ttlMs;
     const validFile = (file) => Number.isSafeInteger(file?.bytes) && file.bytes > 0 && file.bytes < 5 * 1024 ** 3
       && /^[a-f0-9]{64}$/u.test(file.sha256 ?? "");
@@ -1544,11 +1634,25 @@ export class DirectorExtractions {
           && file.bytes === file.frameDataOffset + grid.frameCount * grid.rowBytes + 3;
       })) return this.fail(id, "The worker returned an invalid audio analysis receipt.", analysisTemplate);
 
-    if ((await this.r2.stat(input.keys.audio))?.byte_size !== audio.bytes) {
+    const timing = { sourceDurationMs, audioStartMs, audioDurationMs };
+    const reused = audioSourceFileId == null ? null : input.audioSource;
+    if (audioSourceFileId != null && (!reused || audioSourceFileId !== reused.fileId || audio.bytes !== reused.bytes
+      || audio.sha256 !== reused.sha256 || Object.entries(timing).some(([key, value]) => reused.timing[key] !== value))) {
+      return this.fail(id, "The worker measured a different WAV than the one selected for analysis.", analysisTemplate);
+    }
+    if (!reused && (await this.r2.stat(input.keys.audio))?.byte_size !== audio.bytes) {
       throw inputError("The normalized audio could not be verified in R2.", 502);
     }
-    const timing = { sourceDurationMs, audioStartMs, audioDurationMs };
     const job = await this.storeAudioMeasurements(id, input, grid, artifacts, timing, (row, stem) => {
+      if (reused) {
+        const file = this.ledger.file(reused.fileId);
+        if (!file || file.purged_at_utc || file.storage_bucket !== this.r2.bucket || file.storage_provider !== "r2"
+          || file.sha256 !== reused.sha256 || Number(file.byte_size) !== reused.bytes) {
+          throw inputError("The analyzed WAV is no longer available.", 409);
+        }
+        if (row.content_id != null) linkContentFile(this.database, row.content_id, reused.fileId, "extracted_audio");
+        return { audioFileId: reused.fileId, audioNormalization, timing };
+      }
       const file = this.ledger.r2FileByKey(this.r2.bucket, input.keys.audio) ?? this.ledger.registerFile({
         storagePath: input.keys.audio, storageProvider: "r2", storageBucket: this.r2.bucket,
         originalFilename: `${stem}-normalized-audio.wav`,
@@ -1645,7 +1749,7 @@ export class DirectorExtractions {
           database.prepare(`UPDATE video_jobs SET status = 'complete', output_file_id = ?, input_json = ?, error_text = NULL,
             completed_at_utc = ?, updated_at_utc = ? WHERE video_job_id = ?`).run(audio.audioFileId,
             JSON.stringify({ ...previous, ...audio, analysis, audioStagingPending: true }), row.completed_at_utc ?? now, now, id);
-          this.recordEvent(id, "completed", legacy ? "Audio measurements moved to metadata" : "Normalized audio and four measurement tracks saved", "complete",
+          this.recordEvent(id, "completed", legacy ? "Audio measurements moved to metadata" : "Four audio measurement tracks saved", "complete",
             { sourceFileId: input.sourceFileId, audioFileId: audio.audioFileId, timing }, input.sourceFileId, analysisTemplate);
         }
         const job = publicJob(this.row(id, analysisTemplate));

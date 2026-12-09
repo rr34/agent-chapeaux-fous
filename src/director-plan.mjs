@@ -59,12 +59,14 @@ export function validateDirectorStudio(input) {
         if (evidence != null && (!Number.isSafeInteger(evidence.trackId) || evidence.trackId <= 0
           || (evidence.trackRevision != null && (!Number.isSafeInteger(evidence.trackRevision) || evidence.trackRevision < 1))
           || !Number.isSafeInteger(evidence.sourceUs) || evidence.sourceUs < 0 || evidence.sourceUs > durationUs
-          || !["speech", "command", "submit", "typing", "history"].includes(evidence.kind)
+          || !["speech", "command", "submit", "typing", "history", "screen"].includes(evidence.kind)
+          || (evidence.kind === "screen" && !Number.isSafeInteger(evidence.screenOffsetMs))
           || !["matched", "inferred"].includes(evidence.method) || evidence.sourceUs !== sourceUs)) {
           throw invalid("Invalid transcript placement evidence.");
         }
         return { line, endLine, sourceUs, reviewed, evidence: evidence == null ? null : {
           trackId: evidence.trackId, trackRevision: evidence.trackRevision, sourceUs: evidence.sourceUs, kind: evidence.kind, method: evidence.method,
+          ...(evidence.kind === "screen" && { screenOffsetMs: evidence.screenOffsetMs }),
         } };
       });
       return { trackId: track.trackId, revision: track.revision, placements };

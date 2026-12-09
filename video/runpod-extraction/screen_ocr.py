@@ -78,15 +78,31 @@ def changed(previous, current):
     return bool(np.max(total) >= 12)
 
 
-def changed_snapshots(frames):
+def changed_snapshots(frames, focus_times=()):
     reference = None
     candidate = None
     burst_start = None
+    previous = None
+    emitted_ms = -1
+    focus = iter(focus_times)
+    target = next(focus, None)
     for ms, image in frames:
+        keep_previous = False
+        while target is not None and target < ms:
+            keep_previous = previous is not None and previous[0] <= target
+            target = next(focus, None)
+        if keep_previous and previous[0] > emitted_ms:
+            emitted_ms = previous[0]
+            yield previous
+            if candidate and candidate[0] <= emitted_ms:
+                candidate = None
+                burst_start = None
+        previous = (ms, image)
         current = fingerprint(image)
         if reference is None:
             reference = current
-            yield (ms, image)
+            emitted_ms = ms
+            yield previous
             continue
         if changed(reference, current):
             reference = current
@@ -94,11 +110,15 @@ def changed_snapshots(frames):
             if burst_start is None:
                 burst_start = ms
         if candidate and (ms - candidate[0] >= 750 or ms - burst_start >= 4000):
+            emitted_ms = candidate[0]
             yield candidate
             candidate = None
             burst_start = None
     if candidate:
         yield candidate
+        emitted_ms = candidate[0]
+    if target is not None and previous and previous[0] <= target and previous[0] > emitted_ms:
+        yield previous
 
 
 def recognized_lines(result, width, height):
@@ -164,9 +184,10 @@ def recognize(video, output, specification, ffmpeg, engine=None):
                     signature = updated
             batch.clear()
 
-        write({"version": 1, **specification, "timebase": "recording_elapsed_ms", "sampleIntervalMs": SAMPLE_MS,
+        clock = {key: value for key, value in specification.items() if key != "focusFrames"}
+        write({"version": 1, **clock, "timebase": "recording_elapsed_ms", "sampleIntervalMs": SAMPLE_MS,
                "detectionModel": DETECTION_MODEL, "recognitionModel": RECOGNITION_MODEL})
-        for position, image in changed_snapshots(sampled_frames(video, ffmpeg)):
+        for position, image in changed_snapshots(sampled_frames(video, ffmpeg), specification.get("focusFrames", ())):
             if image.shape[:2] != (height, width):
                 raise ValueError("The screen video dimensions changed.")
             if position >= specification["durationMs"]:

@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { useApi } from "../hooks";
@@ -26,10 +27,11 @@ export function useDirectorAudioAnalysisJobs(contentId: number, enabled: boolean
   return useApi<{ configured: boolean; jobs: AnalysisJob[] }>(enabled ? `${analysisEndpoint}?contentId=${contentId}` : null);
 }
 
-export function DirectorShort({ contentId, recordingId, duration, position, range, setRange, tracks, play, seek, onSaved, analysisList, harmonyList }: {
+export function DirectorShort({ contentId, recordingId, duration, position, range, setRange, tracks, play, seek, onSaved, analysisList, harmonyList, renderHost }: {
   contentId: number; recordingId: number; duration: number; position: number; range: ShortRange;
   setRange: (range: ShortRange) => void; tracks: DirectorTrack[]; play: (start: number, end: number) => Promise<void>;
   seek: (microseconds: number) => void; onSaved: () => Promise<void>;
+  renderHost: HTMLDivElement | null;
   analysisList: ReturnType<typeof useDirectorAudioAnalysisJobs>; harmonyList: ReturnType<typeof useDirectorHarmonyJobs>;
 }) {
   const { data, error, reload, setData } = useApi<{ configured: boolean; jobs: ShortJob[] }>(`${endpoint}?contentId=${contentId}`);
@@ -151,7 +153,7 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
         <button type="button" className="button button--quiet" disabled={analyzing || !!analysisRunning || !analysisList.data?.configured}
           onClick={() => void analyze()}>{analyzing ? "Submitting…" : "Analyze recording audio"}</button>
         {analysisRunning ? <span>{labels[analysisRunning.status]}</span>
-          : <span className="object-editor-note">Normalizes the whole recording and saves four JSON tracks for rendering.</span>}
+          : <span className="object-editor-note">Saves four measurement tracks. Reuses the recording’s normalized WAV when available.</span>}
       </>}
     </div>
     {(analysisFailure || (!prepared && (analyses[0]?.error || analysisList.error != null || analysisUpdate.error != null))) &&
@@ -183,6 +185,9 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
     <DirectorHarmony contentId={contentId} recordingId={recordingId} list={harmonyList}
       startMs={harmonyRange ? Math.round(start / 1000) : null} endMs={harmonyRange ? Math.round(end / 1000) : null}
       positionMs={Math.round(position / 1000)} seek={seek} />
+    {renderHost && createPortal(<div className="director-row">
+      <header><h3>3D speech shorts</h3></header>
+      <div className="director-row-body">
     <div className="director-actions">
       {tracks.length > 0 && <label>Speech transcript<select value={track?.id ?? ""} onChange={(event) => setTrackId(Number(event.target.value))}>
         {tracks.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
@@ -214,5 +219,7 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
       {preview === job.id && job.outputFileId != null && <video controls playsInline preload="metadata" aria-label="Rendered short"
         src={`/api/files/${job.outputFileId}/preview`} />}
     </li>)}</ul>}
+      </div>
+    </div>, renderHost)}
   </div>;
 }

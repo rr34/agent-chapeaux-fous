@@ -150,14 +150,14 @@ function CropPicker({ src, remote, dualCrop, onChange }: {
   </div>;
 }
 
-export function DirectorExtraction({ open, extractCrop, extractScreen, extractAudio, normalizeAudio, detectActivity, transcribe, vocabulary, syncEnabled, keyboardTrack, keyboardSyncJobs, audioSources,
+export function DirectorExtraction({ open, extractCrop, extractScreen, extractAudio, normalizeAudio, detectActivity, syncEnabled, keyboardTrack, keyboardSyncJobs, audioSources, videoSourceKey,
   localUrl, uploadedId, contentId, attachedId, onAttach, onOutputsSaved, onActivityChange, deletedTrackId }: {
   open: boolean; localUrl: string; uploadedId: number | null;
   extractCrop: boolean; extractScreen: boolean; extractAudio: boolean; normalizeAudio: boolean; detectActivity: boolean;
-  transcribe: boolean; vocabulary: string[]; syncEnabled: boolean; keyboardTrack?: { id: number; revision: number };
-  keyboardSyncJobs: KeyboardSyncJobs; audioSources: TimelineFile[];
+  syncEnabled: boolean; keyboardTrack?: { id: number; revision: number };
+  keyboardSyncJobs: KeyboardSyncJobs; audioSources: TimelineFile[]; videoSourceKey?: string;
   contentId?: number; attachedId: number | null; onAttach?: (fileId: number) => Promise<void>;
-  onOutputsSaved?: () => Promise<void>; onActivityChange: (activity: VideoActivity | null) => void; deletedTrackId: number | null;
+  onOutputsSaved?: () => Promise<void>; onActivityChange: (activity: VideoActivity[]) => void; deletedTrackId: number | null;
 }) {
   const [files, setFiles] = useState<SourceFile[]>([]);
   const [selectedFile, setSelectedFile] = useState<number | null>(null);
@@ -166,8 +166,8 @@ export function DirectorExtraction({ open, extractCrop, extractScreen, extractAu
   const [screenCrop, setScreenCrop] = useState<Crop | null>(null);
   const [restrictActivity, setRestrictActivity] = useState(false);
   const [jobs, setJobs] = useState<Extraction[]>([]);
-  const [savedActivityJob, setSavedActivityJob] = useState<{ id: number; fileId: number } | null>(null);
-  const [configured, setConfigured] = useState<{ cpu: boolean; gpu: boolean } | null>(null);
+  const [savedActivityJobs, setSavedActivityJobs] = useState<{ id: number; fileId: number }[]>([]);
+  const [configured, setConfigured] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   const [attaching, setAttaching] = useState(false);
   const [error, setError] = useState("");
@@ -182,20 +182,20 @@ export function DirectorExtraction({ open, extractCrop, extractScreen, extractAu
     if (!open) return;
     const controller = new AbortController();
     const options = { signal: controller.signal };
-    void api<{ configured: boolean; transcriptionConfigured: boolean; jobs: Extraction[]; sources: SourceFile[]; latestVideoActivityJobId: number | null }>(
+    void api<{ configured: boolean; jobs: Extraction[]; sources: SourceFile[]; videoActivityJobs?: { id: number; fileId: number }[] }>(
       contentId ? `${endpoint}?contentId=${contentId}` : endpoint, options)
       .then((result) => {
         if (controller.signal.aborted) return;
-        setConfigured({ cpu: result.configured, gpu: result.transcriptionConfigured });
+        setConfigured(result.configured);
         setJobs(result.jobs);
         setFiles(result.sources);
-        setSavedActivityJob(result.latestVideoActivityJobId && attachedId ? { id: result.latestVideoActivityJobId, fileId: attachedId } : null);
+        setSavedActivityJobs(result.videoActivityJobs ?? []);
       })
       .catch((caught) => { if (!controller.signal.aborted) setError(String(caught.message || caught)); });
     return () => controller.abort();
-  }, [open, contentId, attachedId, deletedTrackId]);
+  }, [open, contentId, attachedId, deletedTrackId, videoSourceKey]);
 
-  useEffect(() => { setSelectedFile(null); }, [localUrl]);
+  useEffect(() => { setSelectedFile(null); }, [localUrl, attachedId]);
   const remoteFileId = selectedFile ?? (localUrl ? null : attachedId);
   const cropSource = remoteFileId ?? localUrl;
   useEffect(() => { setCrop(null); setScreenCrop(null); }, [open, needsCrop, cropSource]);
@@ -208,21 +208,36 @@ export function DirectorExtraction({ open, extractCrop, extractScreen, extractAu
     return () => controller.abort();
   }, [open, needsCrop, remoteFileId]);
 
-  const activityJobId = Math.max(savedActivityJob?.fileId === attachedId ? savedActivityJob?.id ?? 0 : 0,
-    jobs.find((job) => job.sourceFileId === attachedId && job.videoActivity)?.id ?? 0);
+  const activityJobs = new Map(savedActivityJobs.map(({ fileId, id }) => [fileId, id]));
+  for (const job of jobs) {
+    if (job.status === "complete" && job.videoActivity && job.id > (activityJobs.get(job.sourceFileId) ?? 0)) {
+      activityJobs.set(job.sourceFileId, job.id);
+    }
+  }
+  const activityKey = [...activityJobs.values()].sort((left, right) => right - left).join(",");
   useEffect(() => {
-    onActivityChange(null);
-    if (!open || !activityJobId || !attachedId) return;
+    if (!open || !activityKey) return;
     const controller = new AbortController();
-    void api<{ job: Extraction }>(`${endpoint}/${activityJobId}`, { signal: controller.signal })
-      .then(({ job }) => {
-        if (controller.signal.aborted || job.sourceFileId !== attachedId || !job.videoActivity?.stillRangesMs) return;
-        onActivityChange({ sourceFileId: job.sourceFileId, crop: job.crop, coverageMs: job.videoActivity.coverageMs,
-          stillRangesMs: job.videoActivity.stillRangesMs });
-      })
-      .catch((caught) => { if (!controller.signal.aborted) setError(String(caught.message || caught)); });
+    const load = async () => {
+      const ids = activityKey.split(",");
+      const activity: VideoActivity[] = [];
+      for (let index = 0; index < ids.length && !controller.signal.aborted; index += 6) {
+        const results = await Promise.allSettled(ids.slice(index, index + 6).map((id) =>
+          api<{ job: Extraction }>(`${endpoint}/${id}`, { signal: controller.signal })));
+        if (controller.signal.aborted) return;
+        for (const result of results) {
+          if (result.status === "rejected") { setError(String(result.reason)); continue; }
+          const { job } = result.value;
+          if (!job.videoActivity?.stillRangesMs) continue;
+          activity.push({ sourceFileId: job.sourceFileId, crop: job.crop, coverageMs: job.videoActivity.coverageMs,
+            stillRangesMs: job.videoActivity.stillRangesMs });
+        }
+      }
+      if (!controller.signal.aborted) onActivityChange(activity);
+    };
+    void load();
     return () => controller.abort();
-  }, [open, activityJobId, attachedId, onActivityChange]);
+  }, [open, activityKey, onActivityChange]);
 
   const pendingIds = jobs.filter(pending).map(({ id }) => id).join(",");
   useEffect(() => {
@@ -244,14 +259,17 @@ export function DirectorExtraction({ open, extractCrop, extractScreen, extractAu
 
   const sourceFileId = syncOnly ? attachedId : remoteFileId ?? uploadedId;
   const sourceUrl = remoteFileId ? (remotePreview?.fileId === remoteFileId ? remotePreview.url : "") : localUrl;
-  const needsAttachment = Boolean(contentId && sourceFileId && sourceFileId !== attachedId);
+  const activityOnly = detectActivity && !extractCrop && !extractAudio && !syncEnabled;
+  const canScanAttached = activityOnly && files.some(({ fileId }) => fileId === sourceFileId);
+  const needsAttachment = Boolean(contentId && sourceFileId && sourceFileId !== attachedId && !canScanAttached);
   const syncTrack = syncEnabled ? keyboardTrack : undefined;
   const alignedAudio = sourceFileId != null && sourceFileId === attachedId
-    ? audioSources.filter(({ sourceOffsetMs }) => sourceOffsetMs != null) : [];
+    ? audioSources.filter(({ sourceOffsetMs, sourceVideoFileId }) =>
+      sourceOffsetMs != null && (sourceVideoFileId == null || sourceVideoFileId === sourceFileId)) : [];
   const chosenAudio = selectedSyncAudio?.recordingId === sourceFileId ? selectedSyncAudio.fileId : undefined;
   const audioFileId = alignedAudio.length > 1 && (chosenAudio === null || alignedAudio.some(({ fileId }) => fileId === chosenAudio))
     ? chosenAudio : alignedAudio[0]?.fileId ?? null;
-  const workerReady = syncOnly ? keyboardSyncJobs.data?.configured : transcribe ? configured?.gpu : configured?.cpu;
+  const workerReady = syncOnly ? keyboardSyncJobs.data?.configured : configured;
   const syncPending = syncEnabled && keyboardSyncJobs.data?.jobs.some((job) => pendingStatus.has(job.status));
   const canStart = workerReady && (!syncEnabled || syncTrack) && (!needsCrop || crop) && (!extractScreen || screenCrop) && sourceFileId
     && !busy && !pendingIds && !syncPending && !needsAttachment;
@@ -262,7 +280,7 @@ export function DirectorExtraction({ open, extractCrop, extractScreen, extractAu
     const input = syncOnly ? { sourceFileId, contentId, trackId: syncTrack?.id, audioFileId }
       : { sourceFileId, contentId, crop: needsCrop ? crop : null, extractCrop, extractAudio, normalizeAudio, detectActivity,
         ...(extractScreen && { screenCrop }),
-        transcribe, keyboardTrackId: syncTrack?.id ?? null, vocabulary: transcribe ? vocabulary : [],
+        keyboardTrackId: syncTrack?.id ?? null,
         ...(syncTrack && !extractAudio && { syncAudioFileId: audioFileId }) };
     const key = JSON.stringify({ ...input, trackRevision: syncTrack?.revision });
     if (submission.current?.key !== key) submission.current = { key, requestId: crypto.randomUUID() };
@@ -274,6 +292,7 @@ export function DirectorExtraction({ open, extractCrop, extractScreen, extractAu
       } else {
         const { job } = await api<{ job: Extraction }>(endpoint, options);
         setJobs((previous) => [job, ...previous.filter(({ id }) => id !== job.id)]);
+        if (job.status === "complete") void onOutputsSaved?.();
         if (syncTrack) void keyboardSyncJobs.reload();
       }
       submission.current = null;
@@ -306,7 +325,7 @@ export function DirectorExtraction({ open, extractCrop, extractScreen, extractAu
     {open && needsCrop && sourceUrl && <CropPicker key={cropSource} src={sourceUrl} remote={Boolean(remoteFileId)} dualCrop={extractScreen}
       onChange={(view, next) => { if (view === "screen") setScreenCrop(next); else setCrop(next); }} />}
     {workerReady === false && <p className="object-editor-note">
-      Set up the RunPod {transcribe ? "GPU transcription" : "CPU extraction"} endpoint to run this pass.
+      Set up the RunPod CPU endpoint to run this pass.
     </p>}
     {syncEnabled && !extractAudio && alignedAudio.length > 1 && sourceFileId != null && <label>Audio for tap matching
       <select value={audioFileId ?? ""} onChange={(event) => {

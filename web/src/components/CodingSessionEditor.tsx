@@ -10,13 +10,39 @@ import { DirectorPlan } from "./DirectorPlan";
 
 type DirectorFile = {
   fileId: number; role: string; title: string | null; filename: string | null; mediaKind: string;
-  byteSize: number | null; durationMs: number | null; sourceOffsetMs: number | null; screenCrop?: boolean;
+  byteSize: number | null; durationMs: number | null; sourceOffsetMs: number | null; screenCrop?: boolean; uploadedVideo?: boolean;
+  sourceVideoFileId?: number;
 };
 export type DirectorContent = { id: number; title: string; groupName: string; sequence: number | null; primaryFileId: number | null };
 const sourceLabels = {
   recording: { name: "Video file (MP4)", button: "Upload video", accept: ".mp4,video/mp4" },
+  face: { name: "Face video (MP4)", button: "Upload face video", accept: ".mp4,video/mp4" },
+  screen: { name: "Screen capture video (MP4)", button: "Upload screen video", accept: ".mp4,video/mp4" },
   audio: { name: "Audio file (WAV, MP3, or M4A)", button: "Add audio", accept: ".wav,.mp3,.m4a" },
 };
+type VideoMetadata = { durationMs: number; width: number; height: number };
+
+function readVideoMetadata(file: File, signal: AbortSignal) {
+  const video = document.createElement("video");
+  const url = URL.createObjectURL(file);
+  return new Promise<VideoMetadata>((resolve, reject) => {
+    const error = () => reject(new Error("Could not read the MP4 duration and frame size."));
+    const abort = () => reject(signal.reason);
+    video.preload = "metadata";
+    video.addEventListener("error", error, { once: true });
+    video.addEventListener("loadedmetadata", () => {
+      const durationMs = Math.round(video.duration * 1000);
+      if (!Number.isSafeInteger(durationMs) || durationMs <= 0 || !video.videoWidth || !video.videoHeight) { error(); return; }
+      resolve({ durationMs, width: video.videoWidth, height: video.videoHeight });
+    }, { once: true });
+    signal.addEventListener("abort", abort, { once: true });
+    video.src = url;
+  }).finally(() => {
+    video.removeAttribute("src");
+    video.load();
+    URL.revokeObjectURL(url);
+  });
+}
 
 function sourceSize(bytes: number | null) {
   if (bytes == null) return "Size unavailable";
@@ -100,7 +126,7 @@ function DirectorSourceUpload({ kind, replacing = false, onSelect, onSaved }: {
   kind: keyof typeof sourceLabels;
   replacing?: boolean;
   onSelect?: (file: File | null) => void;
-  onSaved?: (id: number) => void;
+  onSaved?: (id: number, metadata?: VideoMetadata) => void;
 }) {
   const [file, setFile] = useState<File | null>(null);
   const [progress, setProgress] = useState<number | null>(null);
@@ -118,12 +144,14 @@ function DirectorSourceUpload({ kind, replacing = false, onSelect, onSaved }: {
     setMessage("");
     setProgress(0);
     try {
-      const result = await uploadDirectorSource(file, kind, {
+      const separate = kind === "face" || kind === "screen";
+      const metadata = separate ? await readVideoMetadata(file, current.signal) : undefined;
+      const result = await uploadDirectorSource(file, separate ? "recording" : kind, {
         signal: current.signal,
         onProgress: (bytes, total) => setProgress(bytes / total),
       });
       setSavedId(result.fileId);
-      onSaved?.(result.fileId);
+      onSaved?.(result.fileId, metadata);
     } catch (error) {
       setMessage(current.signal.aborted
         ? "Upload paused. Select Resume upload to continue."
@@ -167,6 +195,9 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
   const attachedFile = useRef(content.primaryFileId);
   const [attachError, setAttachError] = useState("");
   const attaching = useRef(false);
+  const [videoSourceBusy, setVideoSourceBusy] = useState(false);
+  const [sourceRevision, setSourceRevision] = useState(0);
+  const [unattachedVideos, setUnattachedVideos] = useState<Partial<Record<"face" | "screen", { fileId: number; metadata: VideoMetadata }>>>({});
   const [selectedAudio, setSelectedAudio] = useState<AudioSource | null>(null);
   const pendingAudio = useRef<File | null>(null);
   const [unattachedAudio, setUnattachedAudio] = useState<number | null>(null);
@@ -178,8 +209,7 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
   const [extractAudio, setExtractAudio] = useState(false);
   const [normalizeAudio, setNormalizeAudio] = useState(true);
   const [detectActivity, setDetectActivity] = useState(false);
-  const [videoActivity, setVideoActivity] = useState<VideoActivity | null>(null);
-  const [transcribeAudio, setTranscribeAudio] = useState(false);
+  const [videoActivity, setVideoActivity] = useState<VideoActivity[]>([]);
   const [syncKeyboard, setSyncKeyboard] = useState(false);
   const [syncTrackId, setSyncTrackId] = useState<number | null>(null);
   const [preferredTerms, setPreferredTerms] = useState("");
@@ -226,10 +256,40 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
       });
       attachedFile.current = fileId;
       setAttachedId(fileId);
+      setSourceRevision((revision) => revision + 1);
       await sources.reload();
     } catch (error) {
       setAttachError(error instanceof Error ? error.message : "Could not attach the recording.");
     } finally { attaching.current = false; }
+  }
+
+  async function changeVideoSource(fileId: number, action: "face" | "screen" | "clock" | "offset", values?: VideoMetadata | { offsetMs: number }) {
+    // Uploads can finish together. Each source update has its own server-side transaction.
+    setAttachError("");
+    if (action === "clock" || action === "offset") setVideoSourceBusy(true);
+    try {
+      const result = await api<{ recordingId: number | null }>(`/api/content-items/${contentId}/director-video-source`, {
+        method: "PUT", body: JSON.stringify({ fileId, action, recordingFileId: attachedFile.current, ...values }),
+      });
+      if (action === "clock") {
+        attachedFile.current = result.recordingId;
+        setAttachedId(result.recordingId);
+        setRecording(null);
+        setUploadedRecordingId(null);
+      }
+      if (action === "face" || action === "screen") {
+        setUnattachedVideos((current) => ({ ...current, [action]: undefined }));
+      }
+      setSourceRevision((revision) => revision + 1);
+      await sources.reload();
+    } catch (error) {
+      if ((action === "face" || action === "screen") && values && "durationMs" in values) {
+        setUnattachedVideos((current) => ({ ...current, [action]: { fileId, metadata: values } }));
+      }
+      setAttachError(error instanceof Error ? error.message : "Could not save the video source.");
+    } finally {
+      if (action === "clock" || action === "offset") setVideoSourceBusy(false);
+    }
   }
 
   async function attachAudio(fileId: number) {
@@ -256,11 +316,12 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
     cover: "Cover", export: "Export", summary: "Summary" };
   const distinctFiles = new Map<number, DirectorFile>();
   for (const file of files) {
-    if (!distinctFiles.has(file.fileId) || file.role !== "primary") distinctFiles.set(file.fileId, file);
+    const previous = distinctFiles.get(file.fileId);
+    if (!previous || (previous.role !== "face_crop" && file.role !== "primary")) distinctFiles.set(file.fileId, file);
   }
   const attachedFiles = [...distinctFiles.values()];
   const videoSources = attachedFiles.filter((file) =>
-    file.mediaKind === "video" && (file.role === "recording" || file.role === "face_crop" || file.fileId === attachedId))
+    file.mediaKind === "video" && (["recording", "face_crop", "primary"].includes(file.role) || file.fileId === attachedId))
     .sort((left, right) => Number(right.fileId === attachedId) - Number(left.fileId === attachedId));
   const audioSources = attachedFiles.filter((file) => file.mediaKind === "audio");
   const screenCrops = videoSources.filter((file) => file.screenCrop);
@@ -289,13 +350,51 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
 
   const sourceControls =
     <section className="director-stage" aria-labelledby="director-sources">
-      <h2 id="director-sources">Sources</h2>
+      <h2 id="director-sources">1. Gather sources</h2>
       <DirectorRow title="Video sources">
-        {videoSources.map((file) => sourceFile(file, file.fileId === attachedId ? "Main source video"
-          : file.role === "recording" ? "Previous source video" : file.screenCrop ? "Screen crop" : undefined))}
+        {videoSources.map((file) => <div className="director-operation" key={file.fileId}>
+          {sourceFile(file, file.screenCrop ? "Screen capture video" : file.role === "face_crop" ? "Face video"
+            : file.fileId === attachedId ? "Main source video" : "Previous source video")}
+          {file.fileId !== attachedId && attachedId != null && <form className="director-actions"
+            key={`${attachedId}:${file.sourceOffsetMs}`} onSubmit={(event) => {
+              event.preventDefault();
+              const offset = new FormData(event.currentTarget).get("offset");
+              if (typeof offset === "string" && offset.trim()) {
+                void changeVideoSource(file.fileId, "offset", { offsetMs: Math.round(Number(offset) * 1000) });
+              }
+            }}>
+            <label>Starts at on master clock (seconds)
+              <input name="offset" type="number" step="0.001" min="-86400" max="86400" required disabled={videoSourceBusy}
+                defaultValue={file.sourceOffsetMs == null ? "" : file.sourceOffsetMs / 1000} />
+            </label>
+            <button className="button button--quiet" type="submit" disabled={videoSourceBusy}>Save video offset</button>
+          </form>}
+        </div>)}
+        {videoSources.length > 0 && <>
+          <label><span id="director-master-clock">Master clock</span>
+            <select aria-labelledby="director-master-clock" value={attachedId ?? ""} disabled={videoSourceBusy} onChange={(event) => {
+              if (event.target.value) void changeVideoSource(Number(event.target.value), "clock");
+            }}>
+              {attachedId == null && <option value="">Choose a video</option>}
+              {videoSources.map(({ fileId, title, filename, screenCrop, role }) => <option value={fileId} key={fileId}>
+                {screenCrop ? "Screen capture" : role === "face_crop" ? "Face video" : "Recording"} · {title || filename || `File #${fileId}`}
+              </option>)}
+            </select>
+          </label>
+          <p className="object-editor-note">The master clock supplies the timeline, the main preview, and the Library download.</p>
+        </>}
         <DirectorSourceUpload kind="recording" replacing={attachedId !== null}
           onSelect={(file) => { setRecording(file); setUploadedRecordingId(null); }}
           onSaved={(id) => { setUploadedRecordingId(id); void attachRecording(id); }} />
+        {(["face", "screen"] as const).map((kind) => <div className="director-operation" key={kind}>
+          <DirectorSourceUpload kind={kind} onSaved={(fileId, metadata) => {
+            if (metadata) void changeVideoSource(fileId, kind, metadata);
+          }} />
+          {unattachedVideos[kind] && <button className="button button--quiet" type="button" onClick={() => {
+            const pending = unattachedVideos[kind];
+            if (pending) void changeVideoSource(pending.fileId, kind, pending.metadata);
+          }}>Attach uploaded {kind} video</button>}
+        </div>)}
       </DirectorRow>
       <DirectorRow title="Audio sources">
         {audioSources.map((file) => sourceFile(file))}
@@ -327,8 +426,8 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
 
   return <div className="coding-session-fields">
     <DirectorPlan contentId={contentId} recordingId={attachedId} tracks={tracks} files={attachedFiles} syncEnabled={syncKeyboard}
-      keyboardSyncJobs={keyboardSyncJobs} screenOcrJobs={screenOcrJobs} videoActivity={videoActivity} sources={sourceControls}
-      syncTrackId={syncTrackId} onSyncTrackChange={setSyncTrackId} onTracksSaved={refreshAll} onTrackDeleted={trackDeleted} deletedTrackId={deletedTrackId} cleanup={<>
+      keyboardSyncJobs={keyboardSyncJobs} screenOcrJobs={screenOcrJobs} videoActivity={videoActivity} sources={sourceControls} sourceRevision={sourceRevision}
+      syncTrackId={syncTrackId} onSyncTrackChange={setSyncTrackId} onTracksSaved={refreshAll} onTrackDeleted={trackDeleted} deletedTrackId={deletedTrackId} extraction={<>
       <DirectorRow title="Metadata extraction">
         <label className="object-editor-check"><input type="checkbox" checked={extractVideo}
           onChange={(event) => setExtractVideo(event.target.checked)} />Extract a crop</label>
@@ -340,8 +439,6 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
           onChange={(event) => setNormalizeAudio(event.target.checked)} />Normalize audio loudness</label>}
         <label className="object-editor-check"><input type="checkbox" checked={detectActivity}
           onChange={(event) => setDetectActivity(event.target.checked)} />Detect video activity</label>
-        <label className="object-editor-check"><input type="checkbox" checked={transcribeAudio}
-          onChange={(event) => setTranscribeAudio(event.target.checked)} />Transcribe audio with word timestamps</label>
         <label className="object-editor-check"><input type="checkbox" checked={syncKeyboard}
           onChange={(event) => setSyncKeyboard(event.target.checked)} />Find tap patterns on RunPod</label>
         {syncKeyboard && <label>Keyboard capture<select value={syncTrackId ?? ""}
@@ -349,32 +446,37 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
           <option value="" disabled>Choose a keyboard capture</option>
           {keyboardTracks.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
         </select></label>}
-        {transcribeAudio && <label>Preferred spellings (comma separated)
+        {extractAudio && syncKeyboard && <p className="object-editor-note">
+          Tap matching uses the WAV generated in this pass.
+        </p>}
+        <DirectorExtraction open extractCrop={extractVideo} extractScreen={extractVideo && extractScreen}
+          extractAudio={extractAudio} normalizeAudio={extractAudio && normalizeAudio}
+          detectActivity={detectActivity}
+          syncEnabled={syncKeyboard} keyboardTrack={keyboardTracks.find(({ id }) => id === syncTrackId)}
+          keyboardSyncJobs={keyboardSyncJobs} audioSources={audioSources} videoSourceKey={videoSources.map(({ fileId }) => fileId).join(",")}
+          localUrl={recordingUrl} uploadedId={uploadedRecordingId}
+          contentId={contentId} attachedId={attachedId} onAttach={attachRecording}
+          onOutputsSaved={refreshAll} onActivityChange={setVideoActivity} deletedTrackId={deletedTrackId} />
+      </DirectorRow>
+      {unprocessedKeyboardFiles.map(({ fileId }) => <DirectorKeyboardFileExtraction key={fileId}
+        endpoint={keyboardTextUrl} fileId={fileId} onSaved={refreshAll} />)}
+    </>} gpu={<>
+      <DirectorRow title="Whisper voice transcript">
+        <label>Preferred spellings (comma separated)
           <input value={preferredTerms} maxLength={500} disabled={!vocabularyKey} placeholder="Time v3, JSON"
             onChange={(event) => {
               setPreferredTerms(event.target.value);
               if (vocabularyKey) localStorage.setItem(vocabularyKey, event.target.value);
             }} />
-        </label>}
-        {extractAudio && (transcribeAudio || syncKeyboard) && <p className="object-editor-note">
-          The pass uses the extracted audio for {transcribeAudio && syncKeyboard ? "transcription and keyboard sync" : transcribeAudio ? "transcription" : "keyboard sync"}.
-        </p>}
-        <DirectorExtraction open extractCrop={extractVideo} extractScreen={extractVideo && extractScreen}
-          extractAudio={extractAudio} normalizeAudio={extractAudio && normalizeAudio}
-          detectActivity={detectActivity} transcribe={extractAudio && transcribeAudio} vocabulary={vocabulary}
-          syncEnabled={syncKeyboard} keyboardTrack={keyboardTracks.find(({ id }) => id === syncTrackId)}
-          keyboardSyncJobs={keyboardSyncJobs} audioSources={audioSources}
-          localUrl={recordingUrl} uploadedId={uploadedRecordingId}
-          contentId={contentId} attachedId={attachedId} onAttach={attachRecording}
-          onOutputsSaved={refreshAll} onActivityChange={setVideoActivity} deletedTrackId={deletedTrackId} />
-        <DirectorScreenOcr contentId={contentId} recordingId={attachedId}
-          crops={screenCrops} list={screenOcrJobs} onSaved={refreshAll} />
-        <DirectorTranscription enabled={transcribeAudio && !extractAudio} vocabulary={vocabulary} contentId={contentId} extractedAudio={selectedAudio}
-          attachedAudio={audioSources}
-          onSaved={refreshAll} deletedTrackId={deletedTrackId} />
+        </label>
+        <DirectorTranscription vocabulary={vocabulary} contentId={contentId} extractedAudio={selectedAudio}
+          preferredAudioId={audioSources.find((file) => file.role === "extracted_audio" && file.sourceVideoFileId === attachedId)?.fileId}
+          attachedAudio={audioSources} onSaved={refreshAll} deletedTrackId={deletedTrackId} />
       </DirectorRow>
-      {unprocessedKeyboardFiles.map(({ fileId }) => <DirectorKeyboardFileExtraction key={fileId}
-        endpoint={keyboardTextUrl} fileId={fileId} onSaved={refreshAll} />)}
+      <DirectorRow title="Screen text for alignment">
+        <DirectorScreenOcr contentId={contentId} crops={screenCrops} list={screenOcrJobs} onSaved={refreshAll} />
+      </DirectorRow>
+    </>} review={<>
       <form className="director-actions" role="search" onSubmit={(event) => {
         event.preventDefault();
         if (search.trim() === query) void results.reload(); else setQuery(search.trim());
@@ -414,8 +516,8 @@ const transcriptionLabels = {
   complete: "Transcript saved", error: "Failed", cancelled: "Cancelled",
 };
 
-function DirectorTranscription({ enabled, contentId, extractedAudio, attachedAudio, vocabulary, onSaved, deletedTrackId }: {
-  enabled: boolean; vocabulary: string[];
+function DirectorTranscription({ contentId, extractedAudio, preferredAudioId, attachedAudio, vocabulary, onSaved, deletedTrackId }: {
+  vocabulary: string[]; preferredAudioId?: number;
   contentId: number; extractedAudio: AudioSource | null; attachedAudio: DirectorFile[]; onSaved: () => Promise<void>; deletedTrackId: number | null;
 }) {
   const { data, error, loading, setData, reload } = useApi<{ configured: boolean; sources: AudioSource[]; jobs: TranscriptJob[] }>(
@@ -432,7 +534,7 @@ function DirectorTranscription({ enabled, contentId, extractedAudio, attachedAud
   for (const file of attachedAudio) sources.set(file.fileId, { fileId: file.fileId, originalFilename: file.filename });
   for (const file of data?.sources ?? []) sources.set(file.fileId, file);
   if (extractedAudio) sources.set(extractedAudio.fileId, extractedAudio);
-  const sourceFileId = (selectedId ?? attachedAudio[0]?.fileId) || "";
+  const sourceFileId = (selectedId && sources.has(selectedId) ? selectedId : preferredAudioId ?? attachedAudio[0]?.fileId) || "";
 
   useEffect(() => { if (deletedTrackId != null) void reload(); }, [deletedTrackId, reload]);
 
@@ -480,7 +582,6 @@ function DirectorTranscription({ enabled, contentId, extractedAudio, attachedAud
   }
 
   return <div className="director-operation">
-    {enabled && <>
     <div className="object-editor-grid">
       <label>Audio source<select value={sourceFileId} onChange={(event) => setSelectedId(Number(event.target.value))}>
         <option value="">Choose stored audio</option>
@@ -493,9 +594,8 @@ function DirectorTranscription({ enabled, contentId, extractedAudio, attachedAud
     {data?.configured === false && <p className="object-editor-note">Set up the RunPod GPU endpoint to transcribe audio.</p>}
     <div className="director-actions">
       <button type="button" className="button" disabled={loading || !data?.configured || !sourceFileId || !!pending || busy}
-        onClick={() => void start()}>{busy ? "Submitting…" : "Run extraction pass"}</button>
+        onClick={() => void start()}>{busy ? "Submitting…" : "Transcribe stored audio"}</button>
     </div>
-    </>}
     {(failure || error instanceof Error) && <p className="inline-error" role="alert">{failure || (error as Error).message}</p>}
     {jobs.length > 0 && <ul className="director-jobs" aria-label="Transcription jobs" aria-live="polite">{jobs.map((job) => <li key={job.id}>
       <div className="director-job-row">

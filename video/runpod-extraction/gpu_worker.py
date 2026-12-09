@@ -133,6 +133,11 @@ def run_screen_ocr(spec):
             or max(width, height) > 8192 or type(size) is not int or not 0 < size <= MAX_SOURCE_BYTES
             or type(offset) is not int or abs(offset) > 86_400_000 or type(duration) is not int or not 0 < duration <= 86_400_000):
         raise ExtractionError("Invalid screen OCR request.")
+    focus_frames = spec.get("focusFrames", [])
+    if (not isinstance(focus_frames, list) or len(focus_frames) > 2000
+            or any(type(ms) is not int or not 0 <= ms < duration for ms in focus_frames)
+            or any(left >= right for left, right in zip(focus_frames, focus_frames[1:]))):
+        raise ExtractionError("Invalid screen OCR focus times.")
     source_url = r2_url(spec.get("sourceUrl"))
     output = spec.get("outputUrls") or {}
     result_url, receipt_url = (r2_url(output.get(key)) for key in ("ocr", "receipt"))
@@ -151,7 +156,7 @@ def run_screen_ocr(spec):
             subprocess.run([
                 os.environ.get("DIRECTOR_OCR_PYTHON", "/opt/screen-ocr/bin/python"),
                 str(Path(__file__).with_name("screen_ocr.py")), str(video), str(result),
-                json.dumps(clock), os.environ.get("FFMPEG", "ffmpeg"),
+                json.dumps({**clock, "focusFrames": focus_frames}), os.environ.get("FFMPEG", "ffmpeg"),
             ], check=True, env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3300)
         except (OSError, subprocess.SubprocessError):
             raise ExtractionError("PaddleOCR could not read the screen crop on the GPU worker.") from None

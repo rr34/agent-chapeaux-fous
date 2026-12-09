@@ -13,6 +13,7 @@ from unittest.mock import patch
 import wave
 import zlib
 
+import audio_analysis
 import worker
 
 
@@ -27,6 +28,68 @@ def frame_png(width, height):
 
 
 class ExtractionTest(unittest.TestCase):
+    def test_audio_analysis_reuses_the_saved_normalized_wav(self):
+        audio_bytes = b"fixed saved wav"
+        normalization = {"integratedLufs": None, "targetLufs": -16, "gainDb": 0}
+        timing = {"sourceDurationMs": 3000, "audioDurationMs": 2900, "audioStartMs": 100}
+
+        def download(url, path, size):
+            self.assertEqual((url, size), ("saved-wav", len(audio_bytes)))
+            path.write_bytes(audio_bytes)
+
+        def analyze(path, work, source_id, offset_ms):
+            self.assertEqual((path.read_bytes(), source_id, offset_ms), (audio_bytes, 42, 100))
+            outputs = {}
+            for tool in audio_analysis.TOOLS:
+                artifact = work / f"{tool}.json"
+                artifact.write_text("{}")
+                outputs[tool] = {"path": artifact, "frameDataOffset": 1}
+            return {"hopMs": 64}, outputs
+
+        with (patch.object(worker, "r2_url", side_effect=lambda value: value),
+              patch.object(worker, "download", side_effect=download),
+              patch.object(worker, "put") as upload,
+              patch.object(audio_analysis, "analyze_audio", side_effect=analyze)):
+            report = worker.run_audio_analysis({
+                "version": 1, "requestId": "c9e68d36-77cd-4b70-bd4d-5e8c1205194f",
+                "sourceFileId": 42, "sourceBytes": 100, "sourceUrl": "recording",
+                "audioSource": {"fileId": 51, "url": "saved-wav", "bytes": len(audio_bytes),
+                                "sha256": hashlib.sha256(audio_bytes).hexdigest(), "timing": timing,
+                                "normalization": normalization},
+                "outputUrls": {name: name for name in (*audio_analysis.TOOLS, "audio", "receipt")},
+            })
+        self.assertEqual(report["audioSourceFileId"], 51)
+        self.assertEqual([call.args[0] for call in upload.call_args_list], [*audio_analysis.TOOLS, "receipt"])
+
+    def test_tap_matching_uses_the_local_extracted_audio_before_upload(self):
+        timing = {"sourceDurationMs": 3000, "audioDurationMs": 2900, "audioStartMs": 100}
+
+        def extract(recording, _crops, audio, _probe, _normalize):
+            self.assertTrue(recording.is_file())
+            audio.write_bytes(b"local wav")
+            return timing.copy()
+
+        with (patch.object(worker, "r2_url", side_effect=lambda value: value),
+              patch.object(worker, "download", side_effect=lambda _url, target, _size: target.write_bytes(b"video")),
+              patch.object(worker, "media_probe", return_value=({}, {}, 3000, 0)),
+              patch.object(worker, "extract", side_effect=extract),
+              patch.object(worker, "put") as upload):
+            def match(audio, _patterns, offset, source_duration, audio_duration):
+                self.assertEqual((offset, source_duration, audio_duration), (100, 3000, 2900))
+                self.assertEqual(audio.read_bytes(), b"local wav")
+                upload.assert_not_called()
+                return {"first": [], "last": []}
+
+            with patch.object(worker, "analyze_keyboard_sync", side_effect=match):
+                pattern = {"keyboardUs": 100000, "offsetsMs": [0, 140, 310]}
+                report = worker.run_extraction({
+                    "version": 1, "task": "session.extract", "requestId": "c9e68d36-77cd-4b70-bd4d-5e8c1205194f",
+                    "sourceBytes": 5, "sourceUrl": "recording", "extractCrop": False, "extractAudio": True,
+                    "outputUrls": {"audio": "audio", "receipt": "receipt"}, "syncPatterns": {"first": [pattern], "last": [pattern]},
+                })
+        self.assertEqual(report["syncMatches"], {"first": [], "last": []})
+        self.assertEqual([call.args[0] for call in upload.call_args_list], ["audio", "receipt"])
+
     def test_returns_two_crops_and_one_audio_from_one_download(self):
         width, height = 160, 90
         ffmpeg = os.environ.get("FFMPEG", "ffmpeg")

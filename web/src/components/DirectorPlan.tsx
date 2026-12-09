@@ -13,11 +13,12 @@ type Studio = {
 type Plan = { plan: { studio?: Studio } | null; version: string };
 const empty: Studio = { orientation: "portrait", opening: "", credits: "", hook: "", trackIds: [] };
 
-export function DirectorPlan({ contentId, recordingId, tracks, files, syncEnabled, keyboardSyncJobs, screenOcrJobs, videoActivity, syncTrackId, onSyncTrackChange, sources, cleanup, onTracksSaved, onTrackDeleted, deletedTrackId }: {
+export function DirectorPlan({ contentId, recordingId, tracks, files, syncEnabled, keyboardSyncJobs, screenOcrJobs, videoActivity, syncTrackId, onSyncTrackChange, sources, extraction, gpu, review, onTracksSaved, onTrackDeleted, deletedTrackId, sourceRevision }: {
   contentId: number; recordingId: number | null; tracks: DirectorTrack[]; files: TimelineFile[]; syncEnabled: boolean; keyboardSyncJobs: KeyboardSyncJobs;
-  videoActivity: VideoActivity | null;
+  videoActivity: VideoActivity[];
+  sourceRevision: number;
   sources: ReactNode; screenOcrJobs: ReturnType<typeof useDirectorScreenOcrJobs>;
-  syncTrackId: number | null; onSyncTrackChange: (value: number | null) => void; cleanup: ReactNode; onTracksSaved: () => Promise<void>; onTrackDeleted: (id: number) => Promise<void>; deletedTrackId: number | null;
+  syncTrackId: number | null; onSyncTrackChange: (value: number | null) => void; extraction: ReactNode; gpu: ReactNode; review: ReactNode; onTracksSaved: () => Promise<void>; onTrackDeleted: (id: number) => Promise<void>; deletedTrackId: number | null;
 }) {
   const path = `/api/content-items/${contentId}/director-plan`;
   const { data, error, reload, setData } = useApi<Plan>(path);
@@ -27,6 +28,9 @@ export function DirectorPlan({ contentId, recordingId, tracks, files, syncEnable
   const [failure, setFailure] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [timelineHost, setTimelineHost] = useState<HTMLElement | null>(null);
+  const [shortHost, setShortHost] = useState<HTMLDivElement | null>(null);
+  useEffect(() => { if (sourceRevision) void reload(); }, [sourceRevision, reload]);
+  const productionTracks = tracks.filter(({ kind }) => kind !== "screen_ocr");
   useEffect(() => {
     if (!data || loaded) return;
     setStudio(data.plan?.studio ?? empty);
@@ -76,14 +80,15 @@ export function DirectorPlan({ contentId, recordingId, tracks, files, syncEnable
     {sources}
     <section className="director-stage" aria-labelledby="director-cleanup">
     <h2 id="director-cleanup">Clean up</h2>
-    {cleanup}
     {data && <DirectorCleanup key={recordingId} contentId={contentId} recordingId={recordingId}
-      files={files} tracks={tracks} syncEnabled={syncEnabled} jobList={keyboardSyncJobs} screenOcrJobs={screenOcrJobs} videoActivity={videoActivity} timelineHost={timelineHost}
+      files={files} tracks={tracks} syncEnabled={syncEnabled} jobList={keyboardSyncJobs} screenOcrJobs={screenOcrJobs} videoActivity={videoActivity} timelineHost={timelineHost} shortHost={shortHost}
+      extraction={extraction} gpu={gpu} review={review}
       keyboardId={syncTrackId} onKeyboardChange={onSyncTrackChange} saved={data.plan?.studio}
       busy={busy} onSave={saveCleanup} onTracksSaved={onTracksSaved} onTrackDeleted={onTrackDeleted} deletedTrackId={deletedTrackId} onReload={() => void reload()} />}
     </section>
     <section className="director-stage" aria-labelledby="director-use">
     <h2 id="director-use">Use in video</h2>
+    <div ref={setShortHost} hidden={!recordingId} />
     <DirectorRow title="Production settings">
       <div className="object-editor-grid">
         <label>Output orientation<select value={studio.orientation} disabled={!loaded || busy} onChange={(event) =>
@@ -97,9 +102,9 @@ export function DirectorPlan({ contentId, recordingId, tracks, files, syncEnable
         <label>Credits<textarea rows={2} value={studio.credits} disabled={!loaded || busy} maxLength={1200}
           onChange={(event) => setStudio({ ...studio, credits: event.target.value })} /></label>
       </div>
-      {tracks.length > 0 && <fieldset>
+      {productionTracks.length > 0 && <fieldset>
         <legend>Tracks to use</legend>
-        {tracks.map((track) => <label className="object-editor-check" key={track.id}>
+        {productionTracks.map((track) => <label className="object-editor-check" key={track.id}>
           <input type="checkbox" disabled={!loaded || busy} checked={studio.trackIds.includes(track.id)}
             onChange={(event) => {
               const checked = event.target.checked;

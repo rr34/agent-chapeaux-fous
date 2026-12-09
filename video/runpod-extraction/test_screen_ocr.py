@@ -6,12 +6,21 @@ import subprocess
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import gpu_worker
 import screen_ocr
 
 
 class ScreenOcrTest(unittest.TestCase):
+    def test_focus_hint_keeps_the_last_sample_before_the_window_changes(self):
+        frames = [(0, "empty"), (500, "partial"), (1000, "full reply"), (1500, "new window"),
+                  (2000, "new window"), (2500, "new window")]
+        with (patch.object(screen_ocr, "fingerprint", side_effect=lambda image: image),
+              patch.object(screen_ocr, "changed", side_effect=lambda before, after: before != after)):
+            self.assertEqual(list(screen_ocr.changed_snapshots(iter(frames), [1200, 1400])),
+                             [(0, "empty"), (1000, "full reply"), (1500, "new window")])
+
     @unittest.skipUnless(importlib.util.find_spec("cv2"), "OpenCV is available in the OCR worker image")
     def test_batches_changed_frames_and_preserves_the_recording_clock(self):
         import numpy as np
@@ -47,8 +56,6 @@ class ScreenOcrTest(unittest.TestCase):
         self.assertEqual(snapshots[1]["lines"], [{"text": "npm run test", "confidence": 0.94, "box": [4, 8, 100, 30]}])
 
     def test_gpu_worker_dispatches_screen_ocr(self):
-        from unittest.mock import patch
-
         task = {"task": "session.screen-ocr"}
         with patch.object(gpu_worker, "run_screen_ocr", return_value={"version": 1}) as recognize:
             self.assertEqual(gpu_worker.handler({"input": task}), {"version": 1})

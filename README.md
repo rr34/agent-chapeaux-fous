@@ -1602,12 +1602,20 @@ Video production uses `SLAYER_VIDEO_OUTPUT_ROOT`, `SLAYER_TTS_MODEL`,
 On a video card in Content Library, **Manage content** opens the full-width
 Agent Director page for that item. The page URL uses the content item's
 primary key and loads its current group and sequence from the Library.
-The page opens with the recording and its parallel timeline lanes, followed by
-**Sources**, **Clean up**, and **Use in video**. The timeline lists supported
+The page opens with the recording and its parallel timeline lanes. The
+processing controls follow in order. Gather sources, extract crops and WAV
+and match keyboard taps on the CPU, run Whisper and screen OCR on the GPU,
+then run CPU analyses and match imported transcripts. Review and save the
+keyboard alignment in the CPU extraction stage. Each stage has its own
+controls and reuses the available sources. Short renders are under **Use in
+video**. The timeline lists supported
 streams even before sources are added and gives each available track its own
-lane. Video and audio each have a collapsible group for the metadata they
-generate. Extracted audio precedes separately uploaded source audio. Keyboard
+lane. Each video and audio lane has its own disclosure for metadata derived
+from that media file. Extracted audio precedes separately uploaded source audio. Keyboard
 captures, pasted transcripts, and other text sources have independent lanes.
+Each lane has a read-only icon that shows whether its source is present.
+Pasted text uses the upload icon. Empty face and screen lanes show both
+upload and generate. A filled lane shows how its video was supplied.
 Media, text sources, and processing actions use the same row layout. Recordings,
 video crops, and audio link to the item in `content_files_join`. The primary
 file supplies the card's download, and earlier recording links survive
@@ -1642,9 +1650,14 @@ range. Both items can reference the same stored bytes. The child's
 `parent_content_id` exposes the relationship in both directions in Network.
 
 Under **Sources**, each upload row lists the attached media with its size
-and duration. **Video sources** lists the **Main source video** that supplies
-the recording clock, along with previous recordings and video crops. The
-extraction video picker lists eligible MP4s attached to the open item.
+and duration. **Video sources** accepts separate face and screen MP4s in
+addition to the main recording. **Master clock** selects which attached video
+sets timeline zero, supplies the preview, and serves as the primary Library
+download. Under the other videos, **Starts at on master clock** records
+where each file starts, including negative offsets for video that began earlier.
+The Director plan stores these offsets and the roles of separately uploaded
+videos. Extracted assets retain their relationship to the video that produced
+them. The extraction video picker lists eligible MP4s attached to the item.
 **Rename** updates the attached file's title in Files and uses that title in
 the download link. Director shows the original filename below the link. An
 audio upload adds a separate source. Director reads the media header in the
@@ -1693,7 +1706,8 @@ has no measurable loudness. Normalization preserves the WAV timing and
 applies to the derivative.
 
 **Analyze recording audio** runs on the CPU worker for the full main source
-video. It saves a normalized WAV under Audio sources. FFmpeg, SciPy,
+video. It reuses the saved normalized WAV from the extraction pass when
+available, or extracts and normalizes the recording on demand. FFmpeg, SciPy,
 librosa, and Chromium AnalyserNode upload their JSON measurements to
 temporary R2 keys with a size and hash receipt. Director verifies the
 uploads, commits the original text in time-indexed chunks on the source
@@ -1721,14 +1735,13 @@ searchable recording metadata and removes the temporary R2 uploads
 after committing. This analysis can run independently of speech analysis
 and video generation.
 
-**Transcribe audio with word timestamps** runs multilingual Whisper
-`large-v3` in FP16 on the GPU RunPod endpoint. Choose an audio source when
-running transcription alone. When audio extraction and transcription are
-selected together, the GPU worker downloads the MP4 once, runs FFmpeg, and
-transcribes the extracted WAV in the same job. It loads the model from the
-RunPod cache when available and otherwise downloads the model on first use.
-Crop and audio extraction, video activity detection, and keyboard sync use
-the CPU endpoint unless the same job also transcribes its extracted audio.
+**Transcribe stored audio** runs multilingual Whisper `large-v3` in FP16
+on the GPU RunPod endpoint. Director defaults to extracted audio from the
+current recording when available. The GPU worker loads the model from the
+RunPod cache or downloads it on first use. Crop and audio extraction, video
+activity detection, and keyboard sync use the CPU endpoint in the Director UI.
+The combined extraction and transcription API remains available for existing
+callers that run the two operations in one GPU job.
 The versioned transcript JSON contains the full text,
 ordered segments, each word's start
 and end in milliseconds on the audio playback timeline, and word
@@ -1743,14 +1756,20 @@ job continues when you leave Director. Preferred spellings are stored on
 this browser for the signed-in person and passed as Whisper vocabulary hints.
 Review can jump to the next passage containing a word below 65% confidence.
 
-**Recognize screen text on GPU** runs on a completed **Screen crop** from
-the current recording. The GPU worker samples twice per second, lets
+**Recognize screen text on GPU** runs on an uploaded or extracted screen video.
+The GPU worker samples twice per second, lets
 changes settle briefly, and sends batches of selected frames to
-PaddleOCR's PP-OCRv6 Small detector and recognizer. Stable or repeated
+PaddleOCR's PP-OCRv6 Small detector and recognizer. Saved keyboard alignment
+also lets it keep a sampled frame just before a window loses focus.
+**Refresh screen text using keyboard timing** reuses the current results
+when the focus hints match the latest OCR run. Stable or repeated
 recognized text is deduplicated. Each snapshot records the original
 recording time, text, crop-relative bounding boxes, and OCR confidence.
 Review the snapshots in Director, search the recognized text, or download
-the original JSON Lines. Director commits text to metadata before
+the original JSON Lines. Director maps the snapshots to the selected master
+clock for alignment when the screen video's offset is known. Screen text is
+available as alignment evidence and is excluded from production track selection.
+Director commits text to metadata before
 removing the temporary R2 uploads. Crop extraction still uses the
 standard CPU worker when selected by itself.
 
@@ -1758,10 +1777,10 @@ standard CPU worker when selected by itself.
 records spans of at least five seconds with little visual change. When
 combined with **Extract a crop**, it analyzes that rectangle on the same
 downloaded recording. On its own, it can analyze the full frame or a
-drawn region. The worker writes a versioned report with the analyzed coverage
-and ranges on the original recording clock. Director validates and saves it
-with the job. The cleanup timeline shows the latest successful scan for the
-current recording. Change the minimum review duration from its default of
+drawn region on any attached source video. The worker writes a versioned
+report with the analyzed coverage and ranges on that video's clock. Director
+validates and saves it with the job. Each video lane shows its own latest scan,
+mapped onto the master clock when the video's offset is known. Change the minimum review duration from its default of
 60 seconds or seek to a range without another RunPod job.
 
 Under **Metadata extraction**, select **Find tap patterns on RunPod** and
@@ -1771,7 +1790,8 @@ provide the end anchors, and additional marked sequences can check the
 drift correction. Older captures use inferred tap patterns. RunPod searches
 the first and last three minutes of audio for the end anchors. Tap matching
 can run on its own or share the RunPod job with media extraction. It uses
-the WAV from the same pass when selected. Otherwise it uses the attached
+the locally generated WAV before the worker uploads the extracted files.
+Otherwise it uses the attached
 audio aligned to the main source video, with a picker if multiple aligned
 files are available, or the embedded audio if there is no aligned file.
 Review the candidates under **Keyboard synchronization** in **Clean up** or
@@ -1781,9 +1801,16 @@ to fit one linear correction across the selected points. Director previews
 the fit in the keyboard lane. Save the alignment to use it for transcript
 placement. Capture start and stop markers show coverage.
 
-**Transcript placement** matches chat and terminal blocks to speech,
-reconstructed typing, and likely submits. **Suggest placements with AI**
-uses the configured model for a bounded set of unresolved blocks and
+**Transcript placement** matches chat prompts and terminal commands to
+reconstructed typing, paste content, and likely submits on the master clock.
+Chat replies use matching screen text or speech and can stay untimed.
+A terminal command's block can be placed at its submit time while the
+output lines remain part of that block.
+**Find screen-text sync points** suggests unique matches between the keyboard's
+reconstructed text and screen snapshots. Review and apply them as first,
+last, or intermediate keyboard sync points. **Ask AI about unmatched
+passages** preserves existing timestamps and uses the configured model
+for a bounded set of unresolved blocks and
 their evidence excerpts. Each transcript retains its own order. Review
 suggestions or set their position with the original recording’s playhead.
 **Save cleanup timeline** stores the recording duration and source track

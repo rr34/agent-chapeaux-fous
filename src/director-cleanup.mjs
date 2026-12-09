@@ -11,13 +11,19 @@ export function splitDirectorTranscript(track) {
   const blocks = [];
   let start = 0;
   const terminalPrompt = /^(?:PS\s+[^>]*>|\$\s+|[^\s]+@[^\s]+[: ][^$#\n]*[$#]\s+|[A-Z]:\\[^>]*>)/iu;
-  const chatSpeaker = /^(?:(?:#+|\*\*)\s*)?(?:you(?: said)?|user|human|assistant|codex(?: said)?|chatgpt(?: said)?)(?:\*\*)?\s*(?::|$)/iu;
+  const chatSpeaker = /^(?:(?:#+|\*\*)\s*)?(?:(you(?: said)?|user|human)|(assistant|codex(?: said)?|chatgpt(?: said)?))(?:\*\*)?\s*(?::|$)/iu;
   const boundary = track.kind === "chat" ? chatSpeaker : terminalPrompt;
   const structured = lines.some((line) => boundary.test(line.trimStart()));
   for (let index = 1; index <= lines.length; index++) {
     if (index !== lines.length && !(structured ? boundary.test(lines[index].trimStart()) : !lines[index - 1].trim())) continue;
     const excerpt = lines.slice(start, index).join("\n").trim();
-    if (excerpt) blocks.push({ line: start + 1, endLine: index, excerpt: excerpt.slice(0, 360) });
+    if (excerpt) {
+      const speaker = track.kind === "chat" ? chatSpeaker.exec(excerpt.split("\n", 1)[0]) : null;
+      const command = track.kind === "terminal" && terminalPrompt.exec(excerpt);
+      blocks.push({ line: start + 1, endLine: index, excerpt: excerpt.slice(0, 360),
+        ...(speaker?.[2] && { reply: true }),
+        ...(command && { command: excerpt.slice(command[0].length).split("\n", 1)[0].slice(0, 360) }) });
+    }
     start = index;
   }
   if (blocks.length > 300) throw invalid("This transcript has more than 300 blocks. Split it into smaller tracks for alignment.");
@@ -27,11 +33,12 @@ export function splitDirectorTranscript(track) {
 const tokens = (text) => text.toLowerCase().match(/[\p{L}\p{N}_./-]{2,}/gu) ?? [];
 const pairs = (words) => new Set(words.slice(1).map((word, index) => words[index] + " " + word));
 
-function evidenceFor(tracks, recordingId, studio) {
+function evidenceFor(tracks, recordingId, studio, audioOffsets) {
   const evidence = [];
   for (const track of tracks) {
-    if (track.kind === "speech" && track.data.recording?.fileId === recordingId) {
-      const offset = track.data.recording.audioStartMs * 1000;
+    const audioOffset = track.data.recording?.fileId === recordingId ? track.data.recording?.audioStartMs : audioOffsets?.get(track.fileId);
+    if (track.kind === "speech" && audioOffset != null) {
+      const offset = audioOffset * 1000;
       for (const segment of track.data.segments) {
         const text = speechSegmentText(segment);
         evidence.push({ trackId: track.id, trackRevision: track.revision, kind: "speech", sourceUs: offset + segment.startMs * 1000, text });
@@ -44,7 +51,7 @@ function evidenceFor(tracks, recordingId, studio) {
       for (const entry of track.data.textEntries ?? []) {
         const submit = entry.boundary === "enter";
         const terminal = entry.window?.app && /terminal|openconsole|conhost|cmd|pwsh|powershell|bash|wsl|alacritty|wezterm/iu.test(entry.window.app);
-        evidence.push({ trackId: track.id, trackRevision: track.revision, kind: terminal ? "command" : submit ? "submit" : "typing",
+        evidence.push({ trackId: track.id, trackRevision: track.revision, kind: submit ? (terminal ? "command" : "submit") : "typing",
           sourceUs: at(submit ? entry.endUs : entry.startUs), text: entry.text });
       }
       for (const entry of track.data.terminalHistory ?? []) {
@@ -58,9 +65,50 @@ function evidenceFor(tracks, recordingId, studio) {
     .sort((left, right) => left.sourceUs - right.sourceUs).slice(0, 15_000);
 }
 
-export async function suggestDirectorPlacements({ track, sources, recordingId, durationMs, studio, infer }) {
+export function matchKeyboardScreenText(track, screenEvidence) {
+  const phrases = new Map();
+  for (const { text, endUs } of track.data.textEntries ?? []) {
+    const words = tokens(text).slice(-12);
+    if (words.length < 3 || words.join(" ").length < 16 || !Number.isSafeInteger(endUs)) continue;
+    const prefix = words.slice(0, 3).join(" ");
+    const phrase = words.join(" ");
+    const entries = phrases.get(prefix) ?? new Map();
+    const existing = entries.get(phrase);
+    entries.set(phrase, existing ? { ...existing, repeated: true } : { keyboardUs: endUs, excerpt: phrase, matches: [] });
+    phrases.set(prefix, entries);
+  }
+  for (const { text, sourceUs } of screenEvidence) {
+    const words = tokens(text);
+    for (let i = 0; i <= words.length - 3; i += 1) {
+      const entries = phrases.get(words.slice(i, i + 3).join(" "));
+      if (!entries) continue;
+      const remaining = words.slice(i, i + 12).join(" ");
+      for (const [phrase, entry] of entries) {
+        if (!entry.repeated && (remaining === phrase || remaining.startsWith(phrase + " ")) && entry.matches.length < 2
+          && !entry.matches.includes(sourceUs)) entry.matches.push(sourceUs);
+      }
+    }
+  }
+  const candidates = [...phrases.values()].flatMap((entries) => [...entries.values()]
+    .filter(({ repeated, matches }) => !repeated && matches.length === 1)
+    .map(({ keyboardUs, excerpt, matches }) => ({ keyboardUs, sourceUs: matches[0], excerpt })))
+    .sort((left, right) => left.keyboardUs - right.keyboardUs);
+  return candidates.length > 20 ? [...candidates.slice(0, 10), ...candidates.slice(-10)] : candidates;
+}
+
+export async function suggestDirectorPlacements({ track, sources, recordingId, durationMs, studio, infer, audioOffsets,
+  screenEvidence = [], fixed = [] }) {
   const blocks = splitDirectorTranscript(track);
-  const evidence = evidenceFor(sources, recordingId, studio).filter(({ sourceUs }) => sourceUs <= durationMs * 1000);
+  const lines = new Set(blocks.map(({ line }) => line));
+  if (!Array.isArray(fixed) || fixed.length > blocks.length || fixed.some((anchor, index) =>
+    !lines.has(anchor?.line) || !Number.isSafeInteger(anchor.sourceUs) || anchor.sourceUs < 0 || anchor.sourceUs > durationMs * 1000
+    || (index > 0 && (anchor.line <= fixed[index - 1].line || anchor.sourceUs < fixed[index - 1].sourceUs)))) {
+    throw invalid("Keep existing placements in transcript order and within the recording.");
+  }
+  const anchors = new Map(fixed.map(({ line, sourceUs }) => [line, sourceUs]));
+  const evidence = [...evidenceFor(sources, recordingId, studio, audioOffsets), ...screenEvidence]
+    .filter(({ sourceUs }) => sourceUs >= 0 && sourceUs <= durationMs * 1000)
+    .sort((left, right) => left.sourceUs - right.sourceUs);
   const byPair = new Map();
   const byWord = new Map();
   for (const entry of evidence) {
@@ -73,30 +121,38 @@ export async function suggestDirectorPlacements({ track, sources, recordingId, d
     }
   }
   const terminalCues = track.kind === "terminal" ? evidence.filter(({ kind }) => kind === "command" || kind === "history") : [];
-  const ranked = blocks.map(({ excerpt }) => {
+  const ranksFor = (reply) => reply ? (entry) => entry.kind === "screen" || entry.kind === "speech" : () => true;
+  const ranked = blocks.map(({ excerpt, command, reply }) => {
     const scores = new Map();
-    const words = tokens(excerpt);
+    const allowed = ranksFor(reply);
+    const words = tokens(command ?? excerpt);
     for (const phrase of pairs(words)) {
-      const matches = byPair.get(phrase) ?? [];
+      const matches = (byPair.get(phrase) ?? []).filter(allowed);
       if (matches.length > 50) continue;
       for (const match of matches) scores.set(match, (scores.get(match) ?? 0) + 2 / Math.sqrt(matches.length));
     }
     for (const word of new Set(words)) {
-      if (word.length < 3) continue;
-      const matches = byWord.get(word) ?? [];
+      if (word.length < 3 && !command) continue;
+      const matches = (byWord.get(word) ?? []).filter(allowed);
       if (matches.length > 30) continue;
       for (const match of matches) scores.set(match, (scores.get(match) ?? 0) + 0.3 / Math.sqrt(matches.length));
     }
     for (const match of scores.keys()) {
-      if (match.kind === "command" && track.kind === "terminal") scores.set(match, scores.get(match) + 1);
+      if (match.kind === "command" && track.kind === "terminal") {
+        scores.set(match, scores.get(match) + (command?.trim() === match.text.trim() ? 4 : 1));
+      }
       if (match.kind === "submit" && track.kind === "chat") scores.set(match, scores.get(match) + 0.5);
+      if (match.kind === "screen") scores.set(match, scores.get(match) + 0.5);
     }
     return [...scores].sort((left, right) => right[1] - left[1]);
   });
-  const placements = blocks.map(({ line, endLine }) => ({ line, endLine, sourceUs: null, evidence: null, reviewed: false }));
+  const placements = blocks.map(({ line, endLine }) => ({ line, endLine, sourceUs: anchors.get(line) ?? null, evidence: null, reviewed: false }));
   let after = 0;
   for (const [index, matches] of ranked.entries()) {
-    const [best, runnerUp] = matches.filter(([entry]) => entry.sourceUs >= after);
+    const placement = placements[index];
+    if (anchors.has(placement.line)) { after = placement.sourceUs + 1; continue; }
+    const next = placements.slice(index + 1).find(({ sourceUs }) => sourceUs != null);
+    const [best, runnerUp] = matches.filter(([entry]) => entry.sourceUs >= after && (!next || entry.sourceUs < next.sourceUs));
     if (best && best[1] >= 3.5 && best[1] >= (runnerUp?.[1] ?? 0) * 1.25) {
       Object.assign(placements[index], { sourceUs: best[0].sourceUs, evidence: reference(best[0], "matched") });
       after = best[0].sourceUs + 1;
@@ -112,7 +168,8 @@ export async function suggestDirectorPlacements({ track, sources, recordingId, d
       const low = previous ? previous.sourceUs + 1 : 0;
       const high = next ? next.sourceUs - 1 : durationMs * 1000;
       const matching = ranked[index].filter(([entry]) => entry.sourceUs >= low && entry.sourceUs <= high).slice(0, 5).map(([entry]) => entry);
-      const inRange = evidence.filter(({ sourceUs, kind }) => sourceUs >= low && sourceUs <= high && kind !== "history");
+      const allowed = ranksFor(blocks[index].reply);
+      const inRange = evidence.filter((entry) => entry.sourceUs >= low && entry.sourceUs <= high && entry.kind !== "history" && allowed(entry));
       const nearby = inRange.length <= 10 ? inRange : [];
       const cues = terminalCues.filter(({ sourceUs }) => sourceUs >= low && sourceUs <= high);
       const candidates = [...new Set([...matching, ...nearby, ...(cues.length <= 8 ? cues : [])])].slice(0, 8);
@@ -144,7 +201,8 @@ export async function suggestDirectorPlacements({ track, sources, recordingId, d
 }
 
 function reference(entry, method) {
-  return { trackId: entry.trackId, trackRevision: entry.trackRevision, sourceUs: entry.sourceUs, kind: entry.kind, method };
+  return { trackId: entry.trackId, trackRevision: entry.trackRevision, sourceUs: entry.sourceUs, kind: entry.kind, method,
+    ...(entry.kind === "screen" && { screenOffsetMs: entry.screenOffsetMs }) };
 }
 
 export function activityBins(ranges, endUs) {
