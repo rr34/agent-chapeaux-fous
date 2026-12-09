@@ -8,8 +8,9 @@ test("automatic keyboard sync accepts distinct marked matches and leaves ambiguo
   const matches = { first: [{ ...first, score: 0.9 }], last: [{ ...last, score: 0.94 }] };
   assert.deepEqual(automaticTapAlignment({ marked: true }, matches), { first, last });
   assert.equal(automaticTapAlignment({}, matches), null);
-  assert.equal(automaticTapAlignment({ marked: true }, { ...matches,
-    last: [...matches.last, { ...last, sourceUs: 21_000_000, score: 0.88 }] }), null);
+  assert.deepEqual(automaticTapAlignment({ marked: true }, { ...matches,
+    last: [...matches.last, { ...last, sourceUs: 21_000_000, score: 0.88 }] }), { first });
+  assert.deepEqual(automaticTapAlignment({ marked: true }, { ...matches, first: [] }), { first: last });
 });
 
 const clip = {

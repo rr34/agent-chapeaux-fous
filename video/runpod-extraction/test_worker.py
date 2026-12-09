@@ -28,6 +28,22 @@ def frame_png(width, height):
 
 
 class ExtractionTest(unittest.TestCase):
+    def test_single_marked_tap_searches_beyond_the_recording_edges(self):
+        patterns = worker.validate_patterns({
+            "first": [{"keyboardUs": 211_000_000, "offsetsMs": [0], "marked": True}],
+            "last": [], "checks": [], "marked": True,
+        })
+
+        def transients(_source, low, high):
+            return [peak for peak in [(200_000, 1, 0.96), (250_000, 1, 0.78)] if low <= peak[0] < high]
+
+        with patch.object(worker, "audio_transients", side_effect=transients):
+            matches = worker.analyze_keyboard_sync("audio", patterns, 250, 600_250, 600_000)
+        self.assertEqual(matches, {"first": [
+            {"keyboardUs": 211_000_000, "sourceUs": 200_250_000, "score": 0.96},
+            {"keyboardUs": 211_000_000, "sourceUs": 250_250_000, "score": 0.78},
+        ], "last": [], "checks": []})
+
     def test_audio_analysis_reuses_the_saved_normalized_wav(self):
         audio_bytes = b"fixed saved wav"
         normalization = {"integratedLufs": None, "targetLufs": -16, "gainDb": 0}

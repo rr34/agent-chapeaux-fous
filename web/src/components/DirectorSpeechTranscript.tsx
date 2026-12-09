@@ -1,3 +1,4 @@
+import { formatDirectorTime } from "../director-time";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { api } from "../api";
 import { buildSpeechClock, findSpeechMatches, speechCursorAt, speechWordParts, speechWordText,
@@ -11,12 +12,6 @@ type Edit = { trackId: number; revision: number; words: EditedWord[] };
 const maxEditedWords = 5;
 const segmentsPerPage = 12;
 const emptySegments: SpeechSegment[] = [];
-
-function formatTime(milliseconds: number) {
-  const total = Math.floor(Math.max(0, milliseconds) / 1000);
-  const minutes = Math.floor(total / 60);
-  return `${minutes}:${String(total % 60).padStart(2, "0")}`;
-}
 
 function showInTranscript(panel: HTMLElement | null, target: HTMLElement | null) {
   if (!panel || !target) return;
@@ -305,7 +300,7 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
         {segments.slice(pageStart, pageStart + segmentsPerPage).map((segment, index) => {
           const position = pageStart + index;
           return <p key={position}>
-            <span className="director-speech-time">{formatTime(segment.startMs + source.offsetMs)}</span>
+            <span className="director-speech-time">{formatDirectorTime(segment.startMs + source.offsetMs)}</span>
             {segment.words.length ? segment.words.map((word, index) => {
               const parts = speechWordParts(segment, index);
               const selected = edit?.words.some((entry) => entry.segment === position && entry.word === index) ?? false;

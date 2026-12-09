@@ -530,7 +530,15 @@ button.editable-object-content:focus-visible, button.todo-item-content:focus-vis
 .coding-session-fields label, .coding-session-fields input, .coding-session-fields select { min-width: 0; }
 .coding-session-fields audio { width: 100%; }
 .coding-session-source { display: grid; align-content: start; gap: 8px; min-width: 0; }
-.coding-session-source progress { width: 100%; accent-color: var(--olive-dark); }
+.director-upload-status { display: grid; gap: 8px; min-width: 0; }
+.director-upload-entry {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; min-width: 0;
+  border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px;
+}
+.director-upload-message { margin: 0; overflow-wrap: anywhere; }
+.director-upload-entry progress { width: min(12rem, 100%); accent-color: var(--olive-dark); }
+.director-upload-entry .inline-error { margin: 0; }
+.director-upload-entry .director-actions:empty { display: none; }
 .coding-session-fields video { display: block; width: 100%; max-height: 42dvh; border-radius: 8px; background: var(--ink); }
 .director-crop, .director-job-outputs { display: grid; gap: 10px; min-width: 0; }
 .director-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -1253,12 +1261,19 @@ button.request-object-reference { display: inline; margin: 0; padding: 0; appear
 .director-timeline-group, .director-timeline-children:not([hidden]) { display: grid; gap: 7px; min-width: 0; }
 .director-timeline-group { border-top: 1px solid var(--line); padding-block: 8px; }
 .director-timeline-group > h3 { margin: 0; font-size: 15px; }
+.director-transcript-group { display: grid; gap: 7px; min-width: 0; }
+.director-transcript-heading h4 { margin: 0; font-size: 14px; }
 .director-timeline-children { grid-column: 1 / -1; }
 .director-lane-actions { padding-inline-start: 24px; }
 .director-timeline-children .director-timeline-lane-label { padding-inline-start: 12px; }
 .director-timeline-tools { display: flex; flex-wrap: wrap; align-items: baseline; gap: 7px 12px; }
 .director-timeline-tools label { max-width: 9rem; }
-.director-zoom-bound { display: grid; gap: 6px; justify-items: start; }
+.director-seek-tools, .director-range-tools, .director-range-bound { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.director-seek-tools > label, .director-range-bound > label { display: flex; align-items: center; gap: 5px; max-width: none; }
+.director-seek-tools input, .director-range-tools input {
+  width: 8ch; box-sizing: content-box; padding: 5px 7px; font-variant-numeric: tabular-nums;
+}
+.director-seek-tools .button, .director-range-tools .button { min-height: 32px; padding: 5px 8px; font-size: 12px; }
 .director-timeline-lane { display: grid; grid-template-columns: var(--director-lane-label-width) minmax(0, 1fr); align-items: center; gap: 10px; }
 .director-timeline-lane-label { display: grid; grid-template-columns: 18px auto minmax(0, 1fr); align-items: start; gap: 6px; overflow-wrap: anywhere; }
 .director-lane-toggle { align-self: start; width: 18px; height: 23px; padding: 0; border: 0; background: transparent; color: var(--ink); }
@@ -1292,7 +1307,7 @@ button.director-source-status:focus-visible { outline: 2px solid var(--accent); 
 .director-track-title-form { display: grid; gap: 5px; width: 100%; }
 .director-track-title-form input { min-width: 0; padding: 5px 7px; }
 .director-track-title-form .button { min-height: 28px; padding: 4px 7px; font-size: 12px; }
-.director-timeline-labels { display: flex; justify-content: space-between; margin-inline-start: calc(var(--director-lane-label-width) + 10px); color: var(--muted); }
+.director-timeline-labels { display: flex; justify-content: space-between; margin-inline-start: calc(var(--director-lane-label-width) + 10px); color: var(--muted); font-variant-numeric: tabular-nums; }
 .director-timeline-bar { position: relative; cursor: crosshair; padding: 0; min-height: 24px; overflow: hidden; touch-action: pan-y; user-select: none; }
 .director-timeline-bar:disabled { cursor: default; }
 .director-timeline-bar i { position: absolute; pointer-events: none; top: 0; bottom: 0; }

@@ -1,4 +1,8 @@
 export function keyboardClock({ first, last, intermediate }) {
+  if (!last) {
+    const offset = first.sourceUs - first.keyboardUs;
+    return { rate: 1, at: (us) => Math.round(us + offset) };
+  }
   if (!intermediate?.length) {
     const span = last.keyboardUs - first.keyboardUs;
     const elapsed = last.sourceUs - first.sourceUs;

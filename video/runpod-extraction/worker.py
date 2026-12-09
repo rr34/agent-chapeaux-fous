@@ -387,12 +387,14 @@ def audio_transients(source, start_ms, end_ms):
         floor = sum(frames[index - 8:index - 2]) / 6
         if value >= 400 and value >= floor * 3 and value == max(frames[index - 3:index + 4]):
             timestamp = start_ms + index * 5
-            strength = min(1, value / max(floor, 150) / 12)
+            prominence = value / max(floor, 150)
+            strength = min(1, prominence / 12)
+            single_score = prominence / (prominence + 3)
             if peaks and timestamp - peaks[-1][0] < 45:
-                if strength > peaks[-1][1]:
-                    peaks[-1] = (timestamp, strength)
+                if single_score > peaks[-1][2]:
+                    peaks[-1] = (timestamp, strength, single_score)
             else:
-                peaks.append((timestamp, strength))
+                peaks.append((timestamp, strength, single_score))
     return peaks
 
 
@@ -401,7 +403,7 @@ def match_taps(patterns, peaks, audio_offset, source_duration):
     ranked = []
     for pattern in patterns:
         offsets = pattern["offsetsMs"]
-        for index, (start, strength) in enumerate(peaks):
+        for index, (start, strength, single_score) in enumerate(peaks):
             errors = []
             strengths = [strength]
             prior = index
@@ -420,14 +422,21 @@ def match_taps(patterns, peaks, audio_offset, source_duration):
                 prior = match
             source_ms = start + audio_offset
             if len(strengths) == len(offsets) and 0 <= source_ms <= source_duration:
-                timing = 1 - sum(errors) / len(errors) / 38
-                score = round(0.63 * timing + 0.23 * sum(strengths) / len(strengths)
-                              + 0.14 * min(1, (len(offsets) - 2) / 4), 3)
+                score = single_score
+                if errors:
+                    timing = 1 - sum(errors) / len(errors) / 38
+                    score = 0.63 * timing + 0.23 * sum(strengths) / len(strengths) + 0.14 * min(1, (len(offsets) - 2) / 4)
+                score = round(score, 3)
                 if score >= 0.55:
                     ranked.append({"keyboardUs": pattern["keyboardUs"], "sourceUs": source_ms * 1000, "score": score})
+    separation_us = 45_000 if any(len(pattern["offsetsMs"]) == 1 for pattern in patterns) else 600_000
+    return best_tap_matches(ranked, separation_us)
+
+
+def best_tap_matches(ranked, separation_us):
     matches = []
     for match in sorted(ranked, key=lambda row: row["score"], reverse=True):
-        if any(abs(match["sourceUs"] - other["sourceUs"]) < 600_000
+        if any(abs(match["sourceUs"] - other["sourceUs"]) < separation_us
                and abs(match["keyboardUs"] - other["keyboardUs"]) < 600_000 for other in matches):
             continue
         matches.append(match)
@@ -437,15 +446,24 @@ def match_taps(patterns, peaks, audio_offset, source_duration):
 
 
 def validate_patterns(patterns):
+    if not isinstance(patterns, dict):
+        raise ExtractionError("Invalid keyboard tap patterns.")
+    marked = patterns.get("marked") is True
     for edge in ("first", "last", "checks"):
+        required = edge == "first" or (edge == "last" and not marked)
         candidates = patterns.get(edge, [])
-        minimum, maximum = (0, 3) if edge == "checks" else (1, 24)
+        minimum = 1 if required else 0
+        maximum = 3 if edge == "checks" else 24
         if not isinstance(candidates, list) or not minimum <= len(candidates) <= maximum:
             raise ExtractionError("Missing keyboard tap patterns.")
         for pattern in candidates:
+            if not isinstance(pattern, dict):
+                raise ExtractionError("Invalid keyboard tap pattern.")
             offsets = pattern.get("offsetsMs")
             max_gap = 5000 if pattern.get("marked") is True else 800
-            if (type(pattern.get("keyboardUs")) is not int or not isinstance(offsets, list) or not 3 <= len(offsets) <= 8
+            min_taps = 1 if marked and pattern.get("marked") is True else 3
+            if (type(pattern.get("keyboardUs")) is not int or pattern["keyboardUs"] < 0
+                    or not isinstance(offsets, list) or not min_taps <= len(offsets) <= 8
                     or any(type(offset) is not int for offset in offsets) or offsets[0] != 0
                     or any(not 65 <= end - start <= max_gap for start, end in zip(offsets, offsets[1:]))):
                 raise ExtractionError("Invalid keyboard tap pattern.")
@@ -453,6 +471,19 @@ def validate_patterns(patterns):
 
 
 def analyze_keyboard_sync(source, patterns, audio_offset, source_duration, audio_duration):
+    if not patterns.get("last"):
+        pattern = patterns["first"][0]
+        offsets = pattern["offsetsMs"]
+        ranked = []
+        # A lone marked sequence can be anywhere. Overlap reads so taps at a
+        # window boundary have enough audio on each side for detection.
+        for start in range(0, audio_duration, 180_000):
+            end = min(start + 180_000, audio_duration)
+            peaks = audio_transients(source, max(0, start - 100), min(audio_duration, end + offsets[-1] + 100))
+            matches = match_taps([pattern], peaks, audio_offset, source_duration)
+            ranked.extend(matches)
+        separation_us = 45_000 if len(offsets) == 1 else 600_000
+        return {"first": best_tap_matches(ranked, separation_us), "last": [], "checks": []}
     first_end = min(180_000, audio_duration)
     last_start = max(0, audio_duration - 180_000)
     first = audio_transients(source, 0, first_end)

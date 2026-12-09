@@ -1087,10 +1087,10 @@ export class DirectorExtractions {
     const track = this.tracks.read(contentId, trackId);
     if (track.kind !== "keyboard") throw inputError("Choose a keyboard capture.");
     const patterns = await this.tracks.keyboardSyncPatterns(track);
-    if (!patterns.first.length || !patterns.last.length) {
+    if (!patterns.first.length || (!patterns.marked && !patterns.last.length)) {
       throw inputError(patterns.marked
-        ? "Two completed marked sync sequences with at least three usable Space taps each are needed. Enter missing sync points manually."
-        : "Could not find repeated tap patterns near both capture ends. Enter sync points manually.");
+        ? "The keyboard capture has no usable marked Space taps."
+        : "Could not find repeated tap patterns near both capture ends.");
     }
     return { trackId, trackRevision: track.revision, patterns };
   }
@@ -1187,7 +1187,7 @@ export class DirectorExtractions {
 
   saveAutomaticKeyboardAlignment(jobId, contentId, sourceFileId, sync, jobTemplate = template) {
     const points = automaticTapAlignment(sync.patterns, sync.matches);
-    if (!points) return { syncError: sync.syncError || "The recording did not have two unambiguous marked tap matches." };
+    if (!points) return { syncError: sync.syncError || "Could not confidently match a marked sync tap in the recording audio." };
     const db = this.database;
     const item = db.prepare("SELECT primary_file_id, director_json FROM content_items WHERE content_id = ? FOR UPDATE").get(contentId);
     if (Number(item?.primary_file_id) !== sourceFileId) return { syncError: "The master clock changed during keyboard sync." };
@@ -1205,7 +1205,8 @@ export class DirectorExtractions {
     const studio = plan.studio ?? { orientation: "portrait", trackIds: [], opening: "", credits: "", hook: "" };
     const alignment = { trackId: Number(track.track_id), trackRevision: Number(track.timing_revision ?? track.revision), recordingFileId: sourceFileId, ...points };
     if (studio.keyboard?.trackId === alignment.trackId && studio.keyboard.recordingFileId === sourceFileId
-      && studio.keyboard.trackRevision === alignment.trackRevision) return { alignmentSaved: true };
+      && studio.keyboard.trackRevision === alignment.trackRevision
+      && (studio.keyboard.last || !alignment.last)) return { alignmentSaved: true };
     const now = new Date(this.now()).toISOString();
     db.prepare("UPDATE content_items SET director_json = ?, updated_at_utc = ? WHERE content_id = ?")
       .run(JSON.stringify({ ...plan, studio: validateDirectorStudio({ ...studio, keyboard: alignment }) }), now, contentId);

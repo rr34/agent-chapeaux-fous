@@ -18,7 +18,9 @@ export function automaticTapAlignment(patterns, matches) {
   };
   const first = reliable(matches?.first);
   const last = reliable(matches?.last);
-  return first && last && first.keyboardUs < last.keyboardUs && first.sourceUs < last.sourceUs ? { first, last } : null;
+  if (first && last) return first.keyboardUs < last.keyboardUs && first.sourceUs < last.sourceUs ? { first, last } : null;
+  const point = first ?? last;
+  return point ? { first: point } : null;
 }
 
 export function validateDirectorStudio(input) {
@@ -37,15 +39,16 @@ export function validateDirectorStudio(input) {
     const { trackId, trackRevision, recordingFileId, first, last, intermediate = [] } = keyboard;
     const ordered = (point, previous) => Number.isSafeInteger(point?.keyboardUs) && Number.isSafeInteger(point?.sourceUs)
       && point.keyboardUs > previous.keyboardUs && point.sourceUs > previous.sourceUs;
-    const points = Array.isArray(intermediate) && intermediate.length <= 32 ? [first, ...intermediate, last] : [];
+    const points = Array.isArray(intermediate) && intermediate.length <= 32 && (last !== undefined || !intermediate.length)
+      ? [first, ...intermediate, ...(last === undefined ? [] : [last])] : [];
     if (![trackId, recordingFileId].every((id) => Number.isSafeInteger(id) && id > 0)
       || !points.length || !points.every((point, index) => ordered(point, points[index - 1] ?? { keyboardUs: -1, sourceUs: -1 }))) {
-      throw invalid("Enter first, last, and any intermediate sync points in chronological order for both clocks.");
+      throw invalid("Enter at least one sync point and keep all points in chronological order for both clocks.");
     }
     if (trackRevision != null && (!Number.isSafeInteger(trackRevision) || trackRevision < 1)) throw invalid("Invalid keyboard revision.");
     const copy = ({ keyboardUs, sourceUs }) => ({ keyboardUs, sourceUs });
     studio.keyboard = { trackId, recordingFileId, ...(trackRevision != null && { trackRevision }), first: copy(first),
-      last: copy(last), ...(intermediate.length && { intermediate: intermediate.map(copy) }) };
+      ...(last && { last: copy(last) }), ...(intermediate.length && { intermediate: intermediate.map(copy) }) };
   }
   if (input.cleanup != null) {
     const { recordingFileId, durationUs, transcripts } = input.cleanup;

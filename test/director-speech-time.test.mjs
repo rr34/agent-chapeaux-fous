@@ -1,6 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildSpeechClock, findSpeechMatches, speechCursorAt } from "../web/src/director-speech-time.ts";
+import { formatDirectorTime, normalizeDirectorTime, parseDirectorTime } from "../web/src/director-time.ts";
+
+test("Director formats elapsed times as total minutes with milliseconds", () => {
+  assert.equal(formatDirectorTime(4_200_000), "70:00.000");
+  assert.equal(formatDirectorTime(10_202_499), "170:02.499");
+  assert.equal(formatDirectorTime(-125), "-0:00.125");
+  assert.equal(formatDirectorTime(59_999.8), "1:00.000");
+});
+
+test("Director time fields accept plain seconds and minutes with a seconds component", () => {
+  assert.equal(normalizeDirectorTime("110.1"), "1:50.100");
+  assert.equal(parseDirectorTime("70:00"), 4_200_000);
+  assert.equal(parseDirectorTime("-1:02.25"), -62_250);
+  assert.equal(parseDirectorTime(".5"), 500);
+  assert.equal(Number.isNaN(parseDirectorTime("1:60")), true);
+  assert.equal(Number.isNaN(parseDirectorTime("1:10:00")), true);
+  assert.equal(Number.isNaN(parseDirectorTime("")), true);
+});
 
 test("speech follows the recording clock, keeps gaps unhighlighted, and follows distant seeks", () => {
   const clock = buildSpeechClock([

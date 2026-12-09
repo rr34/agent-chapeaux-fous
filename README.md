@@ -1448,8 +1448,10 @@ recordings (up to 32 GiB) and WAV, MP3, or M4A audio (up to 4 GiB). Configure
 the private bucket CORS policy to allow `PUT` from the exact Agent web origin
 and allow the `Content-Type` header. The app encrypts and authenticates each
 upload session, binds it to the owner and expected byte count, and expires it
-after one day. The browser retries and resumes the same file by part in the
-same tab. Completion verifies every part and registers one file per upload.
+after one day. Starting a media upload closes the dialog and shows progress
+and pause or resume controls on the Director page while it stays open.
+The browser retries and resumes the same file by part in the same tab.
+Completion verifies every part and registers one file per upload.
 Keep incomplete multipart upload expiration enabled in the bucket lifecycle
 policy to clean up abandoned uploads.
 
@@ -1635,9 +1637,11 @@ for corrections and source facts. The review UI loads a track's payload
 on demand and can download the original text. The indexed search in
 Director covers original text and the searchable projection of working
 text and transcripts.
-Audio transcripts expand under their audio files. Chat and terminal
-transcripts, plain text, and keyboard captures have independent lanes.
-Transcripts show the track number and a **Delete transcript** action.
+Audio transcripts expand under their audio files. **Text metadata** includes
+keyboard captures, plain text, and one **Transcripts** heading. Each imported
+transcript has a lane labeled with its title. **Add transcript** accepts a file
+or pasted text and lets you choose the chat or terminal type. Transcripts show
+the track number and a **Delete transcript** action.
 Select a track's title or pencil in the timeline to rename it. Renaming
 preserves the source text, timing, and saved placements.
 
@@ -1723,10 +1727,9 @@ Completed analysis is reusable for the same recording. For older jobs,
 **Move analysis files to metadata** verifies and imports their existing
 JSON before retiring those Files entries and removing the R2 copies.
 
-The CPU analysis pass also runs harmony on whole recordings from 1 second
-to 8 minutes. Longer recordings still run the four full-recording audio
-analyzers and transcript placement. The harmony worker reads the main
-recording's audio and measures
+**Analyze short harmony** under **3D speech shorts** runs on the selected
+short range. The harmony worker reads that range of the main recording's audio
+and measures
 the 12 pitch classes, 252 constant-Q bins from C1 through B7 at three bins
 per semitone, up to eight spectral peaks in Hz per frame, and RMS level.
 Frame timestamps use the recording clock. Director estimates a consistent
@@ -1790,20 +1793,22 @@ mapped onto the master clock when the video's offset is known. Change the minimu
 
 **Synchronize keyboard capture** uses the first available keyboard capture
 and is enabled by default when one is attached. It uses the Space key-downs between matching
-`sync_start` and `sync_end` records. The first and last usable sequences
-provide the end anchors, and additional marked sequences can check the
-drift correction. Older captures use inferred tap patterns. RunPod searches
-the first and last three minutes of audio for the end anchors. Tap matching
+`sync_start` and `sync_end` records. One marked Space tap is enough to set
+the clock offset when its audio match is clear. Two ordered end anchors
+also correct clock drift, and additional marked sequences can check that fit.
+Older captures use inferred tap patterns for review. RunPod searches the
+full audio for a lone marked sequence and the first and last three minutes
+for separate end anchors. Tap matching
 can run on its own or share the RunPod job with media extraction. It uses
 the locally generated WAV before the worker uploads the extracted files.
 Otherwise it uses the attached
 audio aligned to the main source video, with a picker if multiple aligned
 files are available, or the embedded audio if there is no aligned file.
 The Agent server checks the returned matches and saves the recording-clock
-alignment from the first and last marked sequences. If either match is
-ambiguous or weak, Director keeps the capture available and reports that it
-could not save an automatic alignment. Successful alignment feeds transcript
-placement and OCR focus hints.
+alignment from the usable marked matches. If it finds no confident match,
+Director keeps the capture available and reports that it could not save an
+automatic alignment. Successful alignment feeds transcript placement and OCR
+focus hints.
 
 **Transcript placement** matches chat prompts and terminal commands to
 reconstructed typing, paste content, and likely submits on the master clock.
@@ -1820,8 +1825,11 @@ suggestions or set their position with the original recording’s playhead.
 revisions with placements and review status. The timeline shows media
 coverage and track activity, with short extensions outside the recording
 for aligned activity. Click a lane to seek, or drag across a lane to zoom
-all lanes to that time range. **Set zoom range** accepts times in seconds
-and can copy the playhead time into either field. **Full recording** restores
+all lanes to that time range. The Director time fields use minutes and seconds
+with millisecond precision. The **Time range** row accepts total minutes and
+seconds or plain seconds. For example, `70:00` becomes `70:00.000` and
+`110.1` becomes `1:50.100`. Use the playhead to fill either field.
+**Full recording** restores
 the full view. Under **CPU analysis and transcript placement**, **Speech transcript** follows
 the original recording and highlights the timed word during playback.
 **Find in transcript** highlights whole-word matches in the corrected speech.
@@ -1837,7 +1845,7 @@ item using it. Its source audio stays in the Library.
 
 For **3D speech shorts**, zoom the cleanup timeline with a drag or the
 zoom buttons. Use the visible range, set the start and end from the
-playhead, or enter exact seconds. The short range stays anchored while the
+playhead, or enter exact times. The short range stays anchored while the
 timeline zooms, and **Play selection** previews it on the recording.
 After the recording's audio analysis completes, choose a speech transcript
 aligned to that recording and render 1 to 120 seconds. The CPU RunPod worker

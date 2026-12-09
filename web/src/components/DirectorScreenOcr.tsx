@@ -1,3 +1,4 @@
+import { formatDirectorTime } from "../director-time";
 import { useEffect, useState } from "react";
 import { useApi } from "../hooks";
 
@@ -31,7 +32,7 @@ function ScreenOcrReview({ id, pages, savedOffsetMs, currentOffsetMs }: {
     {result.error != null && <p className="inline-error" role="alert">{String(result.error)}</p>}
     {result.data?.page === page && <ul className="director-ocr-snapshots">{result.data.snapshots.map(({ sourceMs, lines }) => <li key={sourceMs}>
       <details>
-        <summary>{((sourceMs - savedOffsetMs + (currentOffsetMs ?? 0)) / 1000).toFixed(3)} s · {lines.length} lines</summary>
+        <summary>{formatDirectorTime(sourceMs - savedOffsetMs + (currentOffsetMs ?? 0))} · {lines.length} lines</summary>
         <pre>{lines.length ? lines.map(({ text }) => text).join("\n") : "No text detected in this snapshot."}</pre>
       </details>
     </li>)}</ul>}

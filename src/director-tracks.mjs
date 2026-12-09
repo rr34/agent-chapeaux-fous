@@ -78,14 +78,14 @@ function keyboardCapture(events, { derive = false, edited = false, privacy, timi
 }
 
 function markedKeyboardPatterns(events) {
-  const completed = [];
+  const sequences = [];
   let active;
   for (const { type, elapsedUs, data } of events) {
     if (type === "sync_start") {
       active = { sequence: data?.sequence, startUs: elapsedUs, taps: [] };
     } else if (type === "sync_end") {
       if (active && Number.isSafeInteger(active.sequence) && active.sequence > 0
-        && active.sequence === data?.sequence && data.completed === true && data.tapCount === active.taps.length
+        && active.sequence === data?.sequence && data.tapCount === active.taps.length
         && active.taps[0] === active.startUs && active.taps.at(-1) <= elapsedUs) {
         const offsetsMs = [];
         for (const timestamp of active.taps) {
@@ -96,7 +96,7 @@ function markedKeyboardPatterns(events) {
           offsetsMs.push(offset);
           if (offsetsMs.length === 8) break;
         }
-        if (offsetsMs.length >= 3) completed.push({ keyboardUs: active.startUs, offsetsMs, marked: true });
+        sequences.push({ keyboardUs: active.startUs, offsetsMs, marked: true });
       }
       active = undefined;
     } else if (type === "privacy_boundary") {
@@ -105,10 +105,10 @@ function markedKeyboardPatterns(events) {
       active.taps.push(elapsedUs);
     }
   }
-  const middle = completed.slice(1, -1);
+  const middle = sequences.slice(1, -1);
   return {
-    first: completed.slice(0, 1),
-    last: completed.length > 1 ? completed.slice(-1) : [],
+    first: sequences.slice(0, 1),
+    last: sequences.length > 1 ? sequences.slice(-1) : [],
     checks: middle.length <= 3 ? middle : [middle[0], middle[Math.floor(middle.length / 2)], middle.at(-1)],
     marked: true,
   };

@@ -26,6 +26,16 @@ test("keyboard alignment preserves signed preroll and corrects drift across both
   assert.equal(at(30_000_000), 22_020_000);
 });
 
+test("one saved sync point applies a fixed offset to the whole capture", () => {
+  const { last, ...keyboard } = studio.keyboard;
+  const saved = validateDirectorStudio({ ...studio, keyboard });
+  assert.deepEqual(saved.keyboard, keyboard);
+  const { at, rate } = keyboardClock(saved.keyboard);
+  assert.equal(rate, 1);
+  assert.equal(at(0), -8_000_000);
+  assert.equal(at(30_000_000), 22_000_000);
+});
+
 test("intermediate sync points contribute to one clock fit and must be ordered on both clocks", () => {
   const point = { keyboardUs: 20_000_000, sourceUs: 12_310_000 };
   const keyboard = { ...studio.keyboard, intermediate: [point] };
@@ -85,6 +95,13 @@ test("marked sync uses matching recorder sequences and ignores regular typing an
   });
   const incomplete = { data: { ...track.data, events: [...otherTaps, ...sequences.slice(16, 22)] } };
   assert.deepEqual(await tracks.keyboardSyncPatterns(incomplete), { first: [], last: [], checks: [], marked: true });
+  const single = { data: { ...track.data, events: [
+    ...otherTaps, ...sequences.slice(0, 2),
+    { type: "sync_end", elapsedUs: 1_100_000, data: { sequence: 1, tapCount: 1, completed: false } },
+  ] } };
+  assert.deepEqual(await tracks.keyboardSyncPatterns(single), {
+    first: [{ keyboardUs: 1_000_000, offsetsMs: [0], marked: true }], last: [], checks: [], marked: true,
+  });
 });
 
 test("placement matches submitted text first and bounds AI choices to evidence after the prompt", async () => {

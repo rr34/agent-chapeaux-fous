@@ -1,3 +1,4 @@
+import { formatDirectorTime } from "../director-time";
 import { useEffect, useState } from "react";
 import { useApi } from "../hooks";
 
@@ -11,7 +12,6 @@ export type Harmony = {
 type Frame = { sourceMs: number; rmsDbfs: number; chroma: number[]; cqtDb: number[]; spectralPeaksHzDbfs: [number, number][] };
 export const harmonyEndpoint = "/api/director/harmony";
 const pending = (job: Harmony) => job.status === "preparing" || job.status === "rendering";
-const seconds = (ms: number) => (ms / 1000).toFixed(3);
 const centsLabel = (cents: number) => `${cents > 0 ? "+" : ""}${cents}¢`;
 
 export function useDirectorHarmonyJobs(contentId: number, enabled: boolean) {
@@ -64,7 +64,7 @@ export function DirectorHarmony({ recordingId, positionMs, seek, list }: {
           setFrameRequest(null);
         }}>
           {completed.map(({ id, startMs, endMs, measurements }) => <option key={id} value={id}>
-            {seconds(startMs)}–{seconds(endMs)} s · {measurements?.cqt.tuningCents == null ? "A440" : centsLabel(measurements.cqt.tuningCents)}
+            {formatDirectorTime(startMs)}–{formatDirectorTime(endMs)} · {measurements?.cqt.tuningCents == null ? "A440" : centsLabel(measurements.cqt.tuningCents)}
           </option>)}
         </select></label>
         <a href={`${harmonyEndpoint}/${selection.id}/download`}>Download harmony JSON</a>
@@ -81,7 +81,7 @@ export function DirectorHarmony({ recordingId, positionMs, seek, list }: {
       {frameView.error != null && <p className="inline-error" role="alert">{String(frameView.error)}</p>}
       {currentFrame && <div className="director-audio-comparison">
         <table>
-          <caption>Harmony at {seconds(currentFrame.sourceMs)} s · {currentFrame.rmsDbfs.toFixed(1)} dBFS</caption>
+          <caption>Harmony at {formatDirectorTime(currentFrame.sourceMs)} · {currentFrame.rmsDbfs.toFixed(1)} dBFS</caption>
           <thead><tr><th scope="col">Pitch class</th><th scope="col">CQT note energy relative to clip peak</th><th scope="col">Spectral peak</th></tr></thead>
           <tbody><tr>
             <td><dl>{findings.pitchClasses.map((pitch, index) => <div key={pitch}><dt>{pitch}</dt>
@@ -98,7 +98,7 @@ export function DirectorHarmony({ recordingId, positionMs, seek, list }: {
           <button type="button" className="button button--quiet" onClick={() => {
             seek(chord.startMs * 1000);
             setFrameRequest({ id: selection.id, at: chord.startMs });
-          }}>{chord.symbol} · {seconds(chord.startMs)}–{seconds(chord.endMs)} s</button>
+          }}>{chord.symbol} · {formatDirectorTime(chord.startMs)}–{formatDirectorTime(chord.endMs)}</button>
         </li>)}</ul> : <p>No clear chord estimates in this range.</p>}
       </details>
     </>}

@@ -1,3 +1,4 @@
+import { formatDirectorTime, normalizeDirectorTime, parseDirectorTime } from "../director-time";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, ApiError } from "../api";
 import { useApi } from "../hooks";
@@ -23,7 +24,7 @@ type KeyboardPrivacy = { excludeMessaging: boolean; windows: KeyboardWindow[]; r
 const emptyPrivacy: KeyboardPrivacy = { excludeMessaging: false, windows: [], ranges: [] };
 const windowName = ({ app, title }: KeyboardWindow) => title && app && title !== app ? `${title} · ${app}` : title || app || "Untitled window";
 const windowKey = ({ app, title }: KeyboardWindow) => JSON.stringify([app, title]);
-const keyboardSeconds = (us: number) => (us / 1_000_000).toFixed(3);
+const keyboardTime = (us: number) => formatDirectorTime(us / 1000);
 
 export type TrackDetails = DirectorTrack & {
   originalText: string | null;
@@ -115,9 +116,11 @@ export function DirectorTrackTitle({ endpoint, track, onRenamed, onConflict }: {
   </form>;
 }
 
-export function DirectorTextImport({ endpoint, onSaved, sourceKind: kind }: {
-  endpoint: string; onSaved: () => Promise<void>; sourceKind: TextSourceKind;
+export function DirectorTextImport({ endpoint, onSaved, sourceKind }: {
+  endpoint: string; onSaved: () => Promise<void>; sourceKind: TextSourceKind | "transcript";
 }) {
+  const [transcriptKind, setTranscriptKind] = useState<"chat" | "terminal">("chat");
+  const kind = sourceKind === "transcript" ? transcriptKind : sourceKind;
   const [filename, setFilename] = useState<File | null>(null);
   const [label, setLabel] = useState("");
   const [paste, setPaste] = useState("");
@@ -155,12 +158,19 @@ export function DirectorTextImport({ endpoint, onSaved, sourceKind: kind }: {
   return <form className="director-text-import" onSubmit={(event) => { event.preventDefault(); void save(); }}>
       <header>
         <button type="submit" className="button" disabled={busy}>
-          {busy ? "Saving…" : `Save ${textSourceKinds[kind].toLowerCase()}`}
+          {busy ? "Saving…" : sourceKind === "transcript" ? "Save transcript" : `Save ${textSourceKinds[kind].toLowerCase()}`}
         </button>
       </header>
       {saved && <p className="object-editor-note" role="status">{saved}</p>}
       {failure && <p className="inline-error" role="alert">{failure}</p>}
       <div className="object-editor-grid">
+        {sourceKind === "transcript" && <label>Transcript type
+          <select value={transcriptKind} disabled={busy} onChange={(event) =>
+            setTranscriptKind(event.target.value === "terminal" ? "terminal" : "chat")}>
+            <option value="chat">Chat</option>
+            <option value="terminal">Terminal</option>
+          </select>
+        </label>}
         <label>Name (optional)<input value={label} onChange={(event) => setLabel(event.target.value)} maxLength={255} disabled={busy} /></label>
         <label>Import text file<input ref={fileInput} type="file" accept=".txt,.log,.json,.jsonl,.ndjson"
           disabled={busy || Boolean(paste)} onChange={(event) => setFilename(event.target.files?.[0] ?? null)} /></label>
@@ -320,8 +330,8 @@ function KeyboardReview({ track, path, busy, save, extract }: {
   const availableWindows = [...windows.entries()].filter(([key]) => !selections.has(key));
   const selectedWindow = windows.get(windowSelection);
   const changed = JSON.stringify(privacy) !== JSON.stringify(savedPrivacy);
-  const rangeStart = Math.round(Number(start) * 1_000_000);
-  const rangeEnd = Math.round(Number(end) * 1_000_000);
+  const rangeStart = parseDirectorTime(start) * 1000;
+  const rangeEnd = parseDirectorTime(end) * 1000;
   const validRange = start.trim() && end.trim() && Number.isSafeInteger(rangeStart) && Number.isSafeInteger(rangeEnd)
     && rangeStart >= 0 && rangeEnd >= rangeStart && (track.data.lastUs == null || rangeEnd <= track.data.lastUs);
   const terminalSubmissions = track.data.terminalHistory?.filter(({ enterUs }) => enterUs !== null);
@@ -386,10 +396,10 @@ function KeyboardReview({ track, path, busy, save, extract }: {
           setPrivacy({ ...privacy, windows: privacy.windows.filter((entry) => windowKey(entry) !== windowKey(window)) })}>Include again</button>
       </div>)}
       <div className="director-actions">
-        <label>Start (capture seconds)<input type="number" min="0" step="any" value={start}
-          onChange={(event) => setStart(event.target.value)} /></label>
-        <label>End (capture seconds)<input type="number" min="0" step="any" value={end}
-          onChange={(event) => setEnd(event.target.value)} /></label>
+        <label>Capture start<input type="text" placeholder="0:00.000" value={start}
+          onChange={(event) => setStart(event.target.value)} onBlur={() => setStart(normalizeDirectorTime(start))} /></label>
+        <label>Capture end<input type="text" placeholder="0:00.000" value={end}
+          onChange={(event) => setEnd(event.target.value)} onBlur={() => setEnd(normalizeDirectorTime(end))} /></label>
         <button type="button" className="button button--quiet" disabled={!validRange || privacy.ranges.length >= 200}
           onClick={() => {
             setPrivacy({ ...privacy, ranges: [...privacy.ranges, { startUs: rangeStart, endUs: rangeEnd }] });
@@ -398,7 +408,7 @@ function KeyboardReview({ track, path, busy, save, extract }: {
           }}>Add exclusion range</button>
       </div>
       {privacy.ranges.map((range, index) => <div className="director-actions" key={index}>
-        <span>{keyboardSeconds(range.startUs)}–{keyboardSeconds(range.endUs)} s</span>
+        <span>{keyboardTime(range.startUs)}–{keyboardTime(range.endUs)}</span>
         <button type="button" className="button button--quiet" onClick={() =>
           setPrivacy({ ...privacy, ranges: privacy.ranges.filter((_, position) => position !== index) })}>Remove range</button>
       </div>)}
@@ -409,7 +419,7 @@ function KeyboardReview({ track, path, busy, save, extract }: {
     {entries !== undefined && <>
       <p className="object-editor-note">{entries.length.toLocaleString()} reconstructed text entries · US layout assumed</p>
       {entries.length > 0 && <ol className="director-keyboard-entries">{entries.slice(page * 25, (page + 1) * 25).map((entry) => <li key={entry.id}>
-        <small>{(entry.startUs / 1_000_000).toFixed(3)}–{(entry.endUs / 1_000_000).toFixed(3)} s
+        <small>{keyboardTime(entry.startUs)}–{keyboardTime(entry.endUs)}
           {entry.window?.title && ` · ${entry.window.title}`}{entry.issues.length > 0 && " · Incomplete"}</small>
         {entry.text && <pre>{entry.text}</pre>}
         <button type="button" className="button button--quiet" disabled={pending || busy || privacy.ranges.length >= 200}
@@ -481,7 +491,7 @@ function SpeechSegment({ segment, fileId, busy, save }: {
   }
 
   return <>
-    <p className="object-editor-note">{start.toFixed(3)}–{end.toFixed(3)} s · {segment.text}</p>
+    <p className="object-editor-note">{formatDirectorTime(segment.startMs)}–{formatDirectorTime(segment.endMs)} · {segment.text}</p>
     {fileId != null && <>
       <audio ref={player} controls preload="metadata" src={`/api/files/${fileId}/preview`} onTimeUpdate={() => {
         const audio = player.current;
@@ -491,7 +501,7 @@ function SpeechSegment({ segment, fileId, busy, save }: {
     </>}
     {failure && <p className="inline-error" role="alert">{failure}</p>}
     <div className="director-words">{segment.words.map((word, index) => <label key={index}>
-      <span>{(word.startMs / 1000).toFixed(3)}s · {Math.round(word.probability * 100)}%</span>
+      <span>{formatDirectorTime(word.startMs)} · {Math.round(word.probability * 100)}%</span>
       <input aria-label={`Word ${index + 1}`} value={words[index]} maxLength={512} disabled={busy}
         onChange={(event) => {
           const value = event.target.value;

@@ -1,3 +1,4 @@
+import { formatDirectorTime } from "../director-time";
 import { type PointerEvent, useEffect, useRef, useState } from "react";
 import { api, downloadAuthenticated } from "../api";
 import { pendingStatus, syncUrl, type KeyboardSyncJobs, type SyncJob, type TimelineFile } from "./DirectorCleanup";
@@ -108,7 +109,7 @@ function CropPicker({ src, remote, dualCrop, onChange }: {
       <button className="button button--quiet" type="button" onClick={capture}>Use current frame</button>
       {duration > 0 && [10, duration / 4, duration / 2, 3 * duration / 4].map((time, i) =>
         <button className="button button--quiet" key={i} type="button" onClick={() => sample(time)}>
-          {i === 0 ? "0:10" : `${i * 25}%`}
+          {formatDirectorTime(Math.min(Math.max(0, duration - 0.1), time) * 1000)}
         </button>)}
     </div>
     {still && size && <>
@@ -130,7 +131,7 @@ function CropPicker({ src, remote, dualCrop, onChange }: {
           anchor.current = null;
         }}
         onPointerCancel={() => { anchor.current = null; }}>
-        <img src={still.url} alt={`Source frame at ${still.time.toFixed(1)} seconds`} draggable={false} />
+        <img src={still.url} alt={`Source frame at ${formatDirectorTime(still.time * 1000)}`} draggable={false} />
         {crop && <div className="director-crop-selection" style={{
           left: `${100 * crop.x / size.width}%`, top: `${100 * crop.y / size.height}%`,
           width: `${100 * crop.width / size.width}%`, height: `${100 * crop.height / size.height}%`,
@@ -358,7 +359,7 @@ export function DirectorExtraction({ open, extractCrop, extractScreen, extractAu
               {job.timing.width != null && (job.screenCrop
                 ? `Face ${job.timing.width} × ${job.timing.height} · Screen ${job.screenCrop.width} × ${job.screenCrop.height} · `
                 : `${job.timing.width} × ${job.timing.height} · `)}
-              R2 download {Math.round(job.timing.downloadMs / 1000)}s · extraction {Math.round(job.timing.extractMs / 1000)}s
+              R2 download {formatDirectorTime(job.timing.downloadMs)} · extraction {formatDirectorTime(job.timing.extractMs)}
             </span>}
             {job.videoActivity && <span className="director-job-note">Video activity saved · {job.screenCrop ? "Face crop" : job.crop ? "Selected crop" : "Full frame"}</span>}
             {job.videoActivityError && <span className="director-job-note" title={job.videoActivityError}>

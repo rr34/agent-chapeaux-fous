@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { createRunpodExtractionClient, DirectorExtractions, validateDirectorCrop } from "../src/director-extractions.mjs";
 
-test("automatic sync saves a marked fit on the current recording and ignores stale captures", () => {
+test("automatic sync saves one marked tap, upgrades to a drift fit, and ignores stale captures", async () => {
   let plan = { version: 1 };
   let revision = 5;
   const database = { prepare(sql) {
@@ -11,12 +11,24 @@ test("automatic sync saves a marked fit on the current recording and ignores sta
     if (sql.includes("FROM content_metadata_tracks")) return { get: () => ({ track_id: 7, revision, timing_revision: 3 }) };
     return { run: (text) => { plan = JSON.parse(text); } };
   } };
-  const extraction = new DirectorExtractions({ store: { requireReady: () => database } });
+  const patterns = { first: [{ keyboardUs: 2_000_000, offsetsMs: [0], marked: true }], last: [], checks: [], marked: true };
+  const extraction = new DirectorExtractions({ store: { requireReady: () => database },
+    tracks: { read: () => ({ kind: "keyboard", revision }), keyboardSyncPatterns: async () => patterns } });
   extraction.recordEvent = () => {};
+  assert.deepEqual(await extraction.syncPatterns(2, 7), { trackId: 7, trackRevision: 5, patterns });
   const sync = { trackId: 7, trackRevision: 5, patterns: { marked: true }, matches: {
     first: [{ keyboardUs: 2_000_000, sourceUs: 1_000_000, score: 0.91 }],
     last: [{ keyboardUs: 12_000_000, sourceUs: 11_001_000, score: 0.92 }],
   } };
+  const single = { ...sync, patterns, matches: { first: sync.matches.first, last: [] } };
+  const ambiguous = { ...single, matches: { first: [...single.matches.first, {
+    keyboardUs: 2_000_000, sourceUs: 1_500_000, score: 0.86,
+  }] } };
+  assert.match(extraction.saveAutomaticKeyboardAlignment(1, 2, 12, ambiguous).syncError, /confidently match/u);
+  assert.equal(plan.studio, undefined);
+  assert.deepEqual(extraction.saveAutomaticKeyboardAlignment(1, 2, 12, single), { alignmentSaved: true });
+  assert.deepEqual(plan.studio.keyboard, { trackId: 7, trackRevision: 3, recordingFileId: 12,
+    first: { keyboardUs: 2_000_000, sourceUs: 1_000_000 } });
   assert.deepEqual(extraction.saveAutomaticKeyboardAlignment(1, 2, 12, sync), { alignmentSaved: true });
   assert.deepEqual(plan.studio.keyboard, { trackId: 7, trackRevision: 3, recordingFileId: 12,
     first: { keyboardUs: 2_000_000, sourceUs: 1_000_000 }, last: { keyboardUs: 12_000_000, sourceUs: 11_001_000 } });

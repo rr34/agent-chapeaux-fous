@@ -1,3 +1,4 @@
+import { formatDirectorTime, normalizeDirectorTime, parseDirectorTime } from "../director-time";
 import { useCallback, useMemo, useEffect, useRef, useState, type ReactNode } from "react";
 import { uploadDirectorSource } from "../r2-multipart";
 import { DirectorExtraction, type VideoActivity } from "./DirectorExtraction";
@@ -21,6 +22,12 @@ const sourceLabels = {
   audio: { name: "Audio file (WAV, MP3, or M4A)", button: "Add audio", accept: ".wav,.mp3,.m4a" },
 };
 type VideoMetadata = { durationMs: number; width: number; height: number };
+type MediaKind = keyof typeof sourceLabels;
+type UploadedMedia = { fileId: number; metadata?: VideoMetadata };
+type MediaUpload =
+  | { phase: "uploading" | "paused" | "failed"; file: File; progress: number; error?: string }
+  | { phase: "attaching" | "attach-failed"; file: File; uploaded: UploadedMedia; error?: string }
+  | { phase: "complete"; filename: string };
 
 function readVideoMetadata(file: File, signal: AbortSignal) {
   const video = document.createElement("video");
@@ -52,12 +59,6 @@ function sourceSize(bytes: number | null) {
   return `${(bytes / 1024 ** 3).toFixed(2)} GiB`;
 }
 
-function sourceDuration(milliseconds: number) {
-  const seconds = Math.floor(milliseconds / 1000);
-  const fields = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60];
-  return (fields[0] ? fields : fields.slice(1)).map((field) => String(field).padStart(2, "0")).join(":");
-}
-
 function SourceDetails({ title, href, downloadLabel, byteSize, duration, action, children }: {
   title: string; href: string; downloadLabel: string; byteSize: number | null; duration?: string; action?: ReactNode; children?: ReactNode;
 }) {
@@ -84,7 +85,7 @@ function SourceFileDetails({ file, title, onRenamed, actions, children }: {
   const downloadLabel = `Download ${displayName ?? title.toLowerCase()}`;
   const duration = file.durationMs ?? detected;
   const Media = file.mediaKind === "video" ? "video" : file.mediaKind === "audio" ? "audio" : null;
-  const durationLabel = duration != null ? sourceDuration(duration)
+  const durationLabel = duration != null ? formatDirectorTime(duration)
     : Media && !failed ? "Reading duration…"
       : Media || file.role === "keyboard_capture" ? "Duration unavailable" : undefined;
   return <SourceDetails title={title} href={`/api/files/${file.fileId}/download`}
@@ -123,72 +124,25 @@ function SourceFileDetails({ file, title, onRenamed, actions, children }: {
   </SourceDetails>;
 }
 
-function DirectorSourceUpload({ kind, replacing = false, onSelect, onSaved }: {
-  kind: keyof typeof sourceLabels;
+function DirectorSourcePicker({ kind, replacing = false, onStart }: {
+  kind: MediaKind;
   replacing?: boolean;
-  onSelect?: (file: File | null) => void;
-  onSaved?: (id: number, metadata?: VideoMetadata) => void;
+  onStart: (file: File) => void;
 }) {
   const [file, setFile] = useState<File | null>(null);
-  const [progress, setProgress] = useState<number | null>(null);
-  const [savedId, setSavedId] = useState<number | null>(null);
-  const [message, setMessage] = useState("");
-  const controller = useRef<AbortController | null>(null);
-  const busy = progress !== null;
   const labels = sourceLabels[kind];
-  useEffect(() => () => controller.current?.abort(), []);
-
-  async function upload() {
-    if (!file || controller.current) return;
-    const current = new AbortController();
-    controller.current = current;
-    setMessage("");
-    setProgress(0);
-    try {
-      const separate = kind === "face" || kind === "screen";
-      const metadata = separate ? await readVideoMetadata(file, current.signal) : undefined;
-      const result = await uploadDirectorSource(file, separate ? "recording" : kind, {
-        signal: current.signal,
-        onProgress: (bytes, total) => setProgress(bytes / total),
-      });
-      setSavedId(result.fileId);
-      onSaved?.(result.fileId, metadata);
-    } catch (error) {
-      setMessage(current.signal.aborted
-        ? "Upload paused. Select Resume upload to continue."
-        : error instanceof Error ? error.message : "Upload failed.");
-    } finally {
-      controller.current = null;
-      setProgress(null);
-    }
-  }
-
   return <div className="coding-session-source">
     <label>{labels.name}
-      <input type="file" disabled={busy}
-        accept={labels.accept}
-        onChange={(event) => {
-          const selected = event.target.files?.[0] ?? null;
-          setFile(selected);
-          setSavedId(null);
-          setMessage("");
-          onSelect?.(selected);
-        }} />
+      <input type="file" accept={labels.accept} onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
     </label>
-    {file && savedId === null && <div className="coding-session-source-actions">
-      {busy
-        ? <button className="button button--quiet" type="button" onClick={() => controller.current?.abort()}>Pause upload</button>
-        : <button className="button button--quiet" type="button" onClick={() => void upload()}>
-          {message ? "Resume upload" : replacing ? "Replace main source video" : labels.button}
-        </button>}
-    </div>}
-    {busy && <progress value={progress} max={1} aria-label={`Uploading ${kind}`} />}
-    {message && <p className="object-editor-note" role="status">{message}</p>}
-    {savedId !== null && <p className="object-editor-note" role="status">Saved in Files as #{savedId}.</p>}
+    <p className="object-editor-note">When you start the upload, this window closes and progress appears on the Director page. Keep this page open while the upload runs.</p>
+    <div><button className="button button--quiet" type="button" disabled={!file} onClick={() => file && onStart(file)}>
+      {replacing ? "Replace main source video" : labels.button}
+    </button></div>
   </div>;
 }
 
-function isMediaUpload(kind: SourceUploadKind): kind is keyof typeof sourceLabels {
+function isMediaUpload(kind: SourceUploadKind): kind is MediaKind {
   return Object.hasOwn(sourceLabels, kind);
 }
 
@@ -216,6 +170,10 @@ function DirectorFileDelete({ label, master, onDelete }: { label: string; master
 export function CodingSessionEditor({ content }: { content: DirectorContent }) {
   const [uploadKind, setUploadKind] = useState<SourceUploadKind | null>(null);
   const uploadDialog = useRef<HTMLDialogElement>(null);
+  const [mediaUploads, setMediaUploads] = useState<Partial<Record<MediaKind, MediaUpload>>>({});
+  const uploadControllers = useRef(new Map<MediaKind, AbortController>());
+  const uploadStatus = useRef<HTMLElement>(null);
+  const focusUploadStatus = useRef(false);
   const [recording, setRecording] = useState<File | null>(null);
   const [recordingUrl, setRecordingUrl] = useState("");
   const [uploadedRecordingId, setUploadedRecordingId] = useState<number | null>(null);
@@ -225,9 +183,6 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
   const attaching = useRef(false);
   const [videoSourceBusy, setVideoSourceBusy] = useState(false);
   const [sourceRevision, setSourceRevision] = useState(0);
-  const [unattachedVideos, setUnattachedVideos] = useState<Partial<Record<"face" | "screen", { fileId: number; metadata: VideoMetadata }>>>({});
-  const [unattachedRecording, setUnattachedRecording] = useState<number | null>(null);
-  const [unattachedAudio, setUnattachedAudio] = useState<number | null>(null);
   const [deletedTrackId, setDeletedTrackId] = useState<number | null>(null);
   const [detachedTrackIds, setDetachedTrackIds] = useState<number[]>([]);
   const [search, setSearch] = useState("");
@@ -268,8 +223,20 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
   }, [refreshAll]);
 
   function closeUpload(kind: SourceUploadKind) {
-    if (uploadDialog.current?.dataset.kind === kind) uploadDialog.current.close();
+    if (uploadDialog.current?.open && uploadDialog.current.dataset.kind === kind) uploadDialog.current.close();
   }
+
+  useEffect(() => {
+    const controllers = uploadControllers.current;
+    return () => { for (const controller of controllers.values()) controller.abort(); };
+  }, []);
+
+  useEffect(() => {
+    if (focusUploadStatus.current) {
+      focusUploadStatus.current = false;
+      uploadStatus.current?.focus();
+    }
+  }, [mediaUploads]);
 
   async function trackDeleted(id: number) {
     setDeletedTrackId(id);
@@ -288,22 +255,17 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
   }
 
   async function attachRecording(fileId: number) {
-    if (attaching.current) return;
+    if (attaching.current) throw new Error("A recording is already being attached.");
     attaching.current = true;
     setAttachError("");
     try {
       await api(`/api/content-items/${contentId}/recording`, {
         method: "PUT", body: JSON.stringify({ fileId, previousFileId: attachedFile.current }),
       });
-      setUnattachedRecording(null);
       attachedFile.current = fileId;
       setAttachedId(fileId);
       setSourceRevision((revision) => revision + 1);
       await sources.reload();
-      closeUpload("recording");
-    } catch (error) {
-      setUnattachedRecording(fileId);
-      setAttachError(error instanceof Error ? error.message : "Could not attach the recording.");
     } finally { attaching.current = false; }
   }
 
@@ -321,33 +283,67 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
         setRecording(null);
         setUploadedRecordingId(null);
       }
-      if (action === "face" || action === "screen") {
-        setUnattachedVideos((current) => ({ ...current, [action]: undefined }));
-      }
       setSourceRevision((revision) => revision + 1);
       await sources.reload();
-      if (action === "face" || action === "screen") closeUpload(action);
     } catch (error) {
-      if ((action === "face" || action === "screen") && values && "durationMs" in values) {
-        setUnattachedVideos((current) => ({ ...current, [action]: { fileId, metadata: values } }));
-      }
+      if (action === "face" || action === "screen") throw error;
       setAttachError(error instanceof Error ? error.message : "Could not save the video source.");
     } finally {
       if (action === "clock" || action === "offset") setVideoSourceBusy(false);
     }
   }
 
-  async function attachAudio(fileId: number) {
-    setUnattachedAudio(null);
-    setAttachError("");
+  function setMediaUpload(kind: MediaKind, upload: MediaUpload | undefined) {
+    setMediaUploads((current) => ({ ...current, [kind]: upload }));
+  }
+
+  async function runMediaUpload(kind: MediaKind, file: File, previous?: UploadedMedia) {
+    if (uploadControllers.current.has(kind)) return;
+    const controller = new AbortController();
+    uploadControllers.current.set(kind, controller);
+    let uploaded = previous;
+    let progress = 0;
     try {
-      await api(`/api/content-items/${contentId}/director-audio`, { method: "PUT", body: JSON.stringify({ fileId }) });
-      await refreshAll();
-      closeUpload("audio");
+      if (!uploaded) {
+        setMediaUpload(kind, { phase: "uploading", file, progress });
+        const separate = kind === "face" || kind === "screen";
+        const metadata = separate ? await readVideoMetadata(file, controller.signal) : undefined;
+        const result = await uploadDirectorSource(file, separate ? "recording" : kind, {
+          signal: controller.signal,
+          onProgress: (bytes, total) => {
+            progress = bytes / total;
+            setMediaUpload(kind, { phase: "uploading", file, progress });
+          },
+        });
+        uploaded = { fileId: result.fileId, metadata };
+      }
+      setMediaUpload(kind, { phase: "attaching", file, uploaded });
+      const { fileId, metadata } = uploaded;
+      if (kind === "recording") {
+        await attachRecording(fileId);
+        setRecording(file);
+        setUploadedRecordingId(fileId);
+      } else if (kind === "audio") {
+        await api(`/api/content-items/${contentId}/director-audio`, { method: "PUT", body: JSON.stringify({ fileId }) });
+        await refreshAll();
+      } else {
+        await changeVideoSource(fileId, kind, metadata);
+      }
+      setMediaUpload(kind, { phase: "complete", filename: file.name });
     } catch (error) {
-      setUnattachedAudio(fileId);
-      setAttachError(error instanceof Error ? error.message : "Could not attach the audio.");
+      const message = error instanceof Error ? error.message : String(error);
+      if (uploaded) setMediaUpload(kind, { phase: "attach-failed", file, uploaded, error: message });
+      else if (controller.signal.aborted) setMediaUpload(kind, { phase: "paused", file, progress });
+      else setMediaUpload(kind, { phase: "failed", file, progress, error: message });
+    } finally {
+      uploadControllers.current.delete(kind);
     }
+  }
+
+  function startMediaUpload(kind: MediaKind, file: File) {
+    closeUpload(kind);
+    focusUploadStatus.current = true;
+    void runMediaUpload(kind, file);
   }
 
   useEffect(() => {
@@ -372,6 +368,10 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
   const unprocessedKeyboardFiles = textFiles.filter(({ fileId, role }) => role === "keyboard_capture"
     && !tracks.some((track) => track.kind === "keyboard" && track.fileId === fileId));
   function openUpload(kind: SourceUploadKind) {
+    if (isMediaUpload(kind) && mediaUploads[kind] && mediaUploads[kind].phase !== "complete") {
+      uploadStatus.current?.focus();
+      return;
+    }
     setAttachError("");
     setUploadKind(kind);
     uploadDialog.current?.showModal();
@@ -418,14 +418,17 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
         {videoSources.some((entry) => entry.fileId === file.fileId) && file.fileId !== attachedId && attachedId != null &&
           <form className="director-actions" key={`${attachedId}:${file.sourceOffsetMs}`} onSubmit={(event) => {
             event.preventDefault();
-            const offset = new FormData(event.currentTarget).get("offset");
-            if (typeof offset === "string" && offset.trim()) {
-              void changeVideoSource(file.fileId, "offset", { offsetMs: Math.round(Number(offset) * 1000) });
+            const offset = parseDirectorTime(String(new FormData(event.currentTarget).get("offset") ?? ""));
+            if (Number.isFinite(offset) && Math.abs(offset) <= 86_400_000) {
+              void changeVideoSource(file.fileId, "offset", { offsetMs: offset });
+            } else {
+              setAttachError("Enter a video start time within 1440 minutes of the master clock.");
             }
           }}>
-            <label>Starts at on master clock (seconds)
-              <input name="offset" type="number" step="0.001" min="-86400" max="86400" required disabled={videoSourceBusy}
-                defaultValue={file.sourceOffsetMs == null ? "" : file.sourceOffsetMs / 1000} />
+            <label>Starts at on master clock
+              <input name="offset" type="text" placeholder="0:00.000" required disabled={videoSourceBusy}
+                defaultValue={file.sourceOffsetMs == null ? "" : formatDirectorTime(file.sourceOffsetMs)}
+                onBlur={(event) => { event.currentTarget.value = normalizeDirectorTime(event.currentTarget.value); }} />
             </label>
             <button className="button button--quiet" type="submit" disabled={videoSourceBusy}>Save video offset</button>
           </form>}
@@ -467,8 +470,42 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
     trackIds: new Set(searchResults.data.tracks.map(({ id }) => id)),
     jobIds: new Set(searchResults.data.tracks.flatMap(({ analysisJobId }) => analysisJobId == null ? [] : [analysisJobId])),
   } : undefined;
+  const uploads = (Object.keys(sourceLabels) as MediaKind[]).flatMap((kind) => {
+    const upload = mediaUploads[kind];
+    return upload ? [{ kind, upload }] : [];
+  });
 
   return <div className="coding-session-fields">
+    {uploads.length > 0 && <section ref={uploadStatus} tabIndex={-1} aria-label="Source uploads" className="director-upload-status">
+      {uploads.map(({ kind, upload }) => {
+        const filename = upload.phase === "complete" ? upload.filename : upload.file.name;
+        const busy = upload.phase === "uploading" || upload.phase === "attaching";
+        return <div key={kind} className="director-upload-entry">
+          <p role="status" className="director-upload-message">
+            <strong>{filename}</strong>{" · "}
+            {upload.phase === "uploading" ? "Uploading"
+              : upload.phase === "attaching" ? "Adding to Director…"
+              : upload.phase === "complete" ? "Added to Director"
+              : upload.phase === "paused" ? "Upload paused"
+              : upload.phase === "attach-failed" ? "Uploaded. Could not add to Director."
+              : "Upload failed"}
+          </p>
+          {upload.phase === "uploading" &&
+            <progress value={upload.progress} max={1} aria-label={`Uploading ${filename}`} />}
+          {"error" in upload && upload.error && <p className="inline-error" role="alert">{upload.error}</p>}
+          <div className="director-actions">
+            {upload.phase === "uploading" && <button className="button button--quiet" type="button"
+              onClick={() => uploadControllers.current.get(kind)?.abort()}>Pause upload</button>}
+            {(upload.phase === "paused" || upload.phase === "failed") &&
+              <button className="button button--quiet" type="button" onClick={() => void runMediaUpload(kind, upload.file)}>Resume upload</button>}
+            {upload.phase === "attach-failed" && <button className="button button--quiet" type="button"
+              onClick={() => void runMediaUpload(kind, upload.file, upload.uploaded)}>Retry adding source</button>}
+            {!busy && <button className="button button--quiet" type="button" aria-label={`Dismiss upload status for ${filename}`}
+              onClick={() => setMediaUpload(kind, undefined)}>Dismiss</button>}
+          </div>
+        </div>;
+      })}
+    </section>}
     <DirectorPlan gpuRunning={gpuRunning} contentId={contentId} recordingId={attachedId} tracks={tracks} files={attachedFiles}
       keyboardSyncJobs={keyboardSyncJobs} screenOcrJobs={screenOcrJobs} videoActivity={videoActivity}
       sources={{ controls: sourceControls, onUpload: openUpload, actions: sourceActions, search: matches,
@@ -496,7 +533,10 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
           syncEnabled={Boolean(keyboard && syncKeyboard)} keyboardTrack={keyboard}
           keyboardSyncJobs={keyboardSyncJobs} audioSources={audioSources} videoSourceKey={videoSources.map(({ fileId }) => fileId).join(",")}
           localUrl={recordingUrl} uploadedId={uploadedRecordingId}
-          contentId={contentId} attachedId={attachedId} onAttach={attachRecording}
+          contentId={contentId} attachedId={attachedId} onAttach={async (fileId) => {
+            try { await attachRecording(fileId); }
+            catch (error) { setAttachError(error instanceof Error ? error.message : "Could not attach the recording."); }
+          }}
           onOutputsSaved={refreshAfterExtraction} onActivityChange={setVideoActivity} deletedTrackId={deletedTrackId} />
       </DirectorRow>
       {unprocessedKeyboardFiles.map(({ fileId }) => <DirectorKeyboardFileExtraction key={fileId}
@@ -516,32 +556,17 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
       </DirectorGpuPass>
     } />
     <dialog ref={uploadDialog} className="director-upload-dialog" data-kind={uploadKind ?? undefined} aria-labelledby="director-upload-title"
-      onClose={() => { setUploadKind(null); setAttachError(""); }}>
+      onClose={(event) => { if (!event.currentTarget.open) setUploadKind(null); }}>
       <header className="director-actions">
         <h2 id="director-upload-title">{mediaKind ? `Upload ${sourceLabels[mediaKind].name}`
+          : textKind === "transcript" ? "Add transcript"
           : textKind ? `Upload or paste ${trackKinds[textKind].toLowerCase()}` : "Upload source"}</h2>
         <button className="button button--quiet" type="button" onClick={() => uploadDialog.current?.close()}>Close</button>
       </header>
-      {mediaKind && <DirectorSourceUpload key={mediaKind} kind={mediaKind} replacing={mediaKind === "recording" && attachedId != null}
-        onSelect={(file) => {
-          if (mediaKind === "recording") { setRecording(file); setUploadedRecordingId(null); }
-        }} onSaved={(fileId, metadata) => {
-          if (mediaKind === "recording") { setUploadedRecordingId(fileId); void attachRecording(fileId); }
-          else if (mediaKind === "audio") void attachAudio(fileId);
-          else if (metadata) void changeVideoSource(fileId, mediaKind, metadata);
-        }} />}
+      {mediaKind && <DirectorSourcePicker key={mediaKind} kind={mediaKind} replacing={mediaKind === "recording" && attachedId != null}
+        onStart={(file) => startMediaUpload(mediaKind, file)} />}
       {textKind && <DirectorTextImport key={textKind} endpoint={tracksUrl} sourceKind={textKind}
         onSaved={async () => { await refreshAll(); closeUpload(textKind); }} />}
-      {attachError && <p className="inline-error" role="alert">{attachError}</p>}
-      {mediaKind === "recording" && unattachedRecording != null && <button className="button button--quiet" type="button"
-        onClick={() => void attachRecording(unattachedRecording)}>Attach uploaded video</button>}
-      {mediaKind === "audio" && unattachedAudio != null && <button className="button button--quiet" type="button"
-        onClick={() => void attachAudio(unattachedAudio)}>Attach uploaded audio</button>}
-      {(mediaKind === "face" || mediaKind === "screen") && unattachedVideos[mediaKind] &&
-        <button className="button button--quiet" type="button" onClick={() => {
-          const pending = unattachedVideos[mediaKind];
-          if (pending) void changeVideoSource(pending.fileId, mediaKind, pending.metadata);
-        }}>Attach uploaded video</button>}
     </dialog>
   </div>;
 }
