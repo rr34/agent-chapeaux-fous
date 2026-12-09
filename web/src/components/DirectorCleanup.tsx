@@ -142,6 +142,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   const [activities, setActivities] = useState<Record<number, Activity>>({});
   const [activityFailure, setActivityFailure] = useState("");
   const [transcriptId, setTranscriptId] = useState(0);
+  const [excludedTranscripts, setExcludedTranscripts] = useState<Set<number>>(() => new Set());
   const [drafts, setDrafts] = useState<Record<number, Transcript>>({});
   const [failure, setFailure] = useState("");
   const [message, setMessage] = useState("");
@@ -154,6 +155,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   const pendingId = pending?.id;
   const updateJobs = jobList.setData;
   const transcript = transcriptTracks.find(({ id }) => id === transcriptId);
+  const selectedTranscripts = transcriptTracks.filter(({ id }) => !excludedTranscripts.has(id));
   const transcriptRevision = transcript?.revision;
   const view = useApi<TrackView>(transcript ? `${base}/${transcript.id}?revision=${transcriptRevision}` : null);
   const active = files.find((file) => file.fileId === recordingId);
@@ -373,49 +375,59 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
     setDrafts((current) => ({ ...current, [transcript.id]: { trackId: transcript.id, revision: transcript.revision, placements: updated } }));
   }
 
-  async function saveTranscripts(transcripts: Transcript[]) {
+  async function saveTranscripts(updates: Transcript[]) {
     if (!recordingId || !duration) throw new Error("Choose a master clock with a known duration.");
+    const transcriptsById = new Map(savedTranscripts
+      .filter(({ trackId, revision }) => transcriptTracks.some((track) => track.id === trackId && track.revision === revision))
+      .map((track) => [track.trackId, track]));
+    for (const track of updates) transcriptsById.set(track.trackId, track);
+    const transcripts = [...transcriptsById.values()];
+    if (transcripts.length > 30) throw new Error("The timeline supports placement of up to 30 transcript tracks.");
     await onSave({ cleanup: { version: 1, recordingFileId: recordingId, durationUs: duration, transcripts: transcripts.map((track) => ({
       ...track, placements: track.placements.map(({ line, endLine, sourceUs, evidence, reviewed }) =>
         ({ line, endLine, sourceUs, evidence, reviewed })),
     })) } }, "cleanup");
-    setDrafts({});
-    setMessage("Timeline saved.");
+    const updatedIds = new Set(updates.map(({ trackId }) => trackId));
+    setDrafts((current) => Object.fromEntries(Object.entries(current).filter(([, track]) =>
+      !updatedIds.has(track.trackId) || drafts[track.trackId] !== track)));
   }
 
-  async function save() {
-    if (busy) return;
-    setFailure("");
-    try {
-      await saveTranscripts(Object.values(shownTranscripts).filter(({ trackId, revision }) =>
-        transcriptTracks.some((track) => track.id === trackId && track.revision === revision)));
-    } catch (error) { setFailure(failureMessage(error)); }
-  }
-
-  async function placeAllTranscripts() {
-    if (!transcriptTracks.length) return;
-    setMatching(true);
+  async function savePlacementEdits() {
+    const edits = drafts[transcriptId];
+    if (busy || matching || !edits || edits.revision !== transcript?.revision) return;
     setFailure("");
     setMessage("");
     try {
-      if (transcriptTracks.length > 30) throw new Error("The timeline supports placement of up to 30 transcript tracks.");
-      const outcomes: PromiseSettledResult<Transcript>[] = [];
-      for (const track of transcriptTracks) {
+      await saveTranscripts([edits]);
+      setMessage("Placement edits saved.");
+    } catch (error) { setFailure(failureMessage(error)); }
+  }
+
+  async function placeSelectedTranscripts() {
+    if (!selectedTranscripts.length) return;
+    setMatching(true);
+    setFailure("");
+    setMessage("");
+    const matched: Transcript[] = [];
+    const failures: string[] = [];
+    try {
+      if (selectedTranscripts.length > 30) throw new Error("Select up to 30 transcripts to place.");
+      for (const track of selectedTranscripts) {
         const prior = shownTranscripts[track.id];
-        const [result] = await Promise.allSettled([matchTranscript(track, prior?.revision === track.revision ? prior.placements : [], false)]);
-        outcomes.push(result);
+        try {
+          matched.push(await matchTranscript(track, prior?.revision === track.revision ? prior.placements : [], false));
+        } catch (error) { failures.push(`${track.label} · ${failureMessage(error)}`); }
       }
-      const available = outcomes.flatMap((outcome, index) => {
-        if (outcome.status === "fulfilled") return [outcome.value];
-        const track = transcriptTracks[index];
-        const prior = shownTranscripts[track.id];
-        return prior?.revision === track.revision ? [prior] : [];
-      });
-      if (outcomes.some(({ status }) => status === "fulfilled")) await saveTranscripts(available);
-      const failures = outcomes.flatMap((outcome, index) => outcome.status === "rejected"
-        ? [`${transcriptTracks[index].label} · ${failureMessage(outcome.reason)}`] : []);
+      if (matched.length) {
+        await saveTranscripts(matched);
+        const placements = matched.flatMap((track) => track.placements);
+        setMessage(`${placements.filter(({ sourceUs }) => sourceUs != null).length} of ${placements.length} passages placed and saved.`);
+      }
+    } catch (error) { failures.push(failureMessage(error)); }
+    finally {
       if (failures.length) setFailure(failures.join(" "));
-    } finally { setMatching(false); }
+      setMatching(false);
+    }
   }
 
   const lanesByKind = new Map<LaneKind, Lane[]>();
@@ -617,21 +629,42 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
           <DirectorShort contentId={contentId} recordingId={recordingId} duration={duration} position={position}
             range={shortRange} setRange={setShortRange} play={playShort} seek={seek} onSaved={onTracksSaved}
             analysisList={analysisList} harmonyList={harmonyList} renderHost={shortHost}
-            gpuRunning={gpuRunning} hasTranscripts={transcriptTracks.length > 0} onPlaceTranscripts={placeAllTranscripts} placementBusy={matching || busy}
+            gpuRunning={gpuRunning} hasSelectedTranscripts={selectedTranscripts.length > 0}
+            onPlaceTranscripts={placeSelectedTranscripts} placementBusy={matching || busy}
             tracks={speechTracks.map(({ track }) => track).filter(({ id, revision }) =>
               activities[id]?.revision === revision && activities[id].recording?.fileId === recordingId)} />
       </DirectorRow>}
     {transcriptTracks.length > 0 && <DirectorRow title="Transcript placement">
-      <label>Transcript<select value={transcriptId || ""} onChange={(event) => setTranscriptId(Number(event.target.value))}>
-        <option value="">Choose a transcript</option>
-        {transcriptTracks.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
-      </select></label>
-      {transcript && <>
+      <p className="director-status-note">Run CPU analysis to place and save the checked transcripts.</p>
+      {transcriptTracks.map(({ id, label }) => <div key={id} className="director-actions">
+        <label className="object-editor-check">
+          <input type="checkbox" checked={!excludedTranscripts.has(id)} disabled={matching || busy}
+            onChange={(event) => {
+              const checked = event.target.checked;
+              setExcludedTranscripts((current) => {
+                const next = new Set(current);
+                if (checked) next.delete(id);
+                else next.add(id);
+                return next;
+              });
+            }} />
+          {label}
+        </label>
+        <button type="button" className="button button--quiet" aria-label={`Review ${label}`}
+          aria-expanded={transcriptId === id} onClick={() => setTranscriptId(transcriptId === id ? 0 : id)}>Review</button>
+      </div>)}
+      {matching && <p role="status">Finding transcript placements…</p>}
+      {message && <p role="status">{message}</p>}
+      {failure && <p className="inline-error" role="alert">{failure} <button className="button button--quiet" type="button"
+        onClick={() => { onReload(); setFailure(""); }}>Reload saved placements</button></p>}
+      {transcript && <fieldset key={transcript.id} disabled={matching || busy}>
+        <legend>Review {transcript.label}</legend>
         <div className="director-actions">
           <button type="button" className="button button--quiet" disabled={!duration || matching} onClick={() => void suggest()}>Ask AI about unmatched passages</button>
-          {matching && <span role="status">Finding placements…</span>}
+          {drafts[transcript.id]?.revision === transcript.revision && <button type="button" className="button" disabled={!duration}
+            onClick={() => void savePlacementEdits()}>Save placement edits</button>}
         </div>
-        <p>Save keyboard alignment first to include typed text and submit keystrokes as evidence. Screen text from aligned videos also helps locate transcript passages.</p>
+        {view.loading && <p role="status">Loading transcript passages…</p>}
         {view.error != null && <p className="inline-error" role="alert">{String(view.error)}</p>}
         {placements.map((entry) => <div key={entry.line} className="director-placement">
           <pre>{entry.excerpt}</pre>
@@ -651,9 +684,10 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
             ? `Approximate · ${entry.evidence.method} from ${entry.evidence.kind} in track #${entry.evidence.trackId}`
             : "Manually placed"}</small>
         </div>)}
-      </>}
+      </fieldset>}
     </DirectorRow>}
-    <DirectorRow title="Cleanup timeline">
+    {(scans.length > 0 || speechTracks.length > 0 || activityFailure || tracks.some(({ id, kind }) => kind === "speech" && activities[id])) &&
+    <DirectorRow title="Recording review">
       {recordingId ? <>
         {scans.length > 0 && <div className="director-operation">
           <label>Minimum time with little visual change
@@ -682,12 +716,8 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
         {speechTracks.length === 0 && tracks.some(({ id, kind }) => kind === "speech" && activities[id]) &&
           <p className="object-editor-note">Transcribe the recording’s extracted audio to review words in sync with the video.</p>}
         {activityFailure && <p className="object-editor-note" role="status">{activityFailure}</p>}
-        <button type="button" className="button" disabled={busy || !duration || matching} onClick={() => void save()}>Save cleanup timeline</button>
       </> : <p>Attach a video source to establish the recording clock.</p>}
-      {message && <p role="status">{message}</p>}
-      {failure && <p className="inline-error" role="alert">{failure} <button className="button button--quiet" type="button"
-        onClick={() => { onReload(); setFailure(""); }}>Reload saved timeline</button></p>}
-    </DirectorRow>
+    </DirectorRow>}
     </section>
   </>;
 }

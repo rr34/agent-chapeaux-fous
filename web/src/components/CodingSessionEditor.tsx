@@ -666,11 +666,11 @@ function DirectorGpuPass({ contentId, recordingId, audio, screen, expectAudio, e
     <div className="director-actions">
       <button type="button" className="button" disabled={!canStart} aria-describedby={sourceNote ? sourceNoteId : undefined}
         onClick={() => void start()}>
-        {busy ? "Submitting…" : "Start GPU pass"}
+        {busy ? "Submitting…" : "Run GPU pass"}
       </button>
     </div>
-    {sourceNote && <p id={sourceNoteId} className="director-gpu-note">{sourceNote}</p>}
-    {data?.configured === false && <p className="director-gpu-note">Configure the RunPod GPU endpoint.</p>}
+    {sourceNote && <p id={sourceNoteId} className="director-status-note">{sourceNote}</p>}
+    {data?.configured === false && <p className="director-status-note">Configure the RunPod GPU endpoint.</p>}
     {children}
     {(failure || error != null) && <p className="inline-error" role="alert">{failure || String(error)}</p>}
     <DirectorScreenOcr crops={screen} list={screenJobs} onSaved={onSaved} />

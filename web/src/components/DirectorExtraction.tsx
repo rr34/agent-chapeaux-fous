@@ -342,7 +342,7 @@ export function DirectorExtraction({ open, extractCrop, extractScreen, extractAu
     {syncOnly && !attachedId && <p className="object-editor-note">Attach a main source video to find tap patterns.</p>}
     {mediaEnabled && localUrl && !sourceFileId && <p className="object-editor-note">Upload the selected MP4 before running the pass.</p>}
     <div className="director-actions"><button className="button" type="button" disabled={!canStart} onClick={() => void start()}>
-      {busy ? "Submitting…" : syncPending ? "Finding tap patterns…" : "Start CPU extraction"}
+      {busy ? "Submitting…" : syncPending ? "Finding tap patterns…" : "Run CPU extraction"}
     </button></div>
     </>}
     {error && <p className="inline-error" role="alert">{error}</p>}

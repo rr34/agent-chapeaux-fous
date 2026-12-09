@@ -29,12 +29,12 @@ export function useDirectorAudioAnalysisJobs(contentId: number, enabled: boolean
   return useApi<{ configured: boolean; jobs: AnalysisJob[] }>(enabled ? `${analysisEndpoint}?contentId=${contentId}` : null);
 }
 
-export function DirectorShort({ contentId, recordingId, duration, position, range, setRange, tracks, play, seek, onSaved, analysisList, harmonyList, renderHost, hasTranscripts, onPlaceTranscripts, placementBusy, gpuRunning }: {
+export function DirectorShort({ contentId, recordingId, duration, position, range, setRange, tracks, play, seek, onSaved, analysisList, harmonyList, renderHost, hasSelectedTranscripts, onPlaceTranscripts, placementBusy, gpuRunning }: {
   contentId: number; recordingId: number; duration: number; position: number; range: ShortRange;
   setRange: (range: ShortRange) => void; tracks: DirectorTrack[]; play: (start: number, end: number) => Promise<void>;
   seek: (microseconds: number) => void; onSaved: () => Promise<void>;
   renderHost: HTMLDivElement | null;
-  hasTranscripts: boolean; onPlaceTranscripts: () => Promise<void>; placementBusy: boolean; gpuRunning: boolean;
+  hasSelectedTranscripts: boolean; onPlaceTranscripts: () => Promise<void>; placementBusy: boolean; gpuRunning: boolean;
   analysisList: ReturnType<typeof useDirectorAudioAnalysisJobs>; harmonyList: ReturnType<typeof useDirectorHarmonyJobs>;
 }) {
   const { data, error, reload, setData } = useApi<{ configured: boolean; jobs: ShortJob[] }>(`${endpoint}?contentId=${contentId}`);
@@ -67,7 +67,7 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
   const harmonyRunning = harmonies.some(pending);
   const harmonyReady = harmonies.some((job) => job.status === "complete" && job.startMs === Math.round((start ?? -1000) / 1000) && job.endMs === Math.round((end ?? -1000) / 1000));
   const canAnalyze = !gpuRunning && !analyzing && !placementBusy && !analysisRunning
-    && ((!prepared && analysisList.data?.configured) || hasTranscripts);
+    && ((!prepared && analysisList.data?.configured) || hasSelectedTranscripts);
   const setAnalyses = analysisList.setData;
 
   useEffect(() => {
@@ -97,7 +97,7 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
         if (job.status === "complete") void onSaved();
         analysisRequest.current = null;
       })(),
-      hasTranscripts && onPlaceTranscripts(),
+      hasSelectedTranscripts && onPlaceTranscripts(),
     ]);
     setAnalysisFailure(outcomes.flatMap((result) => result.status === "rejected" ? [String(result.reason)] : []).join(" "));
     setAnalyzing(false);
@@ -172,7 +172,7 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
   return <div className="director-operation">
     <div className="director-actions" aria-live="polite">
       <button type="button" className="button" disabled={!canAnalyze} onClick={() => void startAnalysis()}>
-        {analyzing ? "Starting…" : "Start CPU analysis"}
+        {analyzing ? "Running CPU analysis…" : "Run CPU analysis"}
       </button>
       {gpuRunning && <span className="object-editor-note">Waiting for the GPU pass to finish.</span>}
     </div>

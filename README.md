@@ -1713,7 +1713,7 @@ Director reports the measured loudness and gain, or 0 dB gain if the track
 has no measurable loudness. Normalization preserves the WAV timing and
 applies to the derivative.
 
-**Start CPU analysis** runs the four audio analyzers on the full main source
+**Run CPU analysis** runs the four audio analyzers on the full main source
 video. It reuses the saved normalized WAV from the extraction pass when
 available, or extracts and normalizes the recording on demand. FFmpeg, SciPy,
 librosa, and Chromium AnalyserNode upload their JSON measurements to
@@ -1815,14 +1815,19 @@ reconstructed typing, paste content, and likely submits on the master clock.
 Chat replies use matching screen text or speech and can stay untimed.
 A terminal command's block can be placed at its submit time while the
 output lines remain part of that block.
-The CPU analysis pass matches imported transcripts with recording evidence.
+The CPU analysis pass matches and saves the checked transcripts together.
+All imported transcripts are checked by default. Matching uses a local text
+index over the recording evidence and leaves passages without a clear match
+untimed. Original transcript text remains in the track. Placements, source
+revisions, and review status are saved in the item's Director plan under
+`studio.cleanup`.
 **Ask AI about unmatched
 passages** preserves existing timestamps and uses the configured model
 for a bounded set of unresolved blocks and
 their evidence excerpts. Each transcript retains its own order. Review
 suggestions or set their position with the original recording’s playhead.
-**Save cleanup timeline** stores the recording duration and source track
-revisions with placements and review status. The timeline shows media
+**Save placement edits** appears in transcript review after changes are made.
+The timeline shows media
 coverage and track activity, with short extensions outside the recording
 for aligned activity. Click a lane to seek, or drag across a lane to zoom
 all lanes to that time range. The Director time fields use minutes and seconds

@@ -542,7 +542,7 @@ button.editable-object-content:focus-visible, button.todo-item-content:focus-vis
 .coding-session-fields video { display: block; width: 100%; max-height: 42dvh; border-radius: 8px; background: var(--ink); }
 .director-crop, .director-job-outputs { display: grid; gap: 10px; min-width: 0; }
 .director-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.director-gpu-note { margin: 0; color: var(--muted); font-size: 13px; }
+.director-status-note { margin: 0; color: var(--muted); font-size: 13px; }
 .director-source-facts { display: grid; gap: 2px; justify-items: start; min-width: 0; overflow-wrap: anywhere; }
 .director-source-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
 .director-source-heading h4 { margin: 0; font-size: 14px; }
