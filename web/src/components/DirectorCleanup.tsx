@@ -25,12 +25,17 @@ export type TimelineFile = {
 };
 type Range = [number, number];
 type Lane = { key: string; label: string; detail?: string; ranges: Range[]; coverage?: Range };
+type LaneGroup = {
+  title: string; lanes: Lane[];
+  metadata?: { title: string; lanes: Lane[] };
+};
 const laneLabels = {
   main: "Main source video",
   face: "Face video",
   screen: "Screen capture video",
-  sourceAudio: "Source audio",
+  previousRecording: "Previous source video",
   extractedAudio: "Extracted audio",
+  sourceAudio: "Source audio",
   ...trackKinds,
   videoActivity: "Video activity",
   ffmpeg: `${analyzers.ffmpeg} audio analysis`,
@@ -352,6 +357,7 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
     let kind: LaneKind | undefined;
     if (main) kind = "main";
     else if (file.role === "face_crop") kind = file.screenCrop ? "screen" : "face";
+    else if (file.role === "recording" && file.mediaKind === "video") kind = "previousRecording";
     else if (file.mediaKind === "audio") kind = file.role === "extracted_audio" ? "extractedAudio" : "sourceAudio";
     const range = main && duration > 0 ? [0, duration] as Range : mediaCoverage(file);
     const name = file.title || file.filename || `File #${file.fileId}`;
@@ -422,12 +428,30 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
       !offset && ranges.length === 0 && timing].filter(Boolean).join(" · ");
     addLane(track.kind, { key: `track:${track.id}`, label: laneLabels[track.kind], detail, ranges, coverage });
   }
-  const lanes = (Object.keys(laneLabels) as LaneKind[]).flatMap((kind) => {
-    const existing = lanesByKind.get(kind);
-    // The four analyzers are the usual audio-analysis streams.
-    if (kind === "audio_analysis" && !existing) return [];
-    return existing ?? [{ key: kind, label: laneLabels[kind], detail: "No source yet", ranges: [] }];
-  }).concat(otherLanes);
+  function sourceLanes(...kinds: LaneKind[]) {
+    return kinds.flatMap((kind) => lanesByKind.get(kind)
+      ?? [{ key: kind, label: laneLabels[kind], detail: "No source yet", ranges: [] }]);
+  }
+  const laneGroups: LaneGroup[] = [
+    {
+      title: "Video sources",
+      lanes: [...sourceLanes("main", "face", "screen"), ...(lanesByKind.get("previousRecording") ?? [])],
+      metadata: { title: "Video metadata", lanes: sourceLanes("videoActivity", "screen_ocr") },
+    },
+    {
+      title: "Audio sources",
+      lanes: sourceLanes("extractedAudio", "sourceAudio"),
+      metadata: {
+        title: "Audio metadata",
+        lanes: [...sourceLanes("speech", "ffmpeg", "scipy", "librosa", "analyserNode", "harmony"),
+          ...(lanesByKind.get("audio_analysis") ?? [])],
+      },
+    },
+    {
+      title: "Other sources",
+      lanes: [...sourceLanes("keyboard", "chat", "terminal", "text"), ...otherLanes],
+    },
+  ];
 
   return <>
     {timelineHost && createPortal(<div className="director-recording">
@@ -465,7 +489,7 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
           </label>
         </div>
       </> : <p className="object-editor-note">Attach a video source to establish the recording clock.</p>}
-      <Timeline duration={duration} position={position} lanes={lanes} seek={seek}
+      <Timeline duration={duration} position={position} groups={laneGroups} seek={seek}
         shortRange={shortRange} setShortRange={setShortRange} />
     </div>, timelineHost)}
     {(keyboardTracks.length > 0 || syncEnabled) && <DirectorRow title="Keyboard synchronization">
@@ -630,8 +654,8 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
   </>;
 }
 
-function Timeline({ duration, position, lanes, seek, shortRange, setShortRange }: {
-  duration: number; position: number; lanes: Lane[];
+function Timeline({ duration, position, groups, seek, shortRange, setShortRange }: {
+  duration: number; position: number; groups: LaneGroup[];
   seek: (time: number) => void; shortRange: ShortRange; setShortRange: (value: ShortRange) => void;
 }) {
   const [zoom, setZoom] = useState<Range | null>(null);
@@ -643,7 +667,7 @@ function Timeline({ duration, position, lanes, seek, shortRange, setShortRange }
   const margin = Math.min(30 * usPerSecond, Math.max(usPerSecond, duration * 0.04));
   let earliest = 0;
   let latest = duration;
-  for (const lane of lanes) {
+  for (const lane of groups.flatMap(({ lanes, metadata }) => lanes.concat(metadata?.lanes ?? []))) {
     for (const [start, end] of lane.coverage ? [lane.coverage, ...lane.ranges] : lane.ranges) {
       earliest = Math.min(earliest, start);
       latest = Math.max(latest, end);
@@ -700,6 +724,50 @@ function Timeline({ duration, position, lanes, seek, shortRange, setShortRange }
     setRangeError("");
   }
 
+  function renderLane({ key, label, detail, ranges, coverage }: Lane) {
+    return <div className="director-timeline-lane" key={key}>
+      <span>{label}{detail && <small>{detail}</small>}</span>
+      <button type="button" className="director-timeline-bar" disabled={duration <= 0}
+        aria-label={`Seek in ${label}${detail ? ` · ${detail}` : ""}`}
+        onPointerDown={(event) => {
+          if (!event.isPrimary || event.button !== 0) return;
+          drag.current = { id: event.pointerId, x: event.clientX, time: timeAtPointer(event), selecting: false };
+          event.currentTarget.setPointerCapture(event.pointerId);
+        }}
+        onPointerMove={(event) => {
+          const target = rangeAtPointer(event);
+          if (target?.selecting) setSelection(target.range);
+        }}
+        onPointerUp={(event) => {
+          const target = rangeAtPointer(event);
+          if (!target) return;
+          clearDrag(event);
+          if (!target.selecting) seek(target.time);
+          else if (target.range[0] < target.range[1]) applyZoom(target.range);
+        }}
+        onPointerCancel={clearDrag}
+        onLostPointerCapture={clearDrag}
+        onClick={(event) => {
+          if (event.detail === 0) {
+            const firstVisible = ranges.find(([start, end]) => start <= right && end >= left);
+            seek(Math.max(left, Math.min(right, firstVisible?.[0] ?? position)));
+          }
+        }}>
+        {duration > 0 && <>
+          {left < duration && right > 0 && <i className="director-timeline-source" style={bandStyle(0, duration)} />}
+          {coverage && coverage[0] < right && coverage[1] > left &&
+            <i className="director-timeline-coverage" style={bandStyle(...coverage)} />}
+          {ranges.filter(([start, end]) => start <= right && end >= left).map(([start, end], index) => <i
+            key={index} className="director-timeline-activity" style={bandStyle(start, end)} />)}
+          {shortStart != null && shortEnd != null && shortStart < shortEnd && shortStart < right && shortEnd > left &&
+            <i className="director-timeline-short" style={bandStyle(shortStart, shortEnd)} />}
+          {selection && <i className="director-timeline-selection" style={bandStyle(...selection)} />}
+          {position >= left && position <= right && <i className="director-timeline-position" style={{ left: `${percent(position)}%` }} />}
+        </>}
+      </button>
+    </div>;
+  }
+
   return <div className="director-timeline">
     {duration > 0 && <>
       <div className="director-timeline-tools">
@@ -747,46 +815,13 @@ function Timeline({ duration, position, lanes, seek, shortRange, setShortRange }
       </label>
       <div className="director-timeline-labels"><span>{seconds(left)}</span><span>{seconds(right)}</span></div>
     </>}
-    {lanes.map(({ key, label, detail, ranges, coverage }) => <div className="director-timeline-lane" key={key}>
-      <span>{label}{detail && <small>{detail}</small>}</span>
-      <button type="button" className="director-timeline-bar" disabled={duration <= 0}
-        aria-label={`Seek in ${label}${detail ? ` · ${detail}` : ""}`}
-        onPointerDown={(event) => {
-          if (!event.isPrimary || event.button !== 0) return;
-          drag.current = { id: event.pointerId, x: event.clientX, time: timeAtPointer(event), selecting: false };
-          event.currentTarget.setPointerCapture(event.pointerId);
-        }}
-        onPointerMove={(event) => {
-          const target = rangeAtPointer(event);
-          if (target?.selecting) setSelection(target.range);
-        }}
-        onPointerUp={(event) => {
-          const target = rangeAtPointer(event);
-          if (!target) return;
-          clearDrag(event);
-          if (!target.selecting) seek(target.time);
-          else if (target.range[0] < target.range[1]) applyZoom(target.range);
-        }}
-        onPointerCancel={clearDrag}
-        onLostPointerCapture={clearDrag}
-        onClick={(event) => {
-          if (event.detail === 0) {
-            const firstVisible = ranges.find(([start, end]) => start <= right && end >= left);
-            seek(Math.max(left, Math.min(right, firstVisible?.[0] ?? position)));
-          }
-        }}>
-        {duration > 0 && <>
-          {left < duration && right > 0 && <i className="director-timeline-source" style={bandStyle(0, duration)} />}
-          {coverage && coverage[0] < right && coverage[1] > left &&
-            <i className="director-timeline-coverage" style={bandStyle(...coverage)} />}
-          {ranges.filter(([start, end]) => start <= right && end >= left).map(([start, end], index) => <i
-            key={index} className="director-timeline-activity" style={bandStyle(start, end)} />)}
-          {shortStart != null && shortEnd != null && shortStart < shortEnd && shortStart < right && shortEnd > left &&
-            <i className="director-timeline-short" style={bandStyle(shortStart, shortEnd)} />}
-          {selection && <i className="director-timeline-selection" style={bandStyle(...selection)} />}
-          {position >= left && position <= right && <i className="director-timeline-position" style={{ left: `${percent(position)}%` }} />}
-        </>}
-      </button>
-    </div>)}
+    {groups.map(({ title, lanes, metadata }) => <section className="director-timeline-group" aria-label={title} key={title}>
+      <h3>{title}</h3>
+      {lanes.map(renderLane)}
+      {metadata && <details className="director-timeline-metadata" open>
+        <summary>{metadata.title}</summary>
+        <div>{metadata.lanes.map(renderLane)}</div>
+      </details>}
+    </section>)}
   </div>;
 }

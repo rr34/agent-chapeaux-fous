@@ -1605,7 +1605,10 @@ primary key and loads its current group and sequence from the Library.
 The page opens with the recording and its parallel timeline lanes, followed by
 **Sources**, **Clean up**, and **Use in video**. The timeline lists supported
 streams even before sources are added and gives each available track its own
-lane. Media, text sources, and processing actions use the same row layout. Recordings,
+lane. Video and audio each have a collapsible group for the metadata they
+generate. Extracted audio precedes separately uploaded source audio. Keyboard
+captures, pasted transcripts, and other text sources have independent lanes.
+Media, text sources, and processing actions use the same row layout. Recordings,
 video crops, and audio link to the item in `content_files_join`. The primary
 file supplies the card's download, and earlier recording links survive
 replacement. Existing keyboard files and transcript attachments remain

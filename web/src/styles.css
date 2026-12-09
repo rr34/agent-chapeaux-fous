@@ -1239,6 +1239,12 @@ button.request-object-reference { display: inline; margin: 0; padding: 0; appear
 .director-ocr-snapshots pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24rem; overflow: auto; }
 .director-recording { display: grid; gap: 10px; min-width: 0; }
 .director-timeline { display: grid; gap: 7px; }
+.director-timeline-group, .director-timeline-metadata > div { display: grid; gap: 7px; min-width: 0; }
+.director-timeline-group { border-top: 1px solid var(--line); padding-block: 8px; }
+.director-timeline-group > h3 { margin: 0; font-size: 15px; }
+.director-timeline-metadata > summary { cursor: pointer; color: var(--muted); font-size: 13px; font-weight: 700; }
+.director-timeline-metadata[open] > summary { margin-bottom: 7px; }
+.director-timeline-metadata .director-timeline-lane > span { padding-inline-start: 14px; }
 .director-timeline-tools { display: flex; flex-wrap: wrap; align-items: baseline; gap: 7px 12px; }
 .director-timeline-tools label { max-width: 9rem; }
 .director-zoom-bound { display: grid; gap: 6px; justify-items: start; }
