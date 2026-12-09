@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { useApi } from "../hooks";
-import { DirectorHarmony } from "./DirectorHarmony";
+import { DirectorHarmony, type useDirectorHarmonyJobs } from "./DirectorHarmony";
 import type { DirectorTrack } from "./DirectorMetadata";
 
 export type ShortRange = [number | null, number | null];
@@ -9,7 +9,7 @@ type ShortJob = {
   id: number; sourceFileId: number; startMs: number; endMs: number; outputFileId: number | null;
   status: "preparing" | "rendering" | "complete" | "error" | "cancelled"; error: string | null;
 };
-const analyzers = { ffmpeg: "FFmpeg", scipy: "SciPy", librosa: "librosa", analyserNode: "AnalyserNode" };
+export const analyzers = { ffmpeg: "FFmpeg", scipy: "SciPy", librosa: "librosa", analyserNode: "AnalyserNode" };
 type AnalysisTool = keyof typeof analyzers;
 type AnalysisJob = Pick<ShortJob, "id" | "sourceFileId" | "status" | "error"> & {
   audioFileId: number | null; storedAsMetadata?: boolean; artifacts: Record<AnalysisTool, { fileId?: number }> | null;
@@ -22,13 +22,17 @@ const labels = { preparing: "Submitting to RunPod", rendering: "On RunPod", comp
 const pending = ({ status }: Pick<ShortJob, "status">) => status === "preparing" || status === "rendering";
 const second = 1_000_000;
 
-export function DirectorShort({ contentId, recordingId, duration, position, range, setRange, tracks, play, seek, onSaved }: {
+export function useDirectorAudioAnalysisJobs(contentId: number, enabled: boolean) {
+  return useApi<{ configured: boolean; jobs: AnalysisJob[] }>(enabled ? `${analysisEndpoint}?contentId=${contentId}` : null);
+}
+
+export function DirectorShort({ contentId, recordingId, duration, position, range, setRange, tracks, play, seek, onSaved, analysisList, harmonyList }: {
   contentId: number; recordingId: number; duration: number; position: number; range: ShortRange;
   setRange: (range: ShortRange) => void; tracks: DirectorTrack[]; play: (start: number, end: number) => Promise<void>;
   seek: (microseconds: number) => void; onSaved: () => Promise<void>;
+  analysisList: ReturnType<typeof useDirectorAudioAnalysisJobs>; harmonyList: ReturnType<typeof useDirectorHarmonyJobs>;
 }) {
   const { data, error, reload, setData } = useApi<{ configured: boolean; jobs: ShortJob[] }>(`${endpoint}?contentId=${contentId}`);
-  const analysisList = useApi<{ configured: boolean; jobs: AnalysisJob[] }>(`${analysisEndpoint}?contentId=${contentId}`);
   const analyses = analysisList.data?.jobs.filter((job) => job.sourceFileId === recordingId) ?? [];
   const prepared = analyses.find((job) => job.status === "complete" && job.artifacts);
   const analysisRunning = analyses.find(pending);
@@ -176,7 +180,7 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
       <button type="button" className="button button--quiet" disabled={!validRange}
         onClick={() => void play(start!, end!).catch(() => setFailure("Could not play the selected range."))}>Play selection</button>
     </div>
-    <DirectorHarmony contentId={contentId} recordingId={recordingId}
+    <DirectorHarmony contentId={contentId} recordingId={recordingId} list={harmonyList}
       startMs={harmonyRange ? Math.round(start / 1000) : null} endMs={harmonyRange ? Math.round(end / 1000) : null}
       positionMs={Math.round(position / 1000)} seek={seek} />
     <div className="director-actions">

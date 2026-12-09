@@ -36,10 +36,14 @@ function ScreenOcrReview({ id, pages }: { id: number; pages: number }) {
   </div>;
 }
 
-export function DirectorScreenOcr({ contentId, recordingId, crops, onSaved }: {
-  contentId: number; recordingId: number | null; crops: ScreenCrop[]; onSaved: () => Promise<void>;
+export function useDirectorScreenOcrJobs(contentId: number, hasCrops: boolean) {
+  return useApi<{ configured: boolean; jobs: Job[] }>(hasCrops ? `${endpoint}?contentId=${contentId}` : null);
+}
+
+export function DirectorScreenOcr({ contentId, recordingId, crops, list, onSaved }: {
+  contentId: number; recordingId: number | null; crops: ScreenCrop[];
+  list: ReturnType<typeof useDirectorScreenOcrJobs>; onSaved: () => Promise<void>;
 }) {
-  const list = useApi<{ configured: boolean; jobs: Job[] }>(crops.length ? `${endpoint}?contentId=${contentId}` : null);
   const jobs = list.data?.jobs.filter(({ sourceFileId }) => sourceFileId === recordingId) ?? [];
   const active = jobs.find(pending);
   const update = useApi<{ job: Job }>(active ? `${endpoint}/${active.id}` : null, 5000);

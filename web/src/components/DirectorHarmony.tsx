@@ -15,11 +15,14 @@ const pending = (job: Harmony) => job.status === "preparing" || job.status === "
 const seconds = (ms: number) => (ms / 1000).toFixed(3);
 const centsLabel = (cents: number) => `${cents > 0 ? "+" : ""}${cents}¢`;
 
-export function DirectorHarmony({ contentId, recordingId, startMs, endMs, positionMs, seek }: {
+export function useDirectorHarmonyJobs(contentId: number, enabled: boolean) {
+  return useApi<{ configured: boolean; jobs: Harmony[] }>(enabled ? `${endpoint}?contentId=${contentId}` : null);
+}
+
+export function DirectorHarmony({ contentId, recordingId, startMs, endMs, positionMs, seek, list }: {
   contentId: number; recordingId: number; startMs: number | null; endMs: number | null;
-  positionMs: number; seek: (microseconds: number) => void;
+  positionMs: number; seek: (microseconds: number) => void; list: ReturnType<typeof useDirectorHarmonyJobs>;
 }) {
-  const list = useApi<{ configured: boolean; jobs: Harmony[] }>(`${endpoint}?contentId=${contentId}`);
   const jobs = list.data?.jobs.filter(({ sourceFileId }) => sourceFileId === recordingId) ?? [];
   const running = jobs.find(pending);
   const update = useApi<{ job: Harmony }>(running ? `${endpoint}/${running.id}` : null, 5000);

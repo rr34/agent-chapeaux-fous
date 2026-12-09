@@ -1602,8 +1602,10 @@ Video production uses `SLAYER_VIDEO_OUTPUT_ROOT`, `SLAYER_TTS_MODEL`,
 On a video card in Content Library, **Manage content** opens the full-width
 Agent Director page for that item. The page URL uses the content item's
 primary key and loads its current group and sequence from the Library.
-The page flows through **Sources**, **Clean up**, and **Use in video**. Media,
-text sources, and processing actions use the same row layout. Recordings,
+The page opens with the recording and its parallel timeline lanes, followed by
+**Sources**, **Clean up**, and **Use in video**. The timeline lists supported
+streams even before sources are added and gives each available track its own
+lane. Media, text sources, and processing actions use the same row layout. Recordings,
 video crops, and audio link to the item in `content_files_join`. The primary
 file supplies the card's download, and earlier recording links survive
 replacement. Existing keyboard files and transcript attachments remain
@@ -1787,7 +1789,7 @@ coverage and track activity, with short extensions outside the recording
 for aligned activity. Click a lane to seek, or drag across a lane to zoom
 all lanes to that time range. **Set zoom range** accepts times in seconds
 and can copy the playhead time into either field. **Full recording** restores
-the full view. Under the timeline, **Speech transcript** follows
+the full view. Under **Clean up**, **Speech transcript** follows
 the original recording and highlights the timed word during playback.
 **Find in transcript** highlights whole-word matches in the corrected speech.
 Move between matches to seek to the word or to the passage if word timing is unavailable.

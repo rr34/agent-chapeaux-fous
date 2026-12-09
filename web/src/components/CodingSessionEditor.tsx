@@ -5,7 +5,7 @@ import { api } from "../api";
 import { useApi } from "../hooks";
 import { DirectorKeyboardFileExtraction, DirectorRow, DirectorTextImport, DirectorTrackDelete, DirectorTrackRow, trackKinds, type DirectorTrackList } from "./DirectorMetadata";
 import { syncUrl, type SyncJob } from "./DirectorCleanup";
-import { DirectorScreenOcr } from "./DirectorScreenOcr";
+import { DirectorScreenOcr, useDirectorScreenOcrJobs } from "./DirectorScreenOcr";
 import { DirectorPlan } from "./DirectorPlan";
 
 type DirectorFile = {
@@ -263,6 +263,8 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
     file.mediaKind === "video" && (file.role === "recording" || file.role === "face_crop" || file.fileId === attachedId))
     .sort((left, right) => Number(right.fileId === attachedId) - Number(left.fileId === attachedId));
   const audioSources = attachedFiles.filter((file) => file.mediaKind === "audio");
+  const screenCrops = videoSources.filter((file) => file.screenCrop);
+  const screenOcrJobs = useDirectorScreenOcrJobs(contentId, screenCrops.length > 0);
   const textFiles = attachedFiles.filter((file) => ["keyboard_capture", "transcript", "summary"].includes(file.role));
   const unprocessedKeyboardFiles = textFiles.filter(({ fileId, role }) => role === "keyboard_capture"
     && !tracks.some((track) => track.kind === "keyboard" && track.fileId === fileId));
@@ -285,7 +287,7 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
     }} />;
   }
 
-  return <div className="coding-session-fields">
+  const sourceControls =
     <section className="director-stage" aria-labelledby="director-sources">
       <h2 id="director-sources">Sources</h2>
       <DirectorRow title="Video sources">
@@ -321,10 +323,11 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
       {otherFiles.length > 0 && <DirectorRow title="Other files">
         {otherFiles.map((file) => sourceFile(file))}
       </DirectorRow>}
-    </section>
+    </section>;
 
+  return <div className="coding-session-fields">
     <DirectorPlan contentId={contentId} recordingId={attachedId} tracks={tracks} files={attachedFiles} syncEnabled={syncKeyboard}
-      keyboardSyncJobs={keyboardSyncJobs} videoActivity={videoActivity}
+      keyboardSyncJobs={keyboardSyncJobs} screenOcrJobs={screenOcrJobs} videoActivity={videoActivity} sources={sourceControls}
       syncTrackId={syncTrackId} onSyncTrackChange={setSyncTrackId} onTracksSaved={refreshAll} onTrackDeleted={trackDeleted} deletedTrackId={deletedTrackId} cleanup={<>
       <DirectorRow title="Metadata extraction">
         <label className="object-editor-check"><input type="checkbox" checked={extractVideo}
@@ -365,7 +368,7 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
           contentId={contentId} attachedId={attachedId} onAttach={attachRecording}
           onOutputsSaved={refreshAll} onActivityChange={setVideoActivity} deletedTrackId={deletedTrackId} />
         <DirectorScreenOcr contentId={contentId} recordingId={attachedId}
-          crops={videoSources.filter((file) => file.screenCrop)} onSaved={refreshAll} />
+          crops={screenCrops} list={screenOcrJobs} onSaved={refreshAll} />
         <DirectorTranscription enabled={transcribeAudio && !extractAudio} vocabulary={vocabulary} contentId={contentId} extractedAudio={selectedAudio}
           attachedAudio={audioSources}
           onSaved={refreshAll} deletedTrackId={deletedTrackId} />

@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { createPortal } from "react-dom";
 import { keyboardClock, type Anchor } from "../../../src/director-keyboard-clock.mjs";
 import { api } from "../api";
 import { useApi } from "../hooks";
-import { DirectorRow, type DirectorTrack } from "./DirectorMetadata";
+import { DirectorRow, trackKinds, type DirectorTrack } from "./DirectorMetadata";
 import type { VideoActivity } from "./DirectorExtraction";
 import { DirectorSpeechTranscript } from "./DirectorSpeechTranscript";
-import { DirectorShort, type ShortRange } from "./DirectorShort";
+import { analyzers, DirectorShort, useDirectorAudioAnalysisJobs, type ShortRange } from "./DirectorShort";
+import { useDirectorHarmonyJobs } from "./DirectorHarmony";
+import type { useDirectorScreenOcrJobs } from "./DirectorScreenOcr";
 
 type KeyboardAlignment = { trackId: number; recordingFileId: number; trackRevision?: number; first: Anchor; last: Anchor; intermediate?: Anchor[] };
 type SyncPointInput = { id: string; keyboard: string; recording: string };
@@ -18,9 +21,30 @@ export type CleanupState = {
 };
 export type TimelineFile = {
   fileId: number; title?: string | null; filename: string | null; sourceOffsetMs: number | null; durationMs: number | null;
+  role: string; mediaKind: string; screenCrop?: boolean;
 };
 type Range = [number, number];
-type Lane = { key: string; label: string; ranges: Range[]; aligned: boolean; coverage?: Range };
+type Lane = { key: string; label: string; detail?: string; ranges: Range[]; coverage?: Range };
+const laneLabels = {
+  main: "Main source video",
+  face: "Face video",
+  screen: "Screen capture video",
+  sourceAudio: "Source audio",
+  extractedAudio: "Extracted audio",
+  ...trackKinds,
+  videoActivity: "Video activity",
+  ffmpeg: `${analyzers.ffmpeg} audio analysis`,
+  scipy: `${analyzers.scipy} audio analysis`,
+  librosa: `${analyzers.librosa} audio analysis`,
+  analyserNode: `${analyzers.analyserNode} audio analysis`,
+  harmony: "Music harmony analysis",
+};
+type LaneKind = keyof typeof laneLabels;
+
+function mediaCoverage(file: TimelineFile | undefined): Range | undefined {
+  if (file?.sourceOffsetMs == null || !file.durationMs) return undefined;
+  return [file.sourceOffsetMs * 1000, (file.sourceOffsetMs + file.durationMs) * 1000];
+}
 type Activity = {
   id: number; revision: number; ranges: Range[]; startUs: number | null; endUs: number | null; lastUs: number | null;
   recording: { fileId: number; audioStartMs: number } | null;
@@ -57,10 +81,11 @@ function sameSyncPoint(left: Anchor, right: Anchor) {
   return left.keyboardUs === right.keyboardUs && left.sourceUs === right.sourceUs;
 }
 
-export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, syncEnabled, jobList, videoActivity, keyboardId, onKeyboardChange, busy, onSave, onReload, onTracksSaved, onTrackDeleted, deletedTrackId }: {
+export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, syncEnabled, jobList, screenOcrJobs, videoActivity, timelineHost, keyboardId, onKeyboardChange, busy, onSave, onReload, onTracksSaved, onTrackDeleted, deletedTrackId }: {
   contentId: number; recordingId: number | null; files: TimelineFile[]; tracks: DirectorTrack[]; saved?: CleanupState;
   syncEnabled: boolean; jobList: KeyboardSyncJobs; keyboardId: number | null;
   videoActivity: VideoActivity | null;
+  timelineHost: HTMLElement | null; screenOcrJobs: ReturnType<typeof useDirectorScreenOcrJobs>;
   onKeyboardChange: (value: number | null) => void; busy: boolean; onSave: (values: CleanupState, scope: "keyboard" | "cleanup") => Promise<void>; onReload: () => void; onTracksSaved: () => Promise<void>; onTrackDeleted: (id: number) => Promise<void>; deletedTrackId: number | null;
 }) {
   const alignment = saved?.keyboard?.recordingFileId === recordingId ? saved?.keyboard : undefined;
@@ -100,6 +125,8 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
   const active = files.find((file) => file.fileId === recordingId);
   const videoScan = videoActivity?.sourceFileId === recordingId ? videoActivity : null;
   const duration = (active?.durationMs ?? (detectedDuration || latest?.sourceDurationMs || 0)) * 1000;
+  const analysisList = useDirectorAudioAnalysisJobs(contentId, Boolean(recordingId));
+  const harmonyList = useDirectorHarmonyJobs(contentId, Boolean(recordingId));
   const skipUs = Math.round(Number(skipSeconds) * usPerSecond);
   const canSkip = Number.isSafeInteger(skipUs) && skipUs > 0;
   const savedTranscripts: Transcript[] = saved?.cleanup && saved.cleanup.recordingFileId === recordingId ? saved.cleanup.transcripts : [];
@@ -312,18 +339,53 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
     } catch (error) { setFailure(failureMessage(error)); }
   }
 
-  const lanes: Lane[] = files.map((file) => {
-    const offset = file.fileId === recordingId ? 0 : file.sourceOffsetMs == null ? null : file.sourceOffsetMs * 1000;
-    const length = file.fileId === recordingId ? duration : (file.durationMs ?? 0) * 1000;
-    const displayName = file.title && file.title !== file.filename ? file.title : null;
-    return { key: `file:${file.fileId}`, label: displayName ?? (file.fileId === recordingId ? "Main source video" : file.filename ?? `File #${file.fileId}`),
-      ranges: offset != null && length > 0 ? [[offset, offset + length] as Range] : [], aligned: offset != null };
-  });
+  const lanesByKind = new Map<LaneKind, Lane[]>();
+  const otherLanes: Lane[] = [];
+  function addLane(kind: LaneKind | undefined, lane: Lane) {
+    if (!kind) { otherLanes.push(lane); return; }
+    const existing = lanesByKind.get(kind);
+    if (existing) existing.push(lane);
+    else lanesByKind.set(kind, [lane]);
+  }
+  for (const file of files) {
+    const main = file.fileId === recordingId;
+    let kind: LaneKind | undefined;
+    if (main) kind = "main";
+    else if (file.role === "face_crop") kind = file.screenCrop ? "screen" : "face";
+    else if (file.mediaKind === "audio") kind = file.role === "extracted_audio" ? "extractedAudio" : "sourceAudio";
+    const range = main && duration > 0 ? [0, duration] as Range : mediaCoverage(file);
+    const name = file.title || file.filename || `File #${file.fileId}`;
+    const timing = main || file.sourceOffsetMs != null ? "Duration unknown" : "Awaiting alignment";
+    addLane(kind, { key: `file:${file.fileId}`, label: kind ? laneLabels[kind] : name,
+      detail: [kind && name, !range && timing].filter(Boolean).join(" · "), ranges: range ? [range] : [] });
+  }
+  if (recordingId && !active) addLane("main", { key: `file:${recordingId}`, label: laneLabels.main,
+    ranges: duration > 0 ? [[0, duration]] : [] });
   const stillRanges = videoScan?.stillRangesMs
     .filter(([start, end]) => end - start >= Math.max(5, Number(minimumStillSeconds) || 60) * 1000)
     .map(([start, end]): Range => [start * 1000, end * 1000]) ?? [];
-  if (videoScan) lanes.push({ key: "video-activity", label: videoScan.crop ? "Little change in crop" : "Little change in full frame",
-    ranges: stillRanges, aligned: true, coverage: [videoScan.coverageMs[0] * 1000, videoScan.coverageMs[1] * 1000] });
+  if (videoScan) addLane("videoActivity", { key: "video-activity", label: laneLabels.videoActivity,
+    detail: videoScan.crop ? "Little change in crop" : "Little change in full frame",
+    ranges: stillRanges, coverage: [videoScan.coverageMs[0] * 1000, videoScan.coverageMs[1] * 1000] });
+  for (const job of screenOcrJobs.data?.jobs ?? []) {
+    if (job.sourceFileId !== recordingId || job.status !== "complete" || !job.result) continue;
+    addLane("screen_ocr", { key: `ocr:${job.id}`, label: laneLabels.screen_ocr,
+      detail: `${job.result.snapshots} snapshots · Job #${job.id}`, ranges: [],
+      coverage: mediaCoverage(files.find(({ fileId }) => fileId === job.screenFileId)) });
+  }
+  for (const job of analysisList.data?.jobs ?? []) {
+    if (job.sourceFileId !== recordingId || job.status !== "complete" || !job.artifacts) continue;
+    for (const tool of Object.keys(analyzers) as (keyof typeof analyzers)[]) {
+      if (!job.artifacts[tool]) continue;
+      addLane(tool, { key: `analysis:${job.id}:${tool}`, label: laneLabels[tool], detail: `Job #${job.id}`, ranges: [],
+        coverage: mediaCoverage(files.find(({ fileId }) => fileId === job.audioFileId)) });
+    }
+  }
+  for (const job of harmonyList.data?.jobs ?? []) {
+    if (job.sourceFileId !== recordingId || job.status !== "complete" || !job.measurements) continue;
+    addLane("harmony", { key: `harmony:${job.id}`, label: laneLabels.harmony, detail: `Job #${job.id}`,
+      ranges: [], coverage: [job.startMs * 1000, job.endMs * 1000] });
+  }
   const shownTranscripts: Record<number, Transcript> = { ...Object.fromEntries(savedTranscripts.map((track) => [track.trackId, track])), ...drafts };
   const speechTracks: { track: DirectorTrack; offsetMs: number }[] = [];
   for (const track of tracks) {
@@ -354,10 +416,58 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
     if (placements?.revision === track.revision) {
       ranges = placements.placements.flatMap(({ sourceUs }) => sourceUs == null ? [] : [[sourceUs, sourceUs] as Range]);
     }
-    lanes.push({ key: `track:${track.id}`, label: track.label, ranges, coverage, aligned: Boolean(offset || ranges.length) });
+    const timing = track.kind === "text" ? "Untimed text"
+      : track.kind === "chat" || track.kind === "terminal" ? "Awaiting placement" : "Awaiting alignment";
+    const detail = [track.label !== laneLabels[track.kind] && track.label, `#${track.id}`,
+      !offset && ranges.length === 0 && timing].filter(Boolean).join(" · ");
+    addLane(track.kind, { key: `track:${track.id}`, label: laneLabels[track.kind], detail, ranges, coverage });
   }
+  const lanes = (Object.keys(laneLabels) as LaneKind[]).flatMap((kind) => {
+    const existing = lanesByKind.get(kind);
+    // The four analyzers are the usual audio-analysis streams.
+    if (kind === "audio_analysis" && !existing) return [];
+    return existing ?? [{ key: kind, label: laneLabels[kind], detail: "No source yet", ranges: [] }];
+  }).concat(otherLanes);
 
   return <>
+    {timelineHost && createPortal(<div className="director-recording">
+      {recordingId ? <>
+        <video ref={video} controls preload="metadata" aria-label="Main source video" src={`/api/files/${recordingId}/preview`}
+          onLoadedMetadata={(event) => {
+            const player = event.currentTarget;
+            if (Number.isFinite(player.duration)) setDetectedDuration(Math.round(player.duration * 1000));
+            if (pendingSeek.current != null) {
+              player.currentTime = Number.isFinite(player.duration) ? Math.min(player.duration, pendingSeek.current) : pendingSeek.current;
+              pendingSeek.current = null;
+            }
+          }} onTimeUpdate={(event) => {
+            const player = event.currentTarget;
+            const time = Math.round(player.currentTime * usPerSecond);
+            if (previewEnd.current != null && time >= previewEnd.current) {
+              const end = previewEnd.current;
+              player.pause();
+              seek(end);
+            } else setPosition(time);
+          }} />
+        <div className="director-timeline-tools">
+          <button className="button button--quiet" type="button" onClick={() => seek(0)}>
+            Go to start
+          </button>
+          <button className="button button--quiet" type="button" disabled={!canSkip} onClick={() => skip(-1)}>
+            Back{canSkip ? ` ${Number(skipSeconds)} s` : ""}
+          </button>
+          <button className="button button--quiet" type="button" disabled={!canSkip} onClick={() => skip(1)}>
+            Forward{canSkip ? ` ${Number(skipSeconds)} s` : ""}
+          </button>
+          <label>Skip interval (seconds)
+            <input type="number" min="0.000001" step="any" value={skipSeconds}
+              onChange={(event) => setSkipSeconds(event.target.value)} />
+          </label>
+        </div>
+      </> : <p className="object-editor-note">Attach a video source to establish the recording clock.</p>}
+      <Timeline duration={duration} position={position} lanes={lanes} seek={seek}
+        shortRange={shortRange} setShortRange={setShortRange} />
+    </div>, timelineHost)}
     {(keyboardTracks.length > 0 || syncEnabled) && <DirectorRow title="Keyboard synchronization">
       {!syncEnabled && <label>Keyboard capture<select value={keyboardId || ""} onChange={(event) => onKeyboardChange(Number(event.target.value) || null)}>
         <option value="">Choose a keyboard capture</option>
@@ -482,45 +592,12 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
     </DirectorRow>}
     <DirectorRow title="Cleanup timeline">
       {recordingId ? <>
-        <video ref={video} controls preload="metadata" aria-label="Main source video" src={`/api/files/${recordingId}/preview`}
-          onLoadedMetadata={(event) => {
-            const player = event.currentTarget;
-            if (Number.isFinite(player.duration)) setDetectedDuration(Math.round(player.duration * 1000));
-            if (pendingSeek.current != null) {
-              player.currentTime = Number.isFinite(player.duration) ? Math.min(player.duration, pendingSeek.current) : pendingSeek.current;
-              pendingSeek.current = null;
-            }
-          }} onTimeUpdate={(event) => {
-            const player = event.currentTarget;
-            const time = Math.round(player.currentTime * usPerSecond);
-            if (previewEnd.current != null && time >= previewEnd.current) {
-              const end = previewEnd.current;
-              player.pause();
-              seek(end);
-            } else setPosition(time);
-          }} />
-        <div className="director-timeline-tools">
-          <button className="button button--quiet" type="button" onClick={() => seek(0)}>
-            Go to start
-          </button>
-          <button className="button button--quiet" type="button" disabled={!canSkip} onClick={() => skip(-1)}>
-            Back{canSkip ? ` ${Number(skipSeconds)} s` : ""}
-          </button>
-          <button className="button button--quiet" type="button" disabled={!canSkip} onClick={() => skip(1)}>
-            Forward{canSkip ? ` ${Number(skipSeconds)} s` : ""}
-          </button>
-          <label>Skip interval (seconds)
-            <input type="number" min="0.000001" step="any" value={skipSeconds}
-              onChange={(event) => setSkipSeconds(event.target.value)} />
-          </label>
-        </div>
-        {duration > 0 && <>
-          <Timeline duration={duration} position={position} lanes={lanes} seek={seek} shortRange={shortRange} setShortRange={setShortRange} />
+        {duration > 0 &&
           <DirectorShort contentId={contentId} recordingId={recordingId} duration={duration} position={position}
             range={shortRange} setRange={setShortRange} play={playShort} seek={seek} onSaved={onTracksSaved}
+            analysisList={analysisList} harmonyList={harmonyList}
             tracks={speechTracks.map(({ track }) => track).filter(({ id, revision }) =>
-              activities[id]?.revision === revision && activities[id].recording?.fileId === recordingId)} />
-        </>}
+              activities[id]?.revision === revision && activities[id].recording?.fileId === recordingId)} />}
         {videoScan && <div className="director-operation">
           <label>Minimum time with little visual change (seconds)
             <input type="number" min={5} step={1} value={minimumStillSeconds} onChange={(event) => {
@@ -624,53 +701,56 @@ function Timeline({ duration, position, lanes, seek, shortRange, setShortRange }
   }
 
   return <div className="director-timeline">
-    <div className="director-timeline-tools">
-      <span className="object-editor-note">Click to seek. Drag across a lane to zoom all lanes.</span>
-      <button className="button button--quiet" type="button" disabled={right - left <= usPerSecond}
-        onClick={() => zoomAroundPlayhead(0.5)}>Zoom in</button>
-      <button className="button button--quiet" type="button" disabled={!zoomed}
-        onClick={() => zoomAroundPlayhead(2)}>Zoom out</button>
-      {zoomed && <button className="button button--quiet" type="button" onClick={() => applyZoom(null)}>Full recording</button>}
-      {zoomed && sliderMin < sliderMax && <button className="button button--quiet" type="button" onClick={() =>
-        setShortRange([Math.ceil(sliderMin / 1000) * 1000, Math.floor(sliderMax / 1000) * 1000])}>Use zoom range for short</button>}
-      {shortStart != null && shortEnd != null && shortStart >= 0 && shortEnd <= duration && shortStart < shortEnd &&
-        (shortStart !== left || shortEnd !== right) && <button className="button button--quiet" type="button"
-          onClick={() => applyZoom([shortStart, shortEnd])}>Zoom to short</button>}
-    </div>
-    <details>
-      <summary>Set zoom range</summary>
-      <form key={`${left}:${right}`} className="director-timeline-tools" onSubmit={(event) => {
-        event.preventDefault();
-        const fields = new FormData(event.currentTarget);
-        const start = Math.max(fullLeft, Number(fields.get("start")) * usPerSecond);
-        const end = Math.min(fullRight, Number(fields.get("end")) * usPerSecond);
-        if (start >= end) {
-          setRangeError("Enter a forward range that overlaps the recording timeline.");
-          return;
-        }
-        applyZoom([start, end]);
-      }}>
-        <div className="director-zoom-bound">
-          <label>Start (seconds)<input ref={startInput} name="start" type="number" step="any" required defaultValue={left / usPerSecond} /></label>
-          <button className="button button--quiet" type="button" onClick={() => setBoundFromPlayhead(startInput.current)}>Use current point as start</button>
-        </div>
-        <div className="director-zoom-bound">
-          <label>End (seconds)<input ref={endInput} name="end" type="number" step="any" required defaultValue={right / usPerSecond} /></label>
-          <button className="button button--quiet" type="button" onClick={() => setBoundFromPlayhead(endInput.current)}>Use current point as end</button>
-        </div>
-        <button className="button" type="submit">Zoom to range</button>
-      </form>
-      {rangeError && <p className="inline-error" role="alert">{rangeError}</p>}
-    </details>
-    <label>Recording playhead · {seconds(position)}
-      <input type="range" min={sliderMin} max={sliderMax} step={sliderMax - sliderMin < 1000 ? "any" : 1000} value={sliderValue}
-        aria-valuetext={seconds(sliderValue)} disabled={sliderMax <= sliderMin}
-        onChange={(event) => seek(Number(event.target.value))} />
-    </label>
-    <div className="director-timeline-labels"><span>{seconds(left)}</span><span>{seconds(right)}</span></div>
-    {lanes.map(({ key, label, ranges, aligned, coverage }) => <div className="director-timeline-lane" key={key}>
-      <span title={label}>{label}{!aligned && <small>Awaiting alignment</small>}</span>
-      <button type="button" className="director-timeline-bar" aria-label={`Seek in ${label}`}
+    {duration > 0 && <>
+      <div className="director-timeline-tools">
+        <span className="object-editor-note">Click to seek. Drag across a lane to zoom all lanes.</span>
+        <button className="button button--quiet" type="button" disabled={right - left <= usPerSecond}
+          onClick={() => zoomAroundPlayhead(0.5)}>Zoom in</button>
+        <button className="button button--quiet" type="button" disabled={!zoomed}
+          onClick={() => zoomAroundPlayhead(2)}>Zoom out</button>
+        {zoomed && <button className="button button--quiet" type="button" onClick={() => applyZoom(null)}>Full recording</button>}
+        {zoomed && sliderMin < sliderMax && <button className="button button--quiet" type="button" onClick={() =>
+          setShortRange([Math.ceil(sliderMin / 1000) * 1000, Math.floor(sliderMax / 1000) * 1000])}>Use zoom range for short</button>}
+        {shortStart != null && shortEnd != null && shortStart >= 0 && shortEnd <= duration && shortStart < shortEnd &&
+          (shortStart !== left || shortEnd !== right) && <button className="button button--quiet" type="button"
+            onClick={() => applyZoom([shortStart, shortEnd])}>Zoom to short</button>}
+      </div>
+      <details>
+        <summary>Set zoom range</summary>
+        <form key={`${left}:${right}`} className="director-timeline-tools" onSubmit={(event) => {
+          event.preventDefault();
+          const fields = new FormData(event.currentTarget);
+          const start = Math.max(fullLeft, Number(fields.get("start")) * usPerSecond);
+          const end = Math.min(fullRight, Number(fields.get("end")) * usPerSecond);
+          if (start >= end) {
+            setRangeError("Enter a forward range that overlaps the recording timeline.");
+            return;
+          }
+          applyZoom([start, end]);
+        }}>
+          <div className="director-zoom-bound">
+            <label>Start (seconds)<input ref={startInput} name="start" type="number" step="any" required defaultValue={left / usPerSecond} /></label>
+            <button className="button button--quiet" type="button" onClick={() => setBoundFromPlayhead(startInput.current)}>Use current point as start</button>
+          </div>
+          <div className="director-zoom-bound">
+            <label>End (seconds)<input ref={endInput} name="end" type="number" step="any" required defaultValue={right / usPerSecond} /></label>
+            <button className="button button--quiet" type="button" onClick={() => setBoundFromPlayhead(endInput.current)}>Use current point as end</button>
+          </div>
+          <button className="button" type="submit">Zoom to range</button>
+        </form>
+        {rangeError && <p className="inline-error" role="alert">{rangeError}</p>}
+      </details>
+      <label>Recording playhead · {seconds(position)}
+        <input type="range" min={sliderMin} max={sliderMax} step={sliderMax - sliderMin < 1000 ? "any" : 1000} value={sliderValue}
+          aria-valuetext={seconds(sliderValue)} disabled={sliderMax <= sliderMin}
+          onChange={(event) => seek(Number(event.target.value))} />
+      </label>
+      <div className="director-timeline-labels"><span>{seconds(left)}</span><span>{seconds(right)}</span></div>
+    </>}
+    {lanes.map(({ key, label, detail, ranges, coverage }) => <div className="director-timeline-lane" key={key}>
+      <span>{label}{detail && <small>{detail}</small>}</span>
+      <button type="button" className="director-timeline-bar" disabled={duration <= 0}
+        aria-label={`Seek in ${label}${detail ? ` · ${detail}` : ""}`}
         onPointerDown={(event) => {
           if (!event.isPrimary || event.button !== 0) return;
           drag.current = { id: event.pointerId, x: event.clientX, time: timeAtPointer(event), selecting: false };
@@ -695,15 +775,17 @@ function Timeline({ duration, position, lanes, seek, shortRange, setShortRange }
             seek(Math.max(left, Math.min(right, firstVisible?.[0] ?? position)));
           }
         }}>
-        {left < duration && right > 0 && <i className="director-timeline-source" style={bandStyle(0, duration)} />}
-        {coverage && coverage[0] < right && coverage[1] > left &&
-          <i className="director-timeline-coverage" style={bandStyle(...coverage)} />}
-        {ranges.filter(([start, end]) => start <= right && end >= left).map(([start, end], index) => <i
-          key={index} className="director-timeline-activity" style={bandStyle(start, end)} />)}
-        {shortStart != null && shortEnd != null && shortStart < shortEnd && shortStart < right && shortEnd > left &&
-          <i className="director-timeline-short" style={bandStyle(shortStart, shortEnd)} />}
-        {selection && <i className="director-timeline-selection" style={bandStyle(...selection)} />}
-        {position >= left && position <= right && <i className="director-timeline-position" style={{ left: `${percent(position)}%` }} />}
+        {duration > 0 && <>
+          {left < duration && right > 0 && <i className="director-timeline-source" style={bandStyle(0, duration)} />}
+          {coverage && coverage[0] < right && coverage[1] > left &&
+            <i className="director-timeline-coverage" style={bandStyle(...coverage)} />}
+          {ranges.filter(([start, end]) => start <= right && end >= left).map(([start, end], index) => <i
+            key={index} className="director-timeline-activity" style={bandStyle(start, end)} />)}
+          {shortStart != null && shortEnd != null && shortStart < shortEnd && shortStart < right && shortEnd > left &&
+            <i className="director-timeline-short" style={bandStyle(shortStart, shortEnd)} />}
+          {selection && <i className="director-timeline-selection" style={bandStyle(...selection)} />}
+          {position >= left && position <= right && <i className="director-timeline-position" style={{ left: `${percent(position)}%` }} />}
+        </>}
       </button>
     </div>)}
   </div>;
