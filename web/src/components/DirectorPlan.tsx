@@ -5,7 +5,7 @@ import { DirectorRow, type DirectorTrack } from "./DirectorMetadata";
 import type { VideoActivity } from "./DirectorExtraction";
 import type { useDirectorScreenOcrJobs } from "./DirectorScreenOcr";
 
-import { DirectorCleanup, type CleanupState, type TimelineFile, type KeyboardSyncJobs } from "./DirectorCleanup";
+import { DirectorCleanup, type CleanupState, type TimelineFile, type KeyboardSyncJobs, type TimelineSources } from "./DirectorCleanup";
 
 type Studio = {
   orientation: "portrait" | "landscape"; opening: string; credits: string; hook: string; trackIds: number[];
@@ -13,11 +13,12 @@ type Studio = {
 type Plan = { plan: { studio?: Studio } | null; version: string };
 const empty: Studio = { orientation: "portrait", opening: "", credits: "", hook: "", trackIds: [] };
 
-export function DirectorPlan({ contentId, recordingId, tracks, files, syncEnabled, keyboardSyncJobs, screenOcrJobs, videoActivity, syncTrackId, onSyncTrackChange, sources, extraction, gpu, review, onTracksSaved, onTrackDeleted, deletedTrackId, sourceRevision }: {
+export function DirectorPlan({ contentId, recordingId, tracks, files, syncEnabled, keyboardSyncJobs, screenOcrJobs, videoActivity, syncTrackId, onSyncTrackChange, sources, extraction, gpu, review, onTracksSaved, onTrackDeleted, deletedTrackId, detachedTrackIds, sourceRevision }: {
   contentId: number; recordingId: number | null; tracks: DirectorTrack[]; files: TimelineFile[]; syncEnabled: boolean; keyboardSyncJobs: KeyboardSyncJobs;
   videoActivity: VideoActivity[];
   sourceRevision: number;
-  sources: ReactNode; screenOcrJobs: ReturnType<typeof useDirectorScreenOcrJobs>;
+  detachedTrackIds: number[];
+  sources: TimelineSources; screenOcrJobs: ReturnType<typeof useDirectorScreenOcrJobs>;
   syncTrackId: number | null; onSyncTrackChange: (value: number | null) => void; extraction: ReactNode; gpu: ReactNode; review: ReactNode; onTracksSaved: () => Promise<void>; onTrackDeleted: (id: number) => Promise<void>; deletedTrackId: number | null;
 }) {
   const path = `/api/content-items/${contentId}/director-plan`;
@@ -42,6 +43,11 @@ export function DirectorPlan({ contentId, recordingId, tracks, files, syncEnable
     setStudio((current) => ({ ...current, trackIds: current.trackIds.filter((id) => id !== deletedTrackId) }));
     void reload();
   }, [deletedTrackId, reload]);
+  useEffect(() => {
+    if (detachedTrackIds.length) setStudio((current) => ({
+      ...current, trackIds: current.trackIds.filter((id) => !detachedTrackIds.includes(id)),
+    }));
+  }, [detachedTrackIds]);
 
   async function saveCleanup(values: CleanupState, scope: "keyboard" | "cleanup") {
     if (!data || busy) throw new Error("Director setup is still loading or saving.");
@@ -73,19 +79,16 @@ export function DirectorPlan({ contentId, recordingId, tracks, files, syncEnable
 
   return <>
     <section className="director-stage" aria-labelledby="director-recording">
-      <h2 id="director-recording">Recording timeline</h2>
+      <h2 id="director-recording">1. Gather sources</h2>
       {!data && error == null && <p role="status">Loading timeline…</p>}
       <div ref={setTimelineHost} />
     </section>
-    {sources}
-    <section className="director-stage" aria-labelledby="director-cleanup">
-    <h2 id="director-cleanup">Clean up</h2>
     {data && <DirectorCleanup key={recordingId} contentId={contentId} recordingId={recordingId}
       files={files} tracks={tracks} syncEnabled={syncEnabled} jobList={keyboardSyncJobs} screenOcrJobs={screenOcrJobs} videoActivity={videoActivity} timelineHost={timelineHost} shortHost={shortHost}
-      extraction={extraction} gpu={gpu} review={review}
+      sources={sources} extraction={extraction} gpu={gpu} review={review}
       keyboardId={syncTrackId} onKeyboardChange={onSyncTrackChange} saved={data.plan?.studio}
-      busy={busy} onSave={saveCleanup} onTracksSaved={onTracksSaved} onTrackDeleted={onTrackDeleted} deletedTrackId={deletedTrackId} onReload={() => void reload()} />}
-    </section>
+      busy={busy} onSave={saveCleanup} onTracksSaved={onTracksSaved} onTrackDeleted={onTrackDeleted}
+      deletedTrackId={deletedTrackId} detachedTrackIds={detachedTrackIds} onReload={() => void reload()} />}
     <section className="director-stage" aria-labelledby="director-use">
     <h2 id="director-use">Use in video</h2>
     <div ref={setShortHost} hidden={!recordingId} />

@@ -2132,6 +2132,16 @@ const server = http.createServer(async (request, response) => {
       }
       return;
     }
+    const directorFile = /^\/api\/content-items\/(\d+)\/director-files\/(\d+)$/u.exec(url.pathname);
+    if (request.method === "DELETE" && directorFile) {
+      if (request.timev3Auth?.person.experience !== "full") {
+        throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
+      }
+      requireRequestOrigin(request, new URL(config.publicUrl).origin);
+      const { recordingFileId } = (await readJson(request, 1024)) ?? {};
+      sendJson(response, 200, organizer.removeDirectorFile(directorFile[1], directorFile[2], recordingFileId));
+      return;
+    }
     const contentSourceMatch = /^\/api\/content-items\/(\d+)\/(recording|keyboard-capture|director-files)$/u.exec(url.pathname);
     if (contentSourceMatch && ((request.method === "GET" && contentSourceMatch[2] === "director-files")
       || (request.method === "PUT" && contentSourceMatch[2] !== "director-files"))) {

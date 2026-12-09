@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { api } from "../api";
 import { useApi } from "../hooks";
 import { speechWordText, type SpeechSegment as TimedSpeechSegment } from "../director-speech-time";
@@ -38,8 +38,7 @@ export type TrackDetails = DirectorTrack & {
 };
 
 const textSourceKinds = { text: "Plain text", chat: "Chat transcript", terminal: "Terminal transcript", keyboard: "Keyboard capture" };
-type TextSourceKind = keyof typeof textSourceKinds;
-const importKinds = ["text", "keyboard"] as const;
+export type TextSourceKind = keyof typeof textSourceKinds;
 export const trackKinds = { ...textSourceKinds, speech: "Audio transcript", audio_analysis: "Audio analysis", screen_ocr: "Screen text" };
 function errorMessage(error: unknown) { return error instanceof Error ? error.message : "The request failed."; }
 
@@ -50,12 +49,9 @@ export function DirectorRow({ title, detail, children }: { title: string; detail
   </section>;
 }
 
-export function DirectorTextImport({ endpoint, onSaved, sourceKind, children }: {
-  endpoint: string; onSaved: () => Promise<void>; sourceKind?: "chat" | "terminal"; children?: ReactNode;
+export function DirectorTextImport({ endpoint, onSaved, sourceKind: kind }: {
+  endpoint: string; onSaved: () => Promise<void>; sourceKind: TextSourceKind;
 }) {
-  const [selectedKind, setKind] = useState<TextSourceKind>("text");
-  const kind = sourceKind ?? selectedKind;
-  const sourceTypeName = useId();
   const [filename, setFilename] = useState<File | null>(null);
   const [label, setLabel] = useState("");
   const [paste, setPaste] = useState("");
@@ -92,22 +88,10 @@ export function DirectorTextImport({ endpoint, onSaved, sourceKind, children }: 
 
   return <form className="director-text-import" onSubmit={(event) => { event.preventDefault(); void save(); }}>
       <header>
-        <h4>{sourceKind ? textSourceKinds[sourceKind] : "New text source"}</h4>
         <button type="submit" className="button" disabled={busy}>
           {busy ? "Saving…" : `Save ${textSourceKinds[kind].toLowerCase()}`}
         </button>
       </header>
-      {children}
-      {!sourceKind && <fieldset disabled={busy}>
-        <legend>Source type</legend>
-        <div className="director-source-types">
-          {importKinds.map((value) => <label className="object-editor-check" key={value}>
-            <input type="radio" name={sourceTypeName} value={value} checked={kind === value}
-              onChange={() => { setKind(value); setFailure(""); setSaved(""); }} />
-            {textSourceKinds[value]}
-          </label>)}
-        </div>
-      </fieldset>}
       {saved && <p className="object-editor-note" role="status">{saved}</p>}
       {failure && <p className="inline-error" role="alert">{failure}</p>}
       <div className="object-editor-grid">

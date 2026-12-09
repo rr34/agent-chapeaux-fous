@@ -31,9 +31,18 @@ const sourceMethods = {
   either: { label: "Upload or Generate", icon: "M5 10V4m-2 2 2-2 2 2M2 10v3h6v-3m3.5-8 1 2.5L15 5.5l-2.5 1-1 2.5-1-2.5-2.5-1 2.5-1 1-2.5Z" },
 };
 type SourceMethod = keyof typeof sourceMethods;
-type Lane = {
-  key: string; label: string; detail?: string; ranges: Range[]; coverage?: Range;
-  method: SourceMethod; present: boolean; fileId?: number; children?: Lane[];
+export type SourceUploadKind = "recording" | "face" | "screen" | "audio" | "keyboard" | "chat" | "terminal" | "text";
+export type SourceLaneActions = {
+  fileId?: number; trackId?: number; uploadKind?: SourceUploadKind; downloadHref?: string; label: string;
+};
+export type TimelineSources = {
+  controls: ReactNode;
+  onUpload: (kind: SourceUploadKind) => void;
+  actions: (lane: SourceLaneActions) => ReactNode;
+};
+type Lane = SourceLaneActions & {
+  key: string; detail?: string; ranges: Range[]; coverage?: Range;
+  method: SourceMethod; present: boolean; children?: Lane[];
 };
 type LaneGroup = {
   title: string; lanes: Lane[];
@@ -54,19 +63,25 @@ const laneLabels = {
   harmony: "Music harmony analysis",
 };
 type LaneKind = keyof typeof laneLabels;
-const uploadKinds = new Set<LaneKind>(["main", "previousRecording", "sourceAudio", "keyboard", "chat", "terminal", "text"]);
+const sourceUploads: Partial<Record<LaneKind, SourceUploadKind>> = {
+  main: "recording", previousRecording: "recording", face: "face", screen: "screen", sourceAudio: "audio",
+  keyboard: "keyboard", chat: "chat", terminal: "terminal", text: "text",
+};
 
 function sourceMethod(kind: LaneKind | undefined): SourceMethod {
   if (kind === "face" || kind === "screen") return "either";
-  return !kind || uploadKinds.has(kind) ? "upload" : "generate";
+  return !kind || sourceUploads[kind] ? "upload" : "generate";
 }
 
-function SourceStatus({ method, present }: Pick<Lane, "method" | "present">) {
+function SourceStatus({ method, present, source, onUpload }: Pick<Lane, "method" | "present"> & { source: string; onUpload?: () => void }) {
   const label = `${sourceMethods[method].label} · ${present ? "Present" : "Missing"}`;
+  const icon = <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+    <path d={sourceMethods[method].icon} />
+  </svg>;
+  if (onUpload) return <button type="button" className="director-source-status" data-present={false}
+    aria-label={`Upload ${source.toLowerCase()}`} title={`Upload ${source.toLowerCase()}`} onClick={onUpload}>{icon}</button>;
   return <span className="director-source-status" data-present={present} role="img" aria-label={label} title={label}>
-    <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-      <path d={sourceMethods[method].icon} />
-    </svg>
+    {icon}
     {present && <span className="director-source-status-check" aria-hidden="true">✓</span>}
   </span>;
 }
@@ -112,12 +127,13 @@ function sameSyncPoint(left: Anchor, right: Anchor) {
   return left.keyboardUs === right.keyboardUs && left.sourceUs === right.sourceUs;
 }
 
-export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, syncEnabled, jobList, screenOcrJobs, videoActivity, timelineHost, shortHost, extraction, gpu, review, keyboardId, onKeyboardChange, busy, onSave, onReload, onTracksSaved, onTrackDeleted, deletedTrackId }: {
+export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, syncEnabled, jobList, screenOcrJobs, videoActivity, timelineHost, shortHost, sources, extraction, gpu, review, keyboardId, onKeyboardChange, busy, onSave, onReload, onTracksSaved, onTrackDeleted, deletedTrackId, detachedTrackIds }: {
   contentId: number; recordingId: number | null; files: TimelineFile[]; tracks: DirectorTrack[]; saved?: CleanupState;
   syncEnabled: boolean; jobList: KeyboardSyncJobs; keyboardId: number | null;
   videoActivity: VideoActivity[];
   timelineHost: HTMLElement | null; shortHost: HTMLDivElement | null;
-  extraction: ReactNode; gpu: ReactNode; review: ReactNode; screenOcrJobs: ReturnType<typeof useDirectorScreenOcrJobs>;
+  sources: TimelineSources; extraction: ReactNode; gpu: ReactNode; review: ReactNode; screenOcrJobs: ReturnType<typeof useDirectorScreenOcrJobs>;
+  detachedTrackIds: number[];
   onKeyboardChange: (value: number | null) => void; busy: boolean; onSave: (values: CleanupState, scope: "keyboard" | "cleanup") => Promise<void>; onReload: () => void; onTracksSaved: () => Promise<void>; onTrackDeleted: (id: number) => Promise<void>; deletedTrackId: number | null;
 }) {
   const alignment = saved?.keyboard?.recordingFileId === recordingId ? saved?.keyboard : undefined;
@@ -220,14 +236,15 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
   }, [keyboardId, selectedAlignment]);
 
   useEffect(() => {
-    if (deletedTrackId == null) return;
-    setTranscriptId((selected) => selected === deletedTrackId ? 0 : selected);
+    if (deletedTrackId == null && !detachedTrackIds.length) return;
+    const removed = new Set([deletedTrackId, ...detachedTrackIds]);
+    setTranscriptId((selected) => removed.has(selected) ? 0 : selected);
     setDrafts((current) => Object.fromEntries(Object.values(current)
-      .filter(({ trackId }) => trackId !== deletedTrackId)
+      .filter(({ trackId }) => !removed.has(trackId))
       .map((track) => [track.trackId, { ...track, placements: track.placements.map((entry) =>
-        entry.evidence?.trackId === deletedTrackId ? { ...entry, evidence: null, sourceUs: entry.reviewed ? entry.sourceUs : null } : entry,
+        entry.evidence && removed.has(entry.evidence.trackId) ? { ...entry, evidence: null, sourceUs: entry.reviewed ? entry.sourceUs : null } : entry,
       ) }])));
-  }, [deletedTrackId]);
+  }, [deletedTrackId, detachedTrackIds]);
   useEffect(() => {
     setScreenMatchRequest(null);
     setDrafts((current) => Object.fromEntries(Object.values(current).map((track) => [track.trackId, {
@@ -409,7 +426,8 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
     const method = kind === "face" || kind === "screen" ? file.uploadedVideo ? "upload" : "generate"
       : file.role === "export" && !kind ? "generate" : sourceMethod(kind);
     addLane(kind, { key: `file:${file.fileId}`, label: kind ? laneLabels[kind] : name,
-      fileId: file.fileId, detail: [kind && name, main && "Master clock", !range && timing].filter(Boolean).join(" · "), ranges: range ? [range] : [] }, method);
+      fileId: file.fileId, uploadKind: kind ? sourceUploads[kind] : file.role === "keyboard_capture" ? "keyboard" : undefined,
+      detail: [kind && name, main && "Master clock", !range && timing].filter(Boolean).join(" · "), ranges: range ? [range] : [] }, method);
   }
   if (recordingId && !active) addLane("main", { key: `file:${recordingId}`, label: laneLabels.main, fileId: recordingId, detail: "Master clock",
     ranges: duration > 0 ? [[0, duration]] : [] });
@@ -431,6 +449,7 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
     const screen = files.find(({ fileId }) => fileId === job.screenFileId);
     if (!screen) continue;
     addLane("screen_ocr", { key: `ocr:${job.id}`, label: laneLabels.screen_ocr, fileId: screen.fileId,
+      downloadHref: `/api/director/screen-ocr/${job.id}/download`,
       detail: `${job.result.snapshots} snapshots · Alignment evidence${screen.sourceOffsetMs == null ? " · Awaiting video alignment" : ""}`,
       ranges: [], coverage: mediaCoverage(screen) });
   }
@@ -439,6 +458,8 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
     for (const tool of Object.keys(analyzers) as (keyof typeof analyzers)[]) {
       if (!job.artifacts[tool]) continue;
       addLane(tool, { key: `analysis:${job.id}:${tool}`, label: laneLabels[tool], detail: `Job #${job.id}`,
+        downloadHref: job.storedAsMetadata ? `/api/director/audio-analysis/${job.id}/download/${tool}`
+          : job.artifacts[tool].fileId ? `/api/files/${job.artifacts[tool].fileId}/download` : undefined,
         fileId: job.audioFileId, ranges: [], coverage: mediaCoverage(files.find(({ fileId }) => fileId === job.audioFileId)) });
     }
   }
@@ -447,11 +468,13 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
   for (const job of harmonyList.data?.jobs ?? []) {
     if (job.sourceFileId !== recordingId || job.status !== "complete" || !job.measurements) continue;
     addLane("harmony", { key: `harmony:${job.id}`, label: laneLabels.harmony, detail: `Job #${job.id}`,
+      downloadHref: `/api/director/harmony/${job.id}/download`,
       fileId: harmonyAudioFileId, ranges: [], coverage: [job.startMs * 1000, job.endMs * 1000] });
   }
   const shownTranscripts: Record<number, Transcript> = { ...Object.fromEntries(savedTranscripts.map((track) => [track.trackId, track])), ...drafts };
   const speechTracks: { track: DirectorTrack; offsetMs: number }[] = [];
   for (const track of tracks) {
+    if (track.kind === "screen_ocr" || track.kind === "audio_analysis") continue;
     const storedActivity = activities[track.id];
     const activity = storedActivity?.revision === track.revision ? storedActivity : undefined;
     const placements = shownTranscripts[track.id];
@@ -484,11 +507,11 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
     const detail = [track.label !== laneLabels[track.kind] && track.label, `#${track.id}`,
       !offset && ranges.length === 0 && timing].filter(Boolean).join(" · ");
     addLane(track.kind, { key: `track:${track.id}`, label: laneLabels[track.kind], detail, ranges, coverage,
-      fileId: track.fileId ?? undefined });
+      trackId: track.id, uploadKind: sourceUploads[track.kind], fileId: track.fileId ?? undefined });
   }
   function missingLane(kind: LaneKind, owner?: string): Lane {
     return { key: owner ? `${owner}:${kind}` : kind, label: laneLabels[kind], detail: "No source yet",
-      ranges: [], method: sourceMethod(kind), present: false };
+      ranges: [], method: sourceMethod(kind), present: false, uploadKind: sourceUploads[kind] };
   }
   function sourceLanes(...kinds: LaneKind[]) {
     return kinds.flatMap((kind) => lanesByKind.get(kind) ?? [missingLane(kind)]);
@@ -558,11 +581,11 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
           </label>
         </div>
       </> : <p className="object-editor-note">Attach a video source to establish the recording clock.</p>}
-      <Timeline duration={duration} position={position} groups={laneGroups} seek={seek}
+      <Timeline duration={duration} position={position} groups={laneGroups} sources={sources} seek={seek}
         shortRange={shortRange} setShortRange={setShortRange} />
     </div>, timelineHost)}
     <section className="director-workflow-stage" aria-labelledby="director-extract-stage">
-      <h3 id="director-extract-stage">2. CPU extraction and keyboard sync</h3>
+      <h2 id="director-extract-stage">2. CPU extraction and keyboard sync</h2>
       {extraction}
     {(keyboardTracks.length > 0 || syncEnabled) && <DirectorRow title="Keyboard synchronization">
       {!syncEnabled && <label>Keyboard capture<select value={keyboardId || ""} onChange={(event) => onKeyboardChange(Number(event.target.value) || null)}>
@@ -686,11 +709,11 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
     </DirectorRow>}
     </section>
     <section className="director-workflow-stage" aria-labelledby="director-gpu-stage">
-      <h3 id="director-gpu-stage">3. GPU transcription and screen OCR</h3>
+      <h2 id="director-gpu-stage">3. GPU transcription and screen OCR</h2>
       {gpu}
     </section>
     <section className="director-workflow-stage" aria-labelledby="director-analysis-stage">
-      <h3 id="director-analysis-stage">4. CPU analysis and transcript placement</h3>
+      <h2 id="director-analysis-stage">4. CPU analysis and transcript placement</h2>
       {recordingId && duration > 0 && <DirectorRow title="Audio analyses">
           <DirectorShort contentId={contentId} recordingId={recordingId} duration={duration} position={position}
             range={shortRange} setRange={setShortRange} play={playShort} seek={seek} onSaved={onTracksSaved}
@@ -772,12 +795,12 @@ export function DirectorCleanup({ contentId, recordingId, files, tracks, saved, 
   </>;
 }
 
-function Timeline({ duration, position, groups, seek, shortRange, setShortRange }: {
-  duration: number; position: number; groups: LaneGroup[];
+function Timeline({ duration, position, groups, sources, seek, shortRange, setShortRange }: {
+  duration: number; position: number; groups: LaneGroup[]; sources: TimelineSources;
   seek: (time: number) => void; shortRange: ShortRange; setShortRange: (value: ShortRange) => void;
 }) {
   const timelineId = useId();
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const [expandedLanes, setExpandedLanes] = useState<Set<string>>(() => new Set());
   const [zoom, setZoom] = useState<Range | null>(null);
   const [selection, setSelection] = useState<Range | null>(null);
   const [rangeError, setRangeError] = useState("");
@@ -844,18 +867,31 @@ function Timeline({ duration, position, groups, seek, shortRange, setShortRange 
     setRangeError("");
   }
 
-  function renderLane({ key, label, detail, ranges, coverage, method, present, children }: Lane) {
-    const expanded = !collapsed.has(key);
+  function actionsFor(lane: Lane) {
+    if (!lane.present) return null;
+    if (lane.downloadHref) return <a href={lane.downloadHref}>Download {lane.label.toLowerCase()}</a>;
+    if (lane.trackId || lane.key.startsWith("file:")) return sources.actions(lane);
+    return null;
+  }
+  function expandable(lane: Lane) {
+    return Boolean(lane.children?.length || lane.present && (lane.downloadHref || lane.trackId || lane.key.startsWith("file:")));
+  }
+  const expandableKeys = groups.flatMap(({ lanes }) => lanes.flatMap((lane) => [lane, ...(lane.children ?? [])]))
+    .filter(expandable).map(({ key }) => key);
+  function renderLane(lane: Lane) {
+    const { key, label, detail, ranges, coverage, method, present, children, uploadKind } = lane;
+    const expanded = expandedLanes.has(key);
     const childId = `${timelineId}-${key}`;
     return <div className="director-timeline-lane" key={key}>
       <div className="director-timeline-lane-label">
-        {children?.length ? <button type="button" className="director-lane-toggle" aria-label={`${label} metadata${detail ? ` · ${detail}` : ""}`}
-          aria-expanded={expanded} aria-controls={childId} onClick={() => setCollapsed((current) => {
+        {expandable(lane) ? <button type="button" className="director-lane-toggle" aria-label={`${label} details${detail ? ` · ${detail}` : ""}`}
+          aria-expanded={expanded} aria-controls={childId} onClick={() => setExpandedLanes((current) => {
             const next = new Set(current);
             if (next.has(key)) next.delete(key); else next.add(key);
             return next;
           })}><span aria-hidden="true">▸</span></button> : <span className="director-lane-toggle-space" aria-hidden="true" />}
-        <SourceStatus method={method} present={present} />
+        <SourceStatus method={method} present={present} source={label}
+          onUpload={!present && uploadKind ? () => sources.onUpload(uploadKind) : undefined} />
         <span>{label}{detail && <small>{detail}</small>}</span>
       </div>
       <button type="button" className="director-timeline-bar" disabled={duration <= 0}
@@ -896,13 +932,20 @@ function Timeline({ duration, position, groups, seek, shortRange, setShortRange 
           {position >= left && position <= right && <i className="director-timeline-position" style={{ left: `${percent(position)}%` }} />}
         </>}
       </button>
-      {children?.length ? <div className="director-timeline-children" id={childId} hidden={!expanded}>
-        {children.map(renderLane)}
+      {expandable(lane) ? <div className="director-timeline-children" id={childId} hidden={!expanded}>
+        {expanded && <>{actionsFor(lane)}{children?.map(renderLane)}</>}
       </div> : null}
     </div>;
   }
 
   return <div className="director-timeline">
+    <div className="director-timeline-tools">
+      <button className="button button--quiet" type="button" disabled={!expandableKeys.length || expandableKeys.every((key) => expandedLanes.has(key))}
+        onClick={() => setExpandedLanes(new Set(expandableKeys))}>Expand all</button>
+      <button className="button button--quiet" type="button" disabled={!expandableKeys.some((key) => expandedLanes.has(key))}
+        onClick={() => setExpandedLanes(new Set())}>Collapse all</button>
+      {sources.controls}
+    </div>
     {duration > 0 && <>
       <div className="director-timeline-tools">
         <span className="object-editor-note">Click to seek. Drag across a lane to zoom all lanes.</span>

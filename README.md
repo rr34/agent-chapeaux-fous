@@ -1610,17 +1610,19 @@ keyboard alignment in the CPU extraction stage. Each stage has its own
 controls and reuses the available sources. Short renders are under **Use in
 video**. The timeline lists supported
 streams even before sources are added and gives each available track its own
-lane. Each video and audio lane has its own disclosure for metadata derived
-from that media file. Extracted audio precedes separately uploaded source audio. Keyboard
-captures, pasted transcripts, and other text sources have independent lanes.
-Each lane has a read-only icon that shows whether its source is present.
-Pasted text uses the upload icon. Empty face and screen lanes show both
-upload and generate. A filled lane shows how its video was supplied.
-Media, text sources, and processing actions use the same row layout. Recordings,
-video crops, and audio link to the item in `content_files_join`. The primary
-file supplies the card's download, and earlier recording links survive
-replacement. Existing keyboard files and transcript attachments remain
-available under Sources.
+lane. Disclosures start collapsed. Use **Expand all** or **Collapse all** to
+review media and its derived metadata together. Select the upload icon on a
+missing source to open its upload dialog. Text dialogs accept a file or
+pasted text, with the source type set by the chosen lane. Empty face and
+screen lanes allow upload or generation. The generate icon shows status,
+and generation uses the processing stages below.
+
+Expanded lanes contain their download and applicable upload, rename, and
+delete controls. Recordings, video crops, and audio link to the item in
+`content_files_join`. Deleting one from the checklist removes its attachment
+to this item. The stored file and other items' links remain in Files. Removing
+the master clock leaves the item ready for a new selection. The primary file
+supplies the card's download, and earlier recording links survive replacement.
 
 The `content_metadata_tracks` view exposes `p_content_metadata_tracks`.
 Each track has an integer primary key and one owner, either a Library item
@@ -1632,10 +1634,9 @@ for corrections and source facts. The review UI loads a track's payload
 on demand and can download the original text. The indexed search in
 Director covers original text and the searchable projection of working
 text and transcripts.
-Sources lists audio, chat, and terminal tracks under **Transcripts**, with a
-track number and **Delete transcript** action for each. Chat and terminal
-imports accept pasted text or a text file. Plain text and keyboard captures appear under
-**Text sources**.
+Audio transcripts expand under their audio files. Chat and terminal
+transcripts, plain text, and keyboard captures have independent lanes.
+Transcripts show the track number and a **Delete transcript** action.
 
 The Director plan is application-validated JSON text in
 `content_items.director_json`. It stores selected tracks, keyboard
@@ -1649,11 +1650,11 @@ draft's plan to a numbered child and keeps its exact recording and time
 range. Both items can reference the same stored bytes. The child's
 `parent_content_id` exposes the relationship in both directions in Network.
 
-Under **Sources**, each upload row lists the attached media with its size
-and duration. **Video sources** accepts separate face and screen MP4s in
+Expanded timeline lanes list the attached media's size and duration.
+**Video sources** accepts separate face and screen MP4s in
 addition to the main recording. **Master clock** selects which attached video
 sets timeline zero, supplies the preview, and serves as the primary Library
-download. Under the other videos, **Starts at on master clock** records
+download. In the other videos' expanded lanes, **Starts at on master clock** records
 where each file starts, including negative offsets for video that began earlier.
 The Director plan stores these offsets and the roles of separately uploaded
 videos. Extracted assets retain their relationship to the video that produced

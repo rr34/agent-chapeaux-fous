@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { openApplicationDatabase } from "./database-connection.mjs";
 import { linkContentFile } from "./content-files.mjs";
 import { directorMediaClocks, directorVideoSettings } from "./director-video-sources.mjs";
-import { directorSourceMatches, validateDirectorPlan, validateDirectorStudio } from "./director-plan.mjs";
+import { directorSourceMatches, removeDirectorTrackReferences, validateDirectorPlan, validateDirectorStudio } from "./director-plan.mjs";
 import rrulePackage from "rrule";
 import { searchCalendarEventRows } from "./calendar-search.mjs";
 import { resolveNativeObjectCandidates, searchNativeObjects } from "./native-object-search.mjs";
@@ -4425,6 +4425,60 @@ export class OrganizerStore {
       }
       this.database.exec("COMMIT");
       return { fileId, recordingId: nextRecordingId };
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  removeDirectorFile(idValue, fileValue, expectedClock) {
+    const id = identifier(idValue, "content id");
+    const fileId = identifier(fileValue, "file id");
+    const expected = expectedClock === null ? null : identifier(expectedClock, "current clock file id");
+    this.database.exec("START TRANSACTION");
+    try {
+      const row = this.#directorPlanRow(id, true);
+      const clock = row.primary_file_id == null ? null : Number(row.primary_file_id);
+      const links = this.database.prepare("SELECT file_role FROM content_files_join WHERE content_id = ? AND file_id = ?").all(id, fileId);
+      if (!links.length && clock !== fileId) {
+        this.database.exec("COMMIT");
+        return { fileId, recordingId: clock };
+      }
+      if (clock !== expected) throw new OrganizerInputError("The master clock changed. Reload Director before deleting this source.", 409);
+      const plan = row.director_json == null ? null : JSON.parse(row.director_json);
+      if (plan?.source?.fileId === fileId || plan?.clips?.some(({ source }) => source?.fileId === fileId)) {
+        throw new OrganizerInputError("This file is used by a saved video or clip plan.", 409);
+      }
+      if (this.database.prepare(`
+        SELECT video_job_id FROM video_jobs WHERE content_id = ? AND status IN ('queued', 'preparing', 'rendering')
+          AND (? IN (JSON_VALUE(input_json, '$.sourceFileId'), JSON_VALUE(input_json, '$.screenFileId'),
+            JSON_VALUE(input_json, '$.audioFileId'), JSON_VALUE(input_json, '$.audioSource.fileId'),
+            JSON_VALUE(input_json, '$.keyboardSync.audioFileId'))
+            OR JSON_VALUE(input_json, '$.keyboardSync.trackId') IN (SELECT track_id FROM content_metadata_tracks WHERE file_id = ?))
+        LIMIT 1
+      `).get(id, fileId, fileId)) throw new OrganizerInputError("Wait for processing of this source to finish before deleting it.", 409);
+      const recordingId = clock === fileId ? null : clock;
+      this.database.prepare("DELETE FROM content_files_join WHERE content_id = ? AND file_id = ?").run(id, fileId);
+      if (plan) {
+        const studio = plan.studio;
+        if (studio?.keyboard?.recordingFileId === fileId) delete studio.keyboard;
+        if (studio?.cleanup?.recordingFileId === fileId) delete studio.cleanup;
+        for (const track of this.database.prepare("SELECT track_id FROM content_metadata_tracks WHERE file_id = ?").all(fileId)) {
+          removeDirectorTrackReferences(plan, Number(track.track_id));
+        }
+        if (plan.videoSources) {
+          const settings = directorVideoSettings(plan);
+          delete settings.roles[fileId];
+          settings.offsets = settings.offsets.filter((entry) => entry.fileId !== fileId && entry.recordingFileId !== fileId);
+          plan.videoSources = settings;
+        }
+      }
+      this.database.prepare("UPDATE content_items SET primary_file_id = ?, director_json = ?, updated_at_utc = ? WHERE content_id = ?")
+        .run(recordingId, plan == null ? null : JSON.stringify(plan), new Date().toISOString(), id);
+      this.#activity({ eventType: "content.director.file_removed", status: "complete", name: "Source removed from Director",
+        subjectType: "content_item", subjectId: id, contentText: null, payload: { fileId, recordingId } });
+      this.database.exec("COMMIT");
+      return { fileId, recordingId };
     } catch (error) {
       this.database.exec("ROLLBACK");
       throw error;

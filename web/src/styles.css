@@ -510,7 +510,7 @@ button.editable-object-content:focus-visible, button.todo-item-content:focus-vis
 .coding-session-fields, .coding-session-fields fieldset { display: grid; gap: 14px; }
 .coding-session-fields { padding-top: 14px; }
 .director-stage { display: grid; gap: 14px; min-width: 0; margin-bottom: 20px; }
-.director-stage > h2 { margin: 0; font: 600 30px/1.1 "Newsreader", Georgia, serif; }
+.director-stage > h2, .director-workflow-stage > h2 { margin: 0; font: 600 30px/1.1 "Newsreader", Georgia, serif; }
 .director-row {
   display: grid; grid-template-columns: minmax(10rem, .32fr) minmax(0, 1fr); gap: 18px;
   border: 1px solid var(--line); border-radius: 9px; padding: 14px; min-width: 0;
@@ -1241,12 +1241,20 @@ button.request-object-reference { display: inline; margin: 0; padding: 0; appear
 .director-screen-matches p { margin-block: 0 4px; }
 .director-recording { display: grid; gap: 10px; min-width: 0; }
 .director-workflow-stage { display: grid; gap: 10px; min-width: 0; }
-.director-workflow-stage > h3 { margin: 0; font-size: 18px; }
+.director-upload-dialog {
+  width: min(36rem, calc(100% - 24px)); max-height: calc(100dvh - 24px); overflow: auto;
+  padding: 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); color: var(--ink);
+}
+.director-upload-dialog[open] { display: grid; gap: 12px; }
+.director-upload-dialog::backdrop { background: rgb(0 0 0 / .45); }
+.director-upload-dialog > header { justify-content: space-between; }
+.director-upload-dialog > header h2 { margin: 0; font-size: 19px; }
 .director-timeline { display: grid; gap: 7px; --director-lane-label-width: max(9.25rem, 25%); }
 .director-timeline-group, .director-timeline-children:not([hidden]) { display: grid; gap: 7px; min-width: 0; }
 .director-timeline-group { border-top: 1px solid var(--line); padding-block: 8px; }
 .director-timeline-group > h3 { margin: 0; font-size: 15px; }
 .director-timeline-children { grid-column: 1 / -1; }
+.director-lane-actions { padding-inline-start: 24px; }
 .director-timeline-children .director-timeline-lane-label { padding-inline-start: 12px; }
 .director-timeline-tools { display: flex; flex-wrap: wrap; align-items: baseline; gap: 7px 12px; }
 .director-timeline-tools label { max-width: 9rem; }
@@ -1258,10 +1266,13 @@ button.request-object-reference { display: inline; margin: 0; padding: 0; appear
 .director-lane-toggle[aria-expanded="true"] span { transform: rotate(90deg); }
 .director-lane-toggle:focus-visible { outline: 2px solid var(--accent); border-radius: 4px; }
 .director-source-status {
-  position: relative; display: grid; place-items: center; width: 21px; height: 21px; border-radius: 4px;
+  position: relative; display: grid; place-items: center; width: 21px; height: 21px; padding: 0; border-radius: 4px;
   border: 1px solid var(--theme-border); color: var(--muted);
 }
 .director-source-status svg { width: 14px; height: 14px; }
+button.director-source-status { color: var(--ink); background: var(--paper); }
+button.director-source-status:hover { background: var(--olive-soft); }
+button.director-source-status:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .director-source-status[data-present="true"] { background: #236346; border-color: #236346; color: white; }
 .director-source-status-check {
   position: absolute; inset-inline-end: -4px; bottom: -4px; display: grid; place-items: center;
