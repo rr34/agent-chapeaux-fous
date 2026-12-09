@@ -1249,6 +1249,29 @@ button.request-object-reference { display: inline; margin: 0; padding: 0; appear
 .director-screen-matches { display: grid; gap: 8px; margin: 0; padding-inline-start: 20px; overflow-wrap: anywhere; }
 .director-screen-matches p { margin-block: 0 4px; }
 .director-recording { display: grid; gap: 10px; min-width: 0; }
+.director-text-source-select {
+  display: flex; flex-wrap: wrap; align-items: center; justify-self: end; gap: 6px 10px; max-width: 100%;
+}
+.director-text-source-select select { max-width: min(28rem, 100%); }
+.director-player-layout { display: grid; gap: 12px; min-width: 0; align-items: start; }
+.director-player-layout[data-text="true"] { grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); }
+.director-player-text {
+  display: grid; align-content: start; gap: 8px; min-width: 0; max-height: clamp(18rem, 42dvh, 38rem);
+  overflow: auto; padding: 8px; border: 1px solid var(--line); border-radius: 8px;
+}
+.director-preview-controls:empty { display: none; }
+.director-player-text .director-preview-text { max-height: clamp(12rem, 32dvh, 28rem); overscroll-behavior: contain; }
+.director-preview-text article { border-radius: 5px; padding: 5px 7px; }
+.director-preview-text article[aria-current="true"] { background: var(--olive-soft); box-shadow: inset 2px 0 var(--accent); }
+.director-preview-text article > header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; color: var(--muted); }
+.director-preview-text article p { margin: 0; white-space: pre-wrap; }
+.director-preview-time {
+  padding: 0; border: 0; background: transparent; color: var(--olive-dark);
+  font-variant-numeric: tabular-nums; text-decoration: underline; cursor: pointer;
+}
+@media (max-width: 760px) {
+  .director-player-layout[data-text="true"] { grid-template-columns: minmax(0, 1fr); }
+}
 .director-workflow-stage { display: grid; gap: 10px; min-width: 0; }
 .director-upload-dialog {
   width: min(36rem, calc(100% - 24px)); max-height: calc(100dvh - 24px); overflow: auto;
@@ -1337,7 +1360,8 @@ button.director-source-status:focus-visible { outline: 2px solid var(--accent); 
 .director-timeline-bar:disabled { cursor: default; }
 .director-timeline-bar i { position: absolute; pointer-events: none; top: 0; bottom: 0; }
 .director-timeline-coverage { background: currentColor; opacity: .20; }
-.director-timeline-short { background: #ffb96850; border-inline: 2px solid #dc8c3d; }
+.director-timeline-short { background: #ffb96850; }
+.director-timeline-mark { width: 2px; background: #dc8c3d; }
 .director-timeline-source { background: currentColor; opacity: .10; }
 .director-timeline-bar .director-timeline-activity { top: 6px; bottom: 6px; min-width: 2px; background: var(--accent); }
 .director-timeline-selection { background: color-mix(in srgb, var(--accent) 25%, transparent); border-inline: 1px solid var(--accent); }

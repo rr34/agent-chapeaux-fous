@@ -1,4 +1,5 @@
 import { formatDirectorTime } from "../director-time";
+import { showInTranscript } from "../director-text-playback";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { api } from "../api";
 import { buildSpeechClock, findSpeechMatches, speechCursorAt, speechWordParts, speechWordText,
@@ -12,13 +13,6 @@ type Edit = { trackId: number; revision: number; words: EditedWord[] };
 const maxEditedWords = 5;
 const segmentsPerPage = 12;
 const emptySegments: SpeechSegment[] = [];
-
-function showInTranscript(panel: HTMLElement | null, target: HTMLElement | null) {
-  if (!panel || !target) return;
-  const box = panel.getBoundingClientRect();
-  const word = target.getBoundingClientRect();
-  if (word.top < box.top || word.bottom > box.bottom) panel.scrollTop += word.top - box.top - box.height * 0.35;
-}
 
 export function DirectorSpeechTranscript({ contentId, sources, player, seek, onSaved, onDeleted }: {
   contentId: number; sources: SpeechSource[]; player: RefObject<HTMLVideoElement | null>;

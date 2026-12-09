@@ -1,7 +1,7 @@
 import { formatDirectorTime, normalizeDirectorTime, parseDirectorTime } from "../director-time";
 import { createDirectorFrameIndex } from "../director-frames";
 import { DirectorTimeInput } from "./DirectorTimeInput";
-import { useEffect, useRef, useState, useId, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, useId, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { keyboardClock, type Anchor } from "../../../src/director-keyboard-clock.mjs";
 import { api } from "../api";
@@ -9,7 +9,8 @@ import { useApi } from "../hooks";
 import { DirectorRow, trackKinds, type DirectorTrack } from "./DirectorMetadata";
 import type { VideoActivity } from "./DirectorExtraction";
 import { DirectorSpeechTranscript } from "./DirectorSpeechTranscript";
-import { analyzers, DirectorShort, useDirectorAudioAnalysisJobs, type ShortRange } from "./DirectorShort";
+import { DirectorScreenTextPreview, DirectorTrackTextPreview } from "./DirectorTextPreview";
+import { analyzers, DirectorShort, useDirectorAudioAnalysisJobs, type SetSelectionPoint, type ShortRange } from "./DirectorShort";
 import { useDirectorHarmonyJobs } from "./DirectorHarmony";
 import type { useDirectorScreenOcrJobs } from "./DirectorScreenOcr";
 
@@ -137,6 +138,8 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   const frameSteps = useRef<Promise<void> | null>(null);
   const seekVersion = useRef(0);
   const [playbackError, setPlaybackError] = useState("");
+  const [textSource, setTextSource] = useState("");
+  const textSourceLabel = useId();
   const pendingSeek = useRef<number | null>(null);
   const previewEnd = useRef<number | null>(null);
   const [activities, setActivities] = useState<Record<number, Activity>>({});
@@ -174,7 +177,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
     .map(({ id, revision }) => `${id}:${revision}`).join(",");
   const currentAlignment = alignment && keyboardTracks.some((track) => track.id === alignment.trackId
     && (alignment.trackRevision == null || (track.timingRevision ?? track.revision) === alignment.trackRevision)) ? alignment : undefined;
-  const savedClock = currentAlignment && keyboardClock(currentAlignment);
+  const savedClock = useMemo(() => currentAlignment && keyboardClock(currentAlignment), [currentAlignment]);
 
   useEffect(() => () => {
     frameIndex.current?.dispose();
@@ -290,6 +293,13 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
     void next.finally(() => { if (frameSteps.current === next) frameSteps.current = null; });
   }
 
+  const setPoint: SetSelectionPoint = (edge, time) => {
+    const target = time === undefined ? (pendingSeek.current ?? video.current?.currentTime ?? 0) * usPerSecond : time;
+    const value = target == null || !Number.isFinite(target) ? null
+      : Math.round(Math.max(0, Math.min(duration, target)) / 1000) * 1000;
+    setShortRange(([start, end]) => edge === 0 ? [value, end] : [start, value]);
+  };
+
   function onPlaybackKey(event: KeyboardEvent<HTMLButtonElement>) {
     const player = video.current;
     if (!player || event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
@@ -306,9 +316,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
     } else if (key === "arrowleft" || key === "arrowright") {
       skip(key === "arrowleft" ? -1 : 1);
     } else if (key === "i" || key === "o") {
-      const time = Math.round((pendingSeek.current ?? player.currentTime) * 1000) * 1000;
-      const bound = Math.min(duration || time, Math.max(0, time));
-      setShortRange(([start, end]) => key === "i" ? [bound, end] : [start, bound]);
+      if (duration > 0) setPoint(key === "i" ? 0 : 1);
     } else {
       const direction = key === "," || key === "<" ? -1 : 1;
       stepFrames(direction * (event.shiftKey || key === "<" || key === ">" ? 5 : 1));
@@ -470,10 +478,13 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
       coverage: offset == null ? undefined : [scan.coverageMs[0] * 1000 + offset, scan.coverageMs[1] * 1000 + offset] });
     return [{ file, scan, stillRanges, offset }];
   });
+  const screenTextSources = [];
   for (const job of screenOcrJobs.data?.jobs ?? []) {
     if (job.status !== "complete" || !job.result) continue;
     const screen = files.find(({ fileId }) => fileId === job.screenFileId);
     if (!screen) continue;
+    screenTextSources.push({ id: job.id, label: `Screen text · ${screen.title || screen.filename || `Video #${screen.fileId}`} · #${job.id}`,
+      pages: job.result.pages, savedOffsetMs: job.sourceOffsetMs, offsetMs: screen.sourceOffsetMs });
     addLane("screen_ocr", { key: `ocr:${job.id}`, label: laneLabels.screen_ocr, fileId: screen.fileId,
       downloadHref: `/api/director/screen-ocr/${job.id}/download`,
       detail: `${job.result.snapshots} snapshots · Alignment evidence${screen.sourceOffsetMs == null ? " · Awaiting video alignment" : ""}`,
@@ -571,31 +582,58 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
     { title: "Text metadata", lanes: [...sourceLanes("keyboard", "text"), ...otherLanes],
       transcripts: [...(lanesByKind.get("chat") ?? []), ...(lanesByKind.get("terminal") ?? [])] },
   ];
+  const textTracks = tracks.filter(({ kind }) => kind === "chat" || kind === "terminal" || kind === "text" || kind === "speech" || kind === "keyboard");
+  const selectedTextTrack = textTracks.find(({ id }) => textSource === `track:${id}`);
+  const selectedScreenText = screenTextSources.find(({ id }) => textSource === `ocr:${id}`);
+  const selectedSpeech = speechTracks.find(({ track }) => track.id === selectedTextTrack?.id);
+  const selectedPlacements = selectedTextTrack ? shownTranscripts[selectedTextTrack.id] : undefined;
+  const previewingText = Boolean(selectedTextTrack || selectedScreenText);
 
   return <>
     {timelineHost && createPortal(<div className="director-recording">
       {recordingId ? <>
-        <video key={recordingId} ref={video} controls preload="metadata" aria-label="Main source video" src={`/api/files/${recordingId}/preview`}
-          onLoadedMetadata={(event) => {
-            const player = event.currentTarget;
-            if (Number.isFinite(player.duration)) setDetectedDuration(Math.round(player.duration * 1000));
-            if (pendingSeek.current != null) {
-              player.currentTime = Number.isFinite(player.duration) ? Math.min(player.duration, pendingSeek.current) : pendingSeek.current;
-              pendingSeek.current = null;
-            }
-          }} onTimeUpdate={(event) => {
-            const player = event.currentTarget;
-            const time = Math.round(player.currentTime * usPerSecond);
-            if (previewEnd.current != null && time >= previewEnd.current) {
-              const end = previewEnd.current;
-              player.pause();
-              seek(end);
-            } else setPosition(time);
-          }} />
+        {(textTracks.length > 0 || screenTextSources.length > 0) && <label className="director-text-source-select">
+          <span id={textSourceLabel}>Text beside video</span>
+          <select aria-labelledby={textSourceLabel} value={previewingText ? textSource : ""} onChange={(event) => setTextSource(event.target.value)}>
+            <option value="">None</option>
+            {textTracks.map(({ id, label }) => <option key={id} value={`track:${id}`}>{label} · #{id}</option>)}
+            {screenTextSources.map(({ id, label }) => <option key={id} value={`ocr:${id}`}>{label}</option>)}
+          </select>
+        </label>}
+        <div className="director-player-layout" data-text={previewingText}>
+          <video key={recordingId} ref={video} controls preload="metadata" aria-label="Main source video" src={`/api/files/${recordingId}/preview`}
+            onLoadedMetadata={(event) => {
+              const player = event.currentTarget;
+              if (Number.isFinite(player.duration)) setDetectedDuration(Math.round(player.duration * 1000));
+              if (pendingSeek.current != null) {
+                player.currentTime = Number.isFinite(player.duration) ? Math.min(player.duration, pendingSeek.current) : pendingSeek.current;
+                pendingSeek.current = null;
+              }
+            }} onTimeUpdate={(event) => {
+              const player = event.currentTarget;
+              const time = Math.round(player.currentTime * usPerSecond);
+              if (previewEnd.current != null && time >= previewEnd.current) {
+                const end = previewEnd.current;
+                player.pause();
+                seek(end);
+              } else setPosition(time);
+            }} />
+          {previewingText && <section className="director-player-text" aria-label="Text beside video">
+            {selectedSpeech && <DirectorSpeechTranscript key={selectedSpeech.track.id} contentId={contentId} sources={[selectedSpeech]}
+              player={video} seek={seek} onSaved={onTracksSaved} onDeleted={onTrackDeleted} />}
+            {selectedTextTrack && !selectedSpeech && <DirectorTrackTextPreview key={selectedTextTrack.id}
+              contentId={contentId} track={selectedTextTrack} position={position} seek={seek}
+              placements={selectedPlacements?.revision === selectedTextTrack.revision ? selectedPlacements.placements : undefined}
+              keyboardTime={currentAlignment?.trackId === selectedTextTrack.id ? savedClock?.at : undefined} />}
+            {selectedScreenText && <DirectorScreenTextPreview key={selectedScreenText.id} id={selectedScreenText.id}
+              pages={selectedScreenText.pages} savedOffsetMs={selectedScreenText.savedOffsetMs} offsetMs={selectedScreenText.offsetMs}
+              position={position} seek={seek} />}
+          </section>}
+        </div>
       </> : <p className="object-editor-note">Attach a video source to establish the recording clock.</p>}
       {playbackError && <p className="inline-error" role="alert">{playbackError}</p>}
       <Timeline duration={duration} position={position} groups={laneGroups} sources={sources} seek={seek} onPlaybackKey={onPlaybackKey}
-        shortRange={shortRange} setShortRange={setShortRange} seekControls={recordingId ? <>
+        shortRange={shortRange} setShortRange={setShortRange} setPoint={setPoint} seekControls={recordingId ? <>
       <button className="button button--quiet" type="button" onClick={() => seek(0)}>Go to start</button>
       <button className="button button--quiet" type="button" disabled={!canSkip} onClick={() => skip(-1)}>
         Back{canSkip ? ` ${timelineTime(skipUs)}` : ""}
@@ -612,7 +650,6 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
     <section className="director-workflow-stage" aria-labelledby="director-extract-stage">
       <h2 id="director-extract-stage">2. CPU extraction and keyboard sync</h2>
       {extraction}
-      {latest && pendingStatus.has(latest.status) && <p role="status">Synchronizing the keyboard capture…</p>}
       {currentAlignment && <p className="object-editor-note">{currentAlignment.last
         ? "Keyboard capture synchronized to the master clock."
         : "Keyboard capture synchronized to the master clock using one sync point."}</p>}
@@ -627,7 +664,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
       <h2 id="director-analysis-stage">4. CPU analysis and transcript placement</h2>
       {recordingId && duration > 0 && <DirectorRow title="Audio analyses">
           <DirectorShort contentId={contentId} recordingId={recordingId} duration={duration} position={position}
-            range={shortRange} setRange={setShortRange} play={playShort} seek={seek} onSaved={onTracksSaved}
+            range={shortRange} setRange={setShortRange} setPoint={setPoint} play={playShort} seek={seek} onSaved={onTracksSaved}
             analysisList={analysisList} harmonyList={harmonyList} renderHost={shortHost}
             gpuRunning={gpuRunning} hasSelectedTranscripts={selectedTranscripts.length > 0}
             onPlaceTranscripts={placeSelectedTranscripts} placementBusy={matching || busy}
@@ -686,7 +723,8 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
         </div>)}
       </fieldset>}
     </DirectorRow>}
-    {(scans.length > 0 || speechTracks.length > 0 || activityFailure || tracks.some(({ id, kind }) => kind === "speech" && activities[id])) &&
+    {(scans.length > 0 || (speechTracks.length > 0 && !selectedSpeech) || activityFailure
+      || (speechTracks.length === 0 && tracks.some(({ id, kind }) => kind === "speech" && activities[id]))) &&
     <DirectorRow title="Recording review">
       {recordingId ? <>
         {scans.length > 0 && <div className="director-operation">
@@ -711,7 +749,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
               onClick={() => setStillLimit((limit) => limit + 20)}>Show more ranges</button>}
           </details>)}
         </div>}
-        {speechTracks.length > 0 && <DirectorSpeechTranscript contentId={contentId} sources={speechTracks}
+        {speechTracks.length > 0 && !selectedSpeech && <DirectorSpeechTranscript contentId={contentId} sources={speechTracks}
           player={video} seek={seek} onSaved={onTracksSaved} onDeleted={onTrackDeleted} />}
         {speechTracks.length === 0 && tracks.some(({ id, kind }) => kind === "speech" && activities[id]) &&
           <p className="object-editor-note">Transcribe the recording’s extracted audio to review words in sync with the video.</p>}
@@ -722,19 +760,17 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   </>;
 }
 
-function Timeline({ duration, position, groups, sources, seek, shortRange, setShortRange, seekControls, onPlaybackKey }: {
+function Timeline({ duration, position, groups, sources, seek, shortRange, setShortRange, setPoint, seekControls, onPlaybackKey }: {
   duration: number; position: number; groups: LaneGroup[]; sources: TimelineSources; seekControls: ReactNode;
   seek: (time: number) => void; shortRange: ShortRange; setShortRange: (value: ShortRange) => void;
+  setPoint: SetSelectionPoint;
   onPlaybackKey: (event: KeyboardEvent<HTMLButtonElement>) => void;
 }) {
   const timelineId = useId();
   const [expandedLanes, setExpandedLanes] = useState<Set<string>>(() => new Set());
   const [zoom, setZoom] = useState<Range | null>(null);
   const [selection, setSelection] = useState<Range | null>(null);
-  const [rangeError, setRangeError] = useState("");
   const drag = useRef<{ id: number; x: number; time: number; selecting: boolean } | null>(null);
-  const startInput = useRef<HTMLInputElement>(null);
-  const endInput = useRef<HTMLInputElement>(null);
   const margin = Math.min(30 * usPerSecond, Math.max(usPerSecond, duration * 0.04));
   let earliest = 0;
   let latest = duration;
@@ -773,26 +809,11 @@ function Timeline({ duration, position, groups, sources, seek, shortRange, setSh
     drag.current = null;
     setSelection(null);
   };
-  const applyZoom = (range: Range | null) => {
-    setZoom(range);
-    setRangeError("");
-  };
-  const shortMin = Math.max(0, Math.min(duration, left));
-  const shortMax = Math.max(0, Math.min(duration, right));
-  const [shortStart, shortEnd] = shortRange;
-
-  function zoomAroundPlayhead(multiplier: number) {
-    const span = Math.min(fullRight - fullLeft, Math.max(Math.min(usPerSecond, duration), (right - left) * multiplier));
-    const center = position >= left && position <= right ? position : (left + right) / 2;
-    const start = Math.max(fullLeft, Math.min(fullRight - span, center - span / 2));
-    applyZoom([start, start + span]);
-  }
-
-  function setBoundFromPlayhead(field: HTMLInputElement | null) {
-    if (!field) return;
-    field.value = timelineTime(position);
-    setRangeError("");
-  }
+  const visibleIn = Math.ceil(Math.max(0, left) / 1000) * 1000;
+  const visibleOut = Math.floor(Math.min(duration, right) / 1000) * 1000;
+  const [inPoint, outPoint] = shortRange;
+  const hasBothPoints = inPoint != null && outPoint != null;
+  const validPoints = hasBothPoints && inPoint < outPoint;
 
   function actionsFor(lane: Lane) {
     if (!lane.present) return null;
@@ -862,7 +883,7 @@ function Timeline({ duration, position, groups, sources, seek, shortRange, setSh
           if (!target) return;
           clearDrag(event);
           if (!target.selecting) seek(target.time);
-          else if (target.range[0] < target.range[1]) applyZoom(target.range);
+          else if (target.range[0] < target.range[1]) setZoom(target.range);
         }}
         onPointerCancel={clearDrag}
         onLostPointerCapture={clearDrag}
@@ -878,8 +899,11 @@ function Timeline({ duration, position, groups, sources, seek, shortRange, setSh
             <i className="director-timeline-coverage" style={bandStyle(...coverage)} />}
           {ranges.filter(([start, end]) => start <= right && end >= left).map(([start, end], index) => <i
             key={index} className="director-timeline-activity" style={bandStyle(start, end)} />)}
-          {shortStart != null && shortEnd != null && shortStart < shortEnd && shortStart < right && shortEnd > left &&
-            <i className="director-timeline-short" style={bandStyle(shortStart, shortEnd)} />}
+          {validPoints && inPoint < right && outPoint > left &&
+            <i className="director-timeline-short" style={bandStyle(inPoint, outPoint)} />}
+          {shortRange.map((time, index) => time != null && time >= left && time <= right &&
+            <i key={index} className="director-timeline-mark" data-point={index === 0 ? "in" : "out"}
+              style={{ left: `clamp(0px, ${percent(time)}%, calc(100% - 2px))` }} />)}
           {selection && <i className="director-timeline-selection" style={bandStyle(...selection)} />}
           {position >= left && position <= right && <i className="director-timeline-position" style={{ left: `${percent(position)}%` }} />}
         </>}
@@ -893,13 +917,11 @@ function Timeline({ duration, position, groups, sources, seek, shortRange, setSh
   return <div className="director-timeline">
     {seekControls && <div className="director-timeline-tools director-seek-tools">
       {seekControls}
-      {duration > 0 && <>
-        <button className="button button--quiet" type="button" disabled={right - left <= usPerSecond}
-          onClick={() => zoomAroundPlayhead(0.5)}>Zoom in</button>
-        <button className="button button--quiet" type="button" disabled={!zoomed}
-          onClick={() => zoomAroundPlayhead(2)}>Zoom out</button>
-        {zoomed && <button className="button button--quiet" type="button" onClick={() => applyZoom(null)}>Full recording</button>}
-      </>}
+      <button className="button button--quiet" type="button" disabled={inPoint == null}
+        onClick={() => { if (inPoint != null) seek(inPoint); }}>Go to In point</button>
+      <button className="button button--quiet" type="button" disabled={outPoint == null}
+        onClick={() => { if (outPoint != null) seek(outPoint); }}>Go to Out point</button>
+      {zoomed && <button className="button button--quiet" type="button" onClick={() => setZoom(null)}>Full recording</button>}
       <details className="director-playback-shortcuts">
         <summary className="button button--quiet">Playback shortcuts</summary>
         <div>
@@ -909,45 +931,34 @@ function Timeline({ duration, position, groups, sources, seek, shortRange, setSh
             <dt><kbd>Space</kbd></dt><dd>Play or pause</dd>
             <dt><kbd>,</kbd> <kbd>.</kbd></dt><dd>Back or forward one frame while paused</dd>
             <dt><kbd>&lt;</kbd> <kbd>&gt;</kbd></dt><dd>Back or forward five frames while paused</dd>
-            <dt><kbd>I</kbd> <kbd>O</kbd></dt><dd>Mark the short’s in or out point</dd>
+            <dt><kbd>I</kbd> <kbd>O</kbd></dt><dd>Set the In or Out point at the playhead</dd>
           </dl>
         </div>
       </details>
     </div>}
     {duration > 0 && <div>
-      <form key={`${left}:${right}`} className="director-timeline-tools director-range-tools" aria-label="Time range"
-        onSubmit={(event) => {
-          event.preventDefault();
-          const fields = new FormData(event.currentTarget);
-          const start = Math.max(fullLeft, parseDirectorTime(String(fields.get("start") ?? "")) * 1000);
-          const end = Math.min(fullRight, parseDirectorTime(String(fields.get("end") ?? "")) * 1000);
-          if (!(start < end)) {
-            setRangeError("Enter a start and end within the timeline using minutes and seconds or plain seconds.");
-            return;
-          }
-          applyZoom([start, end]);
-        }}>
+      <div className="director-timeline-tools director-range-tools" role="group" aria-label="Time range">
         <strong>Time range</strong>
-        <div className="director-range-bound">
-          <label>Start<input ref={startInput} name="start" type="text" required defaultValue={timelineTime(left)}
-            onBlur={(event) => { event.currentTarget.value = normalizeDirectorTime(event.currentTarget.value); }} /></label>
-          <button className="button button--quiet" type="button" aria-label="Use playhead for range start"
-            onClick={() => setBoundFromPlayhead(startInput.current)}>Use playhead</button>
-        </div>
-        <div className="director-range-bound">
-          <label>End<input ref={endInput} name="end" type="text" required defaultValue={timelineTime(right)}
-            onBlur={(event) => { event.currentTarget.value = normalizeDirectorTime(event.currentTarget.value); }} /></label>
-          <button className="button button--quiet" type="button" aria-label="Use playhead for range end"
-            onClick={() => setBoundFromPlayhead(endInput.current)}>Use playhead</button>
-        </div>
-        <button className="button" type="submit">Set range</button>
-        {zoomed && shortMin < shortMax && <button className="button button--quiet" type="button" onClick={() =>
-          setShortRange([Math.ceil(shortMin / 1000) * 1000, Math.floor(shortMax / 1000) * 1000])}>Use range for short</button>}
-        {shortStart != null && shortEnd != null && shortStart >= 0 && shortEnd <= duration && shortStart < shortEnd &&
-          (shortStart !== left || shortEnd !== right) && <button className="button button--quiet" type="button"
-            onClick={() => applyZoom([shortStart, shortEnd])}>Show short range</button>}
-      </form>
-      {rangeError && <p className="inline-error" role="alert">{rangeError}</p>}
+        {(["In", "Out"] as const).map((label, index) => {
+          const edge = index === 0 ? 0 : 1;
+          const time = shortRange[edge];
+          return <div className="director-range-bound" key={label}>
+            <label>{label}<DirectorTimeInput milliseconds={time == null ? null : time / 1000} maximum={duration / 1000}
+              onChange={(value) => setPoint(edge, value == null ? null : value * 1000)} /></label>
+            <button className="button button--quiet" type="button" aria-label={`Set ${label} at playhead`}
+              aria-keyshortcuts={label === "In" ? "I" : "O"} onClick={() => setPoint(edge)}>
+              Set {label} <kbd>{label === "In" ? "I" : "O"}</kbd>
+            </button>
+          </div>;
+        })}
+        <button className="button" type="button" disabled={!validPoints || (inPoint === left && outPoint === right)}
+          onClick={() => { if (validPoints) setZoom([inPoint, outPoint]); }}>Show range</button>
+        {zoomed && visibleIn < visibleOut && (visibleIn !== inPoint || visibleOut !== outPoint) &&
+          <button className="button button--quiet" type="button" onClick={() => setShortRange([visibleIn, visibleOut])}>
+            Set In/Out to visible range
+          </button>}
+      </div>
+      {hasBothPoints && !validPoints && <p className="inline-error" role="status">In must be earlier than Out.</p>}
     </div>}
     <div className="director-timeline-tools">{sources.controls}</div>
     <div className="director-timeline-tools">

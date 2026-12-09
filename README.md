@@ -1834,11 +1834,18 @@ all lanes to that time range. The Director time fields use minutes and seconds
 with millisecond precision. Focusing the ruler or a track bar enables the
 keys listed in **Playback shortcuts**. Frame stepping reads MP4 sample timing
 through bounded byte ranges on the existing authenticated preview route.
-The **Time range** row accepts total minutes and
+The **In** and **Out** fields in **Time range** accept total minutes and
 seconds or plain seconds. For example, `70:00` becomes `70:00.000` and
-`110.1` becomes `1:50.100`. Use the playhead to fill either field.
-**Full recording** restores
-the full view. Under **CPU analysis and transcript placement**, **Speech transcript** follows
+`110.1` becomes `1:50.100`. With the ruler or a track focused, press
+**I** or **O** to set that point at the playhead. **Go to In point** and
+**Go to Out point** seek to the marked times. **Show range** fits the
+timeline to the marked segment. **Full recording** restores the full view.
+Select **Text beside video** to review a source next to the
+recording. Placed transcript passages, synchronized typing, and aligned
+screen text follow the playhead and offer timestamp links. Plain text and
+unplaced passages can be read without timestamps. The speech viewer also
+supports timed word review beside the video.
+Under **CPU analysis and transcript placement**, **Speech transcript** follows
 the original recording and highlights the timed word during playback.
 **Find in transcript** highlights whole-word matches in the corrected speech.
 Move between matches to seek to the word or to the passage if word timing is unavailable.
@@ -1851,10 +1858,10 @@ transcript when it can match it to the timed words. **Delete transcript** in
 the speech review removes the selected track and its saved edits from every
 item using it. Its source audio stays in the Library.
 
-For **3D speech shorts**, zoom the cleanup timeline with a drag or the
-zoom buttons. Use the visible range, set the start and end from the
-playhead, or enter exact times. The short range stays anchored while the
-timeline zooms, and **Play selection** previews it on the recording.
+**3D speech shorts** use the same **In** and **Out** points as the timeline.
+Set them at the playhead, enter exact times, or use the visible range.
+The points stay anchored while the timeline zooms, and **Play selection**
+previews the segment on the recording.
 After the recording's audio analysis completes, choose a speech transcript
 aligned to that recording and render 1 to 120 seconds. The CPU RunPod worker
 reads the requested video and normalized audio ranges from R2. Director

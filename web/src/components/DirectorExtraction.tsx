@@ -271,9 +271,9 @@ export function DirectorExtraction({ open, extractCrop, extractScreen, extractAu
   const audioFileId = alignedAudio.length > 1 && (chosenAudio === null || alignedAudio.some(({ fileId }) => fileId === chosenAudio))
     ? chosenAudio : alignedAudio[0]?.fileId ?? null;
   const workerReady = syncOnly ? keyboardSyncJobs.data?.configured : configured;
-  const syncPending = syncEnabled && keyboardSyncJobs.data?.jobs.some((job) => pendingStatus.has(job.status));
+  const syncPending = keyboardSyncJobs.data?.jobs.some((job) => pendingStatus.has(job.status));
   const canStart = workerReady && (!syncEnabled || syncTrack) && (!needsCrop || crop) && (!extractScreen || screenCrop) && sourceFileId
-    && !busy && !pendingIds && !syncPending && !needsAttachment;
+    && !busy && !pendingIds && !(syncEnabled && syncPending) && !needsAttachment;
   async function start() {
     if (!canStart) return;
     setBusy(true);
@@ -342,9 +342,12 @@ export function DirectorExtraction({ open, extractCrop, extractScreen, extractAu
     {syncOnly && !attachedId && <p className="object-editor-note">Attach a main source video to find tap patterns.</p>}
     {mediaEnabled && localUrl && !sourceFileId && <p className="object-editor-note">Upload the selected MP4 before running the pass.</p>}
     <div className="director-actions"><button className="button" type="button" disabled={!canStart} onClick={() => void start()}>
-      {busy ? "Submitting…" : syncPending ? "Finding tap patterns…" : "Run CPU extraction"}
+      {busy ? "Submitting…" : "Run CPU extraction"}
     </button></div>
     </>}
+    {(pendingIds || syncPending) && <p className="director-status-note" role="status">
+      {pendingIds ? "CPU pass in progress." : "Keyboard sync in progress."}
+    </p>}
     {error && <p className="inline-error" role="alert">{error}</p>}
     {jobs.length > 0 && <ul className="director-jobs" aria-label="Media extraction jobs" aria-live="polite">{jobs.map((job) => {
       const hasOutputs = job.faceFileId != null || job.screenFileId != null || job.audioFileId != null;

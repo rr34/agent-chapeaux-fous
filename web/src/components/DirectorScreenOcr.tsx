@@ -9,16 +9,17 @@ type Job = {
   status: "preparing" | "rendering" | "complete" | "error" | "cancelled"; error: string | null;
   result: { snapshots: number; pages: number } | null;
 };
-type Snapshots = {
+export type Snapshots = {
   page: number; pages: number; snapshots: { sourceMs: number; lines: { text: string; box: number[] }[] }[];
 };
+export const screenSnapshotUrl = (id: number, page: number) => `${endpoint}/${id}/snapshots?page=${page}`;
 const pending = ({ status }: Job) => status === "preparing" || status === "rendering";
 
 function ScreenOcrReview({ id, pages, savedOffsetMs, currentOffsetMs }: {
   id: number; pages: number; savedOffsetMs: number; currentOffsetMs: number | null;
 }) {
   const [page, setPage] = useState(0);
-  const result = useApi<Snapshots>(`${endpoint}/${id}/snapshots?page=${page}`);
+  const result = useApi<Snapshots>(screenSnapshotUrl(id, page));
   return <div className="director-operation">
     <small>{currentOffsetMs == null ? "Screen video time" : "Master clock time"}</small>
     {pages > 1 && <div className="director-actions">

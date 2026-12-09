@@ -8,6 +8,7 @@ import { DirectorHarmony, harmonyEndpoint, type Harmony, type useDirectorHarmony
 import type { DirectorTrack } from "./DirectorMetadata";
 
 export type ShortRange = [number | null, number | null];
+export type SetSelectionPoint = (edge: 0 | 1, time?: number | null) => void;
 type ShortJob = {
   id: number; sourceFileId: number; startMs: number; endMs: number; outputFileId: number | null;
   status: "preparing" | "rendering" | "complete" | "error" | "cancelled"; error: string | null;
@@ -29,9 +30,10 @@ export function useDirectorAudioAnalysisJobs(contentId: number, enabled: boolean
   return useApi<{ configured: boolean; jobs: AnalysisJob[] }>(enabled ? `${analysisEndpoint}?contentId=${contentId}` : null);
 }
 
-export function DirectorShort({ contentId, recordingId, duration, position, range, setRange, tracks, play, seek, onSaved, analysisList, harmonyList, renderHost, hasSelectedTranscripts, onPlaceTranscripts, placementBusy, gpuRunning }: {
+export function DirectorShort({ contentId, recordingId, duration, position, range, setRange, setPoint, tracks, play, seek, onSaved, analysisList, harmonyList, renderHost, hasSelectedTranscripts, onPlaceTranscripts, placementBusy, gpuRunning }: {
   contentId: number; recordingId: number; duration: number; position: number; range: ShortRange;
-  setRange: (range: ShortRange) => void; tracks: DirectorTrack[]; play: (start: number, end: number) => Promise<void>;
+  setRange: (range: ShortRange) => void; setPoint: SetSelectionPoint;
+  tracks: DirectorTrack[]; play: (start: number, end: number) => Promise<void>;
   seek: (microseconds: number) => void; onSaved: () => Promise<void>;
   renderHost: HTMLDivElement | null;
   hasSelectedTranscripts: boolean; onPlaceTranscripts: () => Promise<void>; placementBusy: boolean; gpuRunning: boolean;
@@ -143,9 +145,8 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
     finally { setComparing(false); }
   }
 
-  function mark(edge: 0 | 1, time: number | null) {
-    const value = time != null && Number.isFinite(time) ? Math.round(time / 1000) * 1000 : null;
-    setRange(edge === 0 ? [value, end] : [start, value]);
+  function mark(edge: 0 | 1, time?: number | null) {
+    setPoint(edge, time);
     setFailure("");
   }
 
@@ -210,15 +211,15 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
       <header><h3>3D speech shorts</h3></header>
       <div className="director-row-body">
     <div className="director-actions">
-      {(["Short start", "Short end"] as const).map((label, index) => {
+      {(["In", "Out"] as const).map((label, index) => {
         const edge = index === 0 ? 0 : 1;
         return <label key={label}>{label}
           <DirectorTimeInput milliseconds={range[edge] == null ? null : range[edge] / 1000} maximum={duration / 1000}
-            onChange={(value) => mark(edge, value == null ? NaN : value * 1000)} />
+            onChange={(value) => mark(edge, value == null ? null : value * 1000)} />
         </label>;
       })}
-      <button type="button" className="button button--quiet" onClick={() => mark(0, position)}>Set start at playhead</button>
-      <button type="button" className="button button--quiet" onClick={() => mark(1, position)}>Set end at playhead</button>
+      <button type="button" className="button button--quiet" onClick={() => mark(0)}>Set In at playhead</button>
+      <button type="button" className="button button--quiet" onClick={() => mark(1)}>Set Out at playhead</button>
       <button type="button" className="button button--quiet" disabled={!validRange}
         onClick={() => void play(start!, end!).catch(() => setFailure("Could not play the selected range."))}>Play selection</button>
     </div>
@@ -250,7 +251,7 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
         <span>{labels[job.status]}</span>
         {job.error && <span>{job.error}</span>}
         {job.sourceFileId === recordingId && <button type="button" className="button button--quiet"
-          onClick={() => setRange([job.startMs * 1000, job.endMs * 1000])}>Use range</button>}
+          onClick={() => setRange([job.startMs * 1000, job.endMs * 1000])}>Use In/Out points</button>}
         {job.outputFileId != null && <>
           <button className="button button--quiet" type="button" aria-expanded={preview === job.id}
             onClick={() => setPreview(preview === job.id ? null : job.id)}>{preview === job.id ? "Hide short" : "Preview short"}</button>
