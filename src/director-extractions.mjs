@@ -21,6 +21,9 @@ const template = "director-extraction-v1";
 const transcriptTemplate = "director-transcription-v1";
 const syncTemplate = "director-keyboard-sync-v1";
 const shortTemplate = "director-speech-short-v1";
+const captionFormat = "prores-4444-alpha";
+const captionMime = "video/quicktime";
+const maxCaptionBytes = 5 * 1024 ** 3 - 1024 ** 2;
 const analysisTemplate = "director-audio-analysis-v1";
 const harmonyTemplate = "director-harmony-v1";
 const screenOcrTemplate = "director-screen-ocr-v1";
@@ -155,7 +158,7 @@ function publicJob(row, includeActivityRanges = true) {
   if (row.template === syncTemplate) return publicSyncJob(row);
   if (row.template === shortTemplate) return { ...common, startMs: input.startMs, endMs: input.endMs,
     orientation: input.orientation, trackId: input.trackId, trackRevision: input.trackRevision, outputFileId: outputId,
-    analysisJobId: input.analysisJobId ?? null };
+    analysisJobId: input.analysisJobId ?? null, outputFormat: input.outputFormat ?? "mp4" };
   if (row.template === screenOcrTemplate) return { ...common, screenFileId: input.screenFileId, sourceOffsetMs: input.sourceOffsetMs,
     result: input.ocr ? { snapshots: input.ocr.snapshots, pages: input.ocr.pages } : null, runpod: input.runpod ?? null };
   if (row.template === harmonyTemplate) return { ...common, startMs: input.startMs, endMs: input.endMs,
@@ -967,21 +970,23 @@ export class DirectorExtractions {
     return harmonyFrame(this.database, id, this.savedHarmony(id), sourceMs);
   }
 
-  async createShort({ requestId, contentId, sourceFileId, trackId, trackRevision, analysisJobId, startMs, endMs, orientation } = {}) {
+  async createShort({ requestId, contentId, sourceFileId, trackId, trackRevision, analysisJobId, startMs, endMs, orientation,
+    captionStyle = "cartoonish" } = {}) {
     if (!requestIdPattern.test(requestId ?? "") || ![contentId, sourceFileId, trackId, trackRevision].every((id) => Number.isSafeInteger(id) && id > 0)
       || !Number.isSafeInteger(startMs) || !Number.isSafeInteger(endMs) || startMs < 0 || endMs > ttlMs
       || !Number.isSafeInteger(analysisJobId) || analysisJobId < 1
-      || endMs - startMs < 1000 || endMs - startMs > 120_000 || !["portrait", "landscape"].includes(orientation)) {
-      throw inputError("Choose a timed speech track and a range of 1 to 120 seconds.");
+      || endMs - startMs < 1000 || endMs - startMs > 480_000 || !["portrait", "landscape"].includes(orientation)) {
+      throw inputError("Choose a timed speech track and a segment from 1 second to 8 minutes.");
     }
-    const options = { requestId, sourceFileId, trackId, trackRevision, analysisJobId, startMs, endMs, orientation };
+    if (captionStyle !== "cartoonish") throw inputError("Choose a supported caption style.");
+    const options = { requestId, sourceFileId, trackId, trackRevision, analysisJobId, startMs, endMs, orientation, captionStyle };
     const find = () => this.database.prepare(`
       SELECT * FROM video_jobs WHERE renderer = 'remotion' AND template = ? AND content_id = ?
         AND (JSON_VALUE(input_json, '$.requestId') = ? OR status IN ('preparing', 'rendering'))
       ORDER BY JSON_VALUE(input_json, '$.requestId') = ? DESC, video_job_id DESC LIMIT 1
     `).get(shortTemplate, contentId, requestId, requestId);
     const replay = (row) => {
-      const previous = data(row);
+      const previous = { captionStyle: "cartoonish", ...data(row) };
       if (Object.entries(options).some(([field, value]) => previous[field] !== value)) {
         throw inputError("Another short render is active or this request ID was already used.", 409);
       }
@@ -1022,15 +1027,13 @@ export class DirectorExtractions {
     }
     const captions = speechWordsInRange(track.data, startMs, endMs);
     if (!captions.length) throw inputError("No timed speech was found in this range.");
-    if (captions.length > 2000 || captions.some(({ text }) => text.length > 200)) throw inputError("The selected captions exceed the short render limit.");
+    if (captions.length > 8000 || captions.some(({ text }) => text.length > 200)) throw inputError("The selected captions exceed the short render limit.");
     const prefix = `director/${currentPersonId()}/${contentId}/shorts/${requestId}`;
-    const keys = { video: `${prefix}/video.mp4`, receipt: `${prefix}/result.json` };
+    const keys = { video: `${prefix}/captions.mov`, receipt: `${prefix}/result.json` };
     const expiresInSeconds = 36 * 60 * 60;
-    const [sourceUrl, video, receipt, audioUrl, ...metrics] = await Promise.all([
-      this.r2.signDownload(source.storage_path, { expiresInSeconds }),
-      this.r2.signUpload(keys.video, { contentType: "video/mp4", expiresInSeconds }),
+    const [video, receipt, ...metrics] = await Promise.all([
+      this.r2.signUpload(keys.video, { contentType: captionMime, expiresInSeconds }),
       this.r2.signUpload(keys.receipt, { contentType: "application/json", expiresInSeconds }),
-      this.r2.signDownload(prepared.files.audio.storage_path, { expiresInSeconds }),
       ...(prepared.input.analysis.storage === "metadata" ? []
         : analysisTools.map((tool) => this.r2.signDownload(prepared.files[tool].storage_path, { expiresInSeconds }))),
     ]);
@@ -1047,7 +1050,8 @@ export class DirectorExtractions {
         url: metrics[index], frameDataOffset: artifacts[tool].frameDataOffset,
       }])),
     };
-    const input = { ...options, version: 1, sourceFilename: source.original_filename || `recording-${sourceFileId}.mp4`,
+    const input = { ...options, version: 1, outputFormat: captionFormat,
+      sourceFilename: source.original_filename || `recording-${sourceFileId}.mp4`,
       captions, keys, providerEndpointId: worker.endpointId, requestedAtMs: this.now() };
     const now = new Date(input.requestedAtMs).toISOString();
     const database = this.database;
@@ -1075,17 +1079,17 @@ export class DirectorExtractions {
         VALUES ('remotion', ?, 'preparing', ?, ?, ?) RETURNING video_job_id
       `).get(shortTemplate, JSON.stringify(input), now, contentId);
       id = Number(row.video_job_id);
-      const event = this.recordEvent(id, "requested", "3D speech short requested", "queued",
-        { sourceFileId, trackId, trackRevision, analysisJobId, startMs, endMs, orientation }, sourceFileId, shortTemplate);
+      const event = this.recordEvent(id, "requested", "Caption render requested", "queued",
+        { sourceFileId, trackId, trackRevision, analysisJobId, startMs, endMs, orientation, captionStyle }, sourceFileId, shortTemplate);
       database.prepare("UPDATE video_jobs SET request_event_id = ? WHERE video_job_id = ?").run(event, id);
       database.exec("COMMIT");
     } catch (error) {
       database.exec("ROLLBACK");
       throw error;
     }
-    return this.submit(id, input, { version: 1, task: "session.render-3d-short", requestId,
-      startMs, endMs, orientation, captions, sourceUrl, outputUrls: { video: video.url, receipt: receipt.url },
-      analysis: { ...grid, audioStartMs, audioDurationMs, audioUrl, ...renderMetrics },
+    return this.submit(id, input, { version: 1, task: "session.render-captions", requestId,
+      startMs, endMs, orientation, captionStyle, captions, outputUrls: { video: video.url, receipt: receipt.url },
+      analysis: { ...grid, audioStartMs, ...renderMetrics },
     }, shortTemplate, now, worker);
   }
 
@@ -1683,16 +1687,20 @@ export class DirectorExtractions {
 
   async finishShort(id, input, result) {
     const { width, height, durationMs, video } = result ?? {};
+    const captionsOnly = input.outputFormat === captionFormat;
     const [expectedWidth, expectedHeight] = input.orientation === "portrait" ? [1080, 1620] : [1620, 1080];
     if (result?.version !== 1 || result.requestId !== input.requestId || result.startMs !== input.startMs || result.endMs !== input.endMs
       || width !== expectedWidth || height !== expectedHeight || !Number.isSafeInteger(durationMs)
-      || Math.abs(durationMs - (input.endMs - input.startMs)) > 150
-      || !Number.isSafeInteger(video?.bytes) || video.bytes < 1 || video.bytes >= 512 * 1024 ** 2
+      || Math.abs(durationMs - (input.endMs - input.startMs)) > (captionsOnly ? 34 : 150)
+      || (captionsOnly && result.format !== captionFormat)
+      || !Number.isSafeInteger(video?.bytes) || video.bytes < 1
+      || video.bytes > (captionsOnly ? maxCaptionBytes : 512 * 1024 ** 2 - 1)
       || !/^[a-f0-9]{64}$/u.test(video.sha256 ?? "")) {
-      return this.fail(id, "The rendered short did not match the requested range.", shortTemplate);
+      return this.fail(id, "The render did not match the requested format or range.", shortTemplate);
     }
-    if ((await this.r2.stat(input.keys.video))?.byte_size !== video.bytes) {
-      throw inputError("The rendered short could not be verified in R2.", 502);
+    const object = await this.r2.stat(input.keys.video);
+    if (object?.byte_size !== video.bytes || (captionsOnly && object.mime_type !== captionMime)) {
+      throw inputError("The rendered file could not be verified in R2.", 502);
     }
     const database = this.database;
     database.exec("START TRANSACTION");
@@ -1700,16 +1708,17 @@ export class DirectorExtractions {
       const row = this.row(id, shortTemplate, true);
       if (!terminal.has(row.status)) {
         const stem = input.sourceFilename.replace(/\.mp4$/iu, "").slice(0, 175) || "recording";
+        const suffix = captionsOnly ? `captions-${input.startMs}-${input.endMs}.mov` : `short-${input.startMs}-${input.endMs}.mp4`;
         const file = this.ledger.r2FileByKey(this.r2.bucket, input.keys.video) ?? this.ledger.registerFile({
           storagePath: input.keys.video, storageProvider: "r2", storageBucket: this.r2.bucket,
-          originalFilename: `${stem}-short-${input.startMs}-${input.endMs}.mp4`, mimeType: "video/mp4", mediaKind: "video",
+          originalFilename: `${stem}-${suffix}`, mimeType: captionsOnly ? captionMime : "video/mp4", mediaKind: "video",
           sha256: video.sha256, byteSize: video.bytes, durationMs, width, height,
         });
         if (row.content_id != null) linkContentFile(database, row.content_id, file.fileId, "export");
         const now = new Date(this.now()).toISOString();
         database.prepare(`UPDATE video_jobs SET status = 'complete', output_file_id = ?, error_text = NULL,
           completed_at_utc = ?, updated_at_utc = ? WHERE video_job_id = ?`).run(file.fileId, now, now, id);
-        this.recordEvent(id, "completed", "3D speech short saved", "complete",
+        this.recordEvent(id, "completed", captionsOnly ? "Caption overlay saved" : "3D speech short saved", "complete",
           { fileId: file.fileId, sourceFileId: input.sourceFileId, startMs: input.startMs, endMs: input.endMs }, file.fileId, shortTemplate);
       }
       const job = publicJob(this.row(id, shortTemplate));

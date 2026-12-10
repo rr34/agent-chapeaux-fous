@@ -93,7 +93,7 @@ export function normalizeSessionRender(manifest, durationMs) {
     }).filter((cue) => cue.startMs >= 0 && cue.startMs < durationMs);
   }
   if (manifest.style != null && manifest.style !== "speech-3d") throw new Error("Unknown render style.");
-  if (manifest.style === "speech-3d" && endMs - startMs > 120_000) throw new Error("Choose a short of up to two minutes.");
+  if (manifest.style === "speech-3d" && endMs - startMs > 480_000) throw new Error("Choose a segment of up to 8 minutes.");
   const audioFeatures = manifest.audioFeatures;
   if (audioFeatures != null && (manifest.style !== "speech-3d" || !Array.isArray(audioFeatures)
       || audioFeatures.length !== Math.ceil(endMs * fps / 1000) - Math.floor(startMs * fps / 1000)
@@ -127,7 +127,7 @@ async function speechLevels(source, input, ffmpeg) {
   const { stdout } = await run(ffmpeg, ["-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe",
     "-ss", String(startMs / 1000), "-i", source, "-t", String((endMs - startMs) / 1000),
     "-map", "0:a:0", "-af", "aresample=async=1:first_pts=0", "-ac", "1", "-ar", String(sampleRate), "-f", "s16le", "pipe:1"],
-  { encoding: "buffer", maxBuffer: 5 * 1024 * 1024, timeout: 60_000 });
+  { encoding: "buffer", maxBuffer: 16 * 1024 * 1024, timeout: 60_000 });
   let smoothed = 0;
   return Array.from({ length: sessionFrames(input, fps).body }, (_, frame) => {
     const first = Math.round(frame * sampleRate / fps);
@@ -140,8 +140,19 @@ async function speechLevels(source, input, ffmpeg) {
   });
 }
 
+export function normalizeCaptionRender(manifest) {
+  if (manifest.captionStyle !== "cartoonish") throw new Error("Unknown caption style.");
+  const durationMs = millisecond(manifest.durationMs, "Caption duration", 1000, 480_000);
+  const input = normalizeSessionRender({
+    title: "Captions", style: "speech-3d", orientation: manifest.orientation,
+    openingMs: 0, creditsMs: 0, captions: manifest.captions, audioFeatures: manifest.audioFeatures,
+  }, durationMs);
+  if (!input.captions.length) throw new Error("The selected range has no timed words.");
+  return { ...input, captionStyle: manifest.captionStyle };
+}
+
 export async function runContainerJob({ manifest, inputDirectory, outputDirectory, browserExecutable, ffprobe, ffmpeg = "ffmpeg" }) {
-  if (manifest?.version !== 1 || !["session.inspect", "session.render"].includes(manifest.task)) {
+  if (manifest?.version !== 1 || !["session.inspect", "session.render", "session.render-captions"].includes(manifest.task)) {
     throw new Error("Unknown container job version or task.");
   }
   const root = await fs.realpath(inputDirectory);
@@ -150,22 +161,23 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
     throw new Error("Mount separate input and output directories.");
   }
   if ((await fs.readdir(output)).length) throw new Error("Use an empty output directory for each job attempt.");
-  const source = await inputFile(root, manifest.source, /\.mp4$/iu);
-  const media = await inspectSessionMedia(source, ffprobe);
+  const captionsOnly = manifest.task === "session.render-captions";
+  const source = captionsOnly ? null : await inputFile(root, manifest.source, /\.mp4$/iu);
+  const media = source ? await inspectSessionMedia(source, ffprobe) : null;
   if (manifest.task === "session.inspect") {
     await run(ffmpeg, ["-nostdin", "-v", "error", "-i", source, "-map", "0:a:0",
       "-ac", "1", "-ar", "16000", "-n", path.join(output, "source-audio.wav")]);
     return { ...media, audio: "source-audio.wav" };
   }
 
-  const input = normalizeSessionRender(manifest, media.durationMs);
-  if (input.style === "speech-3d" && !input.audioFeatures) input.audioLevels = await speechLevels(source, input, ffmpeg);
+  const input = captionsOnly ? normalizeCaptionRender(manifest) : normalizeSessionRender(manifest, media.durationMs);
+  if (source && input.style === "speech-3d" && !input.audioFeatures) input.audioLevels = await speechLevels(source, input, ffmpeg);
   // Stage only referenced assets. The composition can never see sibling job files.
   const working = await fs.mkdtemp(path.join(output, ".session-"));
   try {
     const assets = path.join(working, "assets");
     await fs.mkdir(assets);
-    const filenames = new Set([source]);
+    const filenames = new Set(source ? [source] : []);
     if (input.coverImage !== null) {
       filenames.add(await inputFile(root, input.coverImage, /\.(png|jpe?g|webp)$/iu));
     }
@@ -199,17 +211,22 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
     }
     const inputProps = { input, fps };
     const selection = { serveUrl, inputProps, browserExecutable, logLevel: "warn" };
-    const cover = await selectComposition({ ...selection, id: "session-cover" });
-    await renderStill({ ...selection, composition: cover, output: path.join(output, "cover.png") });
-    if (input.coverOnly) return { ...media, cover: "cover.png" };
+    if (!captionsOnly) {
+      const cover = await selectComposition({ ...selection, id: "session-cover" });
+      await renderStill({ ...selection, composition: cover, output: path.join(output, "cover.png") });
+      if (input.coverOnly) return { ...media, cover: "cover.png" };
+    }
 
     const renderOptions = input.style === "speech-3d"
       ? { ...selection, chromiumOptions: { gl: "swangle" }, concurrency: 2 }
       : selection;
-    const composition = await selectComposition({ ...renderOptions, id: "session-video" });
+    const composition = await selectComposition({ ...renderOptions, id: captionsOnly ? "session-captions" : "session-video" });
+    const video = captionsOnly ? "captions.mov" : "video.mp4";
     let lastProgress = -1;
-    await renderMedia({ ...renderOptions, composition, codec: "h264", audioCodec: "aac",
-      outputLocation: path.join(output, "video.mp4"),
+    await renderMedia({ ...renderOptions, composition,
+      ...(captionsOnly ? { codec: "prores", proResProfile: "4444", pixelFormat: "yuva444p10le", imageFormat: "png", muted: true }
+        : { codec: "h264", audioCodec: "aac" }),
+      outputLocation: path.join(output, video),
       onProgress: ({ progress }) => {
         const percent = Math.floor(progress * 20) * 5;
         if (percent > lastProgress) {
@@ -218,7 +235,7 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
         }
       },
     });
-    return { ...media, cover: "cover.png", video: "video.mp4", fps,
+    return { ...media, ...(!captionsOnly && { cover: "cover.png" }), video, fps,
       width: composition.width, height: composition.height, durationInFrames: composition.durationInFrames,
       frames: sessionFrames(input, fps) };
   } finally {

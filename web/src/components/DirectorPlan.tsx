@@ -1,7 +1,7 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { api } from "../api";
 import { useApi } from "../hooks";
-import { DirectorRow, type DirectorTrack } from "./DirectorMetadata";
+import type { DirectorTrack } from "./DirectorMetadata";
 import type { VideoActivity } from "./DirectorExtraction";
 import type { useDirectorScreenOcrJobs } from "./DirectorScreenOcr";
 
@@ -30,8 +30,13 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
   const [loaded, setLoaded] = useState(false);
   const [timelineHost, setTimelineHost] = useState<HTMLElement | null>(null);
   const [shortHost, setShortHost] = useState<HTMLDivElement | null>(null);
+  const [renderHost, setRenderHost] = useState<HTMLDivElement | null>(null);
+  const orientationHint = useId();
   useEffect(() => { if (sourceRevision) void reload(); }, [sourceRevision, reload]);
   const productionTracks = tracks.filter(({ kind }) => kind !== "screen_ocr");
+  const tracksById = new Map(productionTracks.map((track) => [track.id, track]));
+  const selectedOutputs = studio.trackIds.flatMap((id) => tracksById.get(id) ?? []);
+  const availableOutputs = productionTracks.filter(({ id }) => !studio.trackIds.includes(id));
   useEffect(() => {
     if (!data || loaded) return;
     setStudio(data.plan?.studio ?? empty);
@@ -72,8 +77,8 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
         } }),
       });
       setData(result);
-      setMessage("Director setup saved.");
-    } catch (caught) { setFailure(caught instanceof Error ? caught.message : "Could not save Director setup."); }
+      setMessage("Output settings saved.");
+    } catch (caught) { setFailure(caught instanceof Error ? caught.message : "Could not save output settings."); }
     finally { setBusy(false); }
   }
 
@@ -84,20 +89,25 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
       <div ref={setTimelineHost} />
     </section>
     {data && <DirectorCleanup key={recordingId} gpuRunning={gpuRunning} contentId={contentId} recordingId={recordingId}
-      files={files} tracks={tracks} jobList={keyboardSyncJobs} screenOcrJobs={screenOcrJobs} videoActivity={videoActivity} timelineHost={timelineHost} shortHost={shortHost}
+      files={files} tracks={tracks} jobList={keyboardSyncJobs} screenOcrJobs={screenOcrJobs} videoActivity={videoActivity} timelineHost={timelineHost}
+      shortHost={shortHost} renderHost={renderHost} orientation={studio.orientation} settingsBusy={!loaded || busy}
       sources={sources} extraction={extraction} gpu={gpu}
       keyboardId={syncTrackId} saved={data.plan?.studio}
       busy={busy} onSave={saveCleanup} onTracksSaved={onTracksSaved} onTrackDeleted={onTrackDeleted}
       deletedTrackId={deletedTrackId} detachedTrackIds={detachedTrackIds} onReload={() => void reload()} />}
-    <section className="director-stage" aria-labelledby="director-use">
-    <h2 id="director-use">Use in video</h2>
-    <div ref={setShortHost} hidden={!recordingId} />
-    <DirectorRow title="Production settings">
+    <section className="director-stage director-row-body" aria-labelledby="director-use">
+      <h2 id="director-use">Use in video</h2>
+      <div className="director-operation" ref={setShortHost} />
       <div className="object-editor-grid">
-        <label>Output orientation<select value={studio.orientation} disabled={!loaded || busy} onChange={(event) =>
-          setStudio({ ...studio, orientation: event.target.value === "landscape" ? "landscape" : "portrait" })}>
-          <option value="portrait">Portrait (2:3)</option><option value="landscape">Landscape (3:2)</option>
-        </select></label>
+        <label>Generated output orientation
+          <select value={studio.orientation} disabled={!loaded || busy} aria-describedby={orientationHint} onChange={(event) => {
+            const orientation = event.target.value === "landscape" ? "landscape" : "portrait";
+            setStudio((current) => ({ ...current, orientation }));
+          }}>
+            <option value="portrait">Portrait (2:3)</option><option value="landscape">Landscape (3:2)</option>
+          </select>
+          <span id={orientationHint}>Applies to generated captions and highlight reels. Matching clips keep their source orientation.</span>
+        </label>
         <label>Thumbnail hook<input value={studio.hook} disabled={!loaded || busy} maxLength={200}
           onChange={(event) => setStudio({ ...studio, hook: event.target.value })} /></label>
         <label>Opening text<textarea rows={2} value={studio.opening} disabled={!loaded || busy} maxLength={300}
@@ -105,28 +115,43 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
         <label>Credits<textarea rows={2} value={studio.credits} disabled={!loaded || busy} maxLength={1200}
           onChange={(event) => setStudio({ ...studio, credits: event.target.value })} /></label>
       </div>
-      {productionTracks.length > 0 && <fieldset>
-        <legend>Tracks to use</legend>
-        {productionTracks.map((track) => <label className="object-editor-check" key={track.id}>
-          <input type="checkbox" disabled={!loaded || busy} checked={studio.trackIds.includes(track.id)}
-            onChange={(event) => {
-              const checked = event.target.checked;
-              setStudio((current) => ({ ...current, trackIds: checked
-                ? [...current.trackIds, track.id] : current.trackIds.filter((id) => id !== track.id) }));
-            }} />
-          {track.label} · #{track.id}
-        </label>)}
-      </fieldset>}
+      <fieldset>
+        <legend>Outputs</legend>
+        <div className="director-actions">
+          <label>Add an output
+            <select value="" disabled={!loaded || busy || !availableOutputs.length} onChange={(event) => {
+              const id = Number(event.target.value);
+              if (!tracksById.has(id)) return;
+              setStudio((current) => current.trackIds.includes(id)
+                ? current : { ...current, trackIds: [...current.trackIds, id] });
+            }}>
+              <option value="">{availableOutputs.length ? "Choose a track" : "No tracks available to add"}</option>
+              {availableOutputs.map(({ id, label }) => <option key={id} value={id}>{label} · #{id}</option>)}
+            </select>
+          </label>
+        </div>
+        {selectedOutputs.length > 0 && <ul className="director-analysis-options" aria-label="Selected outputs">
+          {selectedOutputs.map(({ id, label }) => <li key={id}>
+            <span>{label} · #{id}</span>
+            <button type="button" className="button button--quiet" disabled={busy}
+              aria-label={`Remove ${label} from outputs`}
+              onClick={() => setStudio((current) => ({ ...current, trackIds: current.trackIds.filter((trackId) => trackId !== id) }))}>
+              Remove
+            </button>
+          </li>)}
+        </ul>}
+        <p className="object-editor-note">Added tracks are saved for future exports.</p>
+      </fieldset>
       <div className="director-actions">
-        <button type="button" className="button" disabled={!loaded || busy} onClick={() => void save()}>
-          {busy ? "Saving…" : "Save Director setup"}
+        <button type="button" className="button button--quiet" disabled={!loaded || busy} onClick={() => void save()}>
+          {busy ? "Saving…" : "Save output settings"}
         </button>
         {(failure || error != null) && <button type="button" className="button button--quiet" disabled={busy}
           onClick={() => { setFailure(""); setLoaded(false); setData(null); void reload(); }}>Reload saved setup</button>}
       </div>
       {message && <p className="object-editor-note" role="status">{message}</p>}
       {(failure || error != null) && <p className="inline-error" role="alert">{failure || String(error)}</p>}
-    </DirectorRow>
+      <div className="director-operation" ref={setRenderHost} />
     </section>
   </>;
 }

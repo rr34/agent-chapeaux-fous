@@ -11,6 +11,7 @@ export type SetSelectionPoint = (edge: 0 | 1, time?: number | null) => void;
 type ShortJob = {
   id: number; sourceFileId: number; startMs: number; endMs: number; outputFileId: number | null;
   status: "preparing" | "rendering" | "complete" | "error" | "cancelled"; error: string | null;
+  outputFormat: "mp4" | "prores-4444-alpha";
 };
 export const analyzers = { ffmpeg: "FFmpeg", scipy: "SciPy", librosa: "librosa", analyserNode: "AnalyserNode" };
 type AnalysisTool = keyof typeof analyzers;
@@ -31,12 +32,13 @@ export function useDirectorAudioAnalysisJobs(contentId: number, enabled: boolean
   return useApi<{ configured: boolean; jobs: AnalysisJob[] }>(enabled ? `${analysisEndpoint}?contentId=${contentId}` : null);
 }
 
-export function DirectorShort({ contentId, recordingId, duration, position, range, setRange, tracks, seek, onSaved, analysisList, harmonyList, renderHost, hasSelectedTranscripts, onPlaceTranscripts, placementBusy, gpuRunning }: {
+export function DirectorShort({ contentId, recordingId, duration, position, range, setRange, tracks, seek, onSaved, analysisList, harmonyList, controlsHost, renderHost, orientation, settingsBusy, hasSelectedTranscripts, onPlaceTranscripts, placementBusy, gpuRunning }: {
   contentId: number; recordingId: number; duration: number; position: number; range: ShortRange;
   setRange: (range: ShortRange) => void;
   tracks: DirectorTrack[];
   seek: (microseconds: number) => void; onSaved: () => Promise<void>;
-  renderHost: HTMLDivElement | null;
+  controlsHost: HTMLDivElement | null; renderHost: HTMLDivElement | null;
+  orientation: "portrait" | "landscape"; settingsBusy: boolean;
   hasSelectedTranscripts: boolean; onPlaceTranscripts: () => Promise<void>; placementBusy: boolean; gpuRunning: boolean;
   analysisList: ReturnType<typeof useDirectorAudioAnalysisJobs>; harmonyList: ReturnType<typeof useDirectorHarmonyJobs>;
 }) {
@@ -58,7 +60,6 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
   const [videoType, setVideoType] = useState<"captions" | "highlight-reel">("captions");
   const [captionStyle, setCaptionStyle] = useState<"cartoonish" | "guitar-string">("cartoonish");
   const [trackId, setTrackId] = useState(0);
-  const [orientation, setOrientation] = useState<"portrait" | "landscape">("portrait");
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
   const [analyzing, setAnalyzing] = useState(false);
@@ -74,7 +75,9 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
   const track = tracks.find(({ id }) => id === trackId) ?? tracks[0];
   const [start, end] = range;
   const validRange = start != null && end != null && start >= 0 && end > start && end <= duration;
-  const renderable = validRange && end - start >= second && end - start <= 120 * second;
+  const renderable = validRange && end - start >= second && end - start <= 480 * second;
+  const cartoonish = videoType === "captions" && captionStyle === "cartoonish";
+  const canRender = cartoonish && renderable && track && renderAnalysis && !active && !busy && !settingsBusy && data?.configured;
   const musicEnd = Math.round(duration / 1000);
   const musicRange = musicEnd >= 1000 && duration < 480 * second;
   const musicKey = `0:${musicEnd}`;
@@ -166,9 +169,9 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
   }
 
   async function render() {
-    if (!renderable || !track || !renderAnalysis || active || busy || !data?.configured) return;
+    if (!canRender) return;
     const input = { contentId, sourceFileId: recordingId, trackId: track.id, trackRevision: track.revision,
-      startMs: Math.round(start / 1000), endMs: Math.round(end / 1000), orientation, analysisJobId: renderAnalysis.id };
+      startMs: Math.round(start / 1000), endMs: Math.round(end / 1000), orientation, captionStyle, analysisJobId: renderAnalysis.id };
     const key = JSON.stringify(input);
     if (request.current?.key !== key) request.current = { key, requestId: crypto.randomUUID() };
     setFailure("");
@@ -249,9 +252,7 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
       </table>
     </div>}
     <DirectorHarmony recordingId={recordingId} list={harmonyList} positionMs={Math.round(position / 1000)} seek={seek} />
-    {renderHost && createPortal(<div className="director-row">
-      <header><h3>Video output</h3></header>
-      <div className="director-row-body">
+    {controlsHost && createPortal(<>
         <div className="director-actions">
           <label>Video type<select value={videoType} onChange={(event) =>
             setVideoType(event.target.value === "highlight-reel" ? "highlight-reel" : "captions")}>
@@ -268,46 +269,50 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
           Uses the entire current video to assemble a sequence of short highlight clips.
         </p> : <>
           <p className="object-editor-note">
-            Planned export includes a transparent ProRes 4444 MOV caption layer and matching segments from the selected audio and videos.
+            Captions export as a transparent ProRes 4444 MOV. Matching audio and video exports are planned.
           </p>
-          {captionStyle === "cartoonish" && <>
-            <div className="director-actions">
-              {tracks.length > 0 && <label>Speech transcript<select value={track?.id ?? ""} onChange={(event) => setTrackId(Number(event.target.value))}>
+          {cartoonish && <>
+            {tracks.length > 0 && <div className="director-actions">
+              <label>Speech transcript<select value={track?.id ?? ""} onChange={(event) => setTrackId(Number(event.target.value))}>
                 {tracks.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
-              </select></label>}
-              <label>MP4 orientation<select value={orientation} onChange={(event) => setOrientation(event.target.value === "landscape" ? "landscape" : "portrait")}>
-                <option value="portrait">Portrait (2:3)</option><option value="landscape">Landscape (3:2)</option>
               </select></label>
-              <button type="button" className="button" disabled={!renderable || !track || !renderAnalysis || busy || !!active || !data?.configured}
-                onClick={() => void render()}>{busy ? "Submitting…" : "Render MP4 with captions"}</button>
-            </div>
+            </div>}
             <p className="object-editor-note">{renderable
               ? `${formatDirectorTime(start / 1000)}–${formatDirectorTime(end / 1000)} selected on the timeline.`
-              : "Set In and Out on the timeline to select 1 to 120 seconds."}</p>
+              : "Set In and Out on the timeline to select a segment from 1 second to 8 minutes."}</p>
             {tracks.length === 0 && <p className="object-editor-note">Transcribe this recording’s extracted audio to render timed speech.</p>}
-            {!renderAnalysis && <p className="object-editor-note">Save all four audio measurements to render a 3D speech short.</p>}
-            {data?.configured === false && <p className="object-editor-note">Configure the RunPod CPU endpoint to render a short.</p>}
+            {!renderAnalysis && <p className="object-editor-note">Save all four audio measurements to render captions.</p>}
+            {data?.configured === false && <p className="object-editor-note">Configure the RunPod CPU endpoint to render captions.</p>}
           </>}
+        </>}
+    </>, controlsHost)}
+    {renderHost && createPortal(<>
+        <div className="director-actions">
+          <button type="button" className="button" disabled={!canRender} onClick={() => void render()}>
+            {busy ? "Submitting…" : "Render outputs"}
+          </button>
+        </div>
+        {videoType === "captions" && <>
           {(failure || error != null || update.error != null) && <p className="inline-error" role="alert">{failure || String(error ?? update.error)}
             {error != null && <button className="button button--quiet" type="button" onClick={() => void reload()}>Reload render jobs</button>}</p>}
-          {jobs.length > 0 && <ul className="director-jobs" aria-label="Speech short renders" aria-live="polite">{jobs.map((job) => <li key={job.id}>
+          {jobs.length > 0 && <ul className="director-jobs" aria-label="Caption renders" aria-live="polite">{jobs.map((job) => <li key={job.id}>
             <div className="director-actions">
               <strong>#{job.id} · {formatDirectorTime(job.startMs)}–{formatDirectorTime(job.endMs)}</strong>
               <span>{labels[job.status]}</span>
               {job.error && <span>{job.error}</span>}
               {job.sourceFileId === recordingId && <button type="button" className="button button--quiet"
                 onClick={() => setRange([job.startMs * 1000, job.endMs * 1000])}>Use In/Out points</button>}
-              {job.outputFileId != null && <>
+              {job.outputFileId != null && (job.outputFormat === "prores-4444-alpha"
+                ? <a href={`/api/files/${job.outputFileId}/download`}>Download caption MOV</a> : <>
                 <button className="button button--quiet" type="button" aria-expanded={preview === job.id}
                   onClick={() => setPreview(preview === job.id ? null : job.id)}>{preview === job.id ? "Hide short" : "Preview short"}</button>
                 <a href={`/api/files/${job.outputFileId}/download`}>Download MP4</a>
-              </>}
+              </>)}
             </div>
             {preview === job.id && job.outputFileId != null && <video controls playsInline preload="metadata" aria-label="Rendered short"
               src={`/api/files/${job.outputFileId}/preview`} />}
           </li>)}</ul>}
         </>}
-      </div>
-    </div>, renderHost)}
+    </>, renderHost)}
   </div>;
 }

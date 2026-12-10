@@ -9,7 +9,7 @@ const points = 100;
 const wordHeight = 1.4;
 const accents = [0x68dec6, 0x86cafa, 0xffbd7e];
 
-export function SpeechWords({ width, height, word, wordIndex, ageMs, energy, brightness, pitch, onset, frame }) {
+export function SpeechWords({ width, height, word, wordIndex, ageMs, energy, brightness, pitch, onset, frame, decorations }) {
   const canvas = useRef(null);
   const graphics = useRef(null);
 
@@ -33,12 +33,12 @@ export function SpeechWords({ width, height, word, wordIndex, ageMs, energy, bri
     const string = new THREE.Line(new THREE.BufferGeometry().setAttribute("position", position),
       new THREE.LineBasicMaterial({ color: 0x69efd5 }));
     string.frustumCulled = false;
-    scene.add(string);
+    if (decorations) scene.add(string);
     const ripple = new THREE.Mesh(new THREE.RingGeometry(0.97, 1, 80),
       new THREE.MeshBasicMaterial({ color: accents[0], transparent: true, depthWrite: false, side: THREE.DoubleSide }));
     ripple.position.set(0, -1.02, -0.5);
     ripple.scale.y = 0.22;
-    scene.add(ripple);
+    if (decorations) scene.add(ripple);
     graphics.current = { renderer, scene, camera, viewWidth, position, letters, ripple, text: "" };
     return () => {
       graphics.current = null;
@@ -48,7 +48,7 @@ export function SpeechWords({ width, height, word, wordIndex, ageMs, energy, bri
       }
       renderer.dispose();
     };
-  }, [width, height]);
+  }, [width, height, decorations]);
 
   useLayoutEffect(() => {
     const { renderer, scene, camera, viewWidth, letters, position, ripple } = graphics.current;
@@ -85,7 +85,7 @@ export function SpeechWords({ width, height, word, wordIndex, ageMs, energy, bri
     ripple.material.color.setHex(color);
     ripple.material.opacity = Math.max(0, 1 - spread) * (0.16 + energy * 0.36 + onset * 0.28);
     renderer.render(scene, camera);
-  }, [width, height, word, wordIndex, ageMs, energy, brightness, pitch, onset, frame]);
+  }, [width, height, word, wordIndex, ageMs, energy, brightness, pitch, onset, frame, decorations]);
 
   return <canvas ref={canvas} style={{ display: "block", width: "100%", height: "100%" }} />;
 }

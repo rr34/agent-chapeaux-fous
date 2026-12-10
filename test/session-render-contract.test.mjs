@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { normalizeSessionRender } from "../video/src/session-render-worker.mjs";
+import { normalizeCaptionRender, normalizeSessionRender } from "../video/src/session-render-worker.mjs";
 import { keyboardClockMapping, lastCueAt, sessionFrames } from "../video/src/session-timeline.mjs";
 
 test("two keyboard anchors preserve the offset and apply drift across a long take", () => {
@@ -38,4 +38,22 @@ test("normalization aligns keyboard events and leaves input events unchanged", (
   assert.equal(keyboardEvents[1].keyboardMs, 1450);
   assert.throws(() => normalizeSessionRender({ title: "Invalid", keyboardEvents }, 1000), /two sync anchors/);
   assert.throws(() => normalizeSessionRender({ title: "Invalid", endMs: 1001 }, 1000), /Range end/);
+});
+
+test("3D speech render accepts eight minutes and rejects longer segments", () => {
+  const manifest = { title: "Speech captions", style: "speech-3d", startMs: 1000, endMs: 481_000 };
+  const input = normalizeSessionRender(manifest, 600_000);
+  assert.equal(sessionFrames(input).body, 14_400);
+  assert.throws(() => normalizeSessionRender({ ...manifest, endMs: 481_001 }, 600_000), /up to 8 minutes/);
+});
+
+test("caption overlays start at zero and cover the selection without production frames", () => {
+  const manifest = { captionStyle: "cartoonish", durationMs: 480_000, orientation: "landscape",
+    captions: [{ startMs: 250, endMs: 950, text: "Test" }] };
+  const input = normalizeCaptionRender(manifest);
+  assert.deepEqual(sessionFrames(input), { start: 0, body: 14_400, opening: 0, credits: 0 });
+  assert.equal(input.captions[0].startMs, 250);
+  assert.equal(input.captions[0].endMs, 950);
+  assert.throws(() => normalizeCaptionRender({ ...manifest, durationMs: 480_001 }), /480000/);
+  assert.throws(() => normalizeCaptionRender({ ...manifest, captionStyle: "future" }), /Unknown caption style/);
 });

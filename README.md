@@ -1871,20 +1871,26 @@ item using it. Its source audio stays in the Library.
 
 Under **Use in video**, choose **Generate captions** or the planned
 **Livestream highlight reel**, which will use the whole current video.
-**Cartoonish First Pass** renders an MP4 with captions from the timeline's
-**In** and **Out** points. **Guitar String of Communication** is a planned
-caption style. Transparent ProRes 4444 MOV caption layers and matching
-segments from selected audio and videos are planned exports.
+**Cartoonish First Pass** renders a silent ProRes 4444 MOV caption layer
+with alpha from the timeline's **In** and **Out** points. Place the MOV
+above the matching footage at the In point. **Guitar String of
+Communication** is a planned caption style. Exporting matching segments
+from selected audio and videos is planned.
 
-For the MP4 render, save all four audio measurements, choose a speech
-transcript aligned to that recording, and select 1 to 120 seconds on the
-timeline. The CPU RunPod worker
-reads the requested video and normalized audio ranges from R2. Director
-sends only the saved measurement rows overlapping that range. Remotion renders the footage
-with Three.js extruded words timed to the corrected transcript. Levels,
-frequency bands, pitch, and onsets drive the word and string motion. Director
-records the analysis job, source range, and transcript revision with the
-render job and links the MP4 to the same Library item as an export.
+**Generated output orientation** sets the aspect ratio for generated captions
+and highlight reels. Matching source clips keep their original orientation.
+**Add an output** builds a list of attached tracks for future exports.
+**Save output settings** stores that list, the orientation, and production text
+on the Library item. **Render outputs** submits the available caption render.
+
+For the caption render, save all four audio measurements, choose a speech
+transcript aligned to that recording, and select a segment from 1 second
+to 8 minutes on the timeline. Director sends the corrected timed words
+and the saved audio measurements for the range. The CPU RunPod worker
+renders the extruded words on a transparent canvas without staging source
+footage. The worker verifies the ProRes 4444 alpha video stream before
+uploading the MOV. Director records the analysis job, source range, and
+transcript revision, then links the MOV to the same Library item as an export.
 
 See [RunPod worker deployment](#runpod-worker-deployment) for the publish
 command. Remote frame previews use `GET` from the Agent web origin in the

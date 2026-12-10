@@ -98,14 +98,21 @@ function SessionBody({ input, frames }) {
   </AbsoluteFill>;
 }
 
-function SpeechShort({ input, frames }) {
+function AnimatedCaption({ input, start, width, height, decorations }) {
   const frame = useCurrentFrame();
-  const { fps, width, height } = useVideoConfig();
-  const time = (frames.start + frame) * 1000 / fps;
+  const { fps } = useVideoConfig();
+  const time = (start + frame) * 1000 / fps;
   const wordIndex = lastCueAt(input.captions, time + 0.01);
   const cue = input.captions[wordIndex];
   const word = cue && time < cue.endMs + 130 ? cue.text : "";
   const [energy, brightness, pitch, onset] = input.audioFeatures?.[frame] ?? [input.audioLevels?.[frame] ?? 0, 0, 0, 0];
+  return <SpeechWords width={width} height={height} decorations={decorations}
+    word={word} wordIndex={wordIndex} ageMs={cue ? time - cue.startMs : 0}
+    energy={energy} brightness={brightness} pitch={pitch} onset={onset} frame={frame} />;
+}
+
+function SpeechShort({ input, frames }) {
+  const { width, height } = useVideoConfig();
   const landscape = width > height;
   return <AbsoluteFill style={{ display: "grid", padding: 36, gap: 18,
     background: "radial-gradient(ellipse at 50% 75%, #153747, #100f1b 72%)",
@@ -115,11 +122,26 @@ function SpeechShort({ input, frames }) {
       <Footage input={input} start={frames.start} />
     </div>
     <div style={{ placeSelf: "center stretch", height: landscape ? 470 : "100%" }}>
-      <SpeechWords width={landscape ? Math.floor((width - 90) * 0.9 / 1.9) : width - 72} height={470}
-        word={word} wordIndex={wordIndex} ageMs={cue ? time - cue.startMs : 0}
-        energy={energy} brightness={brightness} pitch={pitch} onset={onset} frame={frame} />
+      <AnimatedCaption input={input} start={frames.start} decorations
+        width={landscape ? Math.floor((width - 90) * 0.9 / 1.9) : width - 72} height={470} />
     </div>
   </AbsoluteFill>;
+}
+
+function CartoonishCaption({ input }) {
+  const { width, height } = useVideoConfig();
+  const captionHeight = Math.min(470, Math.floor(height / 3));
+  return <AbsoluteFill style={{ justifyContent: "flex-end", padding: 36 }}>
+    <div style={{ height: captionHeight }}>
+      <AnimatedCaption input={input} start={0} width={width - 72} height={captionHeight} decorations={false} />
+    </div>
+  </AbsoluteFill>;
+}
+
+const captionStyles = { cartoonish: CartoonishCaption };
+function CaptionOverlay({ input }) {
+  const Caption = captionStyles[input.captionStyle];
+  return <Caption input={input} />;
 }
 
 function SessionVideo({ input, fps }) {
@@ -146,6 +168,11 @@ function Root() {
   return <>
     <Still id="session-cover" component={Cover} width={1080} height={1620}
       defaultProps={defaultProps} calculateMetadata={({ props }) => dimensions(props.input)} />
+    <Composition id="session-captions" component={CaptionOverlay} width={1080} height={1620}
+      fps={30} durationInFrames={30} defaultProps={{ ...defaultProps, input: { ...defaultProps.input, captionStyle: "cartoonish" } }}
+      calculateMetadata={({ props: { input, fps } }) => ({
+        ...dimensions(input), fps, durationInFrames: sessionFrames(input, fps).body,
+      })} />
     <Composition id="session-video" component={SessionVideo} width={1080} height={1620}
       fps={30} durationInFrames={30} defaultProps={defaultProps} calculateMetadata={({ props }) => {
         const { input, fps } = props;

@@ -99,7 +99,7 @@ def media_probe(filename):
     try:
         result = subprocess.run([
             os.environ.get("FFPROBE", "ffprobe"), "-v", "error", "-protocol_whitelist", "file,pipe",
-            "-show_entries", "format=duration,start_time:stream=codec_type,width,height,start_time,sample_aspect_ratio:stream_side_data=rotation",
+            "-show_entries", "format=duration,start_time:stream=codec_type,codec_name,codec_tag_string,pix_fmt,width,height,start_time,sample_aspect_ratio:stream_side_data=rotation",
             "-of", "json", str(filename),
         ], check=True, capture_output=True, timeout=45)
         probe = json.loads(result.stdout)
@@ -777,16 +777,87 @@ def clip_audio_features(analysis, start, duration):
     return frames
 
 
-def render_short(spec):
+def short_render_request(spec):
     request_id = spec.get("requestId")
     start, end = spec.get("startMs"), spec.get("endMs")
     orientation = spec.get("orientation")
     words = spec.get("captions")
     if (spec.get("version") != 1 or not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9-]{36}", request_id)
             or type(start) is not int or type(end) is not int or not 0 <= start < end <= 86_400_000
-            or not 1000 <= end - start <= 120_000 or orientation not in ("portrait", "landscape")
-            or not isinstance(words, list) or not 1 <= len(words) <= 2000):
+            or not 1000 <= end - start <= 480_000 or orientation not in ("portrait", "landscape")
+            or not isinstance(words, list) or not 1 <= len(words) <= 8000):
         raise ExtractionError("Invalid short render request.")
+    return request_id, start, end, orientation, words
+
+
+def short_render_captions(words, duration, limit):
+    captions = []
+    for cue in words:
+        if (not isinstance(cue, dict) or type(cue.get("startMs")) is not int or type(cue.get("endMs")) is not int
+                or not isinstance(cue.get("text"), str) or not 1 <= len(cue["text"]) <= 200
+                or not 0 <= cue["startMs"] < cue["endMs"] <= limit):
+            raise ExtractionError("Invalid timed word in the selected range.")
+        if cue["startMs"] < duration:
+            captions.append({**cue, "endMs": min(duration, cue["endMs"])})
+    if not captions:
+        raise ExtractionError("The selected range has no timed words.")
+    return captions
+
+
+def run_session_renderer(staged, rendered, manifest):
+    job = staged / "job.json"
+    job.write_text(json.dumps(manifest), encoding="utf-8")
+    try:
+        subprocess.run(["node", "/worker/video/src/session-render-worker.mjs", str(job), str(staged), str(rendered)],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=45 * 60)
+    except (OSError, subprocess.SubprocessError):
+        raise ExtractionError("Remotion could not render the selected captions.") from None
+
+
+def publish_short(export, video_url, receipt_url, mime, report):
+    report["video"] = {"bytes": export.stat().st_size, "sha256": digest(export)}
+    put(video_url, export, mime)
+    receipt = export.with_name("receipt.json")
+    receipt.write_text(json.dumps(report), encoding="utf-8")
+    put(receipt_url, receipt, "application/json")
+    return report
+
+
+def render_caption_overlay(spec):
+    request_id, start, end, orientation, words = short_render_request(spec)
+    style = spec.get("captionStyle")
+    if style != "cartoonish":
+        raise ExtractionError("Unknown caption style.")
+    output = spec.get("outputUrls") or {}
+    video_url, receipt_url = (r2_url(output.get(key)) for key in ("video", "receipt"))
+    duration = end - start
+    captions = short_render_captions(words, duration, duration)
+    try:
+        features = clip_audio_features(spec["analysis"], start, duration)
+    except (OSError, ValueError, KeyError, TypeError, ArithmeticError):
+        raise ExtractionError("The saved audio analysis could not be loaded for this range.") from None
+    with TemporaryDirectory(prefix="director-captions-") as directory:
+        root = Path(directory)
+        staged, rendered = root / "input", root / "output"
+        staged.mkdir()
+        rendered.mkdir()
+        run_session_renderer(staged, rendered, {
+            "version": 1, "task": "session.render-captions", "captionStyle": style,
+            "orientation": orientation, "durationMs": duration, "captions": captions, "audioFeatures": features,
+        })
+        export = rendered / "captions.mov"
+        picture, sound, rendered_duration, _ = media_probe(export)
+        if (not picture or sound or picture.get("codec_name") != "prores" or picture.get("codec_tag_string") != "ap4h"
+                or not re.fullmatch(r"yuva444p(?:10|12|16)le", picture.get("pix_fmt", ""))):
+            raise ExtractionError("The caption render did not contain a silent ProRes 4444 video with alpha.")
+        return publish_short(export, video_url, receipt_url, "video/quicktime", {
+            "version": 1, "requestId": request_id, "startMs": start, "endMs": end, "durationMs": rendered_duration,
+            "width": picture["width"], "height": picture["height"], "format": "prores-4444-alpha",
+        })
+
+
+def render_short(spec):
+    request_id, start, end, orientation, words = short_render_request(spec)
     output = spec.get("outputUrls") or {}
     source_url, video_url, receipt_url = (r2_url(url) for url in (spec.get("sourceUrl"), output.get("video"), output.get("receipt")))
     with TemporaryDirectory(prefix="director-short-") as directory:
@@ -827,45 +898,26 @@ def render_short(spec):
         duration = min(end - start, clip_duration)
         if not video or not audio or duration < end - start - 100 or duration < 1:
             raise ExtractionError("The recording did not contain audio and video for the whole selected range.")
-        captions = []
-        for cue in words:
-            if (not isinstance(cue, dict) or type(cue.get("startMs")) is not int or type(cue.get("endMs")) is not int
-                    or not isinstance(cue.get("text"), str) or not 1 <= len(cue["text"]) <= 200
-                    or not 0 <= cue["startMs"] < cue["endMs"] <= end - start):
-                raise ExtractionError("Invalid timed word in the selected range.")
-            if cue["startMs"] < duration:
-                captions.append({**cue, "endMs": min(duration, cue["endMs"])})
-        if not captions:
-            raise ExtractionError("The selected range has no timed words.")
+        captions = short_render_captions(words, duration, end - start)
         features = {}
         if analysis is not None:
             try:
                 features["audioFeatures"] = clip_audio_features(analysis, start, duration)
             except (OSError, ValueError, KeyError, TypeError, ArithmeticError):
                 raise ExtractionError("The saved audio analysis could not be loaded for this range.") from None
-        manifest = staged / "job.json"
-        manifest.write_text(json.dumps({
+        run_session_renderer(staged, rendered, {
             "version": 1, "task": "session.render", "style": "speech-3d", "source": clip.name,
             "title": "Speech short", "orientation": orientation, "startMs": 0, "endMs": duration,
             "openingMs": 0, "creditsMs": 0, "captions": captions, **features,
-        }), encoding="utf-8")
-        try:
-            subprocess.run(["node", "/worker/video/src/session-render-worker.mjs", str(manifest), str(staged), str(rendered)],
-                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=45 * 60)
-        except (OSError, subprocess.SubprocessError):
-            raise ExtractionError("Remotion could not render the 3D speech short.") from None
+        })
         export = rendered / "video.mp4"
         picture, sound, rendered_duration, _ = media_probe(export)
         if not picture or not sound:
             raise ExtractionError("The short render did not contain video and audio.")
-        report = {"version": 1, "requestId": request_id, "startMs": start, "endMs": end,
-                  "durationMs": rendered_duration, "width": picture["width"], "height": picture["height"],
-                  "video": {"bytes": export.stat().st_size, "sha256": digest(export)}}
-        put(video_url, export, "video/mp4")
-        receipt = root / "result.json"
-        receipt.write_text(json.dumps(report), encoding="utf-8")
-        put(receipt_url, receipt, "application/json")
-        return report
+        return publish_short(export, video_url, receipt_url, "video/mp4", {
+            "version": 1, "requestId": request_id, "startMs": start, "endMs": end,
+            "durationMs": rendered_duration, "width": picture["width"], "height": picture["height"],
+        })
 
 
 def handler(event):
@@ -878,6 +930,8 @@ def handler(event):
             return run_extraction(spec)
         if task == "session.render-3d-short":
             return render_short(spec)
+        if task == "session.render-captions":
+            return render_caption_overlay(spec)
         if task == "session.analyze-audio":
             return run_audio_analysis(spec)
         if task == "session.analyze-harmony":

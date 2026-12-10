@@ -115,11 +115,12 @@ const timelineTime = (value: number) => formatDirectorTime(value / 1000);
 const failureMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 type PlaybackFocus = Pick<HTMLAttributes<HTMLElement>, "onFocus" | "onBlur" | "onKeyDown">;
 
-export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tracks, saved, jobList, screenOcrJobs, videoActivity, timelineHost, shortHost, sources, extraction, gpu, keyboardId, busy, onSave, onReload, onTracksSaved, onTrackDeleted, deletedTrackId, detachedTrackIds }: {
+export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tracks, saved, jobList, screenOcrJobs, videoActivity, timelineHost, shortHost, renderHost, orientation, settingsBusy, sources, extraction, gpu, keyboardId, busy, onSave, onReload, onTracksSaved, onTrackDeleted, deletedTrackId, detachedTrackIds }: {
   gpuRunning: boolean; contentId: number; recordingId: number | null; files: TimelineFile[]; tracks: DirectorTrack[]; saved?: CleanupState;
   jobList: KeyboardSyncJobs; keyboardId: number | null;
   videoActivity: VideoActivity[];
-  timelineHost: HTMLElement | null; shortHost: HTMLDivElement | null;
+  timelineHost: HTMLElement | null; shortHost: HTMLDivElement | null; renderHost: HTMLDivElement | null;
+  orientation: "portrait" | "landscape"; settingsBusy: boolean;
   sources: TimelineSources; extraction: ReactNode; gpu: ReactNode; screenOcrJobs: ReturnType<typeof useDirectorScreenOcrJobs>;
   detachedTrackIds: number[];
   busy: boolean; onSave: (values: CleanupState, scope: "cleanup") => Promise<void>; onReload: () => void; onTracksSaved: () => Promise<void>; onTrackDeleted: (id: number) => Promise<void>; deletedTrackId: number | null;
@@ -657,7 +658,8 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
       {recordingId && duration > 0 && <DirectorRow title="Audio analyses">
           <DirectorShort key={recordingId} contentId={contentId} recordingId={recordingId} duration={duration} position={position}
             range={shortRange} setRange={setShortRange} seek={seek} onSaved={onTracksSaved}
-            analysisList={analysisList} harmonyList={harmonyList} renderHost={shortHost}
+            analysisList={analysisList} harmonyList={harmonyList} controlsHost={shortHost} renderHost={renderHost}
+            orientation={orientation} settingsBusy={settingsBusy}
             gpuRunning={gpuRunning} hasSelectedTranscripts={selectedTranscripts.length > 0}
             onPlaceTranscripts={placeSelectedTranscripts} placementBusy={matching || busy}
             tracks={speechTracks.map(({ track }) => track).filter(({ id, revision }) =>
