@@ -5,7 +5,19 @@ export const driftMs = 4200;
 export const surfaceShardLifeMs = 620;
 const maxCenterMs = 380;
 const maxVisibleWords = 40;
+const fixedWordStep = 0.12;
+const fixedAdvanceMs = 220;
 const quiet = [0, 0, 0, 0];
+
+export function normalizeGuitarStringSettings(settings = {}) {
+  const { fontSizePercent = 100, spacing = "time" } = settings ?? {};
+  if (!settings || typeof settings !== "object" || Array.isArray(settings)
+    || !Number.isInteger(fontSizePercent) || fontSizePercent < 50 || fontSizePercent > 150
+    || !["time", "fixed"].includes(spacing)) {
+    throw new Error("Choose a guitar string word size from 50% to 150% and time-based or fixed spacing.");
+  }
+  return { fontSizePercent, spacing };
+}
 
 export function captionAudioAt(audioFeatures, timeMs, fps) {
   return audioFeatures?.[Math.max(0, Math.floor(timeMs * fps / 1000 + 1e-6))] ?? quiet;
@@ -34,14 +46,14 @@ export function deformGuitarStringVertex(x, y, z, [phase, strength, pulse]) {
   ];
 }
 
-export function* guitarStringSurfaceBursts(word, audioAt) {
+export function* guitarStringSurfaceBursts(word, audioAt, fixedSpacing = false) {
   const spacing = 240;
   const first = 320 + (word.index * 61) % 150;
   const earliest = Math.max(0, Math.ceil((word.driftAge - surfaceShardLifeMs - first) / spacing));
   for (let index = earliest; ; index++) {
     const offset = first + spacing * index;
     const age = word.driftAge - offset;
-    if (age < 0 || offset >= driftMs - surfaceShardLifeMs) break;
+    if (age < 0 || (!fixedSpacing && offset >= driftMs - surfaceShardLifeMs)) break;
     if (age >= surfaceShardLifeMs) continue;
     const born = word.landingMs + offset;
     const audio = audioAt(born);
@@ -51,25 +63,69 @@ export function* guitarStringSurfaceBursts(word, audioAt) {
   }
 }
 
-export function guitarStringWordsAt(captions, timeMs) {
+function guitarStringLanding(captions, index) {
+  const cue = captions[index];
+  const nextStart = captions[index + 1]?.startMs ?? Infinity;
+  return Math.min(nextStart, cue.startMs + Math.max(100, Math.min(maxCenterMs, cue.endMs - cue.startMs))) + transferMs;
+}
+
+export function fixedGuitarStringLandings(captions) {
+  let lineStart = 0;
+  let previous = -Infinity;
+  return captions.map((_, index) => {
+    const startMs = guitarStringLanding(captions, index);
+    if (startMs - previous >= driftMs) lineStart = index;
+    previous = startMs;
+    return { startMs, lineStart };
+  });
+}
+
+function fixedGuitarStringTrail(landings, timeMs) {
+  if (!landings) return null;
+  const last = lastCueAt(landings, timeMs);
+  const landing = landings[last];
+  if (!landing) return { last, lineStart: 0, advance: 0, opacity: 1 };
+  const age = timeMs - landing.startMs;
+  const next = landings[last + 1]?.startMs ?? Infinity;
+  const step = Math.min(1, age / Math.min(fixedAdvanceMs, next - landing.startMs));
+  return {
+    last, lineStart: landing.lineStart, advance: step * step * (3 - 2 * step),
+    opacity: Math.max(0, Math.min(1, (1 - age / driftMs) / 0.24)),
+  };
+}
+
+function wordAt(captions, index, timeMs, trail) {
+  const cue = captions[index];
+  const landingMs = guitarStringLanding(captions, index);
+  const driftAge = timeMs - landingMs;
+  const transfer = Math.max(0, Math.min(1, 1 + driftAge / transferMs));
+  const word = {
+    index, text: cue.text, ageMs: Math.max(0, timeMs - cue.startMs), landingMs, driftAge,
+    mix: transfer * transfer * (3 - 2 * transfer),
+  };
+  if (trail && driftAge >= 0) {
+    const progress = (trail.last - index + trail.advance) * fixedWordStep;
+    const opacity = trail.opacity * Math.min(1, (1 - progress) / 0.24);
+    return index >= trail.lineStart && opacity > 0 ? { ...word, progress, opacity } : null;
+  }
+  if (driftAge >= driftMs) return null;
+  const elapsed = Math.max(0, driftAge / driftMs);
+  return { ...word, progress: guitarStringProgress(elapsed), opacity: Math.min(1, (1 - elapsed) / 0.24) };
+}
+
+export function guitarStringWordAt(captions, index, timeMs, landings) {
+  return wordAt(captions, index, timeMs, fixedGuitarStringTrail(landings, timeMs));
+}
+
+export function guitarStringWordsAt(captions, timeMs, landings = null) {
   const last = lastCueAt(captions, timeMs + 0.01);
-  const oldest = lastCueAt(captions, timeMs - maxCenterMs - transferMs - driftMs);
+  const trail = fixedGuitarStringTrail(landings, timeMs);
+  const oldest = trail ? Math.max(trail.lineStart, trail.last - Math.ceil(1 / fixedWordStep))
+    : lastCueAt(captions, timeMs - maxCenterMs - transferMs - driftMs);
   const words = [];
   for (let index = Math.max(0, oldest, last - maxVisibleWords + 1); index <= last; index++) {
-    const cue = captions[index];
-    const nextStart = captions[index + 1]?.startMs ?? Infinity;
-    const depart = Math.min(nextStart, cue.startMs + Math.max(100, Math.min(maxCenterMs, cue.endMs - cue.startMs)));
-    const landingMs = depart + transferMs;
-    const driftAge = timeMs - landingMs;
-    if (driftAge >= driftMs) continue;
-    const transfer = Math.max(0, Math.min(1, (timeMs - depart) / transferMs));
-    const elapsed = Math.max(0, driftAge / driftMs);
-    words.push({
-      index, text: cue.text, ageMs: Math.max(0, timeMs - cue.startMs), landingMs, driftAge,
-      mix: transfer * transfer * (3 - 2 * transfer),
-      progress: guitarStringProgress(elapsed),
-      opacity: Math.min(1, (1 - elapsed) / 0.24),
-    });
+    const word = wordAt(captions, index, timeMs, trail);
+    if (word) words.push(word);
   }
   return words;
 }

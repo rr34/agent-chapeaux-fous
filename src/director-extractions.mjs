@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { normalizeGuitarStringSettings } from "../video/src/session-remotion/guitar-string-motion.mjs";
 import { currentPersonId } from "./person-context.mjs";
 import { linkContentFile } from "./content-files.mjs";
 import { directorMediaClocks } from "./director-video-sources.mjs";
@@ -160,7 +161,7 @@ function publicJob(row, includeActivityRanges = true) {
   if (row.template === shortTemplate) return { ...common, startMs: input.startMs, endMs: input.endMs,
     orientation: input.orientation, trackId: input.trackId, trackRevision: input.trackRevision, outputFileId: outputId,
     analysisJobId: input.analysisJobId ?? null, outputFormat: input.outputFormat ?? "mp4", captionStyle: input.captionStyle ?? "cartoonish",
-    clipOutputs: input.clipOutputs ?? [] };
+    clipOutputs: input.clipOutputs ?? [], ...(input.guitarString && { guitarString: input.guitarString }) };
   if (row.template === screenOcrTemplate) return { ...common, screenFileId: input.screenFileId, sourceOffsetMs: input.sourceOffsetMs,
     result: input.ocr ? { snapshots: input.ocr.snapshots, pages: input.ocr.pages } : null, runpod: input.runpod ?? null };
   if (row.template === harmonyTemplate) return { ...common, startMs: input.startMs, endMs: input.endMs,
@@ -994,7 +995,7 @@ export class DirectorExtractions {
   }
 
   async createShort({ requestId, contentId, sourceFileId, trackId, trackRevision, analysisJobId, startMs, endMs, orientation,
-    captionStyle = "cartoonish", outputFileIds = [] } = {}) {
+    captionStyle = "cartoonish", outputFileIds = [], guitarString } = {}) {
     if (!requestIdPattern.test(requestId ?? "") || ![contentId, sourceFileId, trackId, trackRevision].every((id) => Number.isSafeInteger(id) && id > 0)
       || !Number.isSafeInteger(startMs) || !Number.isSafeInteger(endMs) || startMs < 0 || endMs > ttlMs
       || !Number.isSafeInteger(analysisJobId) || analysisJobId < 1
@@ -1002,6 +1003,15 @@ export class DirectorExtractions {
       throw inputError("Choose a timed speech track and a segment from 1 second to 8 minutes.");
     }
     if (!["cartoonish", "guitar-string", "guitar-string-v2"].includes(captionStyle)) throw inputError("Choose a supported caption style.");
+    let guitarStringSettings;
+    if (guitarString !== undefined) {
+      if (captionStyle !== "guitar-string-v2") throw inputError("Guitar string size and spacing apply to v2.");
+      try {
+        guitarStringSettings = normalizeGuitarStringSettings(guitarString);
+      } catch (error) {
+        throw inputError(error.message);
+      }
+    }
     if (!Array.isArray(outputFileIds) || outputFileIds.length > 200 || new Set(outputFileIds).size !== outputFileIds.length
       || !outputFileIds.every((id) => Number.isSafeInteger(id) && id > 0)) throw inputError("Choose valid audio and video outputs.");
     const options = { requestId, sourceFileId, trackId, trackRevision, analysisJobId, startMs, endMs, orientation, captionStyle };
@@ -1013,7 +1023,9 @@ export class DirectorExtractions {
     const replay = (row) => {
       const previous = { captionStyle: "cartoonish", ...data(row) };
       if (Object.entries(options).some(([field, value]) => previous[field] !== value)
-        || JSON.stringify(previous.outputFileIds ?? []) !== JSON.stringify(outputFileIds)) {
+        || JSON.stringify(previous.outputFileIds ?? []) !== JSON.stringify(outputFileIds)
+        || previous.guitarString?.fontSizePercent !== guitarStringSettings?.fontSizePercent
+        || previous.guitarString?.spacing !== guitarStringSettings?.spacing) {
         throw inputError("Another short render is active or this request ID was already used.", 409);
       }
       return publicJob(row);
@@ -1091,7 +1103,7 @@ export class DirectorExtractions {
         url: metrics[index], frameDataOffset: artifacts[tool].frameDataOffset,
       }])),
     };
-    const input = { ...options, version: 1, outputFormat: captionFormat,
+    const input = { ...options, version: 1, outputFormat: captionFormat, ...(guitarStringSettings && { guitarString: guitarStringSettings }),
       voiceFileId: prepared.input.audioFileId, outputFileIds, clipRequests,
       sourceFilename: source.original_filename || `recording-${sourceFileId}.mp4`,
       captions, keys, providerEndpointId: worker.endpointId, requestedAtMs: this.now() };
@@ -1133,6 +1145,7 @@ export class DirectorExtractions {
     }
     return this.submit(id, input, { version: 1, task: "session.render-caption-outputs", requestId,
       startMs, endMs, orientation, captionStyle, captions, outputUrls: { video: video.url, receipt: receipt.url },
+      ...(guitarStringSettings && { guitarString: guitarStringSettings }),
       voice: { sourceUrl: voiceUrl, offsetMs: audioStartMs }, clips: signedClips,
       analysis: { ...grid, audioStartMs, ...renderMetrics },
     }, shortTemplate, now, worker);
@@ -1750,6 +1763,8 @@ export class DirectorExtractions {
       || width !== expectedWidth || height !== expectedHeight || !Number.isSafeInteger(durationMs)
       || Math.abs(durationMs - (input.endMs - input.startMs)) > (captionsOnly ? 34 : 150)
       || (captionsOnly && result.format !== captionFormat)
+      || (input.guitarString && (result.guitarString?.fontSizePercent !== input.guitarString.fontSizePercent
+        || result.guitarString?.spacing !== input.guitarString.spacing))
       || (input.voiceFileId && result.hasVoice !== true) || !clipReceiptsMatch
       || !Number.isSafeInteger(video?.bytes) || video.bytes < 1
       || video.bytes > (captionsOnly ? maxCaptionBytes : 512 * 1024 ** 2 - 1)

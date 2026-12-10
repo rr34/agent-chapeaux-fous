@@ -11,15 +11,17 @@ export type SetSelectionPoint = (edge: 0 | 1, time?: number | null) => void;
 export type DirectorVideoType = "captions" | "highlight-reel";
 const captionStyles = {
   cartoonish: "Cartoonish First Pass",
-  "guitar-string": "Spinning Guitar String of Communication V1",
-  "guitar-string-v2": "Spinning Guitar String of Communication V2",
+  "guitar-string": "Spinning Guitar String of Communication v1",
+  "guitar-string-v2": "Spinning Guitar String of Communication v2",
 };
 type CaptionStyle = keyof typeof captionStyles;
+type GuitarStringSettings = { fontSizePercent: number; spacing: "fixed" | "time" };
 type ShortJob = {
   id: number; sourceFileId: number; startMs: number; endMs: number; outputFileId: number | null;
   status: "preparing" | "rendering" | "complete" | "error" | "cancelled"; error: string | null;
   outputFormat: "mp4" | "prores-4444-alpha";
   captionStyle: CaptionStyle;
+  guitarString?: GuitarStringSettings;
   clipOutputs?: { fileId: number; sourceFileId: number; kind: "audio" | "video"; filename: string }[];
 };
 export const analyzers = { ffmpeg: "FFmpeg", scipy: "SciPy", librosa: "librosa", analyserNode: "AnalyserNode" };
@@ -69,6 +71,7 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
   const active = jobs.find(pending);
   const update = useApi<{ job: ShortJob }>(active ? `${endpoint}/${active.id}` : null, 5000);
   const [captionStyle, setCaptionStyle] = useState<CaptionStyle>("cartoonish");
+  const [guitarString, setGuitarString] = useState<GuitarStringSettings>({ fontSizePercent: 100, spacing: "fixed" });
   const [trackId, setTrackId] = useState(0);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
@@ -181,7 +184,7 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
     if (!canRender) return;
     const input = { contentId, sourceFileId: recordingId, trackId: track.id, trackRevision: track.revision,
       startMs: Math.round(start / 1000), endMs: Math.round(end / 1000), orientation, captionStyle, outputFileIds,
-      analysisJobId: renderAnalysis.id };
+      analysisJobId: renderAnalysis.id, ...(captionStyle === "guitar-string-v2" && { guitarString }) };
     const key = JSON.stringify(input);
     if (request.current?.key !== key) request.current = { key, requestId: crypto.randomUUID() };
     setFailure("");
@@ -277,6 +280,20 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
         {videoType === "highlight-reel" ? <p className="object-editor-note">
           Uses the entire current video to assemble a sequence of short highlight clips.
         </p> : <>
+          {captionStyle === "guitar-string-v2" && <div className="director-actions">
+            <label>Guitar string font size · {guitarString.fontSizePercent}%
+              <input type="range" min={50} max={150} step={5} value={guitarString.fontSizePercent}
+                aria-valuetext={`${guitarString.fontSizePercent} percent of default size`}
+                onChange={(event) => setGuitarString({ ...guitarString, fontSizePercent: Number(event.target.value) })} />
+            </label>
+            <label>Guitar string word spacing
+              <select value={guitarString.spacing} onChange={(event) =>
+                setGuitarString({ ...guitarString, spacing: event.target.value === "time" ? "time" : "fixed" })}>
+                <option value="fixed">Fixed distance</option>
+                <option value="time">By speech timing</option>
+              </select>
+            </label>
+          </div>}
           {tracks.length > 0 && <div className="director-actions">
             <label>Speech transcript<select value={track?.id ?? ""} onChange={(event) => setTrackId(Number(event.target.value))}>
               {tracks.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
@@ -302,6 +319,7 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
           {jobs.length > 0 && <ul className="director-jobs" aria-label="Caption renders" aria-live="polite">{jobs.map((job) => <li key={job.id}>
             <div className="director-actions">
               <strong>{captionStyles[job.captionStyle] ?? captionStyles.cartoonish} · {formatDirectorTime(job.startMs)}–{formatDirectorTime(job.endMs)}</strong>
+              {job.guitarString && <span>{job.guitarString.fontSizePercent}% · {job.guitarString.spacing === "fixed" ? "Fixed distance" : "By speech timing"}</span>}
               <span>{labels[job.status]}</span>
               {job.error && <span>{job.error}</span>}
               {job.sourceFileId === recordingId && <button type="button" className="button button--quiet"

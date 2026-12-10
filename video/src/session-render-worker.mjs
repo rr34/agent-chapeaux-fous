@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { bundle } from "@remotion/bundler";
 import { renderMedia, renderStill, selectComposition } from "@remotion/renderer";
+import { normalizeGuitarStringSettings } from "./session-remotion/guitar-string-motion.mjs";
 import { keyboardClockMapping, sessionFrames } from "./session-timeline.mjs";
 
 const run = promisify(execFile);
@@ -148,7 +149,8 @@ export function normalizeCaptionRender(manifest) {
     openingMs: 0, creditsMs: 0, captions: manifest.captions, audioFeatures: manifest.audioFeatures,
   }, durationMs);
   if (!input.captions.length) throw new Error("The selected range has no timed words.");
-  return { ...input, captionStyle: manifest.captionStyle };
+  return { ...input, captionStyle: manifest.captionStyle, ...(manifest.captionStyle === "guitar-string-v2"
+    && { guitarString: normalizeGuitarStringSettings(manifest.guitarString) }) };
 }
 
 export async function runContainerJob({ manifest, inputDirectory, outputDirectory, browserExecutable, ffprobe, ffmpeg = "ffmpeg" }) {

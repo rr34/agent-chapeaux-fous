@@ -921,10 +921,13 @@ def render_caption_overlay(spec):
                     cut_caption_media(source, voice, max(0, start - voice_offset), duration, "audio", max(0, voice_offset - start))
             except (OSError, subprocess.SubprocessError):
                 raise ExtractionError("Could not cut the recorded voice for the caption MOV.") from None
-        run_session_renderer(staged, rendered, {
+        manifest = {
             "version": 1, "task": "session.render-captions", "captionStyle": style,
             "orientation": orientation, "durationMs": duration, "captions": captions, "audioFeatures": features,
-        })
+        }
+        if style == "guitar-string-v2" and "guitarString" in spec:
+            manifest["guitarString"] = spec["guitarString"]
+        run_session_renderer(staged, rendered, manifest)
         export = rendered / "captions.mov"
         if with_media:
             silent = export
@@ -942,6 +945,8 @@ def render_caption_overlay(spec):
             "version": 1, "requestId": request_id, "startMs": start, "endMs": end, "durationMs": rendered_duration,
             "width": picture["width"], "height": picture["height"], "format": "prores-4444-alpha",
         }
+        if "guitarString" in manifest:
+            report["guitarString"] = manifest["guitarString"]
         if with_media:
             report.update({"hasVoice": True, "clips": publish_matching_clips(clip_specs, root, duration)})
         return publish_short(export, video_url, receipt_url, "video/quicktime", report)

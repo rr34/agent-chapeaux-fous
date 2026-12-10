@@ -3,8 +3,8 @@ import test from "node:test";
 import { normalizeCaptionRender, normalizeSessionRender } from "../video/src/session-render-worker.mjs";
 import { keyboardClockMapping, lastCueAt, sessionFrames } from "../video/src/session-timeline.mjs";
 import {
-  captionAudioAt, deformGuitarStringVertex, driftMs, guitarStringPoint, guitarStringSurfaceBursts,
-  guitarStringSurfaceMotion, guitarStringWordsAt, transferMs,
+  captionAudioAt, deformGuitarStringVertex, driftMs, fixedGuitarStringLandings, guitarStringPoint, guitarStringSurfaceBursts,
+  guitarStringSurfaceMotion, guitarStringWordAt, guitarStringWordsAt, transferMs,
 } from "../video/src/session-remotion/guitar-string-motion.mjs";
 
 test("two keyboard anchors preserve the offset and apply drift across a long take", () => {
@@ -60,8 +60,33 @@ test("caption overlays start at zero and cover the selection without production 
   assert.equal(input.captions[0].endMs, 950);
   assert.equal(normalizeCaptionRender({ ...manifest, captionStyle: "guitar-string" }).captionStyle, "guitar-string");
   assert.equal(normalizeCaptionRender({ ...manifest, captionStyle: "guitar-string-v2" }).captionStyle, "guitar-string-v2");
+  const v2 = { ...manifest, captionStyle: "guitar-string-v2" };
+  assert.deepEqual(normalizeCaptionRender(v2).guitarString, { fontSizePercent: 100, spacing: "time" });
+  const settings = { fontSizePercent: 145, spacing: "fixed" };
+  assert.deepEqual(normalizeCaptionRender({ ...v2, guitarString: settings }).guitarString, settings);
+  assert.throws(() => normalizeCaptionRender({ ...v2, guitarString: { spacing: "unknown" } }), /fixed spacing/);
   assert.throws(() => normalizeCaptionRender({ ...manifest, durationMs: 480_001 }), /480000/);
   assert.throws(() => normalizeCaptionRender({ ...manifest, captionStyle: "future" }), /Unknown caption style/);
+});
+
+test("fixed guitar string spacing holds through a pause and advances by a slot on arrival", () => {
+  const captions = [
+    { startMs: 100, endMs: 300, text: "First" },
+    { startMs: 450, endMs: 600, text: "Second" },
+    { startMs: 1900, endMs: 2100, text: "Third" },
+    { startMs: 8000, endMs: 8200, text: "Later" },
+  ];
+  const landings = fixedGuitarStringLandings(captions);
+  const earlier = guitarStringWordsAt(captions, 1200, landings);
+  const paused = guitarStringWordsAt(captions, 1700, landings);
+  assert.deepEqual(paused.map(({ progress }) => progress), earlier.map(({ progress }) => progress));
+  const speechTimed = guitarStringWordsAt(captions, 2750);
+  const fixed = guitarStringWordsAt(captions, 2750, landings);
+  assert.equal(fixed.length, 3);
+  assert(Math.abs((fixed[0].progress - fixed[1].progress) - (fixed[1].progress - fixed[2].progress)) < 1e-8);
+  assert((speechTimed[1].progress - speechTimed[2].progress) > (speechTimed[0].progress - speechTimed[1].progress));
+  assert.deepEqual(guitarStringWordAt(captions, 1, 2750, landings), fixed[1]);
+  assert.deepEqual(guitarStringWordsAt(captions, 8650, landings).map(({ text }) => text), ["Later"]);
 });
 
 test("guitar string captions pop in, travel behind the next words, and fade in the distance", () => {

@@ -1875,12 +1875,16 @@ Caption styles render a ProRes 4444 MOV layer with alpha and normalized
 recording audio from the timeline's **In** and **Out** points. Place the MOV
 above the matching footage at the In point. **Cartoonish First Pass** shows
 each timed word near the bottom of the frame. **Spinning Guitar String of
-Communication V1** sends the colored words onto a visible string at the
-lower left, then recedes toward the upper right. **V2** sweeps a rainbow
+Communication v1** sends the colored words onto a visible string at the
+lower left, then recedes toward the upper right. **v2** sweeps a rainbow
 across the letters of each entering word. The white words turn their
 baselines along the 3D path and recede in single file. Speech drives the
 twists and pulses in their letter surfaces, and particles break away as
-the letters recede.
+the letters recede. The words also roll slowly around the line. For v2,
+**Guitar string font size** scales words on the line from 50% to 150%.
+**Guitar string word spacing** defaults to **Fixed distance**, which holds
+even intervals through pauses. **By speech timing** spaces words using the
+original gaps between spoken words.
 
 **Generated output orientation** sets the aspect ratio for generated captions
 and highlight reels. Matching source clips keep their original orientation.

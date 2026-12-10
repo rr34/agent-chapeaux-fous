@@ -1,9 +1,9 @@
-import React, { useLayoutEffect, useRef } from "react";
+import React, { useLayoutEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import { useCurrentFrame, useVideoConfig } from "remotion";
 import {
-  captionAudioAt, deformGuitarStringVertex, driftMs, guitarStringCenterline, guitarStringPoint, guitarStringProgress,
-  guitarStringSurfaceBursts, guitarStringSurfaceMotion, guitarStringWordsAt, surfaceShardLifeMs,
+  captionAudioAt, deformGuitarStringVertex, driftMs, fixedGuitarStringLandings, guitarStringCenterline, guitarStringPoint,
+  guitarStringProgress, guitarStringSurfaceBursts, guitarStringSurfaceMotion, guitarStringWordAt, guitarStringWordsAt, surfaceShardLifeMs,
 } from "./guitar-string-motion.mjs";
 import { createSpeechWordGeometry } from "./SpeechWords.jsx";
 
@@ -145,10 +145,11 @@ function createScene(canvas, width, height, wordsOnly) {
     pathUp.crossVectors(pathNormal, pathAxis);
     pathRotation.setFromRotationMatrix(pathBasis.makeBasis(pathAxis, pathUp, pathNormal));
     target.quaternion.slerp(pathRotation, word.mix);
-    target.rotateX(word.mix * (0.13 + 0.25 * energy) * Math.sin(phase));
+    const slowRoll = Math.max(0, word.driftAge) * (2 * Math.PI / 12_000);
+    target.rotateX(slowRoll + word.mix * (0.13 + 0.25 * energy) * Math.sin(phase));
   }
 
-  function poseWord(target, word, timeMs, audio, textWidth) {
+  function poseWord(target, word, timeMs, audio, textWidth, fontScale) {
     const [energy, brightness, pitch, onset] = audio;
     const path = guitarStringPoint(word.progress, timeMs, audio);
     const progressPhase = word.index * 0.9 - timeMs * 0.013;
@@ -158,9 +159,13 @@ function createScene(canvas, width, height, wordsOnly) {
     const y = THREE.MathUtils.lerp(-0.075 + pop * 0.085, path.y + 0.021, mix);
     const depth = THREE.MathUtils.lerp(20, path.depth, mix);
     positionOnScreen(target.position, x, y, depth);
-    const widthLimit = THREE.MathUtils.lerp(1.5, wordsOnly ? 0.43 : 0.49, mix) * halfHeightAtUnitDepth * depth * camera.aspect / textWidth;
+    const projectedWidth = halfHeightAtUnitDepth * depth * camera.aspect / textWidth;
+    const widthLimit = THREE.MathUtils.lerp(1.5, wordsOnly ? 0.43 : 0.49, mix) * projectedWidth;
     const bounce = (0.66 + 0.34 * pop) * (1 + 0.12 * energy * Math.sin(progressPhase) + 0.10 * onset);
-    target.scale.setScalar(Math.min(widthLimit, THREE.MathUtils.lerp(1.15, wordsOnly ? 0.60 : 0.67, mix) * bounce));
+    const baseSize = Math.min(widthLimit, THREE.MathUtils.lerp(1.15, wordsOnly ? 0.60 : 0.67, mix) * bounce);
+    const size = baseSize * (wordsOnly ? THREE.MathUtils.lerp(1, fontScale, mix) : 1);
+    target.scale.setScalar(wordsOnly && fontScale > 1 && mix > 0
+      ? Math.min(size, Math.max(widthLimit, 2 * (0.95 - Math.abs(x)) * projectedWidth)) : size);
     target.rotation.set(
       0.11 + mix * (0.21 * Math.sin(progressPhase) + 0.11 * pitch),
       -0.24 + 0.3 * pop + mix * (0.39 + 0.22 * brightness) * Math.cos(progressPhase),
@@ -169,17 +174,18 @@ function createScene(canvas, width, height, wordsOnly) {
     if (wordsOnly && mix > 0) alignWordWithPath(target, word, energy, progressPhase);
   }
 
-  function drawSurfaceShards(words, audioAt) {
+  function drawSurfaceShards(words, audioAt, wordAt, fixedSpacing, fontScale) {
     let count = 0;
     for (const word of words) {
       const mesh = meshes.get(word.index);
       const vertices = mesh.geometry.getAttribute("position");
       const normals = mesh.geometry.getAttribute("normal");
       if (!vertices.count) continue;
-      for (const burst of guitarStringSurfaceBursts(word, audioAt)) {
-        const bornWord = { ...word, ageMs: word.ageMs - burst.age, driftAge: burst.offset, progress: guitarStringProgress(burst.offset / driftMs) };
+      for (const burst of guitarStringSurfaceBursts(word, audioAt, fixedSpacing)) {
+        const bornWord = wordAt(word.index, burst.born);
+        if (!bornWord) continue;
         const motion = guitarStringSurfaceMotion(bornWord, burst.born, burst.audio);
-        poseWord(emissionPose, bornWord, burst.born, burst.audio, mesh.userData.textWidth);
+        poseWord(emissionPose, bornWord, burst.born, burst.audio, mesh.userData.textWidth, fontScale);
         emissionPose.updateMatrix();
         const elapsed = burst.age / surfaceShardLifeMs;
         const depth = camera.position.z - emissionPose.position.z;
@@ -207,7 +213,7 @@ function createScene(canvas, width, height, wordsOnly) {
     shards.instanceMatrix.needsUpdate = true;
   }
 
-  function draw(words, timeMs, audioAt) {
+  function draw(words, timeMs, audioAt, wordAt, fixedSpacing, fontScale) {
     const audio = audioAt(timeMs);
     const [energy, , , onset] = audio;
     const active = new Set(words.map(({ index }) => index));
@@ -240,7 +246,7 @@ function createScene(canvas, width, height, wordsOnly) {
         scene.add(mesh);
       }
       const mix = word.mix;
-      poseWord(mesh, word, timeMs, audio, mesh.userData.textWidth);
+      poseWord(mesh, word, timeMs, audio, mesh.userData.textWidth, fontScale);
       if (wordsOnly) {
         const { wave } = mesh.userData;
         wave.phase.value = timeMs / 1600 + word.index * 0.09;
@@ -255,7 +261,7 @@ function createScene(canvas, width, height, wordsOnly) {
       mesh.material.emissiveIntensity = wordsOnly ? 0.028 + 0.20 * mix : 0.12 + 0.18 * mix + 0.12 * onset;
       mesh.material.opacity = word.opacity;
     }
-    if (wordsOnly) drawSurfaceShards(words, audioAt);
+    if (wordsOnly) drawSurfaceShards(words, audioAt, wordAt, fixedSpacing, fontScale);
     else drawArrivalShards(shards, transform, words, audioAt, positionOnScreen);
     renderer.render(scene, camera);
   }
@@ -279,15 +285,20 @@ function createScene(canvas, width, height, wordsOnly) {
 export function GuitarStringWords({ input, frame, width, height, fps, wordsOnly = false }) {
   const canvas = useRef(null);
   const scene = useRef(null);
+  const { captions, audioFeatures, guitarString } = input;
+  const fixedSpacing = wordsOnly && guitarString?.spacing === "fixed";
+  const fontScale = (guitarString?.fontSizePercent ?? 100) / 100;
+  const landings = useMemo(() => fixedSpacing ? fixedGuitarStringLandings(captions) : null, [captions, fixedSpacing]);
   useLayoutEffect(() => {
     scene.current = createScene(canvas.current, width, height, wordsOnly);
     return () => scene.current.dispose();
   }, [width, height, wordsOnly]);
   useLayoutEffect(() => {
     const timeMs = frame * 1000 / fps;
-    scene.current.draw(guitarStringWordsAt(input.captions, timeMs), timeMs,
-      (at) => captionAudioAt(input.audioFeatures, at, fps));
-  }, [input, frame, width, height, fps, wordsOnly]);
+    scene.current.draw(guitarStringWordsAt(captions, timeMs, landings), timeMs,
+      (at) => captionAudioAt(audioFeatures, at, fps),
+      (index, at) => guitarStringWordAt(captions, index, at, landings), fixedSpacing, fontScale);
+  }, [captions, audioFeatures, frame, width, height, fps, wordsOnly, landings, fixedSpacing, fontScale]);
   return <canvas ref={canvas} style={{ display: "block", width: "100%", height: "100%" }} />;
 }
 
