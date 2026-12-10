@@ -652,6 +652,13 @@ gitignored and therefore must be built separately in every checkout. Local
 is the only application interface retained in the repository; the earlier
 standalone browser client and its public asset routes have been removed.
 
+To save each commit's patch in chronological order, replace `<first-commit>`
+with the hash of the first commit you want to include.
+
+```bash
+git log --reverse -p <first-commit>^..HEAD > text-gitlog.txt
+```
+
 The test suite creates and drops isolated databases. The configured application
 account may do that locally, or `MARIADB_TEST_*` can name a separate
 test administrator as shown in `.env.example`. `npm test` runs a single database
@@ -2081,8 +2088,8 @@ If a login is needed, use `sudo -H docker login registry.timev3tech.com --userna
 
 ```bash
 cd /srv/agent-timev3tech
-sudo -H bash scripts/publish-runpod-worker.sh --gpu registry.timev3tech.com
 sudo -H bash scripts/publish-runpod-worker.sh registry.timev3tech.com
+sudo -H bash scripts/publish-runpod-worker.sh --gpu registry.timev3tech.com
 ```
 
 Each command prints its tagged image address. Use
