@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { automaticTapAlignment, validateDirectorPlan } from "../src/director-plan.mjs";
+import { automaticTapAlignment, validateDirectorPlan, validateDirectorStudio } from "../src/director-plan.mjs";
 
 test("automatic keyboard sync accepts distinct marked matches and leaves ambiguous timing unset", () => {
   const first = { keyboardUs: 2_000_000, sourceUs: 1_500_000 };
@@ -32,5 +32,15 @@ test("Director keeps clip IDs unique and ranges inside the pinned source recordi
     assert.throws(() => validateDirectorPlan({
       ...plan, clips: [{ ...clip, source: { ...clip.source, ...change } }],
     }), /source range/);
+  }
+});
+
+test("Director stores media output IDs independently of metadata track IDs", () => {
+  const studio = { orientation: "portrait", trackIds: [71], opening: "", credits: "", hook: "" };
+  assert.deepEqual(validateDirectorStudio(studio), studio);
+  assert.deepEqual(validateDirectorStudio({ ...studio, outputFileIds: [71, 72] }).outputFileIds, [71, 72]);
+  assert.deepEqual(validateDirectorStudio({ ...studio, outputFileIds: [] }).outputFileIds, []);
+  for (const outputFileIds of [[71, 71], ["71"], [0], null]) {
+    assert.throws(() => validateDirectorStudio({ ...studio, outputFileIds }), /Choose valid audio and video files/);
   }
 });

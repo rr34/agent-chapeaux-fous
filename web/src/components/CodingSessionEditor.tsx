@@ -185,7 +185,7 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
   const [videoSourceBusy, setVideoSourceBusy] = useState(false);
   const [sourceRevision, setSourceRevision] = useState(0);
   const [deletedTrackId, setDeletedTrackId] = useState<number | null>(null);
-  const [detachedTrackIds, setDetachedTrackIds] = useState<number[]>([]);
+  const [detachedSource, setDetachedSource] = useState<{ fileId: number; trackIds: number[] } | null>(null);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const [extractVideo, setExtractVideo] = useState(true);
@@ -388,7 +388,7 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
       setRecording(null);
       setUploadedRecordingId(null);
     }
-    setDetachedTrackIds(tracks.filter((track) => track.fileId === fileId).map(({ id }) => id));
+    setDetachedSource({ fileId, trackIds: tracks.filter((track) => track.fileId === fileId).map(({ id }) => id) });
     setSourceRevision((revision) => revision + 1);
     await refreshAll();
   }
@@ -513,7 +513,7 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
         title: (track) => <DirectorTrackTitle endpoint={tracksUrl} track={track}
           onRenamed={trackRenamed} onConflict={() => void catalog.reload()} /> }} sourceRevision={sourceRevision}
       syncTrackId={keyboard?.id ?? null} onTracksSaved={refreshAll} onTrackDeleted={trackDeleted}
-      deletedTrackId={deletedTrackId} detachedTrackIds={detachedTrackIds} extraction={<>
+      deletedTrackId={deletedTrackId} detachedSource={detachedSource} extraction={<>
       <DirectorRow title="Metadata extraction">
         <label className="object-editor-check"><input type="checkbox" checked={extractVideo}
           onChange={(event) => setExtractVideo(event.target.checked)} />Extract a crop</label>

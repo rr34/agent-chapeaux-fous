@@ -27,10 +27,12 @@ export function validateDirectorStudio(input) {
   if (!isObject(input) || !["portrait", "landscape"].includes(input.orientation)) {
     throw invalid("Choose an output orientation.");
   }
-  const { orientation, trackIds, keyboard } = input;
-  if (!Array.isArray(trackIds) || trackIds.length > 200 || new Set(trackIds).size !== trackIds.length
-    || !trackIds.every((id) => Number.isSafeInteger(id) && id > 0)) throw invalid("Choose valid metadata tracks.");
-  const studio = { orientation, trackIds };
+  const { orientation, trackIds, outputFileIds, keyboard } = input;
+  const validIds = (ids) => Array.isArray(ids) && ids.length <= 200 && new Set(ids).size === ids.length
+    && ids.every((id) => Number.isSafeInteger(id) && id > 0);
+  if (!validIds(trackIds)) throw invalid("Choose valid metadata tracks.");
+  if (outputFileIds !== undefined && !validIds(outputFileIds)) throw invalid("Choose valid audio and video files.");
+  const studio = { orientation, trackIds, ...(outputFileIds !== undefined && { outputFileIds }) };
   for (const [key, maximum] of [["opening", 300], ["credits", 1200], ["hook", 200]]) {
     if (typeof input[key] !== "string" || input[key].length > maximum) throw invalid(`Invalid ${key} text.`);
     studio[key] = input[key];

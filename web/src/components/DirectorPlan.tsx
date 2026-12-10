@@ -8,16 +8,18 @@ import type { useDirectorScreenOcrJobs } from "./DirectorScreenOcr";
 import { DirectorCleanup, type CleanupState, type TimelineFile, type KeyboardSyncJobs, type TimelineSources } from "./DirectorCleanup";
 
 type Studio = {
-  orientation: "portrait" | "landscape"; opening: string; credits: string; hook: string; trackIds: number[];
+  orientation: "portrait" | "landscape"; opening: string; credits: string; hook: string; trackIds: number[]; outputFileIds?: number[];
 } & CleanupState;
+type OutputOption = { id: number; label: string; kind: "Video" | "Audio" | "Metadata"; field: "outputFileIds" | "trackIds" };
 type Plan = { plan: { studio?: Studio } | null; version: string };
 const empty: Studio = { orientation: "portrait", opening: "", credits: "", hook: "", trackIds: [] };
+const noDetachedTracks: number[] = [];
 
-export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files, keyboardSyncJobs, screenOcrJobs, videoActivity, syncTrackId, sources, extraction, gpu, onTracksSaved, onTrackDeleted, deletedTrackId, detachedTrackIds, sourceRevision }: {
+export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files, keyboardSyncJobs, screenOcrJobs, videoActivity, syncTrackId, sources, extraction, gpu, onTracksSaved, onTrackDeleted, deletedTrackId, detachedSource, sourceRevision }: {
   gpuRunning: boolean; contentId: number; recordingId: number | null; tracks: DirectorTrack[]; files: TimelineFile[]; keyboardSyncJobs: KeyboardSyncJobs;
   videoActivity: VideoActivity[];
   sourceRevision: number;
-  detachedTrackIds: number[];
+  detachedSource: { fileId: number; trackIds: number[] } | null;
   sources: TimelineSources; screenOcrJobs: ReturnType<typeof useDirectorScreenOcrJobs>;
   syncTrackId: number | null; extraction: ReactNode; gpu: ReactNode; onTracksSaved: () => Promise<void>; onTrackDeleted: (id: number) => Promise<void>; deletedTrackId: number | null;
 }) {
@@ -33,10 +35,25 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
   const [renderHost, setRenderHost] = useState<HTMLDivElement | null>(null);
   const orientationHint = useId();
   useEffect(() => { if (sourceRevision) void reload(); }, [sourceRevision, reload]);
-  const productionTracks = tracks.filter(({ kind }) => kind !== "screen_ocr");
-  const tracksById = new Map(productionTracks.map((track) => [track.id, track]));
-  const selectedOutputs = studio.trackIds.flatMap((id) => tracksById.get(id) ?? []);
-  const availableOutputs = productionTracks.filter(({ id }) => !studio.trackIds.includes(id));
+  const outputOptions = new Map<string, OutputOption>();
+  for (const { fileId, title, filename, mediaKind } of files) {
+    if (mediaKind !== "audio" && mediaKind !== "video") continue;
+    const kind = mediaKind === "video" ? "Video" : "Audio";
+    outputOptions.set(`file:${fileId}`, { id: fileId, label: title || filename || kind, kind, field: "outputFileIds" });
+  }
+  for (const { id, label, kind } of tracks) {
+    if (kind === "screen_ocr") continue;
+    outputOptions.set(`track:${id}`, { id, label, kind: "Metadata", field: "trackIds" });
+  }
+  const selectedKeys = new Set([
+    ...(studio.outputFileIds ?? []).map((id) => `file:${id}`),
+    ...studio.trackIds.map((id) => `track:${id}`),
+  ]);
+  const selectedOutputs = [...selectedKeys].flatMap((key) => {
+    const option = outputOptions.get(key);
+    return option ? [{ key, ...option }] : [];
+  });
+  const availableOutputs = [...outputOptions].filter(([key]) => !selectedKeys.has(key));
   useEffect(() => {
     if (!data || loaded) return;
     setStudio(data.plan?.studio ?? empty);
@@ -49,10 +66,11 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
     void reload();
   }, [deletedTrackId, reload]);
   useEffect(() => {
-    if (detachedTrackIds.length) setStudio((current) => ({
-      ...current, trackIds: current.trackIds.filter((id) => !detachedTrackIds.includes(id)),
+    if (detachedSource) setStudio((current) => ({
+      ...current, trackIds: current.trackIds.filter((id) => !detachedSource.trackIds.includes(id)),
+      outputFileIds: current.outputFileIds?.filter((id) => id !== detachedSource.fileId),
     }));
-  }, [detachedTrackIds]);
+  }, [detachedSource]);
 
   async function saveCleanup(values: CleanupState, scope: "keyboard" | "cleanup") {
     if (!data || busy) throw new Error("Director setup is still loading or saving.");
@@ -73,13 +91,22 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
     try {
       const result = await api<Plan>(`${path}/studio`, {
         method: "PUT", body: JSON.stringify({ version: data.version, studio: {
-          orientation: studio.orientation, opening: studio.opening, credits: studio.credits, hook: studio.hook, trackIds: studio.trackIds,
+          orientation: studio.orientation, opening: studio.opening, credits: studio.credits, hook: studio.hook,
+          trackIds: studio.trackIds,
+          outputFileIds: studio.outputFileIds ?? [],
         } }),
       });
       setData(result);
       setMessage("Output settings saved.");
     } catch (caught) { setFailure(caught instanceof Error ? caught.message : "Could not save output settings."); }
     finally { setBusy(false); }
+  }
+
+  function updateOutput({ field, id }: OutputOption, add: boolean) {
+    setStudio((current) => {
+      const ids = current[field] ?? [];
+      return { ...current, [field]: add ? [...new Set([...ids, id])] : ids.filter((selected) => selected !== id) };
+    });
   }
 
   return <>
@@ -94,7 +121,7 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
       sources={sources} extraction={extraction} gpu={gpu}
       keyboardId={syncTrackId} saved={data.plan?.studio}
       busy={busy} onSave={saveCleanup} onTracksSaved={onTracksSaved} onTrackDeleted={onTrackDeleted}
-      deletedTrackId={deletedTrackId} detachedTrackIds={detachedTrackIds} onReload={() => void reload()} />}
+      deletedTrackId={deletedTrackId} detachedTrackIds={detachedSource?.trackIds ?? noDetachedTracks} onReload={() => void reload()} />}
     <section className="director-stage director-row-body" aria-labelledby="director-use">
       <h2 id="director-use">Use in video</h2>
       <div className="director-operation" ref={setShortHost} />
@@ -120,27 +147,26 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
         <div className="director-actions">
           <label>Add an output
             <select value="" disabled={!loaded || busy || !availableOutputs.length} onChange={(event) => {
-              const id = Number(event.target.value);
-              if (!tracksById.has(id)) return;
-              setStudio((current) => current.trackIds.includes(id)
-                ? current : { ...current, trackIds: [...current.trackIds, id] });
+              const option = outputOptions.get(event.target.value);
+              if (option) updateOutput(option, true);
             }}>
-              <option value="">{availableOutputs.length ? "Choose a track" : "No tracks available to add"}</option>
-              {availableOutputs.map(({ id, label }) => <option key={id} value={id}>{label} · #{id}</option>)}
+              <option value="">{availableOutputs.length ? "Choose a file or track" : "No outputs available to add"}</option>
+              {availableOutputs.map(([key, { id, kind, label }]) =>
+                <option key={key} value={key}>{kind} · {label} · #{id}</option>)}
             </select>
           </label>
         </div>
         {selectedOutputs.length > 0 && <ul className="director-analysis-options" aria-label="Selected outputs">
-          {selectedOutputs.map(({ id, label }) => <li key={id}>
-            <span>{label} · #{id}</span>
+          {selectedOutputs.map((option) => <li key={option.key}>
+            <span>{option.kind} · {option.label} · #{option.id}</span>
             <button type="button" className="button button--quiet" disabled={busy}
-              aria-label={`Remove ${label} from outputs`}
-              onClick={() => setStudio((current) => ({ ...current, trackIds: current.trackIds.filter((trackId) => trackId !== id) }))}>
+              aria-label={`Remove ${option.kind.toLowerCase()} output ${option.label}`}
+              onClick={() => updateOutput(option, false)}>
               Remove
             </button>
           </li>)}
         </ul>}
-        <p className="object-editor-note">Added tracks are saved for future exports.</p>
+        <p className="object-editor-note">Selected files and tracks are saved for future exports.</p>
       </fieldset>
       <div className="director-actions">
         <button type="button" className="button button--quiet" disabled={!loaded || busy} onClick={() => void save()}>

@@ -4095,10 +4095,23 @@ export class OrganizerStore {
       const previous = row.director_json === null ? { version: 1 } : JSON.parse(row.director_json);
       const priorStudio = previous.studio ?? { orientation: "portrait", opening: "", credits: "", hook: "", trackIds: [] };
       const scope = input?.scope;
+      const replacesMedia = scope !== "cleanup" && scope !== "keyboard" && Object.hasOwn(input?.studio ?? {}, "outputFileIds");
       const studio = validateDirectorStudio(scope === "cleanup"
         ? { ...priorStudio, cleanup: input.studio?.cleanup }
         : scope === "keyboard" ? { ...priorStudio, keyboard: input.studio?.keyboard }
-          : { ...input?.studio, keyboard: input?.studio?.keyboard ?? priorStudio.keyboard, cleanup: priorStudio.cleanup });
+          : { ...input?.studio, outputFileIds: replacesMedia ? input.studio.outputFileIds : priorStudio.outputFileIds,
+            keyboard: input?.studio?.keyboard ?? priorStudio.keyboard, cleanup: priorStudio.cleanup });
+      if (studio.outputFileIds?.length) {
+        const candidates = new Set(this.database.prepare(`
+          SELECT file.file_id FROM files AS file JOIN content_files_join AS link USING (file_id)
+          WHERE link.content_id = ? AND file.purged_at_utc IS NULL AND file.media_kind IN ('audio', 'video')
+        `).all(id).map(({ file_id }) => Number(file_id)));
+        const linked = studio.outputFileIds.filter((fileId) => candidates.has(fileId));
+        if (replacesMedia && linked.length !== studio.outputFileIds.length) {
+          throw new OrganizerInputError("Choose audio and video files attached to this Library item.");
+        }
+        studio.outputFileIds = linked;
+      }
       const available = this.database.prepare(`
         SELECT track_id, track_kind, content_id, file_id, revision,
           COALESCE(JSON_VALUE(track_json, '$.timingRevision'), revision) AS timing_revision
@@ -4159,7 +4172,8 @@ export class OrganizerStore {
           .run(text, new Date().toISOString(), id);
         this.#activity({
           eventType: "content.director.saved", status: "complete", name: scope === "keyboard" ? "Keyboard alignment saved" : scope === "cleanup" ? "Director cleanup saved" : "Director setup saved",
-          subjectType: "content_item", subjectId: id, contentText: null, payload: { trackIds: studio.trackIds },
+          subjectType: "content_item", subjectId: id, contentText: null,
+          payload: { trackIds: studio.trackIds, outputFileIds: studio.outputFileIds },
         });
       }
       const result = this.getDirectorPlan(id);
@@ -4463,6 +4477,7 @@ export class OrganizerStore {
         const studio = plan.studio;
         if (studio?.keyboard?.recordingFileId === fileId) delete studio.keyboard;
         if (studio?.cleanup?.recordingFileId === fileId) delete studio.cleanup;
+        if (studio?.outputFileIds?.includes(fileId)) studio.outputFileIds = studio.outputFileIds.filter((id) => id !== fileId);
         for (const track of this.database.prepare("SELECT track_id FROM content_metadata_tracks WHERE file_id = ?").all(fileId)) {
           removeDirectorTrackReferences(plan, Number(track.track_id));
         }

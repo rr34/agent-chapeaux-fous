@@ -1879,7 +1879,8 @@ from selected audio and videos is planned.
 
 **Generated output orientation** sets the aspect ratio for generated captions
 and highlight reels. Matching source clips keep their original orientation.
-**Add an output** builds a list of attached tracks for future exports.
+**Add an output** builds a list of attached video files, audio files, and
+metadata tracks for future exports.
 **Save output settings** stores that list, the orientation, and production text
 on the Library item. **Render outputs** submits the available caption render.
 
