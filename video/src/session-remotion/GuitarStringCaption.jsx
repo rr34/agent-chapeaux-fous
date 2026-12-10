@@ -1,7 +1,10 @@
 import React, { useLayoutEffect, useRef } from "react";
 import * as THREE from "three";
 import { useCurrentFrame, useVideoConfig } from "remotion";
-import { captionAudioAt, driftMs, guitarStringPoint, guitarStringProgress, guitarStringWordsAt } from "./guitar-string-motion.mjs";
+import {
+  captionAudioAt, deformGuitarStringVertex, driftMs, guitarStringCenterline, guitarStringPoint, guitarStringProgress,
+  guitarStringSurfaceBursts, guitarStringSurfaceMotion, guitarStringWordsAt, surfaceShardLifeMs,
+} from "./guitar-string-motion.mjs";
 import { createSpeechWordGeometry } from "./SpeechWords.jsx";
 
 const rgb = [0xff3c56, 0x40f778, 0x4089ff];
@@ -10,7 +13,7 @@ const stringSamples = 120;
 const shardsPerBurst = 12;
 const shardLifeMs = 760;
 
-function drawShards(shards, transform, words, audioAt, positionOnScreen) {
+function drawArrivalShards(shards, transform, words, audioAt, positionOnScreen) {
   let count = 0;
   for (const word of words) {
     const pulse = audioAt(word.landingMs + 880);
@@ -42,7 +45,44 @@ function drawShards(shards, transform, words, audioAt, positionOnScreen) {
   shards.instanceMatrix.needsUpdate = true;
 }
 
-function createScene(canvas, width, height) {
+function configureRainbowSurface(mesh) {
+  const wave = {
+    phase: { value: 0 }, trail: { value: 0 },
+    width: { value: Math.max(1, mesh.geometry.boundingBox.max.x - mesh.geometry.boundingBox.min.x) },
+    motion: { value: new THREE.Vector3() },
+  };
+  mesh.material.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, { wavePhase: wave.phase, waveTrail: wave.trail, wordWidth: wave.width, surfaceMotion: wave.motion });
+    shader.vertexShader = shader.vertexShader.replace("#include <common>", `#include <common>
+      uniform float wordWidth;
+      uniform vec3 surfaceMotion;
+      varying float wordX;
+      mat2 wordTwist(float x) {
+        float twist = sin(x * 1.6 - surfaceMotion.x) * surfaceMotion.y * 1.65;
+        return mat2(cos(twist), sin(twist), -sin(twist), cos(twist));
+      }`)
+      .replace("#include <beginnormal_vertex>", `#include <beginnormal_vertex>
+        objectNormal.yz = wordTwist(position.x) * objectNormal.yz;`)
+      .replace("#include <begin_vertex>", `#include <begin_vertex>
+        wordX = position.x / wordWidth + 0.5;
+        float phase = surfaceMotion.x;
+        float strength = surfaceMotion.y;
+        float pulse = surfaceMotion.z;
+        vec2 twisted = wordTwist(position.x) * position.yz;
+        transformed.x = position.x * (1.0 + pulse * 0.35) + sin(position.y * 3.0 + phase) * strength * 0.24;
+        transformed.y = twisted.x * (1.0 + pulse) + sin(position.x * 2.3 - phase) * strength * 0.58;
+        transformed.z = twisted.y * (1.0 + pulse * 0.75) + sin(position.x * 2.7 + position.y * 2.1 - phase * 1.2) * strength;`);
+    shader.fragmentShader = shader.fragmentShader.replace("#include <common>",
+      "#include <common>\nuniform float wavePhase;\nuniform float waveTrail;\nvarying float wordX;")
+      .replace("#include <color_fragment>", `#include <color_fragment>
+        float hue = fract(wordX - wavePhase);
+        vec3 rainbow = clamp(abs(mod(hue * 6.0 + vec3(0.0, 4.0, 2.0), 6.0) - 3.0) - 1.0, 0.0, 1.0);
+        diffuseColor.rgb *= mix(vec3(0.015) + 0.62 * rainbow, vec3(1.0), waveTrail);`);
+  };
+  mesh.userData.wave = wave;
+}
+
+function createScene(canvas, width, height, wordsOnly) {
   const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
   renderer.setSize(width, height, false);
   renderer.setClearColor(0, 0);
@@ -58,7 +98,7 @@ function createScene(canvas, width, height) {
     const halfHeight = halfHeightAtUnitDepth * depth;
     return target.set(x * halfHeight * camera.aspect, y * halfHeight, camera.position.z - depth);
   }
-  const filament = [-1, 0, 1].map((coil) => {
+  const filament = (wordsOnly ? [] : [-1, 0, 1]).map((coil) => {
     const geometry = new THREE.BufferGeometry();
     const positions = new THREE.BufferAttribute(new Float32Array(stringSamples * 3), 3).setUsage(THREE.DynamicDrawUsage);
     geometry.setAttribute("position", positions);
@@ -74,8 +114,15 @@ function createScene(canvas, width, height) {
   scene.add(shards);
   const transform = new THREE.Object3D();
   const point = new THREE.Vector3();
+  const emissionPose = new THREE.Object3D();
+  const launch = new THREE.Vector3();
   const color = new THREE.Color();
   const meshes = new Map();
+  const pathAxis = new THREE.Vector3();
+  const pathUp = new THREE.Vector3();
+  const pathNormal = new THREE.Vector3();
+  const pathBasis = new THREE.Matrix4();
+  const pathRotation = new THREE.Quaternion();
 
   function removeWord(index, mesh) {
     scene.remove(mesh);
@@ -84,9 +131,85 @@ function createScene(canvas, width, height) {
     meshes.delete(index);
   }
 
+  function alignWordWithPath(target, word, energy, phase) {
+    const before = guitarStringCenterline(Math.max(0, word.progress - 0.025));
+    const after = guitarStringCenterline(Math.min(1, word.progress + 0.025));
+    positionOnScreen(pathAxis, after.x, after.y + 0.021, after.depth);
+    positionOnScreen(pathUp, before.x, before.y + 0.021, before.depth);
+    pathAxis.sub(pathUp).normalize();
+
+    // Keep the text baseline along the 3D tangent. The projected eye vector
+    // picks the letter faces within the plane perpendicular to that baseline.
+    pathNormal.copy(camera.position).sub(target.position);
+    pathNormal.addScaledVector(pathAxis, -pathNormal.dot(pathAxis)).normalize();
+    pathUp.crossVectors(pathNormal, pathAxis);
+    pathRotation.setFromRotationMatrix(pathBasis.makeBasis(pathAxis, pathUp, pathNormal));
+    target.quaternion.slerp(pathRotation, word.mix);
+    target.rotateX(word.mix * (0.13 + 0.25 * energy) * Math.sin(phase));
+  }
+
+  function poseWord(target, word, timeMs, audio, textWidth) {
+    const [energy, brightness, pitch, onset] = audio;
+    const path = guitarStringPoint(word.progress, timeMs, audio);
+    const progressPhase = word.index * 0.9 - timeMs * 0.013;
+    const mix = word.mix;
+    const pop = 1 - (1 - Math.min(1, word.ageMs / 130)) ** 3;
+    const x = path.x * mix;
+    const y = THREE.MathUtils.lerp(-0.075 + pop * 0.085, path.y + 0.021, mix);
+    const depth = THREE.MathUtils.lerp(20, path.depth, mix);
+    positionOnScreen(target.position, x, y, depth);
+    const widthLimit = THREE.MathUtils.lerp(1.5, wordsOnly ? 0.43 : 0.49, mix) * halfHeightAtUnitDepth * depth * camera.aspect / textWidth;
+    const bounce = (0.66 + 0.34 * pop) * (1 + 0.12 * energy * Math.sin(progressPhase) + 0.10 * onset);
+    target.scale.setScalar(Math.min(widthLimit, THREE.MathUtils.lerp(1.15, wordsOnly ? 0.60 : 0.67, mix) * bounce));
+    target.rotation.set(
+      0.11 + mix * (0.21 * Math.sin(progressPhase) + 0.11 * pitch),
+      -0.24 + 0.3 * pop + mix * (0.39 + 0.22 * brightness) * Math.cos(progressPhase),
+      mix * ((wordsOnly ? 0.22 : 0) + (0.15 + 0.20 * energy) * Math.sin(progressPhase * 1.3)),
+    );
+    if (wordsOnly && mix > 0) alignWordWithPath(target, word, energy, progressPhase);
+  }
+
+  function drawSurfaceShards(words, audioAt) {
+    let count = 0;
+    for (const word of words) {
+      const mesh = meshes.get(word.index);
+      const vertices = mesh.geometry.getAttribute("position");
+      const normals = mesh.geometry.getAttribute("normal");
+      if (!vertices.count) continue;
+      for (const burst of guitarStringSurfaceBursts(word, audioAt)) {
+        const bornWord = { ...word, ageMs: word.ageMs - burst.age, driftAge: burst.offset, progress: guitarStringProgress(burst.offset / driftMs) };
+        const motion = guitarStringSurfaceMotion(bornWord, burst.born, burst.audio);
+        poseWord(emissionPose, bornWord, burst.born, burst.audio, mesh.userData.textWidth);
+        emissionPose.updateMatrix();
+        const elapsed = burst.age / surfaceShardLifeMs;
+        const depth = camera.position.z - emissionPose.position.z;
+        const [energy, , , onset] = burst.audio;
+        for (let i = 0; i < burst.count && count < shards.instanceMatrix.count; i++) {
+          const seed = word.index * 71.37 + burst.index * 19.79 + i * 2.39996;
+          const vertex = Math.floor(THREE.MathUtils.euclideanModulo(seed * 0.618034, 1) * vertices.count);
+          transform.position.set(...deformGuitarStringVertex(vertices.getX(vertex), vertices.getY(vertex), vertices.getZ(vertex), motion))
+            .applyMatrix4(emissionPose.matrix);
+          launch.fromBufferAttribute(normals, vertex).applyQuaternion(emissionPose.quaternion);
+          point.set(Math.cos(seed), Math.sin(seed), Math.cos(seed * 1.8) * 0.8);
+          launch.multiplyScalar(0.52).add(point).normalize();
+          const travel = (0.034 + 0.045 * energy + 0.020 * onset) * depth * elapsed * (1.45 - 0.45 * elapsed);
+          transform.position.addScaledVector(launch, travel);
+          transform.position.y -= elapsed * elapsed * 0.38;
+          transform.rotation.set(seed + elapsed * 4, seed * 2 - elapsed * 7, seed + elapsed * 8);
+          const size = (0.036 + (i % 3) * 0.018) * (1 - elapsed) * (1 + 0.4 * energy);
+          transform.scale.set(size, size * 2, size * 0.7);
+          transform.updateMatrix();
+          shards.setMatrixAt(count++, transform.matrix);
+        }
+      }
+    }
+    shards.count = count;
+    shards.instanceMatrix.needsUpdate = true;
+  }
+
   function draw(words, timeMs, audioAt) {
     const audio = audioAt(timeMs);
-    const [energy, brightness, pitch, onset] = audio;
+    const [energy, , , onset] = audio;
     const active = new Set(words.map(({ index }) => index));
     for (const [index, mesh] of meshes) {
       if (!active.has(index)) removeWord(index, mesh);
@@ -109,35 +232,31 @@ function createScene(canvas, width, height) {
         if (mesh) removeWord(word.index, mesh);
         mesh = new THREE.Mesh(createSpeechWordGeometry(word.text),
           new THREE.MeshStandardMaterial({ roughness: 0.43, metalness: 0.12, transparent: true }));
+        if (wordsOnly) configureRainbowSurface(mesh);
         mesh.userData.text = word.text;
+        const box = mesh.geometry.boundingBox;
+        mesh.userData.textWidth = Math.max(1, box.max.x - box.min.x);
         meshes.set(word.index, mesh);
         scene.add(mesh);
       }
-      const path = guitarStringPoint(word.progress, timeMs, audio);
-      const progressPhase = word.index * 0.9 - timeMs * 0.013;
       const mix = word.mix;
-      const pop = 1 - (1 - Math.min(1, word.ageMs / 130)) ** 3;
-      const x = path.x * mix;
-      const y = THREE.MathUtils.lerp(-0.075 + pop * 0.085, path.y + 0.021, mix);
-      const depth = THREE.MathUtils.lerp(20, path.depth, mix);
-      positionOnScreen(mesh.position, x, y, depth);
-      color.setHex(rgb[word.index % rgb.length]).lerp(white, mix);
+      poseWord(mesh, word, timeMs, audio, mesh.userData.textWidth);
+      if (wordsOnly) {
+        const { wave } = mesh.userData;
+        wave.phase.value = timeMs / 1600 + word.index * 0.09;
+        wave.trail.value = mix;
+        wave.motion.value.set(...guitarStringSurfaceMotion(word, timeMs, audio));
+        color.copy(white);
+      } else {
+        color.setHex(rgb[word.index % rgb.length]).lerp(white, mix);
+      }
       mesh.material.color.copy(color);
       mesh.material.emissive.copy(color);
-      mesh.material.emissiveIntensity = 0.12 + 0.18 * mix + 0.12 * onset;
+      mesh.material.emissiveIntensity = wordsOnly ? 0.028 + 0.20 * mix : 0.12 + 0.18 * mix + 0.12 * onset;
       mesh.material.opacity = word.opacity;
-      const box = mesh.geometry.boundingBox;
-      const textWidth = Math.max(1, box.max.x - box.min.x);
-      const widthLimit = THREE.MathUtils.lerp(1.5, 0.49, mix) * halfHeightAtUnitDepth * depth * camera.aspect / textWidth;
-      const bounce = (0.66 + 0.34 * pop) * (1 + 0.12 * energy * Math.sin(progressPhase) + 0.10 * onset);
-      mesh.scale.setScalar(Math.min(widthLimit, THREE.MathUtils.lerp(1.15, 0.67, mix) * bounce));
-      mesh.rotation.set(
-        0.11 + mix * (0.21 * Math.sin(progressPhase) + 0.11 * pitch),
-        -0.24 + 0.3 * pop + mix * (0.39 + 0.22 * brightness) * Math.cos(progressPhase),
-        mix * (0.15 + 0.20 * energy) * Math.sin(progressPhase * 1.3),
-      );
     }
-    drawShards(shards, transform, words, audioAt, positionOnScreen);
+    if (wordsOnly) drawSurfaceShards(words, audioAt);
+    else drawArrivalShards(shards, transform, words, audioAt, positionOnScreen);
     renderer.render(scene, camera);
   }
 
@@ -157,18 +276,18 @@ function createScene(canvas, width, height) {
   };
 }
 
-export function GuitarStringWords({ input, frame, width, height, fps }) {
+export function GuitarStringWords({ input, frame, width, height, fps, wordsOnly = false }) {
   const canvas = useRef(null);
   const scene = useRef(null);
   useLayoutEffect(() => {
-    scene.current = createScene(canvas.current, width, height);
+    scene.current = createScene(canvas.current, width, height, wordsOnly);
     return () => scene.current.dispose();
-  }, [width, height]);
+  }, [width, height, wordsOnly]);
   useLayoutEffect(() => {
     const timeMs = frame * 1000 / fps;
     scene.current.draw(guitarStringWordsAt(input.captions, timeMs), timeMs,
       (at) => captionAudioAt(input.audioFeatures, at, fps));
-  }, [input, frame, width, height, fps]);
+  }, [input, frame, width, height, fps, wordsOnly]);
   return <canvas ref={canvas} style={{ display: "block", width: "100%", height: "100%" }} />;
 }
 
@@ -176,4 +295,10 @@ export function GuitarStringCaption({ input }) {
   const frame = useCurrentFrame();
   const { width, height, fps } = useVideoConfig();
   return <GuitarStringWords input={input} frame={frame} width={width} height={height} fps={fps} />;
+}
+
+export function GuitarStringCaptionV2({ input }) {
+  const frame = useCurrentFrame();
+  const { width, height, fps } = useVideoConfig();
+  return <GuitarStringWords input={input} frame={frame} width={width} height={height} fps={fps} wordsOnly />;
 }

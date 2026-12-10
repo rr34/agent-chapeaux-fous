@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { normalizeCaptionRender, normalizeSessionRender } from "../video/src/session-render-worker.mjs";
 import { keyboardClockMapping, lastCueAt, sessionFrames } from "../video/src/session-timeline.mjs";
-import { captionAudioAt, driftMs, guitarStringPoint, guitarStringWordsAt, transferMs } from "../video/src/session-remotion/guitar-string-motion.mjs";
+import {
+  captionAudioAt, deformGuitarStringVertex, driftMs, guitarStringPoint, guitarStringSurfaceBursts,
+  guitarStringSurfaceMotion, guitarStringWordsAt, transferMs,
+} from "../video/src/session-remotion/guitar-string-motion.mjs";
 
 test("two keyboard anchors preserve the offset and apply drift across a long take", () => {
   const anchor = (keyboardMs, sourceMs) => ({ keyboardMs, sourceMs });
@@ -56,6 +59,7 @@ test("caption overlays start at zero and cover the selection without production 
   assert.equal(input.captions[0].startMs, 250);
   assert.equal(input.captions[0].endMs, 950);
   assert.equal(normalizeCaptionRender({ ...manifest, captionStyle: "guitar-string" }).captionStyle, "guitar-string");
+  assert.equal(normalizeCaptionRender({ ...manifest, captionStyle: "guitar-string-v2" }).captionStyle, "guitar-string-v2");
   assert.throws(() => normalizeCaptionRender({ ...manifest, durationMs: 480_001 }), /480000/);
   assert.throws(() => normalizeCaptionRender({ ...manifest, captionStyle: "future" }), /Unknown caption style/);
 });
@@ -78,4 +82,24 @@ test("guitar string captions pop in, travel behind the next words, and fade in t
   assert.notDeepEqual(guitarStringPoint(0.5, 1250, loud), guitarStringPoint(0.5, 1250, quiet));
   assert(guitarStringWordsAt(captions, 450 + transferMs + driftMs - 200)[0].opacity < 1);
   assert.deepEqual(guitarStringWordsAt(captions, 700 + transferMs + driftMs), []);
+});
+
+test("V2 deforms the receding word and sheds particles after it has joined the line", () => {
+  const captions = [{ startMs: 200, endMs: 500, text: "First" }];
+  const loud = [0.8, 0.5, 0.1, 0.7];
+  const quiet = [0, 0, 0, 0];
+  const point = [0.6, 0.2, 0.3];
+  const [landing] = guitarStringWordsAt(captions, 780);
+  assert.equal(landing.driftAge, 0);
+  assert.deepEqual(deformGuitarStringVertex(...point, guitarStringSurfaceMotion(landing, 780, loud)), point);
+  assert.deepEqual([...guitarStringSurfaceBursts(landing, () => loud)], []);
+
+  const [receding] = guitarStringWordsAt(captions, 3200);
+  const loudMotion = guitarStringSurfaceMotion(receding, 3200, loud);
+  assert.notDeepEqual(deformGuitarStringVertex(...point, loudMotion), point);
+  assert.notDeepEqual(guitarStringSurfaceMotion(receding, 3200, quiet), loudMotion);
+  const first = [...guitarStringSurfaceBursts(receding, () => loud)];
+  assert(first.length > 1 && first.every(({ offset, count }) => offset > 1500 && count > 1));
+  assert.deepEqual([...guitarStringSurfaceBursts(receding, () => loud)], first);
+  assert.deepEqual([...guitarStringSurfaceBursts(receding, () => quiet)], []);
 });

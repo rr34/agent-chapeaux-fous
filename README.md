@@ -1871,19 +1871,25 @@ item using it. Its source audio stays in the Library.
 
 Under **Use in video**, choose **Generate captions** or the planned
 **Livestream highlight reel**, which will use the whole current video.
-Both caption styles render a silent ProRes 4444 MOV layer with alpha from
-the timeline's **In** and **Out** points. Place the MOV above the matching
-footage at the In point. **Cartoonish First Pass** shows each timed word
-near the bottom of the frame. **Spinning Guitar String of Communication**
-starts the extruded words in RGB at center. They turn white on a
-foreground string at the lower left, then recede toward the upper right.
-The saved audio measurements drive vibration, rotation, and particle
-bursts. Exporting matching segments from selected audio and videos is planned.
+Caption styles render a ProRes 4444 MOV layer with alpha and normalized
+recording audio from the timeline's **In** and **Out** points. Place the MOV
+above the matching footage at the In point. **Cartoonish First Pass** shows
+each timed word near the bottom of the frame. **Spinning Guitar String of
+Communication V1** sends the colored words onto a visible string at the
+lower left, then recedes toward the upper right. **V2** sweeps a rainbow
+across the letters of each entering word. The white words turn their
+baselines along the 3D path and recede in single file. Speech drives the
+twists and pulses in their letter surfaces, and particles break away as
+the letters recede.
 
 **Generated output orientation** sets the aspect ratio for generated captions
 and highlight reels. Matching source clips keep their original orientation.
-**Add an output** builds a list of attached video files, audio files, and
-metadata tracks for future exports.
+**Outputs** lists the caption MOV automatically when **Generate captions**
+is selected. **Add an output** selects attached video and audio files to
+cut into matching MP4 and WAV files using their recording clock offsets.
+The files must cover the chosen range. The render's download links appear
+together after the worker verifies and uploads all files. Metadata track
+exports are planned.
 **Save output settings** stores that list, the orientation, and production text
 on the Library item. **Render outputs** submits the available caption render.
 
@@ -1891,10 +1897,11 @@ For the caption render, save all four audio measurements, choose a speech
 transcript aligned to that recording, and select a segment from 1 second
 to 8 minutes on the timeline. Director sends the corrected timed words
 and the saved audio measurements for the range. The CPU RunPod worker
-renders the extruded words on a transparent canvas without staging source
-footage. The worker verifies the ProRes 4444 alpha video stream before
-uploading the MOV. Director records the analysis job, source range, and
-transcript revision, then links the MOV to the same Library item as an export.
+renders the extruded words on a transparent canvas and adds the aligned
+normalized audio without re-encoding the ProRes stream. The worker verifies
+the video alpha and audio streams before uploading. Director records the
+analysis job, source range, and transcript revision, then links the MOV and
+matching clips to the same Library item as exports.
 
 See [RunPod worker deployment](#runpod-worker-deployment) for the publish
 command. Remote frame previews use `GET` from the Agent web origin in the

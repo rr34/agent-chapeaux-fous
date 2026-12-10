@@ -5,7 +5,7 @@ import {
 } from "remotion";
 import { lastCueAt, sessionFrames } from "../session-timeline.mjs";
 import { SpeechWords } from "./SpeechWords.jsx";
-import { GuitarStringCaption } from "./GuitarStringCaption.jsx";
+import { GuitarStringCaption, GuitarStringCaptionV2 } from "./GuitarStringCaption.jsx";
 
 const dimensions = (input) => input.orientation === "landscape"
   ? { width: 1620, height: 1080 }
@@ -139,7 +139,7 @@ function CartoonishCaption({ input }) {
   </AbsoluteFill>;
 }
 
-const captionStyles = { cartoonish: CartoonishCaption, "guitar-string": GuitarStringCaption };
+const captionStyles = { cartoonish: CartoonishCaption, "guitar-string": GuitarStringCaption, "guitar-string-v2": GuitarStringCaptionV2 };
 function CaptionOverlay({ input }) {
   const Caption = captionStyles[input.captionStyle];
   return <Caption input={input} />;

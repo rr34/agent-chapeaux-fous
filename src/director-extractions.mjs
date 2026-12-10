@@ -24,6 +24,7 @@ const shortTemplate = "director-speech-short-v1";
 const captionFormat = "prores-4444-alpha";
 const captionMime = "video/quicktime";
 const maxCaptionBytes = 5 * 1024 ** 3 - 1024 ** 2;
+const clipMime = { audio: "audio/wav", video: "video/mp4" };
 const analysisTemplate = "director-audio-analysis-v1";
 const harmonyTemplate = "director-harmony-v1";
 const screenOcrTemplate = "director-screen-ocr-v1";
@@ -158,7 +159,8 @@ function publicJob(row, includeActivityRanges = true) {
   if (row.template === syncTemplate) return publicSyncJob(row);
   if (row.template === shortTemplate) return { ...common, startMs: input.startMs, endMs: input.endMs,
     orientation: input.orientation, trackId: input.trackId, trackRevision: input.trackRevision, outputFileId: outputId,
-    analysisJobId: input.analysisJobId ?? null, outputFormat: input.outputFormat ?? "mp4", captionStyle: input.captionStyle ?? "cartoonish" };
+    analysisJobId: input.analysisJobId ?? null, outputFormat: input.outputFormat ?? "mp4", captionStyle: input.captionStyle ?? "cartoonish",
+    clipOutputs: input.clipOutputs ?? [] };
   if (row.template === screenOcrTemplate) return { ...common, screenFileId: input.screenFileId, sourceOffsetMs: input.sourceOffsetMs,
     result: input.ocr ? { snapshots: input.ocr.snapshots, pages: input.ocr.pages } : null, runpod: input.runpod ?? null };
   if (row.template === harmonyTemplate) return { ...common, startMs: input.startMs, endMs: input.endMs,
@@ -970,15 +972,38 @@ export class DirectorExtractions {
     return harmonyFrame(this.database, id, this.savedHarmony(id), sourceMs);
   }
 
+  captionClipSources(contentId, sourceFileId, outputFileIds, startMs, endMs, plan) {
+    if (!outputFileIds.length) return [];
+    const linked = new Set(this.database.prepare("SELECT file_id FROM content_files_join WHERE content_id = ?")
+      .all(contentId).map(({ file_id }) => Number(file_id)));
+    const { sourceOffsets } = directorMediaClocks(this.database, contentId, sourceFileId, plan);
+    return outputFileIds.map((fileId) => {
+      const file = linked.has(fileId) ? this.ledger.file(fileId) : null;
+      if (!file || !Object.hasOwn(clipMime, file.media_kind) || file.purged_at_utc
+        || file.storage_provider !== "r2" || file.storage_bucket !== this.r2.bucket) {
+        throw inputError("Choose attached video and audio files stored in R2.");
+      }
+      const sourceFilename = file.original_filename || `${file.media_kind}-${fileId}`;
+      const offsetMs = sourceOffsets.get(fileId);
+      if (offsetMs == null) throw inputError(`Align ${sourceFilename} to the recording before exporting it.`);
+      if (startMs < offsetMs || (file.duration_ms != null && endMs > offsetMs + Number(file.duration_ms) + 34)) {
+        throw inputError(`${sourceFilename} does not cover the selected timeline range.`);
+      }
+      return { sourceFileId: fileId, kind: file.media_kind, sourceFilename, localStartMs: startMs - offsetMs, storagePath: file.storage_path };
+    });
+  }
+
   async createShort({ requestId, contentId, sourceFileId, trackId, trackRevision, analysisJobId, startMs, endMs, orientation,
-    captionStyle = "cartoonish" } = {}) {
+    captionStyle = "cartoonish", outputFileIds = [] } = {}) {
     if (!requestIdPattern.test(requestId ?? "") || ![contentId, sourceFileId, trackId, trackRevision].every((id) => Number.isSafeInteger(id) && id > 0)
       || !Number.isSafeInteger(startMs) || !Number.isSafeInteger(endMs) || startMs < 0 || endMs > ttlMs
       || !Number.isSafeInteger(analysisJobId) || analysisJobId < 1
       || endMs - startMs < 1000 || endMs - startMs > 480_000 || !["portrait", "landscape"].includes(orientation)) {
       throw inputError("Choose a timed speech track and a segment from 1 second to 8 minutes.");
     }
-    if (!["cartoonish", "guitar-string"].includes(captionStyle)) throw inputError("Choose a supported caption style.");
+    if (!["cartoonish", "guitar-string", "guitar-string-v2"].includes(captionStyle)) throw inputError("Choose a supported caption style.");
+    if (!Array.isArray(outputFileIds) || outputFileIds.length > 200 || new Set(outputFileIds).size !== outputFileIds.length
+      || !outputFileIds.every((id) => Number.isSafeInteger(id) && id > 0)) throw inputError("Choose valid audio and video outputs.");
     const options = { requestId, sourceFileId, trackId, trackRevision, analysisJobId, startMs, endMs, orientation, captionStyle };
     const find = () => this.database.prepare(`
       SELECT * FROM video_jobs WHERE renderer = 'remotion' AND template = ? AND content_id = ?
@@ -987,7 +1012,8 @@ export class DirectorExtractions {
     `).get(shortTemplate, contentId, requestId, requestId);
     const replay = (row) => {
       const previous = { captionStyle: "cartoonish", ...data(row) };
-      if (Object.entries(options).some(([field, value]) => previous[field] !== value)) {
+      if (Object.entries(options).some(([field, value]) => previous[field] !== value)
+        || JSON.stringify(previous.outputFileIds ?? []) !== JSON.stringify(outputFileIds)) {
         throw inputError("Another short render is active or this request ID was already used.", 409);
       }
       return publicJob(row);
@@ -1031,9 +1057,24 @@ export class DirectorExtractions {
     const prefix = `director/${currentPersonId()}/${contentId}/shorts/${requestId}`;
     const keys = { video: `${prefix}/captions.mov`, receipt: `${prefix}/result.json` };
     const expiresInSeconds = 36 * 60 * 60;
-    const [video, receipt, ...metrics] = await Promise.all([
+    const database = this.database;
+    const initial = outputFileIds.length ? database.prepare("SELECT primary_file_id, parent_content_id, director_json FROM content_items WHERE content_id = ?")
+      .get(contentId) : null;
+    const clips = this.captionClipSources(contentId, sourceFileId, outputFileIds, startMs, endMs, JSON.parse(initial?.director_json ?? "null"));
+    const clipRequests = clips.map(({ storagePath, ...clip }) => ({
+      ...clip, key: `${prefix}/clip-${clip.sourceFileId}.${clip.kind === "audio" ? "wav" : "mp4"}`,
+    }));
+    const [video, receipt, voiceUrl, signedClips, ...metrics] = await Promise.all([
       this.r2.signUpload(keys.video, { contentType: captionMime, expiresInSeconds }),
       this.r2.signUpload(keys.receipt, { contentType: "application/json", expiresInSeconds }),
+      this.r2.signDownload(prepared.files.audio.storage_path, { expiresInSeconds }),
+      Promise.all(clipRequests.map(async ({ sourceFileId: fileId, kind, localStartMs, key }, index) => {
+        const [sourceUrl, output] = await Promise.all([
+          this.r2.signDownload(clips[index].storagePath, { expiresInSeconds }),
+          this.r2.signUpload(key, { contentType: clipMime[kind], expiresInSeconds }),
+        ]);
+        return { sourceFileId: fileId, kind, localStartMs, sourceUrl, outputUrl: output.url };
+      })),
       ...(prepared.input.analysis.storage === "metadata" ? []
         : analysisTools.map((tool) => this.r2.signDownload(prepared.files[tool].storage_path, { expiresInSeconds }))),
     ]);
@@ -1051,15 +1092,18 @@ export class DirectorExtractions {
       }])),
     };
     const input = { ...options, version: 1, outputFormat: captionFormat,
+      voiceFileId: prepared.input.audioFileId, outputFileIds, clipRequests,
       sourceFilename: source.original_filename || `recording-${sourceFileId}.mp4`,
       captions, keys, providerEndpointId: worker.endpointId, requestedAtMs: this.now() };
     const now = new Date(input.requestedAtMs).toISOString();
-    const database = this.database;
     let id;
     database.exec("START TRANSACTION");
     try {
       const locked = database.prepare("SELECT primary_file_id, parent_content_id, director_json FROM content_items WHERE content_id = ? FOR UPDATE").get(contentId);
       if (Number(locked?.primary_file_id) !== sourceFileId) throw inputError("The current recording changed.", 409);
+      if (clips.length && JSON.stringify(clips) !== JSON.stringify(this.captionClipSources(
+        contentId, sourceFileId, outputFileIds, startMs, endMs, JSON.parse(locked.director_json ?? "null"),
+      ))) throw inputError("An output source changed. Reload Director and try again.", 409);
       if (locked.parent_content_id != null) {
         const range = JSON.parse(locked.director_json ?? "null")?.source;
         if (range && (startMs < range.startMs || endMs > range.endMs)) throw inputError("Choose a range within this clip.");
@@ -1080,15 +1124,16 @@ export class DirectorExtractions {
       `).get(shortTemplate, JSON.stringify(input), now, contentId);
       id = Number(row.video_job_id);
       const event = this.recordEvent(id, "requested", "Caption render requested", "queued",
-        { sourceFileId, trackId, trackRevision, analysisJobId, startMs, endMs, orientation, captionStyle }, sourceFileId, shortTemplate);
+        { sourceFileId, trackId, trackRevision, analysisJobId, startMs, endMs, orientation, captionStyle, outputFileIds }, sourceFileId, shortTemplate);
       database.prepare("UPDATE video_jobs SET request_event_id = ? WHERE video_job_id = ?").run(event, id);
       database.exec("COMMIT");
     } catch (error) {
       database.exec("ROLLBACK");
       throw error;
     }
-    return this.submit(id, input, { version: 1, task: "session.render-captions", requestId,
+    return this.submit(id, input, { version: 1, task: "session.render-caption-outputs", requestId,
       startMs, endMs, orientation, captionStyle, captions, outputUrls: { video: video.url, receipt: receipt.url },
+      voice: { sourceUrl: voiceUrl, offsetMs: audioStartMs }, clips: signedClips,
       analysis: { ...grid, audioStartMs, ...renderMetrics },
     }, shortTemplate, now, worker);
   }
@@ -1365,7 +1410,8 @@ export class DirectorExtractions {
   async receipt(input, transcription = false) {
     const object = await this.r2.stat(input.keys.receipt);
     if (!object) return null;
-    const maxBytes = !transcription && input.detectActivity ? (input.perVideoActivity ? 2 * 1024 ** 2 : 512 * 1024) : 16_384;
+    const maxBytes = transcription === "short" && input.voiceFileId ? 128 * 1024
+      : !transcription && input.detectActivity ? (input.perVideoActivity ? 2 * 1024 ** 2 : 512 * 1024) : 16_384;
     if (!Number.isInteger(object.byte_size) || object.byte_size < 1 || object.byte_size > maxBytes) {
       throw new Error("Invalid extraction receipt size.");
     }
@@ -1688,11 +1734,23 @@ export class DirectorExtractions {
   async finishShort(id, input, result) {
     const { width, height, durationMs, video } = result ?? {};
     const captionsOnly = input.outputFormat === captionFormat;
+    const requestedClips = input.clipRequests ?? [];
+    const clips = input.voiceFileId ? result?.clips : [];
+    const clipReceiptsMatch = Array.isArray(clips) && clips.length === requestedClips.length
+      && requestedClips.every(({ sourceFileId, kind }, index) => {
+        const clip = clips[index];
+        return clip?.sourceFileId === sourceFileId && Number.isSafeInteger(clip.durationMs)
+          && Math.abs(clip.durationMs - (input.endMs - input.startMs)) <= (kind === "audio" ? 34 : 150)
+          && Number.isSafeInteger(clip.bytes) && clip.bytes > 0 && clip.bytes <= maxCaptionBytes
+          && /^[a-f0-9]{64}$/u.test(clip.sha256 ?? "")
+          && (kind === "audio" || [clip.width, clip.height].every((size) => Number.isSafeInteger(size) && size > 0));
+      });
     const [expectedWidth, expectedHeight] = input.orientation === "portrait" ? [1080, 1620] : [1620, 1080];
     if (result?.version !== 1 || result.requestId !== input.requestId || result.startMs !== input.startMs || result.endMs !== input.endMs
       || width !== expectedWidth || height !== expectedHeight || !Number.isSafeInteger(durationMs)
       || Math.abs(durationMs - (input.endMs - input.startMs)) > (captionsOnly ? 34 : 150)
       || (captionsOnly && result.format !== captionFormat)
+      || (input.voiceFileId && result.hasVoice !== true) || !clipReceiptsMatch
       || !Number.isSafeInteger(video?.bytes) || video.bytes < 1
       || video.bytes > (captionsOnly ? maxCaptionBytes : 512 * 1024 ** 2 - 1)
       || !/^[a-f0-9]{64}$/u.test(video.sha256 ?? "")) {
@@ -1702,13 +1760,20 @@ export class DirectorExtractions {
     if (object?.byte_size !== video.bytes || (captionsOnly && object.mime_type !== captionMime)) {
       throw inputError("The rendered file could not be verified in R2.", 502);
     }
+    for (const [index, { key, kind }] of requestedClips.entries()) {
+      const object = await this.r2.stat(key);
+      if (object?.byte_size !== clips[index].bytes || object.mime_type !== clipMime[kind]) {
+        throw inputError("A matching clip could not be verified in R2.", 502);
+      }
+    }
     const database = this.database;
     database.exec("START TRANSACTION");
     try {
       const row = this.row(id, shortTemplate, true);
       if (!terminal.has(row.status)) {
         const stem = input.sourceFilename.replace(/\.mp4$/iu, "").slice(0, 175) || "recording";
-        const outputName = input.captionStyle === "guitar-string" ? "guitar-string-captions" : "captions";
+        const outputName = input.captionStyle === "guitar-string-v2" ? "guitar-string-v2-captions"
+          : input.captionStyle === "guitar-string" ? "guitar-string-captions" : "captions";
         const suffix = captionsOnly ? `${outputName}-${input.startMs}-${input.endMs}.mov` : `short-${input.startMs}-${input.endMs}.mp4`;
         const file = this.ledger.r2FileByKey(this.r2.bucket, input.keys.video) ?? this.ledger.registerFile({
           storagePath: input.keys.video, storageProvider: "r2", storageBucket: this.r2.bucket,
@@ -1716,11 +1781,28 @@ export class DirectorExtractions {
           sha256: video.sha256, byteSize: video.bytes, durationMs, width, height,
         });
         if (row.content_id != null) linkContentFile(database, row.content_id, file.fileId, "export");
+        const clipOutputs = requestedClips.map(({ sourceFileId, kind, sourceFilename, key }, index) => {
+          const clip = clips[index];
+          const base = sourceFilename.replace(/\.[^.]+$/u, "").slice(0, 170);
+          const filename = `${base}-clip-${input.startMs}-${input.endMs}.${kind === "audio" ? "wav" : "mp4"}`;
+          const output = this.ledger.r2FileByKey(this.r2.bucket, key) ?? this.ledger.registerFile({
+            storagePath: key, storageProvider: "r2", storageBucket: this.r2.bucket,
+            originalFilename: filename, mimeType: clipMime[kind], mediaKind: kind,
+            sha256: clip.sha256, byteSize: clip.bytes, durationMs: clip.durationMs,
+            ...(kind === "video" && { width: clip.width, height: clip.height }),
+          });
+          if (row.content_id != null) linkContentFile(database, row.content_id, output.fileId, "export");
+          return { fileId: output.fileId, sourceFileId, kind, filename };
+        });
+        if (clipOutputs.length) {
+          database.prepare("UPDATE video_jobs SET input_json = JSON_SET(input_json, '$.clipOutputs', JSON_EXTRACT(?, '$')) WHERE video_job_id = ?")
+            .run(JSON.stringify(clipOutputs), id);
+        }
         const now = new Date(this.now()).toISOString();
         database.prepare(`UPDATE video_jobs SET status = 'complete', output_file_id = ?, error_text = NULL,
           completed_at_utc = ?, updated_at_utc = ? WHERE video_job_id = ?`).run(file.fileId, now, now, id);
         this.recordEvent(id, "completed", captionsOnly ? "Caption overlay saved" : "3D speech short saved", "complete",
-          { fileId: file.fileId, sourceFileId: input.sourceFileId, startMs: input.startMs, endMs: input.endMs }, file.fileId, shortTemplate);
+          { fileId: file.fileId, sourceFileId: input.sourceFileId, startMs: input.startMs, endMs: input.endMs, clipOutputs }, file.fileId, shortTemplate);
       }
       const job = publicJob(this.row(id, shortTemplate));
       database.exec("COMMIT");

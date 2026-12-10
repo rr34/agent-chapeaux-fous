@@ -4,6 +4,7 @@ import { useApi } from "../hooks";
 import type { DirectorTrack } from "./DirectorMetadata";
 import type { VideoActivity } from "./DirectorExtraction";
 import type { useDirectorScreenOcrJobs } from "./DirectorScreenOcr";
+import type { DirectorVideoType } from "./DirectorShort";
 
 import { DirectorCleanup, type CleanupState, type TimelineFile, type KeyboardSyncJobs, type TimelineSources } from "./DirectorCleanup";
 
@@ -33,6 +34,8 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
   const [timelineHost, setTimelineHost] = useState<HTMLElement | null>(null);
   const [shortHost, setShortHost] = useState<HTMLDivElement | null>(null);
   const [renderHost, setRenderHost] = useState<HTMLDivElement | null>(null);
+  const [videoType, setVideoType] = useState<DirectorVideoType>("captions");
+  const includesCaptions = recordingId != null && videoType === "captions";
   const orientationHint = useId();
   useEffect(() => { if (sourceRevision) void reload(); }, [sourceRevision, reload]);
   const outputOptions = new Map<string, OutputOption>();
@@ -117,7 +120,8 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
     </section>
     {data && <DirectorCleanup key={recordingId} gpuRunning={gpuRunning} contentId={contentId} recordingId={recordingId}
       files={files} tracks={tracks} jobList={keyboardSyncJobs} screenOcrJobs={screenOcrJobs} videoActivity={videoActivity} timelineHost={timelineHost}
-      shortHost={shortHost} renderHost={renderHost} orientation={studio.orientation} settingsBusy={!loaded || busy}
+      shortHost={shortHost} renderHost={renderHost} videoType={videoType} setVideoType={setVideoType}
+      orientation={studio.orientation} outputFileIds={studio.outputFileIds ?? []} settingsBusy={!loaded || busy}
       sources={sources} extraction={extraction} gpu={gpu}
       keyboardId={syncTrackId} saved={data.plan?.studio}
       busy={busy} onSave={saveCleanup} onTracksSaved={onTracksSaved} onTrackDeleted={onTrackDeleted}
@@ -156,9 +160,16 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
             </select>
           </label>
         </div>
-        {selectedOutputs.length > 0 && <ul className="director-analysis-options" aria-label="Selected outputs">
+        {(includesCaptions || selectedOutputs.length > 0) && <ul className="director-analysis-options" aria-label="Output files and tracks">
+          {includesCaptions && <li>
+            <strong>Caption overlay</strong>
+            <span>Transparent ProRes 4444 MOV with recorded audio</span>
+          </li>}
           {selectedOutputs.map((option) => <li key={option.key}>
             <span>{option.kind} · {option.label} · #{option.id}</span>
+            <span className="director-status-note">{option.field === "outputFileIds"
+              ? videoType === "captions" ? `Matching ${option.kind === "Audio" ? "WAV" : "MP4"} clip` : "Matching clip"
+              : "Track export planned"}</span>
             <button type="button" className="button button--quiet" disabled={busy}
               aria-label={`Remove ${option.kind.toLowerCase()} output ${option.label}`}
               onClick={() => updateOutput(option, false)}>
@@ -166,7 +177,6 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
             </button>
           </li>)}
         </ul>}
-        <p className="object-editor-note">Selected files and tracks are saved for future exports.</p>
       </fieldset>
       <div className="director-actions">
         <button type="button" className="button button--quiet" disabled={!loaded || busy} onClick={() => void save()}>

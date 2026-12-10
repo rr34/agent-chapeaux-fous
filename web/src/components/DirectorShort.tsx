@@ -8,9 +8,11 @@ import type { DirectorTrack } from "./DirectorMetadata";
 
 export type ShortRange = [number | null, number | null];
 export type SetSelectionPoint = (edge: 0 | 1, time?: number | null) => void;
+export type DirectorVideoType = "captions" | "highlight-reel";
 const captionStyles = {
   cartoonish: "Cartoonish First Pass",
-  "guitar-string": "Spinning Guitar String of Communication",
+  "guitar-string": "Spinning Guitar String of Communication V1",
+  "guitar-string-v2": "Spinning Guitar String of Communication V2",
 };
 type CaptionStyle = keyof typeof captionStyles;
 type ShortJob = {
@@ -18,6 +20,7 @@ type ShortJob = {
   status: "preparing" | "rendering" | "complete" | "error" | "cancelled"; error: string | null;
   outputFormat: "mp4" | "prores-4444-alpha";
   captionStyle: CaptionStyle;
+  clipOutputs?: { fileId: number; sourceFileId: number; kind: "audio" | "video"; filename: string }[];
 };
 export const analyzers = { ffmpeg: "FFmpeg", scipy: "SciPy", librosa: "librosa", analyserNode: "AnalyserNode" };
 type AnalysisTool = keyof typeof analyzers;
@@ -38,13 +41,15 @@ export function useDirectorAudioAnalysisJobs(contentId: number, enabled: boolean
   return useApi<{ configured: boolean; jobs: AnalysisJob[] }>(enabled ? `${analysisEndpoint}?contentId=${contentId}` : null);
 }
 
-export function DirectorShort({ contentId, recordingId, duration, position, range, setRange, tracks, seek, onSaved, analysisList, harmonyList, controlsHost, renderHost, orientation, settingsBusy, hasSelectedTranscripts, onPlaceTranscripts, placementBusy, gpuRunning }: {
+export function DirectorShort({ contentId, recordingId, duration, position, range, setRange, tracks, seek, onSaved, analysisList, harmonyList, controlsHost, renderHost, videoType, setVideoType, orientation, outputFileIds, settingsBusy, hasSelectedTranscripts, onPlaceTranscripts, placementBusy, gpuRunning }: {
   contentId: number; recordingId: number; duration: number; position: number; range: ShortRange;
   setRange: (range: ShortRange) => void;
   tracks: DirectorTrack[];
   seek: (microseconds: number) => void; onSaved: () => Promise<void>;
   controlsHost: HTMLDivElement | null; renderHost: HTMLDivElement | null;
+  videoType: DirectorVideoType; setVideoType: (value: DirectorVideoType) => void;
   orientation: "portrait" | "landscape"; settingsBusy: boolean;
+  outputFileIds: number[];
   hasSelectedTranscripts: boolean; onPlaceTranscripts: () => Promise<void>; placementBusy: boolean; gpuRunning: boolean;
   analysisList: ReturnType<typeof useDirectorAudioAnalysisJobs>; harmonyList: ReturnType<typeof useDirectorHarmonyJobs>;
 }) {
@@ -63,7 +68,6 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
   const jobs = data?.jobs ?? [];
   const active = jobs.find(pending);
   const update = useApi<{ job: ShortJob }>(active ? `${endpoint}/${active.id}` : null, 5000);
-  const [videoType, setVideoType] = useState<"captions" | "highlight-reel">("captions");
   const [captionStyle, setCaptionStyle] = useState<CaptionStyle>("cartoonish");
   const [trackId, setTrackId] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -176,7 +180,8 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
   async function render() {
     if (!canRender) return;
     const input = { contentId, sourceFileId: recordingId, trackId: track.id, trackRevision: track.revision,
-      startMs: Math.round(start / 1000), endMs: Math.round(end / 1000), orientation, captionStyle, analysisJobId: renderAnalysis.id };
+      startMs: Math.round(start / 1000), endMs: Math.round(end / 1000), orientation, captionStyle, outputFileIds,
+      analysisJobId: renderAnalysis.id };
     const key = JSON.stringify(input);
     if (request.current?.key !== key) request.current = { key, requestId: crypto.randomUUID() };
     setFailure("");
@@ -265,16 +270,13 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
             <option value="highlight-reel">Livestream highlight reel · Planned</option>
           </select></label>
           {videoType === "captions" && <label>Caption style<select value={captionStyle} onChange={(event) =>
-            setCaptionStyle(event.target.value === "guitar-string" ? "guitar-string" : "cartoonish")}>
+            setCaptionStyle(event.target.value as CaptionStyle)}>
             {Object.entries(captionStyles).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select></label>}
         </div>
         {videoType === "highlight-reel" ? <p className="object-editor-note">
           Uses the entire current video to assemble a sequence of short highlight clips.
         </p> : <>
-          <p className="object-editor-note">
-            Captions export as a transparent ProRes 4444 MOV. Matching audio and video exports are planned.
-          </p>
           {tracks.length > 0 && <div className="director-actions">
             <label>Speech transcript<select value={track?.id ?? ""} onChange={(event) => setTrackId(Number(event.target.value))}>
               {tracks.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
@@ -310,6 +312,10 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
                   onClick={() => setPreview(preview === job.id ? null : job.id)}>{preview === job.id ? "Hide short" : "Preview short"}</button>
                 <a href={`/api/files/${job.outputFileId}/download`}>Download MP4</a>
               </>)}
+              {job.clipOutputs?.map(({ sourceFileId, fileId, kind, filename }) =>
+                <a key={sourceFileId} href={`/api/files/${fileId}/download`} title={filename}>
+                  Download {kind === "audio" ? "WAV" : "MP4"} · {filename}
+                </a>)}
             </div>
             {preview === job.id && job.outputFileId != null && <video controls playsInline preload="metadata" aria-label="Rendered short"
               src={`/api/files/${job.outputFileId}/preview`} />}

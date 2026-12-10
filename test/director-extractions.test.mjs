@@ -471,10 +471,19 @@ test("short render uses saved analysis, takes corrected words from the selected 
     runpod: { endpointId: "cpu", async submit(spec) { submissions.push(spec); return { id: "run-1" }; } },
     tracks: { read: () => track },
     ledger: {
-      file: (id) => ({ original_filename: "recording.mp4", storage_provider: "r2", storage_bucket: "test",
-        storage_path: `file-${id}`, media_kind: "video", mime_type: "video/mp4", duration_ms: 800_000 }),
+      file: (id) => ({ original_filename: id === 50 ? "voice.wav" : id === 43 ? "face.mp4" : "recording.mp4",
+        storage_provider: "r2", storage_bucket: "test", storage_path: `file-${id}`, duration_ms: 800_000,
+        media_kind: id === 50 ? "audio" : "video", mime_type: id === 50 ? "audio/wav" : "video/mp4" }),
       r2FileByKey: () => null,
       registerFile: ({ durationMs, width, height, originalFilename, mimeType }) => {
+        if (originalFilename.startsWith("voice-clip")) {
+          assert.deepEqual([durationMs, mimeType, width, height], [3000, "audio/wav", undefined, undefined]);
+          return { fileId: 23 };
+        }
+        if (originalFilename.startsWith("face-clip")) {
+          assert.deepEqual([durationMs, mimeType, width, height], [3000, "video/mp4", 1280, 720]);
+          return { fileId: 24 };
+        }
         assert.deepEqual([durationMs, width, height], [3000, 1080, 1620]);
         assert.equal(originalFilename, legacyExport ? "recording-short-8500-11500.mp4" : "recording-captions-8500-11500.mov");
         assert.equal(mimeType, legacyExport ? "video/mp4" : "video/quicktime");
@@ -487,13 +496,22 @@ test("short render uses saved analysis, takes corrected words from the selected 
         return { url: key };
       },
       stat: async (key) => key.endsWith("result.json") ? { byte_size: receipt.length }
-        : { byte_size: 1200, mime_type: key.endsWith(".mov") ? "video/quicktime" : "video/mp4" },
+        : { byte_size: 1200, mime_type: key.endsWith(".mov") ? "video/quicktime" : key.endsWith(".wav") ? "audio/wav" : "video/mp4" },
       open: async () => [receipt],
     },
     store: { requireReady: () => ({
       exec() {},
       prepare(sql) {
         return {
+          all() {
+            if (sql.includes("SELECT file_id FROM content_files_join")) return [{ file_id: 42 }, { file_id: 43 }, { file_id: 50 }];
+            if (sql.includes("SELECT template, output_file_id, input_json")) {
+              return [{ template: "director-extraction-v1", output_file_id: 43, input_json: JSON.stringify({
+                sourceFileId: 42, audioFileId: 50, timing: { videoStartMs: 250, audioStartMs: 1000 },
+              }) }];
+            }
+            throw new Error(sql);
+          },
           get(...values) {
             if (sql.includes("FROM content_items")) return { primary_file_id: 42 };
             if (sql.includes("SELECT original_text FROM content_metadata_tracks")) {
@@ -507,7 +525,9 @@ test("short render uses saved analysis, takes corrected words from the selected 
             return job;
           },
           run(...values) {
-            if (sql.includes("SET input_json")) Object.assign(job, { input_json: values[0], status: "rendering" });
+            if (sql.includes("'$.clipOutputs'")) {
+              job.input_json = JSON.stringify({ ...JSON.parse(job.input_json), clipOutputs: JSON.parse(values[0]) });
+            } else if (sql.includes("SET input_json")) Object.assign(job, { input_json: values[0], status: "rendering" });
             if (sql.includes("SET status = 'complete'")) Object.assign(job, { output_file_id: values[0], status: "complete" });
             if (sql.includes("INSERT INTO content_files_join")) links.push(values);
             return { changes: 1 };
@@ -533,11 +553,14 @@ test("short render uses saved analysis, takes corrected words from the selected 
   const readJob = service.row.bind(service);
   service.row = (id, kind, lock) => id === 18 ? service.audioAnalysisRows(42, id)[0] : readJob(id, kind, lock);
   const input = { requestId, contentId: 4, trackId: 8, trackRevision: 3, sourceFileId: 42, analysisJobId: 18,
-    startMs: 8500, endMs: 11_500, orientation: "portrait" };
+    startMs: 8500, endMs: 11_500, orientation: "portrait", outputFileIds: [50, 43] };
   assert.equal((await service.createShort(input)).status, "rendering");
   assert.equal((await service.createShort(input)).id, 9);
   assert.equal(submissions.length, 1);
-  assert.equal(submissions[0].task, "session.render-captions");
+  assert.equal(submissions[0].task, "session.render-caption-outputs");
+  assert.deepEqual(submissions[0].voice, { sourceUrl: "signed-file-50", offsetMs: 1000 });
+  assert.deepEqual(submissions[0].clips.map(({ sourceFileId, kind, localStartMs }) => [sourceFileId, kind, localStartMs]),
+    [[50, "audio", 7500], [43, "video", 8250]]);
   assert.equal(submissions[0].captionStyle, "cartoonish");
   assert.match(submissions[0].outputUrls.video, /\/captions\.mov$/u);
   assert.equal(submissions[0].sourceUrl, undefined);
@@ -547,16 +570,23 @@ test("short render uses saved analysis, takes corrected words from the selected 
     { startMs: 0, endMs: 500, text: "First" }, { startMs: 500, endMs: 1500, text: "set" },
     { startMs: 1500, endMs: 2500, text: "up" }, { startMs: 2500, endMs: 3000, text: "system" },
   ]);
+  const artifact = { bytes: 1200, sha256: "a".repeat(64) };
   receipt = Buffer.from(JSON.stringify({ version: 1, requestId, startMs: 8500, endMs: 11_500, format: "prores-4444-alpha",
-    durationMs: 3000, width: 1080, height: 1620, video: { bytes: 1200, sha256: "a".repeat(64) } }));
+    durationMs: 3000, width: 1080, height: 1620, video: artifact, hasVoice: true, clips: [
+      { ...artifact, sourceFileId: 50, durationMs: 3000 }, { ...artifact, sourceFileId: 43, durationMs: 3000, width: 1280, height: 720 },
+    ] }));
   assert.equal((await service.status(9, "short")).outputFileId, 22);
   assert.equal((await service.status(9, "short")).status, "complete");
   assert.equal((await service.status(9, "short")).outputFormat, "prores-4444-alpha");
-  assert.deepEqual(links, [[4, 22, "export"]]);
+  assert.deepEqual((await service.status(9, "short")).clipOutputs.map(({ fileId, sourceFileId }) => [fileId, sourceFileId]), [[23, 50], [24, 43]]);
+  assert.deepEqual(links, [[4, 22, "export"], [4, 23, "export"], [4, 24, "export"]]);
 
   legacyExport = true;
   const legacyInput = JSON.parse(job.input_json);
   delete legacyInput.outputFormat;
+  delete legacyInput.voiceFileId;
+  delete legacyInput.clipRequests;
+  delete legacyInput.clipOutputs;
   legacyInput.keys.video = legacyInput.keys.video.replace(/captions\.mov$/u, "video.mp4");
   job = { ...job, input_json: JSON.stringify(legacyInput), status: "rendering", output_file_id: null };
   const legacyReceipt = JSON.parse(receipt);
@@ -575,10 +605,10 @@ test("short render uses saved analysis, takes corrected words from the selected 
   job = null;
   const longSelection = { ...input, endMs: input.startMs + 480_000 };
   await assert.rejects(service.createShort({ ...longSelection, endMs: longSelection.endMs + 1 }), /8 minutes/);
-  const guitarJob = await service.createShort({ ...longSelection, captionStyle: "guitar-string" });
+  const guitarJob = await service.createShort({ ...longSelection, captionStyle: "guitar-string-v2" });
   assert.equal(guitarJob.status, "rendering");
-  assert.equal(guitarJob.captionStyle, "guitar-string");
-  assert.equal(submissions[2].captionStyle, "guitar-string");
+  assert.equal(guitarJob.captionStyle, "guitar-string-v2");
+  assert.equal(submissions[2].captionStyle, "guitar-string-v2");
   assert.equal(submissions[2].endMs - submissions[2].startMs, 480_000);
   await assert.rejects(service.createShort(longSelection), { statusCode: 409 });
 });

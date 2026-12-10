@@ -4467,10 +4467,11 @@ export class OrganizerStore {
         SELECT video_job_id FROM video_jobs WHERE content_id = ? AND status IN ('queued', 'preparing', 'rendering')
           AND (? IN (JSON_VALUE(input_json, '$.sourceFileId'), JSON_VALUE(input_json, '$.screenFileId'),
             JSON_VALUE(input_json, '$.audioFileId'), JSON_VALUE(input_json, '$.audioSource.fileId'),
-            JSON_VALUE(input_json, '$.keyboardSync.audioFileId'))
+            JSON_VALUE(input_json, '$.keyboardSync.audioFileId'), JSON_VALUE(input_json, '$.voiceFileId'))
+            OR JSON_CONTAINS(JSON_EXTRACT(input_json, '$.outputFileIds'), JSON_ARRAY(?))
             OR JSON_VALUE(input_json, '$.keyboardSync.trackId') IN (SELECT track_id FROM content_metadata_tracks WHERE file_id = ?))
         LIMIT 1
-      `).get(id, fileId, fileId)) throw new OrganizerInputError("Wait for processing of this source to finish before deleting it.", 409);
+      `).get(id, fileId, fileId, fileId)) throw new OrganizerInputError("Wait for processing of this source to finish before deleting it.", 409);
       const recordingId = clock === fileId ? null : clock;
       this.database.prepare("DELETE FROM content_files_join WHERE content_id = ? AND file_id = ?").run(id, fileId);
       if (plan) {

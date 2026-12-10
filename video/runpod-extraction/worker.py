@@ -823,14 +823,87 @@ def publish_short(export, video_url, receipt_url, mime, report):
     return report
 
 
+def cut_caption_media(source, output, start_ms, duration_ms, kind, delay_ms=None):
+    is_video = kind == "video"
+    if is_video:
+        encoding = ["-map", "0:v:0", "-map", "0:a:0?", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+                    "-vf", "scale=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p",
+                    "-af", "aresample=async=1:first_pts=0", "-c:a", "aac", "-movflags", "+faststart"]
+    else:
+        audio_filter = "aresample=async=1:first_pts=0"
+        if delay_ms is not None:
+            audio_filter += f",adelay={delay_ms}:all=1,apad"
+        encoding = ["-map", "0:a:0", "-af", audio_filter, "-c:a", "pcm_s16le"]
+    protocols = "http,tcp" if str(source).startswith("http://") else "file,pipe"
+    subprocess.run([
+        os.environ.get("FFMPEG", "ffmpeg"), "-nostdin", "-hide_banner", "-v", "error",
+        "-protocol_whitelist", protocols, "-rw_timeout", "120000000",
+        "-ss", str(start_ms / 1000), "-i", str(source), "-t", str(duration_ms / 1000), *encoding, str(output),
+    ], check=True, capture_output=True, timeout=10 * 60)
+
+
+def mux_caption_voice(silent, voice, output):
+    subprocess.run([
+        os.environ.get("FFMPEG", "ffmpeg"), "-nostdin", "-hide_banner", "-v", "error",
+        "-protocol_whitelist", "file,pipe", "-i", str(silent), "-i", str(voice),
+        "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "pcm_s16le", "-movflags", "+faststart", str(output),
+    ], check=True, capture_output=True, timeout=10 * 60)
+
+
+def caption_output_sources(spec):
+    voice = spec.get("voice")
+    clips = spec.get("clips")
+    if (not isinstance(voice, dict) or type(voice.get("offsetMs")) is not int or abs(voice["offsetMs"]) > 86_400_000
+            or not isinstance(clips, list) or len(clips) > 200):
+        raise ExtractionError("Invalid caption export sources.")
+    voice_url = r2_url(voice.get("sourceUrl"))
+    for clip in clips:
+        if (not isinstance(clip, dict) or type(clip.get("sourceFileId")) is not int or clip["sourceFileId"] < 1
+                or clip.get("kind") not in ("audio", "video") or type(clip.get("localStartMs")) is not int
+                or not 0 <= clip["localStartMs"] <= 172_800_000):
+            raise ExtractionError("Invalid matching clip source.")
+        r2_url(clip.get("sourceUrl"))
+        r2_url(clip.get("outputUrl"))
+    if len({clip["sourceFileId"] for clip in clips}) != len(clips):
+        raise ExtractionError("Matching clip sources must be unique.")
+    return voice_url, voice["offsetMs"], clips
+
+
+def publish_matching_clips(clips, root, duration):
+    receipts = []
+    for clip in clips:
+        video = clip["kind"] == "video"
+        extension, mime = ("mp4", "video/mp4") if video else ("wav", "audio/wav")
+        target = root / f'clip-{clip["sourceFileId"]}.{extension}'
+        try:
+            with seekable_recording(clip["sourceUrl"]) as source:
+                cut_caption_media(source, target, clip["localStartMs"], duration, clip["kind"])
+        except (OSError, subprocess.SubprocessError):
+            raise ExtractionError(f'Could not cut matching clip from file #{clip["sourceFileId"]}.') from None
+        picture, sound, actual_duration, _ = media_probe(target)
+        if not (picture if video else sound) or abs(actual_duration - duration) > (150 if video else 34):
+            raise ExtractionError(f'File #{clip["sourceFileId"]} did not cover the selected timeline range.')
+        receipt = {"sourceFileId": clip["sourceFileId"], "bytes": target.stat().st_size,
+                   "sha256": digest(target), "durationMs": actual_duration}
+        if video:
+            receipt.update({"width": picture["width"], "height": picture["height"]})
+        put(clip["outputUrl"], target, mime)
+        receipts.append(receipt)
+        target.unlink()
+    return receipts
+
+
 def render_caption_overlay(spec):
     request_id, start, end, orientation, words = short_render_request(spec)
     style = spec.get("captionStyle")
-    if style not in ("cartoonish", "guitar-string"):
+    if style not in ("cartoonish", "guitar-string", "guitar-string-v2"):
         raise ExtractionError("Unknown caption style.")
     output = spec.get("outputUrls") or {}
     video_url, receipt_url = (r2_url(output.get(key)) for key in ("video", "receipt"))
     duration = end - start
+    with_media = spec.get("task") == "session.render-caption-outputs"
+    if with_media:
+        voice_url, voice_offset, clip_specs = caption_output_sources(spec)
     captions = short_render_captions(words, duration, duration)
     try:
         features = clip_audio_features(spec["analysis"], start, duration)
@@ -841,19 +914,37 @@ def render_caption_overlay(spec):
         staged, rendered = root / "input", root / "output"
         staged.mkdir()
         rendered.mkdir()
+        if with_media:
+            voice = root / "voice.wav"
+            try:
+                with seekable_recording(voice_url) as source:
+                    cut_caption_media(source, voice, max(0, start - voice_offset), duration, "audio", max(0, voice_offset - start))
+            except (OSError, subprocess.SubprocessError):
+                raise ExtractionError("Could not cut the recorded voice for the caption MOV.") from None
         run_session_renderer(staged, rendered, {
             "version": 1, "task": "session.render-captions", "captionStyle": style,
             "orientation": orientation, "durationMs": duration, "captions": captions, "audioFeatures": features,
         })
         export = rendered / "captions.mov"
+        if with_media:
+            silent = export
+            export = rendered / "captions-with-voice.mov"
+            try:
+                mux_caption_voice(silent, voice, export)
+            except (OSError, subprocess.SubprocessError):
+                raise ExtractionError("Could not add recorded voice to the caption MOV.") from None
+            silent.unlink()
         picture, sound, rendered_duration, _ = media_probe(export)
-        if (not picture or sound or picture.get("codec_name") != "prores" or picture.get("codec_tag_string") != "ap4h"
+        if (not picture or bool(sound) != with_media or picture.get("codec_name") != "prores" or picture.get("codec_tag_string") != "ap4h"
                 or not re.fullmatch(r"yuva444p(?:10|12|16)le", picture.get("pix_fmt", ""))):
-            raise ExtractionError("The caption render did not contain a silent ProRes 4444 video with alpha.")
-        return publish_short(export, video_url, receipt_url, "video/quicktime", {
+            raise ExtractionError("The caption render did not match the ProRes 4444 alpha and audio settings.")
+        report = {
             "version": 1, "requestId": request_id, "startMs": start, "endMs": end, "durationMs": rendered_duration,
             "width": picture["width"], "height": picture["height"], "format": "prores-4444-alpha",
-        })
+        }
+        if with_media:
+            report.update({"hasVoice": True, "clips": publish_matching_clips(clip_specs, root, duration)})
+        return publish_short(export, video_url, receipt_url, "video/quicktime", report)
 
 
 def render_short(spec):
@@ -930,7 +1021,7 @@ def handler(event):
             return run_extraction(spec)
         if task == "session.render-3d-short":
             return render_short(spec)
-        if task == "session.render-captions":
+        if task in ("session.render-captions", "session.render-caption-outputs"):
             return render_caption_overlay(spec)
         if task == "session.analyze-audio":
             return run_audio_analysis(spec)
