@@ -158,7 +158,7 @@ function publicJob(row, includeActivityRanges = true) {
   if (row.template === syncTemplate) return publicSyncJob(row);
   if (row.template === shortTemplate) return { ...common, startMs: input.startMs, endMs: input.endMs,
     orientation: input.orientation, trackId: input.trackId, trackRevision: input.trackRevision, outputFileId: outputId,
-    analysisJobId: input.analysisJobId ?? null, outputFormat: input.outputFormat ?? "mp4" };
+    analysisJobId: input.analysisJobId ?? null, outputFormat: input.outputFormat ?? "mp4", captionStyle: input.captionStyle ?? "cartoonish" };
   if (row.template === screenOcrTemplate) return { ...common, screenFileId: input.screenFileId, sourceOffsetMs: input.sourceOffsetMs,
     result: input.ocr ? { snapshots: input.ocr.snapshots, pages: input.ocr.pages } : null, runpod: input.runpod ?? null };
   if (row.template === harmonyTemplate) return { ...common, startMs: input.startMs, endMs: input.endMs,
@@ -978,7 +978,7 @@ export class DirectorExtractions {
       || endMs - startMs < 1000 || endMs - startMs > 480_000 || !["portrait", "landscape"].includes(orientation)) {
       throw inputError("Choose a timed speech track and a segment from 1 second to 8 minutes.");
     }
-    if (captionStyle !== "cartoonish") throw inputError("Choose a supported caption style.");
+    if (!["cartoonish", "guitar-string"].includes(captionStyle)) throw inputError("Choose a supported caption style.");
     const options = { requestId, sourceFileId, trackId, trackRevision, analysisJobId, startMs, endMs, orientation, captionStyle };
     const find = () => this.database.prepare(`
       SELECT * FROM video_jobs WHERE renderer = 'remotion' AND template = ? AND content_id = ?
@@ -1708,7 +1708,8 @@ export class DirectorExtractions {
       const row = this.row(id, shortTemplate, true);
       if (!terminal.has(row.status)) {
         const stem = input.sourceFilename.replace(/\.mp4$/iu, "").slice(0, 175) || "recording";
-        const suffix = captionsOnly ? `captions-${input.startMs}-${input.endMs}.mov` : `short-${input.startMs}-${input.endMs}.mp4`;
+        const outputName = input.captionStyle === "guitar-string" ? "guitar-string-captions" : "captions";
+        const suffix = captionsOnly ? `${outputName}-${input.startMs}-${input.endMs}.mov` : `short-${input.startMs}-${input.endMs}.mp4`;
         const file = this.ledger.r2FileByKey(this.r2.bucket, input.keys.video) ?? this.ledger.registerFile({
           storagePath: input.keys.video, storageProvider: "r2", storageBucket: this.r2.bucket,
           originalFilename: `${stem}-${suffix}`, mimeType: captionsOnly ? captionMime : "video/mp4", mediaKind: "video",

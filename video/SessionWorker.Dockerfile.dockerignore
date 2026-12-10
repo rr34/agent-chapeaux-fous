@@ -8,3 +8,5 @@
 !video/src/session-remotion/
 !video/src/session-remotion/index.jsx
 !video/src/session-remotion/SpeechWords.jsx
+!video/src/session-remotion/GuitarStringCaption.jsx
+!video/src/session-remotion/guitar-string-motion.mjs

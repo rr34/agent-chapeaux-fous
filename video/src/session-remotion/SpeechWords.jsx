@@ -9,6 +9,12 @@ const points = 100;
 const wordHeight = 1.4;
 const accents = [0x68dec6, 0x86cafa, 0xffbd7e];
 
+export function createSpeechWordGeometry(word) {
+  const geometry = new TextGeometry(word, { font, size: wordHeight, depth: 0.25,
+    curveSegments: 5, bevelEnabled: true, bevelThickness: 0.04, bevelSize: 0.035, bevelSegments: 2 });
+  return geometry.center();
+}
+
 export function SpeechWords({ width, height, word, wordIndex, ageMs, energy, brightness, pitch, onset, frame, decorations }) {
   const canvas = useRef(null);
   const graphics = useRef(null);
@@ -55,9 +61,7 @@ export function SpeechWords({ width, height, word, wordIndex, ageMs, energy, bri
     if (word && graphics.current.text !== word) {
       graphics.current.text = word;
       letters.geometry.dispose();
-      letters.geometry = new TextGeometry(word, { font, size: wordHeight, depth: 0.25,
-        curveSegments: 5, bevelEnabled: true, bevelThickness: 0.04, bevelSize: 0.035, bevelSegments: 2 });
-      letters.geometry.center();
+      letters.geometry = createSpeechWordGeometry(word);
       const box = letters.geometry.boundingBox;
       const wordWidth = box.max.x - box.min.x;
       graphics.current.fit = Math.min(1, (viewWidth - 1) / Math.max(1, wordWidth));

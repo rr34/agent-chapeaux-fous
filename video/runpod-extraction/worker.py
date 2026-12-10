@@ -826,7 +826,7 @@ def publish_short(export, video_url, receipt_url, mime, report):
 def render_caption_overlay(spec):
     request_id, start, end, orientation, words = short_render_request(spec)
     style = spec.get("captionStyle")
-    if style != "cartoonish":
+    if style not in ("cartoonish", "guitar-string"):
         raise ExtractionError("Unknown caption style.")
     output = spec.get("outputUrls") or {}
     video_url, receipt_url = (r2_url(output.get(key)) for key in ("video", "receipt"))

@@ -141,7 +141,7 @@ async function speechLevels(source, input, ffmpeg) {
 }
 
 export function normalizeCaptionRender(manifest) {
-  if (manifest.captionStyle !== "cartoonish") throw new Error("Unknown caption style.");
+  if (!["cartoonish", "guitar-string"].includes(manifest.captionStyle)) throw new Error("Unknown caption style.");
   const durationMs = millisecond(manifest.durationMs, "Caption duration", 1000, 480_000);
   const input = normalizeSessionRender({
     title: "Captions", style: "speech-3d", orientation: manifest.orientation,

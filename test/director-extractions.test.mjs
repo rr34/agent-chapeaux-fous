@@ -575,8 +575,12 @@ test("short render uses saved analysis, takes corrected words from the selected 
   job = null;
   const longSelection = { ...input, endMs: input.startMs + 480_000 };
   await assert.rejects(service.createShort({ ...longSelection, endMs: longSelection.endMs + 1 }), /8 minutes/);
-  assert.equal((await service.createShort(longSelection)).status, "rendering");
+  const guitarJob = await service.createShort({ ...longSelection, captionStyle: "guitar-string" });
+  assert.equal(guitarJob.status, "rendering");
+  assert.equal(guitarJob.captionStyle, "guitar-string");
+  assert.equal(submissions[2].captionStyle, "guitar-string");
   assert.equal(submissions[2].endMs - submissions[2].startMs, 480_000);
+  await assert.rejects(service.createShort(longSelection), { statusCode: 409 });
 });
 
 test("new jobs route to CPU or GPU and persist the endpoint selected at submission", async () => {

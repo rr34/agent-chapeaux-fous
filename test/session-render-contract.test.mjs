@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { normalizeCaptionRender, normalizeSessionRender } from "../video/src/session-render-worker.mjs";
 import { keyboardClockMapping, lastCueAt, sessionFrames } from "../video/src/session-timeline.mjs";
+import { captionAudioAt, driftMs, guitarStringPoint, guitarStringWordsAt, transferMs } from "../video/src/session-remotion/guitar-string-motion.mjs";
 
 test("two keyboard anchors preserve the offset and apply drift across a long take", () => {
   const anchor = (keyboardMs, sourceMs) => ({ keyboardMs, sourceMs });
@@ -54,6 +55,27 @@ test("caption overlays start at zero and cover the selection without production 
   assert.deepEqual(sessionFrames(input), { start: 0, body: 14_400, opening: 0, credits: 0 });
   assert.equal(input.captions[0].startMs, 250);
   assert.equal(input.captions[0].endMs, 950);
+  assert.equal(normalizeCaptionRender({ ...manifest, captionStyle: "guitar-string" }).captionStyle, "guitar-string");
   assert.throws(() => normalizeCaptionRender({ ...manifest, durationMs: 480_001 }), /480000/);
   assert.throws(() => normalizeCaptionRender({ ...manifest, captionStyle: "future" }), /Unknown caption style/);
+});
+
+test("guitar string captions pop in, travel behind the next words, and fade in the distance", () => {
+  const captions = [{ startMs: 200, endMs: 500, text: "First" }, { startMs: 450, endMs: 700, text: "Next" }];
+  assert.deepEqual(guitarStringWordsAt(captions, 0), []);
+  assert.equal(guitarStringWordsAt(captions, 220)[0].mix, 0);
+  const [moving, entering] = guitarStringWordsAt(captions, 450 + transferMs / 2);
+  assert.equal(moving.mix, 0.5);
+  assert.equal(entering.mix, 0);
+  const [leading, trailing] = guitarStringWordsAt(captions, 1250);
+  assert.equal(leading.mix, 1);
+  assert(leading.progress > trailing.progress);
+  const quiet = captionAudioAt([], 1250, 30);
+  const loud = captionAudioAt(Array.from({ length: 38 }, () => [0.9, 0.8, 0.2, 0.5]), 1250, 30);
+  const near = guitarStringPoint(0, 1250, quiet);
+  const far = guitarStringPoint(1, 1250, quiet);
+  assert(near.x < 0 && near.y < 0 && far.x > 0 && far.y > 0 && far.depth > near.depth);
+  assert.notDeepEqual(guitarStringPoint(0.5, 1250, loud), guitarStringPoint(0.5, 1250, quiet));
+  assert(guitarStringWordsAt(captions, 450 + transferMs + driftMs - 200)[0].opacity < 1);
+  assert.deepEqual(guitarStringWordsAt(captions, 700 + transferMs + driftMs), []);
 });

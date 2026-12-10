@@ -8,10 +8,16 @@ import type { DirectorTrack } from "./DirectorMetadata";
 
 export type ShortRange = [number | null, number | null];
 export type SetSelectionPoint = (edge: 0 | 1, time?: number | null) => void;
+const captionStyles = {
+  cartoonish: "Cartoonish First Pass",
+  "guitar-string": "Spinning Guitar String of Communication",
+};
+type CaptionStyle = keyof typeof captionStyles;
 type ShortJob = {
   id: number; sourceFileId: number; startMs: number; endMs: number; outputFileId: number | null;
   status: "preparing" | "rendering" | "complete" | "error" | "cancelled"; error: string | null;
   outputFormat: "mp4" | "prores-4444-alpha";
+  captionStyle: CaptionStyle;
 };
 export const analyzers = { ffmpeg: "FFmpeg", scipy: "SciPy", librosa: "librosa", analyserNode: "AnalyserNode" };
 type AnalysisTool = keyof typeof analyzers;
@@ -58,7 +64,7 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
   const active = jobs.find(pending);
   const update = useApi<{ job: ShortJob }>(active ? `${endpoint}/${active.id}` : null, 5000);
   const [videoType, setVideoType] = useState<"captions" | "highlight-reel">("captions");
-  const [captionStyle, setCaptionStyle] = useState<"cartoonish" | "guitar-string">("cartoonish");
+  const [captionStyle, setCaptionStyle] = useState<CaptionStyle>("cartoonish");
   const [trackId, setTrackId] = useState(0);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
@@ -76,8 +82,7 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
   const [start, end] = range;
   const validRange = start != null && end != null && start >= 0 && end > start && end <= duration;
   const renderable = validRange && end - start >= second && end - start <= 480 * second;
-  const cartoonish = videoType === "captions" && captionStyle === "cartoonish";
-  const canRender = cartoonish && renderable && track && renderAnalysis && !active && !busy && !settingsBusy && data?.configured;
+  const canRender = videoType === "captions" && renderable && track && renderAnalysis && !active && !busy && !settingsBusy && data?.configured;
   const musicEnd = Math.round(duration / 1000);
   const musicRange = musicEnd >= 1000 && duration < 480 * second;
   const musicKey = `0:${musicEnd}`;
@@ -261,8 +266,7 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
           </select></label>
           {videoType === "captions" && <label>Caption style<select value={captionStyle} onChange={(event) =>
             setCaptionStyle(event.target.value === "guitar-string" ? "guitar-string" : "cartoonish")}>
-            <option value="cartoonish">Cartoonish First Pass</option>
-            <option value="guitar-string">Guitar String of Communication · Planned</option>
+            {Object.entries(captionStyles).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select></label>}
         </div>
         {videoType === "highlight-reel" ? <p className="object-editor-note">
@@ -271,19 +275,17 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
           <p className="object-editor-note">
             Captions export as a transparent ProRes 4444 MOV. Matching audio and video exports are planned.
           </p>
-          {cartoonish && <>
-            {tracks.length > 0 && <div className="director-actions">
-              <label>Speech transcript<select value={track?.id ?? ""} onChange={(event) => setTrackId(Number(event.target.value))}>
-                {tracks.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
-              </select></label>
-            </div>}
-            <p className="object-editor-note">{renderable
-              ? `${formatDirectorTime(start / 1000)}–${formatDirectorTime(end / 1000)} selected on the timeline.`
-              : "Set In and Out on the timeline to select a segment from 1 second to 8 minutes."}</p>
-            {tracks.length === 0 && <p className="object-editor-note">Transcribe this recording’s extracted audio to render timed speech.</p>}
-            {!renderAnalysis && <p className="object-editor-note">Save all four audio measurements to render captions.</p>}
-            {data?.configured === false && <p className="object-editor-note">Configure the RunPod CPU endpoint to render captions.</p>}
-          </>}
+          {tracks.length > 0 && <div className="director-actions">
+            <label>Speech transcript<select value={track?.id ?? ""} onChange={(event) => setTrackId(Number(event.target.value))}>
+              {tracks.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+            </select></label>
+          </div>}
+          <p className="object-editor-note">{renderable
+            ? `${formatDirectorTime(start / 1000)}–${formatDirectorTime(end / 1000)} selected on the timeline.`
+            : "Set In and Out on the timeline to select a segment from 1 second to 8 minutes."}</p>
+          {tracks.length === 0 && <p className="object-editor-note">Transcribe this recording’s extracted audio to render timed speech.</p>}
+          {!renderAnalysis && <p className="object-editor-note">Save all four audio measurements to render captions.</p>}
+          {data?.configured === false && <p className="object-editor-note">Configure the RunPod CPU endpoint to render captions.</p>}
         </>}
     </>, controlsHost)}
     {renderHost && createPortal(<>
@@ -297,7 +299,7 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
             {error != null && <button className="button button--quiet" type="button" onClick={() => void reload()}>Reload render jobs</button>}</p>}
           {jobs.length > 0 && <ul className="director-jobs" aria-label="Caption renders" aria-live="polite">{jobs.map((job) => <li key={job.id}>
             <div className="director-actions">
-              <strong>#{job.id} · {formatDirectorTime(job.startMs)}–{formatDirectorTime(job.endMs)}</strong>
+              <strong>{captionStyles[job.captionStyle] ?? captionStyles.cartoonish} · {formatDirectorTime(job.startMs)}–{formatDirectorTime(job.endMs)}</strong>
               <span>{labels[job.status]}</span>
               {job.error && <span>{job.error}</span>}
               {job.sourceFileId === recordingId && <button type="button" className="button button--quiet"

@@ -1871,11 +1871,14 @@ item using it. Its source audio stays in the Library.
 
 Under **Use in video**, choose **Generate captions** or the planned
 **Livestream highlight reel**, which will use the whole current video.
-**Cartoonish First Pass** renders a silent ProRes 4444 MOV caption layer
-with alpha from the timeline's **In** and **Out** points. Place the MOV
-above the matching footage at the In point. **Guitar String of
-Communication** is a planned caption style. Exporting matching segments
-from selected audio and videos is planned.
+Both caption styles render a silent ProRes 4444 MOV layer with alpha from
+the timeline's **In** and **Out** points. Place the MOV above the matching
+footage at the In point. **Cartoonish First Pass** shows each timed word
+near the bottom of the frame. **Spinning Guitar String of Communication**
+starts the extruded words in RGB at center. They turn white on a
+foreground string at the lower left, then recede toward the upper right.
+The saved audio measurements drive vibration, rotation, and particle
+bursts. Exporting matching segments from selected audio and videos is planned.
 
 **Generated output orientation** sets the aspect ratio for generated captions
 and highlight reels. Matching source clips keep their original orientation.
