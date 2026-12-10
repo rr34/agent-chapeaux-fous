@@ -1729,10 +1729,10 @@ Completed analysis is reusable for the same recording. For older jobs,
 **Move analysis files to metadata** verifies and imports their existing
 JSON before retiring those Files entries and removing the R2 copies.
 
-**Music harmony analysis** is optional and starts unchecked. It uses the
-marked In/Out range or the full recording when both points are unset.
-Its input must be between one second and eight minutes. The worker reads
-that range of the main recording's audio and measures
+**Analyze short harmony** under **4. CPU analysis and transcript placement**
+is optional and starts unchecked. It analyzes the full main recording when
+it is at least one second and under eight minutes. The worker reads the
+main recording's audio and measures
 the 12 pitch classes, 252 constant-Q bins from C1 through B7 at three bins
 per semitone, up to eight spectral peaks in Hz per frame, and RMS level.
 Frame timestamps use the recording clock. Director estimates a consistent
@@ -1869,12 +1869,16 @@ transcript when it can match it to the timed words. **Delete transcript** in
 the speech review removes the selected track and its saved edits from every
 item using it. Its source audio stays in the Library.
 
-**3D speech shorts** use the same **In** and **Out** points as the timeline.
-Set them at the playhead, enter exact times, or use the visible range.
-The points stay anchored while the timeline zooms, and **Play selection**
-previews the segment on the recording.
-After all four audio measurements are saved, choose a speech transcript
-aligned to that recording and render 1 to 120 seconds. The CPU RunPod worker
+Under **Use in video**, choose **Generate captions** or the planned
+**Livestream highlight reel**, which will use the whole current video.
+**Cartoonish First Pass** renders an MP4 with captions from the timeline's
+**In** and **Out** points. **Guitar String of Communication** is a planned
+caption style. Transparent ProRes 4444 MOV caption layers and matching
+segments from selected audio and videos are planned exports.
+
+For the MP4 render, save all four audio measurements, choose a speech
+transcript aligned to that recording, and select 1 to 120 seconds on the
+timeline. The CPU RunPod worker
 reads the requested video and normalized audio ranges from R2. Director
 sends only the saved measurement rows overlapping that range. Remotion renders the footage
 with Three.js extruded words timed to the corrected transcript. Levels,

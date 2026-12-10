@@ -143,7 +143,6 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   const [textSource, setTextSource] = useState("");
   const textSourceLabel = useId();
   const pendingSeek = useRef<number | null>(null);
-  const previewEnd = useRef<number | null>(null);
   const [activities, setActivities] = useState<Record<number, Activity>>({});
   const [activityFailure, setActivityFailure] = useState("");
   const [transcriptId, setTranscriptId] = useState(0);
@@ -255,7 +254,6 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
       seekVersion.current += 1;
       frameSteps.current = null;
     }
-    previewEnd.current = null;
     const time = Math.max(0, duration > 0 ? Math.min(duration, us) : us) / usPerSecond;
     if (video.current.readyState > 0) video.current.currentTime = time;
     else { pendingSeek.current = time; video.current.load(); }
@@ -338,15 +336,6 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
       const rect = player.getBoundingClientRect();
       if (rect.top < 0 || rect.bottom > window.innerHeight) player.scrollIntoView({ block: "center" });
     }
-  }
-
-  async function playShort(start: number, end: number) {
-    const player = video.current;
-    if (!player) throw new Error("The original recording is unavailable.");
-    seekForReview(start);
-    previewEnd.current = end;
-    try { await player.play(); }
-    catch (error) { previewEnd.current = null; throw error; }
   }
 
   function draftFor(blocks: TrackView["blocks"], previous = draft): Placement[] {
@@ -619,15 +608,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
                 player.currentTime = Number.isFinite(player.duration) ? Math.min(player.duration, pendingSeek.current) : pendingSeek.current;
                 pendingSeek.current = null;
               }
-            }} onTimeUpdate={(event) => {
-              const player = event.currentTarget;
-              const time = Math.round(player.currentTime * usPerSecond);
-              if (previewEnd.current != null && time >= previewEnd.current) {
-                const end = previewEnd.current;
-                player.pause();
-                seek(end);
-              } else setPosition(time);
-            }} />
+            }} onTimeUpdate={(event) => setPosition(Math.round(event.currentTarget.currentTime * usPerSecond))} />
           {previewingText && <section className="director-player-text" aria-label="Text beside video">
             {selectedSpeech && <DirectorSpeechTranscript key={selectedSpeech.track.id} contentId={contentId} sources={[selectedSpeech]}
               player={video} seek={seek} onSaved={onTracksSaved} onDeleted={onTrackDeleted} />}
@@ -675,7 +656,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
       <h2 id="director-analysis-stage">4. CPU analysis and transcript placement</h2>
       {recordingId && duration > 0 && <DirectorRow title="Audio analyses">
           <DirectorShort key={recordingId} contentId={contentId} recordingId={recordingId} duration={duration} position={position}
-            range={shortRange} setRange={setShortRange} setPoint={setPoint} play={playShort} seek={seek} onSaved={onTracksSaved}
+            range={shortRange} setRange={setShortRange} seek={seek} onSaved={onTracksSaved}
             analysisList={analysisList} harmonyList={harmonyList} renderHost={shortHost}
             gpuRunning={gpuRunning} hasSelectedTranscripts={selectedTranscripts.length > 0}
             onPlaceTranscripts={placeSelectedTranscripts} placementBusy={matching || busy}
