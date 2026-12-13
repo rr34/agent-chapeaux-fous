@@ -3495,10 +3495,26 @@ export class OrganizerStore {
   }
 
   listSequencedContent({
-    groupId, afterSequence = 0, limit = 20, textCharactersPerField = 1500,
-    textFields = ["description", "transcript"],
+    groupId, groupName, sequences, afterSequence, limit, textCharactersPerField = 1500,
+    textFields = sequences === undefined ? ["description", "transcript"] : [],
   } = {}) {
-    const selectedGroupId = identifier(groupId, "content group id");
+    if ((groupId === undefined) === (groupName === undefined)) {
+      throw new OrganizerInputError("Supply either groupId or the exact active groupName.");
+    }
+    const groupByName = groupName !== undefined;
+    const groupKey = groupByName
+      ? requiredText(groupName, "groupName", 200) : identifier(groupId, "content group id");
+    const exact = sequences !== undefined;
+    if (exact && (
+      !Array.isArray(sequences) || sequences.length < 1 || sequences.length > 50
+      || new Set(sequences).size !== sequences.length
+      || sequences.some((sequence) => !Number.isSafeInteger(sequence) || sequence < 1)
+    )) {
+      throw new OrganizerInputError("sequences must contain 1 through 50 distinct positive sequence numbers.");
+    }
+    if (exact && (afterSequence !== undefined || limit !== undefined)) {
+      throw new OrganizerInputError("Use sequences without afterSequence or limit.");
+    }
     const selectedAfterSequence = integer(afterSequence, "afterSequence", {
       fallback: 0, minimum: 0, maximum: Number.MAX_SAFE_INTEGER,
     });
@@ -3506,8 +3522,8 @@ export class OrganizerStore {
     const selectedTextCharacters = integer(textCharactersPerField, "textCharactersPerField", {
       fallback: 1500, minimum: 250, maximum: 1500,
     });
-    if (!Array.isArray(textFields) || textFields.length < 1 || textFields.length > 2) {
-      throw new OrganizerInputError("textFields must select description, transcript, or both.");
+    if (!Array.isArray(textFields) || textFields.length > 2) {
+      throw new OrganizerInputError("textFields must contain up to two source-text fields.");
     }
     const selectedTextFields = new Set(textFields);
     if (
@@ -3520,8 +3536,8 @@ export class OrganizerStore {
     const includeTranscript = selectedTextFields.has("transcript");
     const group = this.database.prepare(`
       SELECT * FROM content_groups
-      WHERE content_group_id = ? AND archived_at_utc IS NULL
-    `).get(selectedGroupId);
+      WHERE ${groupByName ? "name" : "content_group_id"} = ? AND archived_at_utc IS NULL
+    `).get(groupKey);
     if (!group) throw new OrganizerInputError("Content group not found.", 404);
 
     const descriptionProjection = includeDescription
@@ -3534,6 +3550,8 @@ export class OrganizerStore {
       ...(includeDescription ? [selectedTextCharacters] : []),
       ...(includeTranscript ? [selectedTextCharacters] : []),
     ];
+    const sequencePredicate = exact ? `sequence IN (${sequences.map(() => "?").join(", ")})` : "sequence > ?";
+    const sequenceArguments = exact ? [...sequences, sequences.length] : [selectedAfterSequence, selectedLimit + 1];
     const rows = this.database.prepare(`
       SELECT content_id, content_group_id, sequence, content_type, ${libraryClassificationColumns},
              LEFT(title, 500) AS title_excerpt,
@@ -3543,14 +3561,14 @@ export class OrganizerStore {
              published_at_utc, content_host, content_status, content_url,
              COALESCE(updated_at_utc, created_at_utc) AS version
       FROM content_items AS content
-      WHERE content_group_id = ? AND sequence IS NOT NULL AND sequence > ?
+      WHERE content_group_id = ? AND sequence IS NOT NULL AND ${sequencePredicate}
       ORDER BY sequence, content_id
       LIMIT ?
     `).all(
-      ...textArguments, selectedGroupId, selectedAfterSequence, selectedLimit + 1,
+      ...textArguments, group.content_group_id, ...sequenceArguments,
     );
-    const hasMore = rows.length > selectedLimit;
-    const selectedRows = rows.slice(0, selectedLimit);
+    const hasMore = !exact && rows.length > selectedLimit;
+    const selectedRows = exact ? rows : rows.slice(0, selectedLimit);
     const items = selectedRows.map((row) => {
       const descriptionCharacters = row.description_characters == null
         ? 0 : Number(row.description_characters);
@@ -3579,6 +3597,7 @@ export class OrganizerStore {
         version: row.version,
       };
     });
+    const foundSequences = new Set(items.map(({ sequence }) => sequence));
     return {
       group: publicContentGroup(group),
       textFields: [...selectedTextFields],
@@ -3586,6 +3605,7 @@ export class OrganizerStore {
       count: items.length,
       hasMore,
       nextAfterSequence: hasMore ? items.at(-1).sequence : null,
+      ...(exact ? { missingSequences: sequences.filter((sequence) => !foundSequences.has(sequence)) } : {}),
     };
   }
 

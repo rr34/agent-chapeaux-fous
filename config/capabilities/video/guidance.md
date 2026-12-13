@@ -28,8 +28,8 @@ not repeat an earlier response or the whole fact set as a substitute.
 If the user asks to list, inspect, compare, or summarize numbered items in a
 content-library group:
 
-- Request `video.content_groups` during orientation and resolve the exact active group from that bounded list.
-- Call `video_content_list` with that group ID. Use `afterSequence: 0` for the beginning, a limit no larger than 20, and the returned `nextAfterSequence` for continuation when `hasMore` is true. Select `description`, `transcript`, or both in `textFields` according to the requested analysis; omit it only when both are useful.
+- Call `video_content_list` with the bound group ID or the exact group name from the request. If the user gave individual sequence numbers, pass them together in `sequences`. For browsing, use `afterSequence: 0` for the beginning and the returned `nextAfterSequence` for continuation when `hasMore` is true.
+- Select `description`, `transcript`, or both in `textFields` when the analysis needs source text. Omitted text fields default to metadata only for exact lookups and both excerpts for browsing.
 - The tool returns numbered items in ascending sequence order. It excludes unnumbered items and provides bounded description and transcript excerpts with exact source lengths and truncation flags.
 - Base summaries on the returned item evidence, preserve the sequence order, and mention material source-text truncation when it limits the answer.
 - This is read-only. Do not add, move, edit, or remove content unless the user separately requests that action and the exact owning tool is callable.
@@ -54,9 +54,9 @@ deleting them implicitly.
 If the user asks to edit, correct, move, renumber, or otherwise update existing
 content-library items:
 
-- Request `video.content_groups` during orientation and resolve the exact active group whose items are being changed.
-- Read every target with `video_content_list`, following `nextAfterSequence` until every intended numbered item has been returned. Use the returned `content_id`, stable reference, human title, and `version` as the exact target evidence; never infer an item ID from its sequence number.
-- Call `video_content_update` once with the complete batch of at most 50 target items. Supply each exact `content_id` and `version`, plus only the fields that should change. Omitted fields remain unchanged. Null clears only sequence; `clearDescription`, `clearTranscript`, and `clearContentUrl` are the explicit erasure operations and must be true only when the user asked to erase that field.
+- For edits specified by group name and sequence numbers, select `video_content_list` and `video_content_update` together. Use one exact `sequences` lookup with the group name or bound group ID. Keep every matching item in the result filter and verify complete coverage before updating. Report any missing sequence numbers before applying a partial batch.
+- Use the returned `content_id`, stable reference, human title, and `version` as the exact target evidence. The sequence number identifies an item only within its group.
+- Call `video_content_update` once with the complete batch of at most 50 target items. Supply each exact `content_id` and `version` plus only the fields that should change. For tag-only requests use `addTags` and/or `removeTags` alone alongside the IDs and versions. Use `clearDescription`, `clearTranscript`, or `clearContentUrl` only when the user requested erasure of that field.
 - Put interdependent sequence shifts or swaps in the same call. The tool validates the final batch state and applies it atomically, so do not break one logical renumbering across separate calls.
 - A stale version, duplicate target, invalid destination group, or final sequence conflict rejects the complete batch. Read the targets again before making a materially corrected retry; never replay a successful update with the old versions.
 - Report the returned updated and unchanged counts and the affected titles or sequences. The typed update receipt is the completion evidence.

@@ -1,4 +1,4 @@
-import { type FormEvent, type ReactNode, useEffect, useId, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import {
   durationMinutes, formatDurationClock, parseDurationClock, updateEventTiming,
 } from "../../../public/event-date-time.js";
@@ -296,16 +296,21 @@ export function LibraryContentEditor({ content, groups, initialGroupId, knownTag
   const creating = content == null;
   const [draft, setDraft] = useState(() => libraryContentDraft(content, groups, initialGroupId));
   const [newTag, setNewTag] = useState("");
-  const tagOptions = useId();
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [error, setError] = useState("");
   const selectedGroup = groups.find((group) => String(group.id) === draft.groupId);
   const pendingTag = newTag.trim();
-  const addTag = () => {
-    if (!pendingTag || draft.tags.length >= 50) return;
-    setDraft((current) => current.tags.includes(pendingTag) ? current : { ...current, tags: [...current.tags, pendingTag] });
+  const availableTags = knownTags.filter((tag) => !draft.tags.includes(tag));
+  const addTag = (tag: string) => {
+    if (!tag) return;
+    setDraft((current) => current.tags.length >= 50 || current.tags.includes(tag)
+      ? current : { ...current, tags: [...current.tags, tag] });
+  };
+  const addNewTag = () => {
+    if (draft.tags.length >= 50) return;
+    addTag(pendingTag);
     setNewTag("");
   };
 
@@ -321,13 +326,15 @@ export function LibraryContentEditor({ content, groups, initialGroupId, knownTag
     try {
       const duration = draft.medium === "video" && draft.videoDuration.trim() ? parseDirectorTime(draft.videoDuration) : null;
       if (duration != null && !(duration > 0)) throw new Error("Enter a positive video duration in minutes:seconds or plain seconds.");
+      const tags = pendingTag && !draft.tags.includes(pendingTag) ? [...draft.tags, pendingTag] : draft.tags;
+      if (tags.length > 50) throw new Error("An item can have up to 50 tags.");
       const payload = {
         ...(!creating ? { version: String(content.version || "") } : {}),
         groupId: Number(draft.groupId),
         sequence: draft.sequence ? Number(draft.sequence) : null,
         medium: draft.medium,
         videoDurationOverrideMs: duration,
-        tags: pendingTag && !draft.tags.includes(pendingTag) ? [...draft.tags, pendingTag] : draft.tags,
+        tags,
         title: draft.title,
         transcript: draft.transcript || null,
         description: draft.description || null,
@@ -393,12 +400,16 @@ export function LibraryContentEditor({ content, groups, initialGroupId, knownTag
         <label>Published<input required type="datetime-local" step="60" value={draft.publishedAt} onChange={(change) => setDraft({ ...draft, publishedAt: change.target.value })} /></label>
       </div>
       <div className="director-actions">
-        <label>Tags<input value={newTag} list={tagOptions} maxLength={100} disabled={draft.tags.length >= 50}
+        {knownTags.length > 0 && <label>Add existing tag<select aria-label="Add existing tag" value=""
+          disabled={draft.tags.length >= 50 || !availableTags.length} onChange={(event) => addTag(event.target.value)}>
+          <option value="">Choose a tag</option>
+          {availableTags.map((tag) => <option key={tag} value={tag}>{tag}</option>)}
+        </select></label>}
+        <label>New tag<input value={newTag} maxLength={100} disabled={draft.tags.length >= 50 && !newTag}
           onChange={(event) => setNewTag(event.target.value)} onKeyDown={(event) => {
-            if (event.key === "Enter") { event.preventDefault(); addTag(); }
+            if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); addNewTag(); }
           }} /></label>
-        <datalist id={tagOptions}>{knownTags.map((tag) => <option key={tag} value={tag} />)}</datalist>
-        <button className="button button--quiet" type="button" disabled={!pendingTag || draft.tags.length >= 50} onClick={addTag}>Add tag</button>
+        <button className="button button--quiet" type="button" disabled={!pendingTag || draft.tags.length >= 50} onClick={addNewTag}>Add new tag</button>
       </div>
       {draft.tags.length > 0 && <div className="contact-tag-list">
         {draft.tags.map((tag) => <button key={tag} className="button button--quiet" type="button" aria-label={`Remove tag ${tag}`}

@@ -525,7 +525,8 @@ test("the Agent can read a bounded content sequence in ascending order", async (
   registerVideoScriptTools(registry, videoScripts, { videoContent });
   const definition = registry.toolDefinitions().find(({ name }) => name === "video_content_list");
   assert.equal(definition.annotations.readOnlyHint, true);
-  assert.deepEqual(definition.inputSchema.required, ["groupId", "result_filter"]);
+  assert.deepEqual(definition.inputSchema.required, ["result_filter"]);
+  assert.deepEqual(definition.inputSchema.anyOf, [{ required: ["groupId"] }, { required: ["groupName"] }]);
 
   const firstPage = await registry.execute("video_content_list", {
     groupId: Number(group.id), afterSequence: 0, limit: 2, textCharactersPerField: 250,
@@ -580,4 +581,21 @@ test("the Agent can read a bounded content sequence in ascending order", async (
   assert.equal(secondPage.hasMore, false);
   assert.equal(secondPage.nextAfterSequence, null);
   assert.equal(secondPage.items.some(({ title }) => title === "Auto-numbered draft"), true);
+
+  const exact = await registry.execute("video_content_list", {
+    groupName: "Chapeaux Fous Promo", sequences: [4, 999, 1],
+  });
+  assert.equal(exact.group.content_group_id, group.id);
+  assert.deepEqual(exact.items.map(({ sequence }) => sequence), [1, 4]);
+  assert.deepEqual(exact.missingSequences, [999]);
+  assert.deepEqual(exact.textFields, []);
+  assert.equal(exact.items[0].content_id, firstPage.items[0].content_id);
+  assert.equal(exact.items[0].version, firstPage.items[0].version);
+  assert.equal(exact.items[0].descriptionExcerpt, null);
+  assert.equal(exact.hasMore, false);
+  assert.equal(exact.nextAfterSequence, null);
+  await assert.rejects(
+    registry.execute("video_content_list", { groupName: "Chapeaux Fous Promo", sequences: [4], limit: 1 }),
+    /without afterSequence or limit/,
+  );
 });

@@ -796,7 +796,8 @@ process. The key remains server-side,
 is absent from health and traces, and is redacted from provider errors. Every
 Responses API call contains the currently callable function schemas projected
 to OpenAI's supported syntax. Agent Slayer retains the owning schemas for
-application validation.
+application validation. Responses function schemas explicitly set
+`strict: false` so the provider preserves optional properties in patch tools.
 Function results return through `function_call_output` in the same persisted
 response chain before that execution or repair call can finish. Orientation and
 completion audit calls have no callable functions and use strict structured
@@ -1593,7 +1594,8 @@ Video items can open in Director before they have an attached recording.
 An item can use multiple reusable Library tags across groups. Users can edit
 tags in the item editor and filter by tag and group together. Tag names are
 normalized for reuse within one account. The existing content batch update
-tool accepts specific tag additions and removals.
+tool accepts specific tag additions and removals. Choose **Edit tag descriptions**
+on the Library page to update the description of an existing tag.
 
 **Find transcript passages** searches the working text of timed speech
 tracks on original Library recordings. An editable match-tag description

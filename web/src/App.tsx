@@ -11,7 +11,8 @@ import { TrackerSchedule } from "./components/TrackerSchedule";
 import { AccountScreen, CorrespondenceScreen, MusicScreen, useWebMusicPlayer } from "./components/AdditionalScreens";
 import AuthApp from "./AuthApp";
 import { SectionFilter } from "./components/SectionFilter";
-import { LibraryPassageSearch, type LibraryTag } from "./components/LibraryPassageSearch";
+import { LibraryPassageSearch } from "./components/LibraryPassageSearch";
+import { LibraryTagDescriptions, type LibraryTag } from "./components/LibraryTagDescriptions";
 import { formatDirectorTime, parseDirectorTime } from "./director-time";
 import { loadLibraryVideoLimits, saveLibraryVideoLimits, validLibraryVideoLimits, type LibraryVideoLength } from "./library-video-length";
 import { CodingSessionEditor, type DirectorContent } from "./components/CodingSessionEditor";
@@ -2298,7 +2299,8 @@ function LibraryScreen({ openDirector }: { openDirector: (contentId?: number) =>
       </div>
     </>} />
     <SectionFilter query={filterQuery} onChange={setFilterQuery} onSearch={searchLibrary} searching={loading} count={visibleContent.length} noun="item" />
-    <LibraryPassageSearch tags={tagOptions} groupId={selectedGroupId === "all" ? null : Number(selectedGroupId)} onTagsChanged={reloadTags} />
+    <LibraryTagDescriptions tags={tagOptions} onTagsChanged={reloadTags} />
+    <LibraryPassageSearch tags={tagOptions} groupId={selectedGroupId === "all" ? null : Number(selectedGroupId)} />
     <div className="director-actions">
       <label>Tag<select aria-label="Tag" value={selectedTag} onChange={(event) => setSelectedTag(event.target.value)}>
         <option value="">All tags</option>

@@ -68,6 +68,9 @@ function openAITools(tools) {
       type: "function",
       name,
       description,
+      // Responses can otherwise promote optional properties to required.
+      // The owning tool schema still governs application validation.
+      strict: false,
       parameters: openAICompatibleSchema(inputSchema),
     };
   });

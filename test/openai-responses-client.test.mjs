@@ -849,7 +849,7 @@ test("OpenAI Responses adds a verified provider image after its MCP tool result"
   assert.equal(result.text, "I inspected the image.");
 });
 
-test("OpenAI schemas omit provider-unsupported uniqueness constraints without mutating local schemas", () => {
+test("OpenAI function schemas preserve optional fields and keep uniqueness checks local", () => {
   const localSchema = {
     type: "object",
     additionalProperties: false,
@@ -861,6 +861,7 @@ test("OpenAI schemas omit provider-unsupported uniqueness constraints without mu
         uniqueItems: true,
         items: { type: "string" },
       },
+      label: { type: "string" },
     },
     required: ["values"],
   };
@@ -870,11 +871,11 @@ test("OpenAI schemas omit provider-unsupported uniqueness constraints without mu
   assert.equal(Object.hasOwn(compatible.properties.values, "uniqueItems"), false);
   assert.equal(compatible.properties.values.minItems, 1);
   assert.equal(compatible.properties.values.maxItems, 4);
-  assert.equal(
-    Object.hasOwn(openAITools([{ name: "collect", description: "Collect", inputSchema: localSchema }])[0]
-      .parameters.properties.values, "uniqueItems"),
-    false,
-  );
+  const [wireTool] = openAITools([{ name: "collect", description: "Collect", inputSchema: localSchema }]);
+  assert.equal(wireTool.strict, false);
+  assert.deepEqual(wireTool.parameters.required, ["values"]);
+  assert.deepEqual(wireTool.parameters.properties.label, { type: "string" });
+  assert.equal(Object.hasOwn(wireTool.parameters.properties.values, "uniqueItems"), false);
   const description = new OpenAIResponsesClient({ apiKey: "sk_test_secret_value_123456" })
     .describeRequest({
       model: "gpt-5.6-terra", effort: "medium", conversationId: null,

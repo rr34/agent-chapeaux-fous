@@ -1,8 +1,7 @@
 import { useState, type FormEvent } from "react";
-import { api, ApiError } from "../api";
+import { api } from "../api";
 import { formatDirectorTime } from "../director-time";
-
-export type LibraryTag = { slug: string; label: string; description: string | null };
+import type { LibraryTag } from "./LibraryTagDescriptions";
 
 type Passage = {
   contentId: number; trackId: number; startMs: number; directorPath: string;
@@ -17,8 +16,8 @@ type SearchResult = {
   unavailableTracks: number;
 };
 
-export function LibraryPassageSearch({ tags, groupId, onTagsChanged }: {
-  tags: LibraryTag[]; groupId: number | null; onTagsChanged: () => Promise<void>;
+export function LibraryPassageSearch({ tags, groupId }: {
+  tags: LibraryTag[]; groupId: number | null;
 }) {
   const [query, setQuery] = useState("");
   const [matchTag, setMatchTag] = useState("");
@@ -27,30 +26,8 @@ export function LibraryPassageSearch({ tags, groupId, onTagsChanged }: {
   const [result, setResult] = useState<SearchResult | null>(null);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState("");
-  const [editing, setEditing] = useState<{ tag: LibraryTag; description: string } | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [tagError, setTagError] = useState("");
   const tag = tags.find(({ slug }) => slug === matchTag);
   const passages = result?.reviewed ? result.matches ?? [] : result?.passages ?? [];
-
-  async function saveDescription(event: FormEvent) {
-    event.preventDefault();
-    if (!editing) return;
-    setSaving(true);
-    setTagError("");
-    try {
-      await api(`/api/content-tags/${encodeURIComponent(editing.tag.slug)}`, {
-        method: "PATCH", body: JSON.stringify({
-          previousDescription: editing.tag.description, description: editing.description.trim() || null,
-        }),
-      });
-      await onTagsChanged();
-      setEditing(null);
-    } catch (error) {
-      setTagError(error instanceof Error ? error.message : "Could not save the tag description.");
-      if (error instanceof ApiError && error.status === 409) await onTagsChanged();
-    } finally { setSaving(false); }
-  }
 
   async function search(event: FormEvent) {
     event.preventDefault();
@@ -70,9 +47,7 @@ export function LibraryPassageSearch({ tags, groupId, onTagsChanged }: {
     <summary>Find transcript passages</summary>
     <form className="director-operation" onSubmit={(event) => void search(event)}>
       <div className="director-actions">
-        <label>Match tag<select aria-label="Match tag" value={matchTag} disabled={searching || saving} onChange={(event) => {
-          setMatchTag(event.target.value); setEditing(null); setTagError("");
-        }}>
+        <label>Match tag<select aria-label="Match tag" value={matchTag} disabled={searching} onChange={(event) => setMatchTag(event.target.value)}>
           <option value="">Use search words</option>
           {tags.map(({ slug, label }) => <option key={slug} value={slug}>{label}</option>)}
         </select></label>
@@ -82,32 +57,15 @@ export function LibraryPassageSearch({ tags, groupId, onTagsChanged }: {
         </select></label>
         <label>Search words<input value={query} maxLength={500} disabled={searching} onChange={(event) => setQuery(event.target.value)} /></label>
       </div>
-      {tag && <div className="director-actions">
-        {tag.description && <span>{tag.description}</span>}
-        <button type="button" className="button button--quiet" disabled={Boolean(editing) || searching} onClick={() => {
-          setTagError(""); setEditing({ tag, description: tag.description ?? "" });
-        }}>Edit tag description</button>
-      </div>}
+      {tag?.description && <p>{tag.description}</p>}
       <div className="director-actions">
         <label className="object-editor-check"><input type="checkbox" checked={review} disabled={searching}
           onChange={(event) => setReview(event.target.checked)} />Check matches with AI</label>
-        <button className="button" type="submit" disabled={searching || Boolean(editing) || (!tag && !query.trim())}>
+        <button className="button" type="submit" disabled={searching || (!tag && !query.trim())}>
           {searching ? "Finding passages…" : "Find passages"}
         </button>
       </div>
     </form>
-    {editing && <form className="director-operation" onSubmit={(event) => void saveDescription(event)}>
-      <label>Description for {editing.tag.label}<textarea value={editing.description} maxLength={2000} rows={3} disabled={saving}
-        onChange={(event) => setEditing({ ...editing, description: event.target.value })} /></label>
-      <div className="director-actions">
-        <button className="button" type="submit" disabled={saving || tag?.description !== editing.tag.description}>Save description</button>
-        <button className="button button--quiet" type="button" disabled={saving} onClick={() => setEditing(null)}>Cancel</button>
-        {tag?.description !== editing.tag.description && <button className="button button--quiet" type="button" onClick={() => {
-          if (tag) setEditing({ tag, description: editing.description }); setTagError("");
-        }}>Use current version</button>}
-      </div>
-    </form>}
-    {tagError && <p className="inline-error" role="alert">{tagError}</p>}
     {searchError && <p className="inline-error" role="alert">{searchError}</p>}
     {result?.reviewError && <p role="status">{result.reviewError}</p>}
     {result?.truncated && <p className="director-status-note">Showing a bounded set of the strongest word matches.</p>}

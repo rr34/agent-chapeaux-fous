@@ -26,7 +26,7 @@ const toolDescriptions = Object.freeze({
     ]
   },
   "video_content_create": { "summary": "Create up to 50 ordinary content-library items in one exact group, preserving explicit metadata and using the current UTC time when publication time is absent." },
-  "video_content_list": { "summary": "Read one active content-library group's numbered items in ascending sequence order with bounded source-text excerpts and explicit pagination." },
+  "video_content_list": { "summary": "Resolve an active Library group by name or ID and look up all requested sequence numbers in one read, returning exact item IDs and versions plus any missing numbers. Also supports browsing the sequence in pages." },
   "video_transcript_search": {
     "protocol": "agent-slayer.tool-description",
     "version": 1,
@@ -34,7 +34,7 @@ const toolDescriptions = Object.freeze({
     "actionClasses": ["READ"],
     "effectClassifications": ["READ-ONLY"]
   },
-  "video_content_update": { "summary": "Atomically update, obsolete, or retire up to 50 exact content-library items using versions returned by the owning sequence read." },
+  "video_content_update": { "summary": "Atomically patch up to 50 exact Library items, including adding or removing tags, using their current IDs and versions. Supply only the fields the user wants to change." },
   "video_content_file_reconcile_preview": {
     "protocol": "agent-slayer.tool-description",
     "version": 1,
@@ -356,13 +356,14 @@ const contentListOutputSchema = {
       ...contentGroupSchema,
     },
     textFields: {
-      type: "array", minItems: 1, maxItems: 2, uniqueItems: true,
+      type: "array", maxItems: 2, uniqueItems: true,
       items: { type: "string", enum: ["description", "transcript"] },
     },
     items: { type: "array", items: contentListItemSchema },
     count: { type: "integer" },
     hasMore: { type: "boolean" },
     nextAfterSequence: { type: ["integer", "null"] },
+    missingSequences: { type: "array", maxItems: 50, items: { type: "integer", minimum: 1 } },
   },
   required: ["group", "textFields", "items", "count", "hasMore", "nextAfterSequence"],
 };
@@ -766,12 +767,18 @@ export function registerVideoScriptTools(
     capabilityRegistry.register({
       name: "video_content_list",
       title: "Read a content-library sequence",
-      description: "Read one active content-library group's numbered items in ascending sequence order. Pass afterSequence 0 for the first page and nextAfterSequence for each continuation. Select description, transcript, or both in textFields; omitted textFields defaults to both. Each selected field is returned as a bounded excerpt with its exact source length and truncation flag. Unselected text is not read. Unnumbered items are excluded.",
+      description: "Read numbered Library items in one active group, identified by groupId or exact groupName. For a known set of up to 50 sequence numbers, pass them together in sequences and omit afterSequence and limit. The result includes missingSequences for that lookup. For browsing, pass afterSequence 0 for the first page and nextAfterSequence for each continuation. Select description, transcript, or both in textFields for bounded excerpts. Omit textFields for metadata only in a sequence lookup or both excerpts when browsing. Results are in ascending sequence order.",
       parameters: {
         type: "object",
         additionalProperties: false,
         properties: {
           groupId: { type: "integer", minimum: 1, description: "The exact active content-group ID." },
+          groupName: { type: "string", minLength: 1, maxLength: 200, description: "The exact active content-group name; supply instead of groupId." },
+          sequences: {
+            type: "array", minItems: 1, maxItems: 50, uniqueItems: true,
+            items: { type: "integer", minimum: 1 },
+            description: "Exact sequence numbers to look up as one batch. Omit for browsing.",
+          },
           afterSequence: {
             type: "integer", minimum: 0,
             description: "Return numbered items whose sequence is greater than this cursor. Omit or use 0 for the first page.",
@@ -785,12 +792,12 @@ export function registerVideoScriptTools(
             description: "Maximum leading characters returned from each selected text field. Omit for 1500; exact source lengths and truncation flags are always returned.",
           },
           textFields: {
-            type: "array", minItems: 1, maxItems: 2, uniqueItems: true,
+            type: "array", maxItems: 2, uniqueItems: true,
             items: { type: "string", enum: ["description", "transcript"] },
-            description: "Source-text fields to read. Select description, transcript, or both; omit to read both.",
+            description: "Source-text fields to read. Use an empty array for metadata only.",
           },
         },
-        required: ["groupId"],
+        anyOf: [{ required: ["groupId"] }, { required: ["groupName"] }],
       },
       outputSchema: contentListOutputSchema,
       readResultCollectionPaths: ["/items"],
@@ -808,7 +815,7 @@ export function registerVideoScriptTools(
     capabilityRegistry.register({
       name: "video_content_update",
       title: "Update content-library items",
-      description: "Atomically update a bounded batch of 1 through 50 exact content-library items. Read every target with video_content_list first and pass each returned content_id and version. Omitted fields remain unchanged; null sequence makes an item unnumbered. Text and URL fields accept values only; use their explicit clear flags when the user asks to erase them. The complete batch is rejected on a stale version, duplicate target, contradictory value-and-clear input, invalid destination group, or final non-null sequence conflict. Sequence swaps and shifts among items in the same batch are supported. The result returns every current item and its new version as mutation evidence. Do not reconstruct a complete file reconciliation with this tool; use the source-identity preview/apply operations.",
+      description: "Atomically update a bounded batch of 1 through 50 exact content-library items. Read every target with video_content_list first and pass each returned content_id and version. For a tag-only change supply only content_id, version, and the requested addTags or removeTags. Omitted fields preserve their current values. Null sequence makes an item unnumbered. Use the explicit clear flags to erase text or URLs. The complete batch is rejected on a stale version, duplicate target, contradictory value-and-clear input, invalid destination group, or final non-null sequence conflict. Sequence swaps and shifts among items in the same batch are supported. The result returns every current item and its new version as mutation evidence. Use the source-identity preview/apply operations for complete file reconciliation.",
       parameters: {
         type: "object",
         additionalProperties: false,
