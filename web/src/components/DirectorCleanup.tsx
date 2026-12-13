@@ -9,6 +9,7 @@ import { useApi } from "../hooks";
 import { DirectorRow, trackKinds, type DirectorTrack } from "./DirectorMetadata";
 import type { VideoActivity } from "./DirectorExtraction";
 import { DirectorSpeechTranscript } from "./DirectorSpeechTranscript";
+import { DirectorPunctuation } from "./DirectorPunctuation";
 import { DirectorScreenTextPreview, DirectorTrackTextPreview } from "./DirectorTextPreview";
 import { analyzers, DirectorShort, useDirectorAudioAnalysisJobs, type DirectorVideoType, type SetSelectionPoint, type ShortRange } from "./DirectorShort";
 import { useDirectorHarmonyJobs } from "./DirectorHarmony";
@@ -756,6 +757,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
         {activityFailure && <p className="object-editor-note" role="status">{activityFailure}</p>}
       </> : <p>Attach a video source to establish the recording clock.</p>}
     </DirectorRow>}
+    <DirectorPunctuation contentId={contentId} tracks={tracks.filter(({ kind }) => kind === "speech")} onSaved={onTracksSaved} />
     <div className="director-actions" ref={setAnalysisRunHost} aria-live="polite" />
     </section>
   </>;

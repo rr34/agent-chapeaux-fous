@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildSpeechClock, findSpeechMatches, speechCursorAt } from "../web/src/director-speech-time.ts";
 import { formatDirectorTime, normalizeDirectorTime, parseDirectorTime } from "../web/src/director-time.ts";
+import { punctuateSpeech } from "../src/director-punctuation.mjs";
+import { reviewSpeechData, speechWordsInRange } from "../src/director-speech.mjs";
+import { transcriptText } from "../src/director-tracks.mjs";
 
 test("Director formats elapsed times as total minutes with milliseconds", () => {
   assert.equal(formatDirectorTime(4_200_000), "70:00.000");
@@ -73,4 +76,51 @@ test("speech search finds corrected and untimed whole words with their source po
     { key: "1", segment: 1, startMs: 1000, from: 12, to: 17 },
   ]);
   assert.equal(findSpeechMatches([{ startMs: 0, words: [], text: "Try C++ first." }], "C++").length, 1);
+});
+
+test("punctuation crosses Whisper segments and feeds transcript text, search, and captions at the same word times", async () => {
+  const word = (text, startMs, corrected) => ({ word: text, startMs, endMs: startMs + 100, probability: 0.9, corrected });
+  const data = { recording: { audioStartMs: 500 }, text: "Now. Use C++ today.",
+    segments: [
+      { startMs: 0, endMs: 500, text: "Now.", words: [word("Now", 0)] },
+      { startMs: 500, endMs: 1400, text: " Use C++ today.", words: [
+        word(" Use", 500), word(" C++", 700), word(" today.", 1000, " this week."),
+        word(" um", 1200, ""),
+      ] },
+    ] };
+  const original = structuredClone(data);
+  const beforeCaptions = speechWordsInRange(data, 500, 1900);
+  const result = await punctuateSpeech(data, async ({ text }) => {
+    assert.equal(text, "Now. Use C++ this week.");
+    return "Now, use C++ this week.";
+  });
+  assert.equal(result.changedWords, 2);
+  assert.equal(transcriptText(data), "Now, use C++ this week.");
+  const review = reviewSpeechData(data);
+  assert.equal(review.text, "Now, use C++ this week.");
+  assert.equal(findSpeechMatches(review.segments, "use")[0].startMs, 500);
+  assert.deepEqual(speechWordsInRange(data, 500, 1900), beforeCaptions.map((caption, index) => ({
+    ...caption, text: ["Now,", "use"][index] ?? caption.text,
+  })));
+  assert.deepEqual(data.segments.map(({ words }) => words.map(({ punctuated, ...source }) => source)),
+    original.segments.map(({ words }) => words));
+  assert.equal(data.text, original.text);
+});
+
+test("punctuation passes give neighboring context and discard changes to words or token boundaries", async () => {
+  const text = `start ${"word ".repeat(425)}Don't split C++ or OR.`;
+  const data = { segments: [{ words: [], text }] };
+  const batches = [];
+  const result = await punctuateSpeech(data, async (batch) => {
+    batches.push(batch);
+    return batches.length === 1 ? batch.text.replace(/^start/u, "Start,") : batch.text.replace("C++", "C#");
+  });
+  assert.equal(batches.length, 2);
+  assert.ok(batches[0].after.includes("Don't split"));
+  assert.ok(batches[1].before.startsWith("word"));
+  assert.equal(result.skippedBatches, 1);
+  assert.equal(transcriptText(data), text.replace(/^start/u, "Start,"));
+  const saved = structuredClone(data);
+  await punctuateSpeech(data, async (batch) => batch.text.replace("Don't split", "Do not split"));
+  assert.deepEqual(data, saved);
 });

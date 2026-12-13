@@ -54,6 +54,43 @@ test("terminal tracks preserve pasted text and imported log filenames", () => {
   assert.deepEqual(inserts.map((values) => values[4]), [text, text]);
 });
 
+test("saving speech punctuation fills only a null transcript on the current Library item", () => {
+  const transcripts = new Map([[11, null], [12, null], [13, "Manually entered"], [14, ""]]);
+  const events = [];
+  let storedRevision = 1;
+  const database = {
+    exec() {},
+    prepare(sql) {
+      if (sql.includes("UPDATE content_metadata_tracks")) {
+        return { run(_json, _search, increment, _now, _trackId, revision) {
+          if (storedRevision !== revision) return { changes: 0 };
+          storedRevision += increment;
+          return { changes: 1 };
+        } };
+      }
+      assert.match(sql, /WHERE content_id = \? AND transcript IS NULL/u);
+      return { run(text, _now, contentId) {
+        if (transcripts.get(contentId) !== null) return { changes: 0 };
+        transcripts.set(contentId, text);
+        return { changes: 1 };
+      } };
+    },
+  };
+  const tracks = new DirectorTracks({ store: { requireReady: () => database }, ledger: { append: (event) => events.push(event) } });
+  const track = { id: 5, kind: "speech", revision: 1, data: { segments: [
+    { text: "Now. Go.", words: [{ word: "Now.", punctuated: "Now," }, { word: " Go.", punctuated: " go." }] },
+  ] } };
+  tracks.read = () => ({ ...track, revision: storedRevision });
+  tracks.saveSpeechPunctuation(11, track, { complete: true, changedWords: 2 });
+  assert.throws(() => tracks.saveSpeechPunctuation(12, track, { complete: true, changedWords: 2 }), { statusCode: 409 });
+  for (const contentId of [13, 14]) {
+    tracks.saveSpeechPunctuation(contentId, { ...track, revision: storedRevision }, { complete: true, changedWords: 0 });
+  }
+  assert.deepEqual([...transcripts.values()], ["Now, go.", null, "Manually entered", ""]);
+  assert.deepEqual(events.filter(({ type }) => type === "content.transcript_filled").map(({ subjectId, payload }) =>
+    [subjectId, payload]), [["11", { trackId: 5, trackRevision: 2 }]]);
+});
+
 test("keyboard coverage keeps explicit boundaries and accepts delayed clipboard entries", () => {
   const raw = [
     { type: "session_start", elapsedUs: 0 },

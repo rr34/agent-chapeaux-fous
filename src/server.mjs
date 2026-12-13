@@ -5,6 +5,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import path from "node:path";
 import { reviewSpeechData } from "./director-speech.mjs";
+import { punctuateDirectorBatch, punctuateSpeech } from "./director-punctuation.mjs";
 import { downloadableKeyboardTrack } from "./director-keyboard-privacy.mjs";
 import { directorActivity, inferDirectorPlacements, matchKeyboardScreenText, splitDirectorTranscript, suggestDirectorPlacements } from "./director-cleanup.mjs";
 import { loadConfig } from "./config.mjs";
@@ -41,7 +42,7 @@ import { FileStorage, r2FromEnvironment, registerStoredFile } from "./file-stora
 import { byteRange, writeStoredFile } from "./stored-file-http.mjs";
 import { DirectFileUploads } from "./direct-file-uploads.mjs";
 import { createRunpodExtractionClient, DirectorExtractions } from "./director-extractions.mjs";
-import { DirectorTracks, maxDirectorTextBytes } from "./director-tracks.mjs";
+import { DirectorTracks, maxDirectorTextBytes, transcriptText } from "./director-tracks.mjs";
 import { musicLibraryEntry, parseMusicMetadataDescription } from "./music-metadata.mjs";
 import { normalizeRunLimits } from "./run-limits.mjs";
 import { SlayerRuntime } from "./runtime.mjs";
@@ -109,6 +110,8 @@ ledger.fileStorage = fileStorage;
 const directFileUploads = fileStorage.r2
   ? new DirectFileUploads({ r2: fileStorage.r2, ledger, secret: config.authChallengeSecret }) : null;
 const directorTracks = new DirectorTracks({ store, ledger });
+const profileFacts = new ProfileFacts({ store, ledger });
+const directorPunctuationJobs = new Map();
 const runpodApiKey = process.env.RUNPOD_API_KEY?.trim();
 const runpodEndpointId = process.env.RUNPOD_ENDPOINT_ID?.trim();
 const runpodGpuEndpointId = process.env.RUNPOD_GPU_ENDPOINT_ID?.trim();
@@ -120,6 +123,7 @@ const directorExtractions = fileStorage.r2
   ? new DirectorExtractions({
       store, ledger, tracks: directorTracks, r2: fileStorage.r2,
       runpod: runpodExtraction, runpodGpu: runpodTranscription, runpodForEndpoint,
+      profileVocabulary: () => profileFacts.list({ factTypes: ["user_vocabulary"], limit: null }).facts,
     })
   : null;
 const organizer = store.status.ready ? new OrganizerStore(config.databaseTarget, {
@@ -137,7 +141,6 @@ const messagesWebSync = store.status.ready
   ? new MessagesWebSyncService({ databaseTarget: config.databaseTarget })
   : null;
 const messagesWebSyncRequests = new MessagesWebSyncRequests();
-const profileFacts = new ProfileFacts({ store, ledger });
 const journalSchedule = store.status.ready ? new JournalScheduleService(store, ledger) : null;
 const dailyPaperWeather = new DailyPaperWeatherService({ profileFacts });
 const dailyPaper = store.status.ready ? new DailyPaperService({
@@ -1961,7 +1964,7 @@ const server = http.createServer(async (request, response) => {
       sendJson(response, 200, { track: summary });
       return;
     }
-    const trackRoute = /^\/api\/content-items\/(\d+)\/metadata-tracks(?:\/(\d+)(?:\/(original|data|events))?)?$/u.exec(url.pathname);
+    const trackRoute = /^\/api\/content-items\/(\d+)\/metadata-tracks(?:\/(\d+)(?:\/(original|data|events|text|punctuation))?)?$/u.exec(url.pathname);
     if (trackRoute) {
       if (request.timev3Auth?.person.experience !== "full") {
         throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
@@ -1969,6 +1972,63 @@ const server = http.createServer(async (request, response) => {
       const [, id, rawTrackId, download] = trackRoute;
       const { id: contentId } = organizer.directorContent(id);
       const trackId = Number(rawTrackId);
+      if (download === "punctuation" && ["GET", "POST"].includes(request.method)) {
+        let revision;
+        if (request.method === "POST") {
+          requireRequestOrigin(request, new URL(config.publicUrl).origin);
+          ({ revision } = (await readJson(request, 4096)) ?? {});
+        }
+        const status = directorTracks.speechPunctuationStatus(contentId, trackId);
+        const personId = currentPersonId();
+        const key = `${personId}:${trackId}`;
+        const existing = directorPunctuationJobs.get(key);
+        if (request.method === "GET" || existing?.status === "running" || status.punctuated) {
+          sendJson(response, 200, { ...status, job: existing ?? null });
+          return;
+        }
+        if (status.revision !== revision) {
+          throw Object.assign(new Error("The transcript changed. Reload it before punctuating."), { statusCode: 409 });
+        }
+        if (!modelTransport.health().ready) {
+          throw Object.assign(new Error("The configured AI model is unavailable."), { statusCode: 503 });
+        }
+        const rate = identityStore.rateLimit({
+          action: "director_transcript_punctuation", subject: String(personId), maximum: 12, windowSeconds: 3600,
+        });
+        if (!rate.allowed) throw Object.assign(new Error("Too many transcript punctuation requests. Try again later."), { statusCode: 429 });
+        const track = directorTracks.read(contentId, trackId);
+        if (track.revision !== revision) {
+          throw Object.assign(new Error("The transcript changed. Reload it before punctuating."), { statusCode: 409 });
+        }
+        const operationId = randomUUID();
+        const job = { status: "running", processedWords: 0, totalWords: 0, skippedBatches: 0 };
+        directorPunctuationJobs.set(key, job);
+        sendJson(response, 202, { ...status, job });
+        void runWithPerson(personId, async () => {
+          try {
+            const result = await punctuateSpeech(track.data, (batch) => punctuateDirectorBatch({
+              transport: modelTransport, model: config.model, ledger, contentId, trackId, operationId, batch,
+            }), (progress) => Object.assign(job, progress));
+            if (result.totalWords === 0) throw new Error("This transcript has no words to punctuate.");
+            const complete = result.skippedBatches === 0;
+            if (result.changedWords || complete) {
+              directorTracks.saveSpeechPunctuation(contentId, track, { complete, changedWords: result.changedWords });
+            }
+            Object.assign(job, result, { status: "complete" });
+          } catch (error) {
+            job.status = "error";
+            job.error = error.statusCode === 409 ? "The transcript changed during punctuation. Run the pass again."
+              : error.statusCode === 413 ? error.message
+                : error instanceof Error && error.message.startsWith("This transcript") ? error.message
+                  : "Transcript punctuation could not finish. Try again.";
+          } finally {
+            setTimeout(() => {
+              if (directorPunctuationJobs.get(key) === job) directorPunctuationJobs.delete(key);
+            }, 30 * 60_000).unref();
+          }
+        });
+        return;
+      }
       const review = (track) => {
         if (track.kind === "keyboard") return {
           ...track, originalText: null, data: { ...downloadableKeyboardTrack(track.data), windows: track.data.windows, privacy: track.data.privacy },
@@ -1994,16 +2054,21 @@ const server = http.createServer(async (request, response) => {
           sendJson(response, 200, { events: await directorTracks.keyboardWorkingEvents(track) });
           return;
         }
-        const text = download === "original" ? (track.kind === "keyboard"
+        if (download === "text" && track.kind !== "speech") {
+          sendJson(response, 404, { error: "This track has no speech transcript." });
+          return;
+        }
+        const text = download === "text" ? transcriptText(track.data) : download === "original" ? (track.kind === "keyboard"
           ? await directorTracks.keyboardOriginal(track) : track.originalText)
           : JSON.stringify(track.kind === "keyboard" ? downloadableKeyboardTrack(track.data) : track.data, null, 2);
         if (text == null) {
           sendJson(response, 404, { error: "This track has no imported original text." });
           return;
         }
-        const name = download === "original" ? track.originalFilename ?? `track-${trackId}.txt` : `track-${trackId}.json`;
+        const name = download === "text" ? `track-${trackId}.txt`
+          : download === "original" ? track.originalFilename ?? `track-${trackId}.txt` : `track-${trackId}.json`;
         response.writeHead(200, {
-          "Content-Type": download === "original" ? "text/plain; charset=utf-8" : "application/json; charset=utf-8",
+          "Content-Type": download === "original" || download === "text" ? "text/plain; charset=utf-8" : "application/json; charset=utf-8",
           "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(name).replace(/'/gu, "%27")}`,
           "Cache-Control": "private, no-store",
           "X-Content-Type-Options": "nosniff",

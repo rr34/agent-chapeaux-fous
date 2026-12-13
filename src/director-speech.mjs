@@ -18,20 +18,23 @@ export function speechOriginalWords(segment) {
 }
 
 export function speechSegmentText(segment) {
-  if (!segment.words.length) return segment.text;
+  if (!segment.words.length) return segment.punctuatedText ?? segment.text;
   const originals = speechOriginalWords(segment);
-  return segment.words.map(({ corrected }, index) => corrected ?? originals[index]).join("");
+  return segment.words.map((word, index) => speechWorkingWord(word, originals[index])).join("");
+}
+
+export function speechWorkingWord(word, original) {
+  return word.punctuated ?? word.corrected ?? original;
 }
 
 export function reviewSpeechData(data) {
-  return {
-    ...data,
-    segments: data.segments.map((segment) => {
-      const originals = speechOriginalWords(segment);
-      return originals.some((word, i) => word !== segment.words[i].word)
-        ? { ...segment, displayWords: originals } : segment;
-    }),
-  };
+  const segments = data.segments.map((segment) => {
+    if (!segment.words.length) return { ...segment, text: segment.punctuatedText ?? segment.text };
+    const originals = speechOriginalWords(segment);
+    const text = segment.words.map((word, index) => speechWorkingWord(word, originals[index])).join("");
+    return { ...segment, text, ...(originals.some((word, i) => word !== segment.words[i].word) && { displayWords: originals }) };
+  });
+  return { ...data, text: segments.map(({ text }) => text).join("").trim(), segments };
 }
 
 export function speechWordsInRange(data, startMs, endMs) {
@@ -41,7 +44,7 @@ export function speechWordsInRange(data, startMs, endMs) {
     if (segment.endMs + offset <= startMs || segment.startMs + offset >= endMs) continue;
     const originals = speechOriginalWords(segment);
     for (const [index, word] of segment.words.entries()) {
-      const parts = (word.corrected ?? originals[index]).match(/\S+/gu) ?? [];
+      const parts = speechWorkingWord(word, originals[index]).match(/\S+/gu) ?? [];
       const duration = word.endMs - word.startMs;
       for (const [part, text] of parts.entries()) {
         const from = Math.max(startMs, offset + word.startMs + Math.round(duration * part / parts.length));

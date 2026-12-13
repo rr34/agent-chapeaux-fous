@@ -3,7 +3,7 @@ import { linkContentFile } from "./content-files.mjs";
 import { activityBins } from "./director-cleanup.mjs";
 import { filterKeyboardEvents, keyboardWindowOptions, validateKeyboardPrivacy } from "./director-keyboard-privacy.mjs";
 import { keyboardWindowEvents, reconstructKeyboardText } from "./director-keyboard-text.mjs";
-import { speechOriginalWords, speechSegmentText } from "./director-speech.mjs";
+import { speechOriginalWords, speechSegmentText, speechWorkingWord } from "./director-speech.mjs";
 import { removeDirectorTrackReferences } from "./director-plan.mjs";
 
 export const maxDirectorTextBytes = 4 * 1024 ** 2;
@@ -182,6 +182,8 @@ function correctSpeech(data, input) {
     const original = originals.get(segment)[word];
     const entry = data.segments[segment].words[word];
     const replacement = value.trim().replace(/\s+/gu, " ");
+    if (entry.punctuated != null && replacement === speechWorkingWord(entry, original).trim()) continue;
+    delete entry.punctuated;
     if (replacement === original.trim()) {
       delete entry.corrected;
     } else {
@@ -193,17 +195,20 @@ function correctSpeech(data, input) {
 export function validateTranscription(data, input, result) {
   if (data?.version !== 1 || data.requestId !== input.requestId || data.sourceAudioFileId !== input.sourceFileId
     || data.timebase !== "audio_elapsed_ms" || data.durationMs !== result.durationMs || typeof data.text !== "string"
-    || !Array.isArray(data.segments)) throw invalid("The transcript did not match the submitted audio.");
+    || !Array.isArray(data.segments) || Object.hasOwn(data, "punctuationRevision")) {
+    throw invalid("The transcript did not match the submitted audio.");
+  }
   const timing = (entry) => Number.isSafeInteger(entry?.startMs) && Number.isSafeInteger(entry?.endMs)
     && entry.startMs >= 0 && entry.endMs >= entry.startMs;
   let count = 0;
   for (const segment of data.segments) {
-    if (!timing(segment) || typeof segment.text !== "string" || !Array.isArray(segment.words)) {
+    if (!timing(segment) || typeof segment.text !== "string" || !Array.isArray(segment.words)
+      || Object.hasOwn(segment, "punctuatedText")) {
       throw invalid("The transcript contains an invalid segment.");
     }
     for (const word of segment.words) {
       if (!timing(word) || typeof word.word !== "string" || !Number.isFinite(word.probability)
-        || word.probability < 0 || word.probability > 1 || Object.hasOwn(word, "corrected")) {
+        || word.probability < 0 || word.probability > 1 || Object.hasOwn(word, "corrected") || Object.hasOwn(word, "punctuated")) {
         throw invalid("The transcript contains an invalid word.");
       }
       count += 1;
@@ -522,6 +527,23 @@ export class DirectorTracks {
     return this.saveCorrection(contentId, trackId, input.revision, data, search, "corrected", "Metadata track corrected");
   }
 
+  speechPunctuationStatus(contentId, trackId) {
+    const row = this.database.prepare(`
+      SELECT revision, JSON_VALUE(track_json, '$.punctuationRevision') AS punctuation_revision
+      FROM content_metadata_tracks AS track
+      WHERE track.track_id = ? AND track.track_kind = 'speech' AND ${inContent}
+    `).get(trackId, contentId, contentId);
+    if (!row) throw invalid("Speech transcript not found.", 404);
+    return { revision: Number(row.revision), punctuated: Number(row.punctuation_revision) === Number(row.revision) };
+  }
+
+  saveSpeechPunctuation(contentId, track, { complete, changedWords }) {
+    const advanceRevision = changedWords > 0;
+    if (complete) track.data.punctuationRevision = track.revision + Number(advanceRevision);
+    return this.saveCorrection(contentId, track.id, track.revision, track.data, transcriptText(track.data),
+      "punctuated", "Transcript punctuation saved", { advanceRevision, fillContentTranscript: true });
+  }
+
   async setKeyboardPrivacy(contentId, trackId, input) {
     const track = this.read(contentId, trackId);
     if (track.kind !== "keyboard") throw invalid("Choose a keyboard capture.");
@@ -583,17 +605,34 @@ export class DirectorTracks {
     }
   }
 
-  saveCorrection(contentId, trackId, revision, data, search, action, name) {
+  saveCorrection(contentId, trackId, revision, data, search, action, name, {
+    advanceRevision = true, fillContentTranscript = false,
+  } = {}) {
     const database = this.database;
+    const now = new Date().toISOString();
     database.exec("START TRANSACTION");
     try {
       const changed = database.prepare(`
-        UPDATE content_metadata_tracks AS track SET track_json = ?, search_text = ?, revision = revision + 1, updated_at_utc = ?
+        UPDATE content_metadata_tracks AS track SET track_json = ?, search_text = ?, revision = revision + ?, updated_at_utc = ?
         WHERE track_id = ? AND revision = ? AND ${inContent}
-      `).run(encodeTrack(data), search, new Date().toISOString(), trackId, revision, contentId, contentId);
+      `).run(encodeTrack(data), search, Number(advanceRevision), now, trackId, revision, contentId, contentId);
       if (changed.changes !== 1) throw invalid("The track changed. Reopen it before saving.", 409);
       const saved = this.read(contentId, trackId);
       this.event(saved, action, name);
+      if (fillContentTranscript && search) {
+        const filled = database.prepare(`
+          UPDATE content_items SET transcript = ?, updated_at_utc = ?
+          WHERE content_id = ? AND transcript IS NULL
+        `).run(search, now, contentId);
+        if (filled.changes === 1) {
+          this.ledger.append({
+            type: "content.transcript_filled", name: "Content Library transcript filled from speech track",
+            status: "complete", channel: "web", actorType: "user", actorName: "web",
+            subjectType: "content_item", subjectId: String(contentId),
+            payload: { trackId, trackRevision: saved.revision },
+          });
+        }
+      }
       database.exec("COMMIT");
       return saved;
     } catch (error) {

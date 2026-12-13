@@ -1,4 +1,4 @@
-export type SpeechWord = { word: string; corrected?: string; startMs: number; endMs: number; probability: number };
+export type SpeechWord = { word: string; corrected?: string; punctuated?: string; startMs: number; endMs: number; probability: number };
 export type SpeechSegment = { text: string; startMs: number; endMs: number; words: SpeechWord[]; displayWords?: string[] };
 
 type TimedWord = { segment: number; word: number; part: number; startMs: number; endMs: number; latestEndMs: number };
@@ -7,7 +7,7 @@ export type SpeechMatch = { key: string; segment: number; startMs: number; from:
 
 export function speechWordText(segment: SpeechSegment, index: number) {
   const word = segment.words[index];
-  return word.corrected ?? segment.displayWords?.[index] ?? word.word;
+  return word.punctuated ?? word.corrected ?? segment.displayWords?.[index] ?? word.word;
 }
 
 export function speechWordParts(segment: SpeechSegment, index: number) {

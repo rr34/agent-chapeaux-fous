@@ -627,13 +627,14 @@ test("new jobs route to CPU or GPU and persist the endpoint selected at submissi
   const makeWorker = (endpointId) => ({
     endpointId,
     async submit(spec) {
-      submissions.push([endpointId, spec.task]);
+      submissions.push([endpointId, spec.task, spec.vocabulary ?? []]);
       return { id: `run-${submissions.length}` };
     },
   });
   const service = new DirectorExtractions({
     runpod: makeWorker("cpu-endpoint"),
     runpodGpu: makeWorker("gpu-endpoint"),
+    profileVocabulary: () => [{ text: "Time v3, JSON\nRunPod" }],
     ledger: {
       file(id) {
         return {
@@ -674,11 +675,11 @@ test("new jobs route to CPU or GPU and persist the endpoint selected at submissi
   const video = { requestId, sourceFileId: 13, contentId: 4, crop };
   await service.create(video);
   await service.create({ ...video, transcribe: true });
-  await service.transcribe({ requestId, sourceFileId: 14, contentId: 4 });
+  await service.transcribe({ requestId, sourceFileId: 14, contentId: 4, vocabulary: ["JSON", "Director"] });
   assert.deepEqual(submissions, [
-    ["cpu-endpoint", "session.extract"],
-    ["gpu-endpoint", "session.extract-and-transcribe"],
-    ["gpu-endpoint", "session.transcribe"],
+    ["cpu-endpoint", "session.extract", []],
+    ["gpu-endpoint", "session.extract-and-transcribe", ["Time v3", "JSON", "RunPod"]],
+    ["gpu-endpoint", "session.transcribe", ["JSON", "Director", "Time v3", "RunPod"]],
   ]);
   assert.deepEqual([...rows.values()].map((row) => JSON.parse(row.input_json).providerEndpointId),
     ["cpu-endpoint", "gpu-endpoint", "gpu-endpoint"]);

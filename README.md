@@ -1797,8 +1797,12 @@ the worker's staged output and stores it as a track owned by the audio file.
 On success it removes the temporary R2 output and receipt. Review can play
 a segment excerpt and correct words without changing their source timings
 or confidence scores. Earlier transcript files remain in Files, and the
-job continues when you leave Director. Preferred spellings are stored on
-this browser for the signed-in person and passed as Whisper vocabulary hints.
+job continues when you leave Director. Add an active `user_vocabulary`
+profile fact with a comma- or newline-separated list of words and phrases
+to reuse those spellings across devices. Director also accepts additional
+spellings saved in the browser. The transcription job sends up to 40 terms
+and 500 characters to Whisper, with the browser's additions first.
+Terms enter the profile through explicit profile-fact edits.
 Review can jump to the next passage containing a word below 65% confidence.
 
 **Recognize screen text on GPU** runs on an uploaded or extracted screen video.
@@ -1897,6 +1901,20 @@ words, timings, and confidence scores and shows punctuation from the source
 transcript when it can match it to the timed words. **Delete transcript** in
 the speech review removes the selected track and its saved edits from every
 item using it. Its source audio stays in the Library.
+
+**Punctuate transcript** under **CPU analysis and transcript placement**
+uses the configured AI model to punctuate the selected speech transcript.
+It runs separately from the CPU and GPU passes and can continue while you
+leave Director. The model sees bounded passages with neighboring text.
+Director accepts punctuation and capitalization changes only when the words
+and their order match the saved transcript. It saves accepted edits directly
+to the same track, preserving original Whisper text and word timings, and
+updates search and subsequent caption renders. Passages that fail validation
+keep their previous text. When the pass saves the track, it also fills the
+current Library item's **Transcript** field with the working text if that
+field is null. **Download transcript text** exports the working
+text after punctuation and manual corrections. A completed pass is skipped
+when the same transcript revision is submitted again.
 
 Under **Use in video**, choose **Generate captions** or the planned
 **Livestream highlight reel**, which will use the whole current video.

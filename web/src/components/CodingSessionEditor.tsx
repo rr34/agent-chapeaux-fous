@@ -546,13 +546,14 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
       <DirectorGpuPass contentId={contentId} recordingId={attachedId} audio={audioSources} screen={screenCrops}
         screenJobs={screenOcrJobs} onRunningChange={setGpuRunning} vocabulary={vocabulary} hasSpeech={tracks.filter(({ kind }) => kind === "speech")}
         onSaved={refreshAll} deletedTrackId={deletedTrackId}>
-        <label>Preferred spellings (comma separated)
+        <label>Additional preferred spellings (comma separated)
           <input value={preferredTerms} maxLength={500} disabled={!vocabularyKey} placeholder="Time v3, JSON"
             onChange={(event) => {
               setPreferredTerms(event.target.value);
               if (vocabularyKey) localStorage.setItem(vocabularyKey, event.target.value);
             }} />
         </label>
+        <p className="director-status-note">Whisper also uses active <code>user_vocabulary</code> facts from <a href="#account">your profile</a>.</p>
       </DirectorGpuPass>
     } />
     <dialog ref={uploadDialog} className="director-upload-dialog" data-kind={uploadKind ?? undefined} aria-labelledby="director-upload-title"

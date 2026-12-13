@@ -43,6 +43,22 @@ function vocabularyTerms(terms) {
     || terms.join(", ").length > 500) throw inputError("Use up to 40 preferred terms and 500 characters.");
   return [...new Set(terms.map((term) => term.trim()))];
 }
+
+function transcriptionVocabulary(terms, facts) {
+  const result = vocabularyTerms(terms);
+  let length = result.join(", ").length;
+  for (const { text } of facts) {
+    for (const entry of text.split(/[,\r\n]/u)) {
+      if (result.length === 40) return result;
+      const term = entry.trim();
+      const nextLength = length + (result.length ? 2 : 0) + term.length;
+      if (!term || term.length > 100 || /[\p{Cc}]/u.test(term) || result.includes(term) || nextLength > 500) continue;
+      result.push(term);
+      length = nextLength;
+    }
+  }
+  return result;
+}
 const maxAudioBytes = 4 * 1024 ** 3;
 const audioMimeTypes = ["audio/wav", "audio/x-wav", "audio/mpeg", "audio/mp3", "audio/mp4", "audio/x-m4a"];
 const maxSourceBytes = 32 * 1024 ** 3;
@@ -251,7 +267,7 @@ function validateTranscriptionReceipt(report, { requestId }) {
 }
 
 export class DirectorExtractions {
-  constructor({ store, ledger, tracks, r2, runpod, runpodGpu, runpodForEndpoint, now = Date.now }) {
+  constructor({ store, ledger, tracks, r2, runpod, runpodGpu, runpodForEndpoint, profileVocabulary = () => [], now = Date.now }) {
     this.store = store;
     this.ledger = ledger;
     this.tracks = tracks;
@@ -259,6 +275,7 @@ export class DirectorExtractions {
     this.runpod = runpod;
     this.runpodGpu = runpodGpu;
     this.runpodForEndpoint = runpodForEndpoint;
+    this.profileVocabulary = profileVocabulary;
     this.now = now;
     this.refreshing = new Map();
   }
@@ -429,7 +446,7 @@ export class DirectorExtractions {
     if (screenCrop && (!extractCrop || screenCrop.sourceWidth !== crop.sourceWidth || screenCrop.sourceHeight !== crop.sourceHeight)) {
       throw inputError("Draw both video crops on the same source frame.");
     }
-    const vocabulary = transcribe ? vocabularyTerms(rawVocabulary) : [];
+    const vocabulary = transcribe ? transcriptionVocabulary(rawVocabulary, this.profileVocabulary()) : [];
     const find = () => this.database.prepare(`
       SELECT * FROM video_jobs WHERE renderer = 'other' AND template = ?
         AND JSON_UNQUOTE(JSON_EXTRACT(input_json, '$.requestId')) = ?
@@ -1156,7 +1173,7 @@ export class DirectorExtractions {
       throw inputError("A Library video, audio file, and transcription request ID are required.");
     }
     const database = this.database;
-    const vocabulary = vocabularyTerms(rawVocabulary);
+    const vocabulary = transcriptionVocabulary(rawVocabulary, this.profileVocabulary());
     const findJob = () => database.prepare(`
       SELECT * FROM video_jobs WHERE renderer = 'other' AND template = ? AND content_id = ?
         AND (JSON_UNQUOTE(JSON_EXTRACT(input_json, '$.requestId')) = ? OR status IN ('preparing', 'rendering'))
