@@ -43,12 +43,12 @@ export function useDirectorAudioAnalysisJobs(contentId: number, enabled: boolean
   return useApi<{ configured: boolean; jobs: AnalysisJob[] }>(enabled ? `${analysisEndpoint}?contentId=${contentId}` : null);
 }
 
-export function DirectorShort({ contentId, recordingId, duration, position, range, setRange, tracks, seek, onSaved, analysisList, harmonyList, controlsHost, renderHost, videoType, setVideoType, orientation, outputFileIds, settingsBusy, hasSelectedTranscripts, onPlaceTranscripts, placementBusy, gpuRunning }: {
+export function DirectorShort({ contentId, recordingId, duration, position, range, setRange, tracks, seek, onSaved, analysisList, harmonyList, runHost, controlsHost, renderHost, videoType, setVideoType, orientation, outputFileIds, settingsBusy, hasSelectedTranscripts, onPlaceTranscripts, placementBusy, gpuRunning }: {
   contentId: number; recordingId: number; duration: number; position: number; range: ShortRange;
   setRange: (range: ShortRange) => void;
   tracks: DirectorTrack[];
   seek: (microseconds: number) => void; onSaved: () => Promise<void>;
-  controlsHost: HTMLDivElement | null; renderHost: HTMLDivElement | null;
+  runHost: HTMLDivElement | null; controlsHost: HTMLDivElement | null; renderHost: HTMLDivElement | null;
   videoType: DirectorVideoType; setVideoType: (value: DirectorVideoType) => void;
   orientation: "portrait" | "landscape"; settingsBusy: boolean;
   outputFileIds: number[];
@@ -233,14 +233,14 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
         <span className="object-editor-note">Full recording</span>
       </li>}
     </ul>
-    <div className="director-actions" aria-live="polite">
+    {runHost && createPortal(<>
       <button type="button" className="button" disabled={!canAnalyze} onClick={() => void startAnalysis()}>
         {analyzing || analysisRunning || harmonyRunning ? "Running CPU analysis…"
           : !runMeasurements && !runHarmony && hasSelectedTranscripts ? "Place selected transcripts" : "Run CPU analysis"}
       </button>
       {gpuRunning && <span className="object-editor-note">Waiting for the GPU pass to finish.</span>}
       {results.length === analysisTools.length && <span role="status">All four audio measurements saved.</span>}
-    </div>
+    </>, runHost)}
     <div className="director-actions" aria-live="polite">
       {prepared?.artifacts ? <>
         {prepared.audioFileId != null && <a href={`/api/files/${prepared.audioFileId}/download`}>Normalized WAV</a>}

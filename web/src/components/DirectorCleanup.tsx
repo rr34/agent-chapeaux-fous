@@ -123,7 +123,8 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   videoType: DirectorVideoType; setVideoType: (value: DirectorVideoType) => void;
   orientation: "portrait" | "landscape"; settingsBusy: boolean;
   outputFileIds: number[];
-  sources: TimelineSources; extraction: ReactNode; gpu: ReactNode; screenOcrJobs: ReturnType<typeof useDirectorScreenOcrJobs>;
+  sources: TimelineSources; extraction: (runHost: HTMLDivElement | null) => ReactNode;
+  gpu: ReactNode; screenOcrJobs: ReturnType<typeof useDirectorScreenOcrJobs>;
   detachedTrackIds: number[];
   busy: boolean; onSave: (values: CleanupState, scope: "cleanup") => Promise<void>; onReload: () => void; onTracksSaved: () => Promise<void>; onTrackDeleted: (id: number) => Promise<void>; deletedTrackId: number | null;
 }) {
@@ -137,6 +138,8 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   const [shortRange, setShortRange] = useState<ShortRange>([null, null]);
   const [minimumStillTime, setMinimumStillTime] = useState("1:00.000");
   const [stillLimit, setStillLimit] = useState(20);
+  const [extractionRunHost, setExtractionRunHost] = useState<HTMLDivElement | null>(null);
+  const [analysisRunHost, setAnalysisRunHost] = useState<HTMLDivElement | null>(null);
   const video = useRef<HTMLVideoElement>(null);
   const frameIndex = useRef<ReturnType<typeof createDirectorFrameIndex> | null>(null);
   const frameSteps = useRef<Promise<void> | null>(null);
@@ -644,12 +647,13 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
     </div>, timelineHost)}
     <section className="director-workflow-stage" aria-labelledby="director-extract-stage">
       <h2 id="director-extract-stage">2. CPU extraction and keyboard sync</h2>
-      {extraction}
+      {extraction(extractionRunHost)}
       {currentAlignment && <p className="object-editor-note">{currentAlignment.last
         ? "Keyboard capture synchronized to the master clock."
         : "Keyboard capture synchronized to the master clock using one sync point."}</p>}
       {(syncFailure || latest?.error || jobList.error != null) &&
         <p className="inline-error" role="alert">{syncFailure || latest?.error || String(jobList.error)}</p>}
+      <div className="director-actions" ref={setExtractionRunHost} />
     </section>
     <section className="director-workflow-stage" aria-labelledby="director-gpu-stage">
       <h2 id="director-gpu-stage">3. GPU transcription and screen OCR</h2>
@@ -660,7 +664,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
       {recordingId && duration > 0 && <DirectorRow title="Audio analyses">
           <DirectorShort key={recordingId} contentId={contentId} recordingId={recordingId} duration={duration} position={position}
             range={shortRange} setRange={setShortRange} seek={seek} onSaved={onTracksSaved}
-            analysisList={analysisList} harmonyList={harmonyList} controlsHost={shortHost} renderHost={renderHost}
+            analysisList={analysisList} harmonyList={harmonyList} runHost={analysisRunHost} controlsHost={shortHost} renderHost={renderHost}
             videoType={videoType} setVideoType={setVideoType} orientation={orientation} outputFileIds={outputFileIds} settingsBusy={settingsBusy}
             gpuRunning={gpuRunning} hasSelectedTranscripts={selectedTranscripts.length > 0}
             onPlaceTranscripts={placeSelectedTranscripts} placementBusy={matching || busy}
@@ -752,6 +756,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
         {activityFailure && <p className="object-editor-note" role="status">{activityFailure}</p>}
       </> : <p>Attach a video source to establish the recording clock.</p>}
     </DirectorRow>}
+    <div className="director-actions" ref={setAnalysisRunHost} aria-live="polite" />
     </section>
   </>;
 }

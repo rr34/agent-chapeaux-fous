@@ -1,5 +1,6 @@
 import { formatDirectorTime } from "../director-time";
 import { type PointerEvent, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { api, downloadAuthenticated } from "../api";
 import { pendingStatus, syncUrl, type KeyboardSyncJobs, type SyncJob, type TimelineFile } from "./DirectorCleanup";
 
@@ -156,9 +157,10 @@ function CropPicker({ src, remote, dualCrop, onChange }: {
   </div>;
 }
 
-export function DirectorExtraction({ open, extractCrop, extractScreen, extractAudio, normalizeAudio, detectActivity, syncEnabled, keyboardTrack, keyboardSyncJobs, audioSources, videoSourceIds,
+export function DirectorExtraction({ open, runHost, extractCrop, extractScreen, extractAudio, normalizeAudio, detectActivity, syncEnabled, keyboardTrack, keyboardSyncJobs, audioSources, videoSourceIds,
   localUrl, uploadedId, contentId, attachedId, onAttach, onOutputsSaved, onActivityChange, deletedTrackId }: {
   open: boolean; localUrl: string; uploadedId: number | null;
+  runHost: HTMLDivElement | null;
   extractCrop: boolean; extractScreen: boolean; extractAudio: boolean; normalizeAudio: boolean; detectActivity: boolean;
   syncEnabled: boolean; keyboardTrack?: { id: number; revision: number };
   keyboardSyncJobs: KeyboardSyncJobs; audioSources: TimelineFile[]; videoSourceIds: number[];
@@ -368,9 +370,9 @@ export function DirectorExtraction({ open, extractCrop, extractScreen, extractAu
     </p>}
     {syncOnly && !attachedId && <p className="object-editor-note">Attach a main source video to find tap patterns.</p>}
     {mediaEnabled && localUrl && !sourceFileId && <p className="object-editor-note">Upload the selected MP4 before running the pass.</p>}
-    <div className="director-actions"><button className="button" type="button" disabled={!canStart} onClick={() => void start()}>
+    {runHost && createPortal(<button className="button" type="button" disabled={!canStart} onClick={() => void start()}>
       {busy ? "Submitting…" : "Run CPU extraction"}
-    </button></div>
+    </button>, runHost)}
     </>}
     {(pendingIds || syncPending) && <p className="director-status-note" role="status">
       {pendingIds ? "CPU pass in progress." : "Keyboard sync in progress."}

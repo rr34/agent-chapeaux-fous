@@ -1,6 +1,6 @@
 import { formatDirectorTime } from "../director-time";
 import { showInTranscript } from "../director-text-playback";
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Fragment, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { api } from "../api";
 import { buildSpeechClock, findSpeechMatches, speechCursorAt, speechWordParts, speechWordText,
   type SpeechCursor, type SpeechMatch, type SpeechSegment } from "../director-speech-time";
@@ -52,6 +52,8 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
   const deleting = deletingId === source.track.id;
   const [failure, setFailure] = useState("");
   const [message, setMessage] = useState("");
+  const editor = useRef<HTMLFormElement>(null);
+  const saving = useRef(false);
   const panel = useRef<HTMLDivElement>(null);
   const activeWord = useRef<HTMLButtonElement>(null);
   const activeMatch = useRef<HTMLElement>(null);
@@ -74,7 +76,16 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
   }
   const hasCorrection = edit?.words.some(({ segment, word, value }) =>
     value.trim() !== speechWordText(segments[segment], word).trim());
+  const editing = edit != null;
+  const onOutsidePointer = useEffectEvent((event: PointerEvent) => {
+    if (editor.current && !event.composedPath().includes(editor.current)) finishEditingAway();
+  });
 
+  useEffect(() => {
+    if (!editing) return;
+    document.addEventListener("pointerdown", onOutsidePointer, true);
+    return () => document.removeEventListener("pointerdown", onOutsidePointer, true);
+  }, [editing]);
 
   useEffect(() => {
     const video = player.current;
@@ -166,6 +177,13 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
     setEdit(null);
   }
 
+  function finishEditingAway() {
+    wordButton.current = null;
+    if (saving.current) return;
+    if (hasCorrection) void saveWords();
+    else closeEditor();
+  }
+
   async function togglePlayback() {
     const video = player.current;
     if (!video) return;
@@ -179,11 +197,12 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
   }
 
   async function saveWords() {
-    if (!edit || !track || busy || !hasCorrection) return;
+    if (!edit || !track || saving.current || !hasCorrection) return;
     if (track.revision !== edit.revision) {
       setFailure("The transcript changed. Reopen your selection before saving.");
       return;
     }
+    saving.current = true;
     setBusy(true);
     setFailure("");
     try {
@@ -198,7 +217,10 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
       void onSaved().catch(() => setFailure("The correction was saved. The track list could not refresh."));
     } catch (caught) {
       setFailure(caught instanceof Error ? caught.message : "Could not save the transcript corrections.");
-    } finally { setBusy(false); }
+    } finally {
+      saving.current = false;
+      setBusy(false);
+    }
   }
 
   function browse(nextPage: number) {
@@ -319,7 +341,10 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
       </div>
       {!edit && <small>Select a word to pause the recording and edit it.</small>}
     </>}
-    {edit && <form className="director-speech-edit"
+    {edit && <form ref={editor} className="director-speech-edit"
+      onBlur={(event) => {
+        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) finishEditingAway();
+      }}
       onSubmit={(event) => { event.preventDefault(); void saveWords(); }}
       onKeyDown={(event) => { if (event.key === "Escape" && !busy) { event.preventDefault(); closeEditor(); } }}>
       <div className="director-speech-edit-fields">{edit.words.map(({ segment, word, value }, index) => <label key={`${segment}:${word}`}>

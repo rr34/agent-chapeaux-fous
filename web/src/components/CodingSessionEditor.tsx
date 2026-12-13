@@ -513,7 +513,7 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
         title: (track) => <DirectorTrackTitle endpoint={tracksUrl} track={track}
           onRenamed={trackRenamed} onConflict={() => void catalog.reload()} /> }} sourceRevision={sourceRevision}
       syncTrackId={keyboard?.id ?? null} onTracksSaved={refreshAll} onTrackDeleted={trackDeleted}
-      deletedTrackId={deletedTrackId} detachedSource={detachedSource} extraction={<>
+      deletedTrackId={deletedTrackId} detachedSource={detachedSource} extraction={(runHost) => <>
       <DirectorRow title="Metadata extraction">
         <label className="object-editor-check"><input type="checkbox" checked={extractVideo}
           onChange={(event) => setExtractVideo(event.target.checked)} />Extract a crop</label>
@@ -528,7 +528,7 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
         <label className="object-editor-check"><input type="checkbox" checked={Boolean(keyboard && syncKeyboard)} disabled={!keyboard}
           onChange={(event) => setSyncKeyboard(event.target.checked)} />Synchronize keyboard capture</label>
         {!keyboard && <p className="object-editor-note">Upload a keyboard capture to include automatic sync.</p>}
-        <DirectorExtraction open extractCrop={extractVideo} extractScreen={extractVideo && extractScreen}
+        <DirectorExtraction open runHost={runHost} extractCrop={extractVideo} extractScreen={extractVideo && extractScreen}
           extractAudio={extractAudio} normalizeAudio={extractAudio && normalizeAudio}
           detectActivity={detectActivity}
           syncEnabled={Boolean(keyboard && syncKeyboard)} keyboardTrack={keyboard}
@@ -688,12 +688,6 @@ function DirectorGpuPass({ contentId, recordingId, audio, screen, screenJobs, vo
         {screen.map(({ fileId, title, filename }) => <option value={fileId} key={fileId}>{title || filename || `Screen video #${fileId}`}</option>)}
       </select></label>}
     </div>
-    <div className="director-actions">
-      <button type="button" className="button" disabled={!canStart} aria-describedby={sourceNote ? sourceNoteId : undefined}
-        onClick={() => void start()}>
-        {runLabel}
-      </button>
-    </div>
     {sourceNote && <p id={sourceNoteId} className="director-status-note">{sourceNote}</p>}
     {requiresGpu && <p className="director-status-note">Configure the RunPod GPU endpoint.</p>}
     {children}
@@ -707,5 +701,11 @@ function DirectorGpuPass({ contentId, recordingId, audio, screen, screenJobs, vo
     {jobs.length > 0 && <ul className="director-jobs" aria-label="Whisper transcription jobs" aria-live="polite">
       {jobs.map((job) => <DirectorGpuJob key={job.id} job={job} task="Whisper" />)}
     </ul>}
+    <div className="director-actions">
+      <button type="button" className="button" disabled={!canStart} aria-describedby={sourceNote ? sourceNoteId : undefined}
+        onClick={() => void start()}>
+        {runLabel}
+      </button>
+    </div>
   </div>;
 }

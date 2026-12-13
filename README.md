@@ -1668,7 +1668,27 @@ Expanded timeline lanes list the attached media's size and duration.
 **Video sources** accepts separate face and screen MP4s in
 addition to the main recording. **Master clock** selects which attached video
 sets timeline zero, supplies the preview, and serves as the primary Library
-download. In the other videos' expanded lanes, **Starts at on master clock** records
+download. The master recording is the reference for aligned timestamps.
+Director uses the following timing units:
+
+- Keyboard capture JSONL supplies `elapsedUs` on the capture's own clock.
+  Session bounds, reconstructed text and activity ranges, privacy ranges,
+  terminal submit times, and the `keyboardUs` side of sync anchors use that clock.
+- The `sourceUs` side of sync anchors is on the master recording's clock.
+  Tap matching converts audio peak timestamps from milliseconds. Keyboard
+  alignment maps capture times onto this clock and can produce negative times.
+  Saved transcript placements and their evidence also use `sourceUs`.
+  Keyboard evidence comes from the alignment. Speech and screen OCR evidence
+  are converted from milliseconds. The saved placement payload expresses the
+  recording duration as `durationUs`.
+- Media durations and offsets, timed speech, and screen OCR use milliseconds
+  in their own payloads. The browser converts these values for the shared
+  microsecond timeline and converts to seconds for media playback. Frame
+  stepping uses a microsecond increment to seek just past a frame boundary.
+
+Field names use `Us` for microseconds and `Ms` for milliseconds where they
+carry a unit suffix. Director displays both through the same timestamp
+formatter. In the other videos' expanded lanes, **Starts at on master clock** records
 where each file starts, including negative offsets for video that began earlier.
 The Director plan stores these offsets and the roles of separately uploaded
 videos. Extracted assets retain their relationship to the video that produced
@@ -1847,8 +1867,9 @@ suggestions or set their position with the original recording’s playhead.
 The timeline shows media
 coverage and track activity, with short extensions outside the recording
 for aligned activity. Click a lane to seek, or drag across a lane to zoom
-all lanes to that time range. The Director time fields use minutes and seconds
-with millisecond precision. Open **Playback shortcuts** or focus the main
+all lanes to that time range. Director displays timestamps as `M:SS.mmm`,
+including a leading minus for times before zero, such as `-0:01.250`.
+Open **Playback shortcuts** or focus the main
 video, the ruler, or a track bar to enable Director's playback keys. The
 indicator shows when the shortcuts are active. Frame stepping reads MP4 sample timing
 through bounded byte ranges on the existing authenticated preview route.
@@ -1867,8 +1888,9 @@ Under **CPU analysis and transcript placement**, **Speech transcript** follows
 the original recording and highlights the timed word during playback.
 **Find in transcript** highlights whole-word matches in the corrected speech.
 Move between matches to seek to the word or to the passage if word timing is unavailable.
-Select a word to pause at its recording time and edit it. **Include next word**
-lets you save up to five neighboring word corrections together. Clear a field
+Select a word to pause at its recording time and edit it. Clicking outside
+the editor saves the correction. **Include next word** lets you save up to
+five neighboring word corrections together. Clear a field
 to remove the word or enter two words to split it. Split parts share the
 original interval, with estimated boundaries. Director keeps the original
 words, timings, and confidence scores and shows punctuation from the source

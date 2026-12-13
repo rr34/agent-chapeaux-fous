@@ -2780,8 +2780,8 @@ function DirectorScreen({ contentId }: { contentId?: string }) {
   const libraryVideos = library.data?.content.filter((item) => textKey(item, "contentType").startsWith("video_")) ?? [];
   const currentError = contentId ? error : library.error;
   return <>
-    <PageHeading eyebrow="Content Library" title="Agent Director"
-      detail={content ? `${content.groupName} · ${content.sequence == null ? "" : `#${content.sequence} · `}${content.title}` : undefined}
+    <PageHeading eyebrow={content ? "Content Library: Agent Director" : "Content Library"}
+      title={content ? `${content.groupName} · ${content.sequence == null ? "" : `#${content.sequence} · `}${content.title}` : "Agent Director"}
       actions={<a className="button button--quiet" href="#content">Back to Content Library</a>} />
     {(contentId ? loading : library.loading) && <Loading />}
     {currentError != null && <ErrorState error={currentError} retry={contentId ? reload : library.reload} />}
