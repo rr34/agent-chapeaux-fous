@@ -391,6 +391,15 @@ export async function assertMigrationSpecificIntegrity(
 ) {
   if (schemaVersion >= 70 && migration.version < 70) return;
   if (migration.version === 83) {
+    const [triggers] = await connection.query(`
+      SELECT ACTION_STATEMENT FROM information_schema.TRIGGERS
+      WHERE TRIGGER_SCHEMA = ? AND EVENT_OBJECT_TABLE = 'p_content_items'
+        AND TRIGGER_NAME = 'ore_content_items_au' AND ACTION_TIMING = 'AFTER' AND EVENT_MANIPULATION = 'UPDATE'
+    `, [databaseName]);
+    const statement = String(triggers[0]?.ACTION_STATEMENT).replaceAll("`", "").replace(/\s+/gu, " ");
+    if (!/BEGIN IF NOT \(OLD\.content_group_id <=> NEW\.content_group_id AND OLD\.primary_file_id <=> NEW\.primary_file_id AND OLD\.parent_content_id <=> NEW\.parent_content_id\) THEN/iu.test(statement)) {
+      throw new Error("Migration 0083 must guard Network edge writes on Library relationship changes");
+    }
     await connection.query("SELECT medium, video_duration_ms FROM content_items LIMIT 0");
     await connection.query("SELECT tag_id, slug, label FROM content_tags LIMIT 0");
     await connection.query("SELECT content_id, tag_id FROM content_items_tags_join LIMIT 0");

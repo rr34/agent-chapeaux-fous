@@ -26,6 +26,11 @@ With Agent writers stopped and a verified backup, run
 `SLAYER_MIGRATION_BACKUP_CONFIRMED=1 SLAYER_MIGRATION_WRITERS_STOPPED=1 npm run db:migrate`
 followed by `npm run db:verify`. If interrupted, keep writers stopped and rerun.
 This migration locks catalog tables while altering them and only reads file metadata.
+The corrected migration updates the Network trigger before either data backfill.
+If an earlier copy stopped with `CHECK OPTION failed` on
+`object_relationship_edge_index`, install the corrected migration file and
+rerun version 83 with writers stopped. The initial ALTER may already have
+committed. The corrected migration reuses those columns and constraints.
 
 ## Version 82: Pin individual to-dos to the weekly paper
 

@@ -1067,6 +1067,22 @@ test("metadata track migration verifies both account ownership triggers", async 
   await verify([insert, update]);
 });
 
+test("Library migration installs the relationship guard before either metadata backfill", async () => {
+  const [migration] = validatePendingMigrations(readMigrationLedger(migrationsFilename), 82);
+  const statements = splitMariaDbStatements(migration.sql);
+  const install = statements.indexOf("EXECUTE library_trigger_statement;");
+  const backfills = statements.flatMap((statement, index) => /^UPDATE p_content_items\b/u.test(statement) ? [index] : []);
+  assert.equal(backfills.length, 2);
+  assert.ok(install >= 0 && backfills.every((index) => index > install));
+  const definition = statements.find((statement) => statement.includes("CREATE OR REPLACE TRIGGER ore_content_items_au"));
+  const body = definition.slice(definition.indexOf("BEGIN"), definition.lastIndexOf("'")).replaceAll("''", "'");
+  const verify = (ACTION_STATEMENT) => assertMigrationSpecificIntegrity({
+    async query(sql) { return sql.includes("information_schema.TRIGGERS") ? [[{ ACTION_STATEMENT }]] : [[]]; },
+  }, migration, "test_database");
+  await verify(body);
+  await assert.rejects(verify("BEGIN DELETE FROM object_relationship_edge_index; END"), /must guard Network edge writes/u);
+});
+
 test("renamed content metadata retains account ownership and both search indexes", async () => {
   const columns = (names) => names.map((COLUMN_NAME) => ({ COLUMN_NAME }));
   const verify = (chunkKeys) => assertMigrationSpecificIntegrity({

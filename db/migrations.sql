@@ -29,6 +29,39 @@ ALTER TABLE p_content_items
   ADD INDEX IF NOT EXISTS content_items_medium (person_id, medium),
   ADD CONSTRAINT IF NOT EXISTS content_items_video_duration CHECK (video_duration_ms IS NULL OR video_duration_ms > 0);
 
+-- Metadata backfills run across all accounts without a session owner. Only
+-- relationship changes should write through the session-scoped Network view.
+SET @library_trigger_sql = 'CREATE OR REPLACE TRIGGER ore_content_items_au AFTER UPDATE ON p_content_items FOR EACH ROW
+BEGIN
+  IF NOT (OLD.content_group_id <=> NEW.content_group_id
+      AND OLD.primary_file_id <=> NEW.primary_file_id
+      AND OLD.parent_content_id <=> NEW.parent_content_id) THEN
+    DELETE FROM object_relationship_edge_index WHERE relationship_type = ''content-group'' AND left_id = OLD.content_group_id AND right_id = OLD.content_id;
+    IF NOT (OLD.primary_file_id <=> NEW.primary_file_id) AND NOT EXISTS (
+      SELECT 1 FROM p_content_files_join
+      WHERE person_id = OLD.person_id AND content_id = OLD.content_id AND file_id = OLD.primary_file_id
+    ) THEN
+      DELETE FROM object_relationship_edge_index WHERE relationship_type = ''content-file'' AND left_id = OLD.content_id AND right_id = OLD.primary_file_id;
+    END IF;
+    INSERT IGNORE INTO object_relationship_edge_index (relationship_type, left_id, right_id)
+      VALUES (''content-group'', NEW.content_group_id, NEW.content_id);
+    IF NEW.primary_file_id IS NOT NULL THEN
+      INSERT IGNORE INTO object_relationship_edge_index (relationship_type, left_id, right_id)
+        VALUES (''content-file'', NEW.content_id, NEW.primary_file_id);
+    END IF;
+    IF NOT (OLD.parent_content_id <=> NEW.parent_content_id) THEN
+      DELETE FROM object_relationship_edge_index WHERE relationship_type = ''content-derivative'' AND left_id = OLD.parent_content_id AND right_id = OLD.content_id;
+      IF NEW.parent_content_id IS NOT NULL THEN
+        INSERT IGNORE INTO object_relationship_edge_index (relationship_type, left_id, right_id)
+          VALUES (''content-derivative'', NEW.parent_content_id, NEW.content_id);
+      END IF;
+    END IF;
+  END IF;
+END';
+PREPARE library_trigger_statement FROM @library_trigger_sql;
+EXECUTE library_trigger_statement;
+DEALLOCATE PREPARE library_trigger_statement;
+
 UPDATE p_content_items AS item
 LEFT JOIN p_files AS file ON file.person_id = item.person_id AND file.file_id = item.primary_file_id AND file.purged_at_utc IS NULL
 SET item.medium = CASE
