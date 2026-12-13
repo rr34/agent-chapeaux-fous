@@ -1,7 +1,7 @@
 import { openApplicationDatabase } from "./database-connection.mjs";
 import { legacyPersonDataTablePrefix, personDataTablePrefix } from "./person-isolation.mjs";
 
-export const requiredDatabaseSchemaVersion = 82;
+export const requiredDatabaseSchemaVersion = 83;
 
 export const requiredDatabaseShape = {
   database_meta: ["singleton", "schema_version"],
@@ -68,8 +68,10 @@ export const requiredDatabaseShape = {
   content_items: [
     "content_id", "content_group_id", "sequence", "content_type", "title",
     "transcript", "description", "published_at_utc", "content_host", "content_status", "content_url",
-    "primary_file_id", "parent_content_id", "director_json",
+    "primary_file_id", "parent_content_id", "director_json", "medium", "video_duration_ms",
   ],
+  content_tags: ["tag_id", "slug", "label", "created_at_utc"],
+  content_items_tags_join: ["content_id", "tag_id", "created_at_utc"],
   content_files_join: ["content_id", "file_id", "file_role", "created_at_utc"],
   content_metadata_tracks: ["track_id", "content_id", "file_id", "track_kind", "label", "original_filename",
     "original_text", "track_json", "search_text", "import_key", "revision", "created_at_utc", "updated_at_utc",
@@ -185,6 +187,7 @@ export const requiredEnumColumns = {
     status: ["pending", "processing", "delivered", "snoozed", "cancelled", "error"],
   },
   content_items: {
+    medium: ["video", "audio", "image", "text", "unknown"],
     content_type: ["video_promo", "video_personal", "video_tutorial", "audio_promo", "audio_personal", "audio_tutorial", "image", "other"],
     content_host: ["youtube", "vimeo", "spotify", "mytlomdotcom", "none"],
     content_status: ["draft", "unlisted", "published", "unused", "obsolete"],

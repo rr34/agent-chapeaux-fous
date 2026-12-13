@@ -390,6 +390,11 @@ export async function assertMigrationSpecificIntegrity(
   connection, migration, databaseName, schemaVersion = migration.version,
 ) {
   if (schemaVersion >= 70 && migration.version < 70) return;
+  if (migration.version === 83) {
+    await connection.query("SELECT medium, video_duration_ms FROM content_items LIMIT 0");
+    await connection.query("SELECT tag_id, slug, label FROM content_tags LIMIT 0");
+    await connection.query("SELECT content_id, tag_id FROM content_items_tags_join LIMIT 0");
+  }
   if (migration.version === 82) {
     const [columns] = await connection.query(`SELECT TABLE_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_DEFAULT
       FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND COLUMN_NAME = 'daily_paper_pinned'

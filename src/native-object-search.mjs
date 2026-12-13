@@ -341,13 +341,17 @@ function readCandidates(database, tokens, selectedTypes = null, query = "", tole
   read("content_group", "content_group.content_group_id AS id, content_group.name AS title",
     "content_groups AS content_group", "content_group.archived_at_utc IS NULL", ["content_group.name"], [],
     "content_group.sort_position, content_group.content_group_id");
+  const contentTagLabels = `(SELECT GROUP_CONCAT(tag.label ORDER BY tag.slug SEPARATOR ', ')
+    FROM content_items_tags_join AS link JOIN content_tags AS tag USING (tag_id)
+    WHERE link.content_id = content.content_id)`;
   read("content_item", `content.content_id AS id, content.title, content.sequence,
-      content.content_status, content.content_type, content.description, content.content_group_id AS parent_id,
+      content.content_status, content.medium, content.description, content.content_group_id AS parent_id,
+      ${contentTagLabels} AS tag_labels,
       content_group.name AS parent_title,
       COALESCE(content.updated_at_utc, content.created_at_utc) AS version`,
     "content_items AS content JOIN content_groups AS content_group USING (content_group_id)",
     "content.content_status IN ('draft', 'unlisted', 'published') AND content_group.archived_at_utc IS NULL",
-    ["content.title", "content.description", "content.personal_notes", "content_group.name"], [],
+    ["content.title", "content.description", "content.personal_notes", "content_group.name", contentTagLabels], [],
     "content.content_id DESC");
   return candidates;
 }
@@ -408,7 +412,7 @@ function scoreCandidate({ type, row }, tokens, tolerateNameTypos, requestQuery) 
               : type === "file" ? [row.media_kind, row.original_filename].filter(Boolean).join(" · ")
                 : type === "profile_fact" ? row.fact_type
                   : type === "correspondence" ? [row.medium, row.direction, row.occurred_at_utc].filter(Boolean).join(" · ")
-                    : type === "content_item" ? [row.parent_title, row.content_status].filter(Boolean).join(" · ")
+                    : type === "content_item" ? [row.parent_title, row.medium, row.content_status, row.tag_labels].filter(Boolean).join(" · ")
                       : type === "physical_item" ? [row.parent_title, row.item_condition, row.status, row.location_text].filter(Boolean).join(" · ")
                       : row.status ?? "";
   const routingFields = {

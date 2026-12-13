@@ -1588,6 +1588,19 @@ successful batches must not be replayed.
 These focused video-domain tools own content mutations, so generic database
 writes cannot change content tables.
 
+Content Library items have a medium of video, audio, image, text, or unknown.
+Video items can open in Director before they have an attached recording.
+An item can use multiple reusable Library tags across groups. Users can edit
+tags in the item editor and filter by tag and group together. Tag names are
+normalized for reuse within one account. The existing content batch update
+tool accepts specific tag additions and removals.
+
+Video length comes from the primary recording when available. An item can
+store a duration in milliseconds for external videos or override the
+recording length. The Library filters short, medium, long, and unknown-length
+videos. Medium starts at one minute and long starts at ten minutes by default.
+**Adjust length cutoffs** stores the two boundaries in the browser.
+
 Library groups store an explicit automatic-sequencing setting. Enabling it
 assigns stable numbers to existing unnumbered items and makes later ordinary UI
 saves without a number receive the next group-local value. Disabling it

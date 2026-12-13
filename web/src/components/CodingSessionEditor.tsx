@@ -255,13 +255,13 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
     if (query) void searchResults.reload();
   }
 
-  async function attachRecording(fileId: number) {
+  async function attachRecording(fileId: number, durationMs?: number) {
     if (attaching.current) throw new Error("A recording is already being attached.");
     attaching.current = true;
     setAttachError("");
     try {
       await api(`/api/content-items/${contentId}/recording`, {
-        method: "PUT", body: JSON.stringify({ fileId, previousFileId: attachedFile.current }),
+        method: "PUT", body: JSON.stringify({ fileId, previousFileId: attachedFile.current, durationMs }),
       });
       attachedFile.current = fileId;
       setAttachedId(fileId);
@@ -308,6 +308,8 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
       if (!uploaded) {
         setMediaUpload(kind, { phase: "uploading", file, progress });
         const separate = kind === "face" || kind === "screen";
+        const recordingMetadata = kind === "recording" ? readVideoMetadata(file,
+          AbortSignal.any([controller.signal, AbortSignal.timeout(5000)])).catch(() => undefined) : undefined;
         const metadata = separate ? await readVideoMetadata(file, controller.signal) : undefined;
         const result = await uploadDirectorSource(file, separate ? "recording" : kind, {
           signal: controller.signal,
@@ -316,12 +318,13 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
             setMediaUpload(kind, { phase: "uploading", file, progress });
           },
         });
-        uploaded = { fileId: result.fileId, metadata };
+        uploaded = { fileId: result.fileId, metadata: metadata ?? await recordingMetadata };
       }
       setMediaUpload(kind, { phase: "attaching", file, uploaded });
       const { fileId, metadata } = uploaded;
       if (kind === "recording") {
-        await attachRecording(fileId);
+        const measured = metadata?.durationMs;
+        await attachRecording(fileId, measured != null && measured <= 86_400_000 ? measured : undefined);
         setRecording(file);
         setUploadedRecordingId(fileId);
       } else if (kind === "audio") {

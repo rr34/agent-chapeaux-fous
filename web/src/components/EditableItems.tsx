@@ -1,9 +1,10 @@
-import { type FormEvent, type ReactNode, useEffect, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useId, useState } from "react";
 import {
   durationMinutes, formatDurationClock, parseDurationClock, updateEventTiming,
 } from "../../../public/event-date-time.js";
 import { api } from "../api";
 import { formatDisplayDate } from "../date-format";
+import { formatDirectorTime, normalizeDirectorTime, parseDirectorTime } from "../director-time";
 import type { CalendarEvent, CalendarRoutine, Entity, LinkedTodo } from "../types";
 import {
   ObjectSelectionControls, calendarEventIdentity, calendarRoutineIdentity, todoIdentity,
@@ -247,7 +248,9 @@ export function ContactEditor({ contactId, managedPersonId, onClose, onChanged }
 interface LibraryContentDraft {
   groupId: string;
   sequence: string;
-  contentType: string;
+  medium: string;
+  videoDuration: string;
+  tags: string[];
   title: string;
   transcript: string;
   description: string;
@@ -269,7 +272,9 @@ function libraryContentDraft(
   return {
     groupId,
     sequence: content?.sequence == null ? "" : String(content.sequence),
-    contentType: String(content?.contentType || "video_tutorial"),
+    medium: String(content?.medium || "video"),
+    videoDuration: content?.videoDurationOverrideMs == null ? "" : formatDirectorTime(Number(content.videoDurationOverrideMs)),
+    tags: Array.isArray(content?.tags) ? content.tags.map(String) : [],
     title: String(content?.title || ""),
     transcript: String(content?.transcript || ""),
     description: String(content?.description || ""),
@@ -280,20 +285,29 @@ function libraryContentDraft(
   };
 }
 
-export function LibraryContentEditor({ content, groups, initialGroupId, onClose, onChanged }: {
+export function LibraryContentEditor({ content, groups, initialGroupId, knownTags, onClose, onChanged }: {
   content?: Entity;
   groups: Entity[];
   initialGroupId?: number;
+  knownTags: string[];
   onClose: () => void;
   onChanged: Changed;
 }) {
   const creating = content == null;
   const [draft, setDraft] = useState(() => libraryContentDraft(content, groups, initialGroupId));
+  const [newTag, setNewTag] = useState("");
+  const tagOptions = useId();
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [error, setError] = useState("");
   const selectedGroup = groups.find((group) => String(group.id) === draft.groupId);
+  const pendingTag = newTag.trim();
+  const addTag = () => {
+    if (!pendingTag || draft.tags.length >= 50) return;
+    setDraft((current) => current.tags.includes(pendingTag) ? current : { ...current, tags: [...current.tags, pendingTag] });
+    setNewTag("");
+  };
 
   useEffect(() => {
     if (!groups.length || groups.some((group) => String(group.id) === draft.groupId)) return;
@@ -305,11 +319,15 @@ export function LibraryContentEditor({ content, groups, initialGroupId, onClose,
     setSaving(true);
     setError("");
     try {
+      const duration = draft.medium === "video" && draft.videoDuration.trim() ? parseDirectorTime(draft.videoDuration) : null;
+      if (duration != null && !(duration > 0)) throw new Error("Enter a positive video duration in minutes:seconds or plain seconds.");
       const payload = {
         ...(!creating ? { version: String(content.version || "") } : {}),
         groupId: Number(draft.groupId),
         sequence: draft.sequence ? Number(draft.sequence) : null,
-        contentType: draft.contentType,
+        medium: draft.medium,
+        videoDurationOverrideMs: duration,
+        tags: pendingTag && !draft.tags.includes(pendingTag) ? [...draft.tags, pendingTag] : draft.tags,
         title: draft.title,
         transcript: draft.transcript || null,
         description: draft.description || null,
@@ -358,9 +376,14 @@ export function LibraryContentEditor({ content, groups, initialGroupId, onClose,
           {groups.map((group) => <option value={String(group.id)} key={String(group.id)}>{String(group.name || "Untitled group")}</option>)}
         </select></label>
         <label>Sequence<input type="number" min="1" step="1" value={draft.sequence} onChange={(change) => setDraft({ ...draft, sequence: change.target.value })} /><span className="field-hint">{selectedGroup?.usesSequence ? "Assigned the next unique number when left blank." : "Optional while automatic sequencing is disabled for this group."}</span></label>
-        <label>Type<select value={draft.contentType} onChange={(change) => setDraft({ ...draft, contentType: change.target.value })}>
-          <option value="video_promo">Video promo</option><option value="video_personal">Video personal</option><option value="video_tutorial">Video tutorial</option><option value="audio_promo">Audio promo</option><option value="audio_personal">Audio personal</option><option value="audio_tutorial">Audio tutorial</option><option value="image">Image</option><option value="other">Other</option>
+        <label>Medium<select value={draft.medium} onChange={(change) => setDraft({ ...draft, medium: change.target.value })}>
+          <option value="video">Video</option><option value="audio">Audio</option><option value="image">Image</option><option value="text">Text</option><option value="unknown">Unknown</option>
         </select></label>
+        {draft.medium === "video" && <label>Video length<input type="text" value={draft.videoDuration} placeholder="0:00.000"
+          onChange={(event) => setDraft({ ...draft, videoDuration: event.target.value })}
+          onBlur={(event) => setDraft({ ...draft, videoDuration: normalizeDirectorTime(event.target.value) })} />
+          <span className="field-hint">{content?.videoDurationOverrideMs == null && content?.videoDurationMs != null
+            ? `Recording length ${formatDirectorTime(Number(content.videoDurationMs))}` : "Leave blank to use the recording length when available."}</span></label>}
         <label>Status<select value={draft.contentStatus} onChange={(change) => setDraft({ ...draft, contentStatus: change.target.value })}>
           <option value="draft">Draft</option><option value="unlisted">Unlisted</option><option value="published">Published</option><option value="unused">Unused</option><option value="obsolete">Obsolete</option>
         </select></label>
@@ -369,6 +392,18 @@ export function LibraryContentEditor({ content, groups, initialGroupId, onClose,
         </select></label>
         <label>Published<input required type="datetime-local" step="60" value={draft.publishedAt} onChange={(change) => setDraft({ ...draft, publishedAt: change.target.value })} /></label>
       </div>
+      <div className="director-actions">
+        <label>Tags<input value={newTag} list={tagOptions} maxLength={100} disabled={draft.tags.length >= 50}
+          onChange={(event) => setNewTag(event.target.value)} onKeyDown={(event) => {
+            if (event.key === "Enter") { event.preventDefault(); addTag(); }
+          }} /></label>
+        <datalist id={tagOptions}>{knownTags.map((tag) => <option key={tag} value={tag} />)}</datalist>
+        <button className="button button--quiet" type="button" disabled={!pendingTag || draft.tags.length >= 50} onClick={addTag}>Add tag</button>
+      </div>
+      {draft.tags.length > 0 && <div className="contact-tag-list">
+        {draft.tags.map((tag) => <button key={tag} className="button button--quiet" type="button" aria-label={`Remove tag ${tag}`}
+          onClick={() => setDraft({ ...draft, tags: draft.tags.filter((entry) => entry !== tag) })}>{tag} ×</button>)}
+      </div>}
       <label>URL<input type="url" maxLength={2048} placeholder="https://…" value={draft.contentUrl} onChange={(change) => setDraft({ ...draft, contentUrl: change.target.value })} /></label>
       <label>Description<textarea rows={5} value={draft.description} onChange={(change) => setDraft({ ...draft, description: change.target.value })} /></label>
       <label>Transcript<textarea rows={10} value={draft.transcript} onChange={(change) => setDraft({ ...draft, transcript: change.target.value })} /></label>

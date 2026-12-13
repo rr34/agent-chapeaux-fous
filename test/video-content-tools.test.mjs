@@ -82,6 +82,10 @@ test("content creation tools publish compact identified mutation results", async
     groupId: 7,
     sequence: null,
     contentType: "other",
+    medium: "text",
+    tags: ["Reference"],
+    videoDurationMs: null,
+    videoDurationOverrideMs: null,
     title: "What to Watch Today",
     publishedAtUtc: "2020-01-01T12:00:00.000Z",
     contentHost: "none",
@@ -121,6 +125,7 @@ test("content creation tools publish compact identified mutation results", async
         content_id: 31,
         version: "2026-10-19T11:00:00.000Z",
         title: "What to Watch Next",
+        addTags: ["Notes"],
       }]);
       return { updatedCount: 1, unchangedCount: 0, items: [updatedContent] };
     },
@@ -287,6 +292,7 @@ test("content creation tools publish compact identified mutation results", async
       content_id: 31,
       version: "2026-10-19T11:00:00.000Z",
       title: "What to Watch Next",
+      addTags: ["Notes"],
     }],
   });
   assert.equal(schemaProblem(updatedItems, updateDefinition.outputSchema, "result"), null);

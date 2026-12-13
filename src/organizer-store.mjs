@@ -33,6 +33,10 @@ const contentTypes = new Set([
   "video_promo", "video_personal", "video_tutorial",
   "audio_promo", "audio_personal", "audio_tutorial", "image", "other",
 ]);
+const contentMedia = new Set(["video", "audio", "image", "text", "unknown"]);
+const legacyTypeByMedium = { video: "video_tutorial", audio: "audio_personal", image: "image", text: "other", unknown: "other" };
+const mediumFromLegacyType = (type) => type === "image" ? "image"
+  : type?.startsWith("video_") ? "video" : type?.startsWith("audio_") ? "audio" : "unknown";
 const contentHosts = new Set(["youtube", "vimeo", "spotify", "mytlomdotcom", "none"]);
 const contentStatuses = new Set(["draft", "unlisted", "published", "unused", "obsolete"]);
 const contactKinds = new Set(["person", "organization", "service"]);
@@ -185,7 +189,7 @@ function contactMethods(value, resolveTimeV3Handle = null) {
   });
 }
 
-function contactTags(value) {
+function normalizedTags(value) {
   if (value == null) return null;
   if (!Array.isArray(value) || value.length > 50) {
     throw new OrganizerInputError("tags must be an array of at most 50 labels.");
@@ -200,6 +204,45 @@ function contactTags(value) {
     if (seen.has(slug)) continue;
     seen.add(slug);
     tags.push({ slug, label });
+  }
+  return tags;
+}
+
+function contentClassification(input, before, defaultType = "other") {
+  const legacyType = enumValue(input?.contentType, contentTypes, "contentType", before?.contentType ?? defaultType);
+  const legacyMedium = mediumFromLegacyType(legacyType);
+  const medium = enumValue(input?.medium, contentMedia, "medium",
+    input?.contentType === undefined ? before?.medium ?? legacyMedium : legacyMedium);
+  const requestedDuration = input?.videoDurationOverrideMs;
+  if (requestedDuration != null && (medium !== "video" || !Number.isSafeInteger(requestedDuration) || requestedDuration <= 0)) {
+    throw new OrganizerInputError("Video duration must be a positive number of milliseconds on a video item.");
+  }
+  return {
+    medium,
+    contentType: input?.medium !== undefined && medium !== legacyMedium ? legacyTypeByMedium[medium] : legacyType,
+    videoDurationOverrideMs: medium !== "video" ? null
+      : requestedDuration === undefined ? before?.videoDurationOverrideMs ?? null : requestedDuration,
+  };
+}
+
+function contentTagChanges(before, input, changes) {
+  let tags = normalizedTags(input.tags);
+  const current = normalizedTags(before);
+  const add = normalizedTags(input.addTags);
+  const remove = normalizedTags(input.removeTags);
+  if (add || remove) {
+    if (tags) throw new OrganizerInputError("Provide tags or specific tag additions and removals.");
+    const bySlug = new Map(current.map((tag) => [tag.slug, tag]));
+    const removals = new Set((remove ?? []).map(({ slug }) => slug));
+    if (add?.some(({ slug }) => removals.has(slug))) {
+      throw new OrganizerInputError("A tag cannot be added and removed in the same update.");
+    }
+    for (const slug of removals) bySlug.delete(slug);
+    for (const tag of add ?? []) if (!bySlug.has(tag.slug)) bySlug.set(tag.slug, tag);
+    tags = normalizedTags([...bySlug.values()].map(({ label }) => label));
+  }
+  if (tags && tags.map(({ slug }) => slug).sort().join(",") !== current.map(({ slug }) => slug).sort().join(",")) {
+    changes.tags = { before, after: tags.map(({ label }) => label) };
   }
   return tags;
 }
@@ -957,10 +1000,29 @@ function publicContentGroup(row) {
   };
 }
 
+const libraryVideoDuration = `CASE WHEN content.medium = 'video' THEN COALESCE(content.video_duration_ms, (
+  SELECT file.duration_ms FROM files AS file
+  WHERE file.file_id = content.primary_file_id AND file.media_kind = 'video'
+    AND file.purged_at_utc IS NULL AND file.duration_ms > 0
+)) END`;
+const libraryClassificationColumns = `content.medium, content.video_duration_ms,
+  ${libraryVideoDuration} AS effective_video_duration_ms,
+  (SELECT JSON_ARRAYAGG(tag.label ORDER BY tag.slug)
+   FROM content_items_tags_join AS link JOIN content_tags AS tag USING (tag_id)
+   WHERE link.content_id = content.content_id) AS library_tags`;
+function publicContentClassification(row) {
+  return {
+    medium: row.medium ?? mediumFromLegacyType(row.content_type),
+    videoDurationMs: row.effective_video_duration_ms == null ? null : Number(row.effective_video_duration_ms),
+    videoDurationOverrideMs: row.video_duration_ms == null ? null : Number(row.video_duration_ms),
+    tags: row.library_tags == null ? [] : Array.isArray(row.library_tags) ? row.library_tags : JSON.parse(row.library_tags),
+  };
+}
+
 const publicContentColumns = `content.content_id, content.content_group_id, content.sequence, content.content_type,
   content.title, content.transcript, content.description, content.published_at_utc, content.content_host,
   content.content_status, content.content_url, content.primary_file_id, content.parent_content_id,
-  content.created_at_utc, content.updated_at_utc`;
+  content.created_at_utc, content.updated_at_utc, ${libraryClassificationColumns}`;
 
 function publicContent(row) {
   if (!row) return null;
@@ -971,6 +1033,7 @@ function publicContent(row) {
     groupArchivedAtUtc: row.group_archived_at_utc ?? null,
     sequence: row.sequence,
     contentType: row.content_type,
+    ...publicContentClassification(row),
     title: row.title,
     transcript: row.transcript,
     description: row.description,
@@ -1458,7 +1521,7 @@ export class OrganizerStore {
       birthDate: contactBirthDate(input?.birthDate),
       notes: optionalText(input?.notes, "notes", 10_000),
       methods: contactMethods(input?.methods, this.resolveTimeV3Handle) ?? [],
-      tags: contactTags(input?.tags) ?? [],
+      tags: normalizedTags(input?.tags) ?? [],
     };
     const now = new Date().toISOString();
     this.database.exec("START TRANSACTION");
@@ -1517,7 +1580,7 @@ export class OrganizerStore {
       birthDate: input?.birthDate === undefined ? before.birthDate : contactBirthDate(input.birthDate),
       notes: input?.notes === undefined ? before.notes : optionalText(input.notes, "notes", 10_000),
       methods: contactMethods(input?.methods, this.resolveTimeV3Handle),
-      tags: contactTags(input?.tags),
+      tags: normalizedTags(input?.tags),
     };
     const candidate = new Date().toISOString();
     const now = candidate > before.version
@@ -1937,7 +2000,7 @@ export class OrganizerStore {
   bulkContacts(input, activity = {}) {
     const action = enumValue(input?.action, new Set(["add_tag", "delete"]), "action");
     const selections = reviewedContactSelections(input?.contacts);
-    const tag = action === "add_tag" ? contactTags([input?.tag])?.[0] : null;
+    const tag = action === "add_tag" ? normalizedTags([input?.tag])?.[0] : null;
     this.database.exec("START TRANSACTION");
     try {
       const find = this.database.prepare(`
@@ -2007,7 +2070,7 @@ export class OrganizerStore {
 
   addTagToContacts(input, activity = {}) {
     const contactIds = contactIdentifiers(input?.contactIds);
-    const tag = contactTags([input?.tag])?.[0];
+    const tag = normalizedTags([input?.tag])?.[0];
     this.database.exec("START TRANSACTION");
     try {
       const find = this.database.prepare(`
@@ -2082,7 +2145,7 @@ export class OrganizerStore {
 
   removeTagFromContacts(input, activity = {}) {
     const contactIds = contactIdentifiers(input?.contactIds);
-    const requestedTag = contactTags([input?.tag])?.[0];
+    const requestedTag = normalizedTags([input?.tag])?.[0];
     this.database.exec("START TRANSACTION");
     try {
       const find = this.database.prepare(`
@@ -2167,8 +2230,8 @@ export class OrganizerStore {
   }
 
   renameContactTag(input, activity = {}) {
-    const previousInput = contactTags([input?.currentTag])?.[0];
-    const renamedInput = contactTags([input?.newTag])?.[0];
+    const previousInput = normalizedTags([input?.currentTag])?.[0];
+    const renamedInput = normalizedTags([input?.newTag])?.[0];
     this.database.exec("START TRANSACTION");
     try {
       const previous = this.database.prepare("SELECT * FROM tags WHERE slug = ?").get(previousInput.slug);
@@ -2299,7 +2362,7 @@ export class OrganizerStore {
       if (primaryKinds.has(method.kind)) method.isPrimary = false;
       else primaryKinds.add(method.kind);
     }
-    const tagValues = contactTags(records.flatMap((contact) => contact.tags));
+    const tagValues = normalizedTags(records.flatMap((contact) => contact.tags));
     const notes = [];
     if (kept.notes) notes.push(kept.notes);
     for (const contact of records.slice(1)) {
@@ -3334,7 +3397,34 @@ export class OrganizerStore {
     }
   }
 
-  listContent({ groupId = null, status = null, query = null, limit = 1000 } = {}) {
+  listContentTags() {
+    return this.database.prepare("SELECT slug, label FROM content_tags ORDER BY slug").all();
+  }
+
+  #saveContentTags(contentId, tags) {
+    if (!tags) return;
+    const existing = this.database.prepare(`
+      SELECT tag.tag_id, tag.slug FROM content_items_tags_join AS link JOIN content_tags AS tag USING (tag_id)
+      WHERE link.content_id = ?
+    `).all(contentId);
+    const requested = new Set(tags.map(({ slug }) => slug));
+    const linked = new Set(existing.map(({ slug }) => slug));
+    const remove = this.database.prepare("DELETE FROM content_items_tags_join WHERE content_id = ? AND tag_id = ?");
+    for (const tag of existing) if (!requested.has(tag.slug)) remove.run(contentId, tag.tag_id);
+    const ensure = this.database.prepare("INSERT IGNORE INTO content_tags (slug, label) VALUES (?, ?)");
+    const assign = this.database.prepare(`
+      INSERT INTO content_items_tags_join (content_id, tag_id)
+      SELECT ?, tag_id FROM content_tags WHERE slug = ?
+    `);
+    for (const tag of tags) {
+      if (linked.has(tag.slug)) continue;
+      ensure.run(tag.slug, tag.label);
+      assign.run(contentId, tag.slug);
+    }
+  }
+
+  listContent({ groupId = null, status = null, query = null, tag = null, minVideoMs = null, maxVideoMs = null,
+    unknownVideoLength = false, limit = 1000 } = {}) {
     const conditions = ["content_group.archived_at_utc IS NULL"];
     const values = [];
     if (groupId != null && groupId !== "") {
@@ -3345,9 +3435,24 @@ export class OrganizerStore {
       conditions.push("content.content_status = ?");
       values.push(enumValue(status, contentStatuses, "status", "draft"));
     }
+    if (tag) {
+      conditions.push(`EXISTS (SELECT 1 FROM content_items_tags_join AS link JOIN content_tags AS tag USING (tag_id)
+        WHERE link.content_id = content.content_id AND tag.slug = ?)`);
+      values.push(tag);
+    }
+    if (unknownVideoLength) conditions.push(`content.medium = 'video' AND ${libraryVideoDuration} IS NULL`);
+    if (minVideoMs != null) {
+      conditions.push(`${libraryVideoDuration} >= ?`);
+      values.push(integer(minVideoMs, "minVideoMs", { minimum: 1, maximum: Number.MAX_SAFE_INTEGER }));
+    }
+    if (maxVideoMs != null) {
+      conditions.push(`${libraryVideoDuration} < ?`);
+      values.push(integer(maxVideoMs, "maxVideoMs", { minimum: 1, maximum: Number.MAX_SAFE_INTEGER }));
+    }
     appendTermSearch(conditions, values, searchPatterns(query), [
       "content.title", "content.description", "content.transcript", "content.content_status",
-      "content.content_type", "content_group.name",
+      "content.medium", "content_group.name",
+      "(SELECT GROUP_CONCAT(tag.label SEPARATOR ' ') FROM content_items_tags_join AS link JOIN content_tags AS tag USING (tag_id) WHERE link.content_id = content.content_id)",
     ]);
     const boundedLimit = integer(limit, "limit", { fallback: 1000, minimum: 1, maximum: 5000 });
     return this.database.prepare(`
@@ -3403,14 +3508,14 @@ export class OrganizerStore {
       ...(includeTranscript ? [selectedTextCharacters] : []),
     ];
     const rows = this.database.prepare(`
-      SELECT content_id, content_group_id, sequence, content_type,
+      SELECT content_id, content_group_id, sequence, content_type, ${libraryClassificationColumns},
              LEFT(title, 500) AS title_excerpt,
              CHAR_LENGTH(title) AS title_characters,
              ${descriptionProjection},
              ${transcriptProjection},
              published_at_utc, content_host, content_status, content_url,
              COALESCE(updated_at_utc, created_at_utc) AS version
-      FROM content_items
+      FROM content_items AS content
       WHERE content_group_id = ? AND sequence IS NOT NULL AND sequence > ?
       ORDER BY sequence, content_id
       LIMIT ?
@@ -3430,6 +3535,7 @@ export class OrganizerStore {
         groupId: Number(row.content_group_id),
         sequence: Number(row.sequence),
         contentType: row.content_type,
+        ...publicContentClassification(row),
         title: row.title_excerpt,
         titleCharacters,
         titleTruncated: titleCharacters > 500,
@@ -3471,7 +3577,8 @@ export class OrganizerStore {
     const item = {
       groupId: identifier(input?.groupId, "content group id"),
       sequence: optionalPositiveInteger(input?.sequence, "sequence"),
-      contentType: enumValue(input?.contentType, contentTypes, "contentType", "video_tutorial"),
+      ...contentClassification(input, null, "video_tutorial"),
+      tags: normalizedTags(input?.tags),
       title: requiredText(input?.title, "title", 10_000),
       transcript: optionalText(input?.transcript, "transcript", 1_000_000),
       description: optionalText(input?.description, "description", 1_000_000),
@@ -3498,14 +3605,15 @@ export class OrganizerStore {
       const result = this.database.prepare(`
         INSERT INTO content_items (
           content_group_id, sequence, content_type, title, transcript, description,
-          published_at_utc, content_host, content_status, content_url, created_at_utc
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          published_at_utc, content_host, content_status, content_url, created_at_utc, medium, video_duration_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         item.groupId, item.sequence, item.contentType, item.title, item.transcript,
         item.description, item.publishedAtUtc, item.contentHost, item.contentStatus,
-        item.contentUrl, now,
+        item.contentUrl, now, item.medium, item.videoDurationOverrideMs,
       );
       const id = Number(result.lastInsertRowid);
+      this.#saveContentTags(id, item.tags);
       const created = this.getContent(id);
       const eventId = this.#activity({
         eventType: "content.created", status: "complete", name: "Content created",
@@ -3534,9 +3642,8 @@ export class OrganizerStore {
       const contentUrl = httpUrl(entry?.contentUrl, `items[${index}].contentUrl`);
       return {
         sequence: optionalPositiveInteger(entry?.sequence, `items[${index}].sequence`),
-        contentType: enumValue(
-          entry?.contentType, contentTypes, `items[${index}].contentType`, "other",
-        ),
+        ...contentClassification(entry),
+        tags: normalizedTags(entry?.tags),
         title: requiredText(entry?.title, `items[${index}].title`, 10_000),
         transcript: optionalText(entry?.transcript, `items[${index}].transcript`, 50_000),
         description: optionalText(entry?.description, `items[${index}].description`, 10_000),
@@ -3579,8 +3686,8 @@ export class OrganizerStore {
       const insert = this.database.prepare(`
         INSERT INTO content_items (
           content_group_id, sequence, content_type, title, transcript, description,
-          published_at_utc, content_host, content_status, content_url, created_at_utc
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          published_at_utc, content_host, content_status, content_url, created_at_utc, medium, video_duration_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       const created = [];
       const createdIds = [];
@@ -3589,8 +3696,9 @@ export class OrganizerStore {
         const inserted = insert.run(
           groupId, item.sequence, item.contentType, item.title, item.transcript,
           item.description, item.publishedAtUtc, item.contentHost, item.contentStatus,
-          item.contentUrl, now,
+          item.contentUrl, now, item.medium, item.videoDurationOverrideMs,
         );
+        this.#saveContentTags(Number(inserted.lastInsertRowid), item.tags);
         const content = this.getContent(Number(inserted.lastInsertRowid));
         createdIds.push(content.id);
         created.push(content);
@@ -3636,14 +3744,14 @@ export class OrganizerStore {
     }
     const editableFields = [
       "groupId", "sequence", "contentType", "title", "transcript", "description",
-      "publishedAtUtc", "contentHost", "contentStatus", "contentUrl",
+      "publishedAtUtc", "contentHost", "contentStatus", "contentUrl", "medium", "videoDurationOverrideMs",
     ];
     const updates = input.updates.map((entry, index) => {
       const contentId = identifier(entry?.content_id, `updates[${index}].content_id`);
       if (typeof entry?.version !== "string" || !entry.version) {
         throw new OrganizerInputError(`updates[${index}].version is required.`);
       }
-      if (!editableFields.some((field) => Object.hasOwn(entry, field))) {
+      if (![...editableFields, "tags", "addTags", "removeTags"].some((field) => Object.hasOwn(entry, field))) {
         throw new OrganizerInputError(`updates[${index}] must supply at least one field to update.`);
       }
       return { ...entry, contentId };
@@ -3676,9 +3784,7 @@ export class OrganizerStore {
             ? before.groupId : identifier(update.groupId, `updates[${index}].groupId`),
           sequence: update.sequence === undefined
             ? before.sequence : optionalPositiveInteger(update.sequence, `updates[${index}].sequence`),
-          contentType: update.contentType === undefined
-            ? before.contentType
-            : enumValue(update.contentType, contentTypes, `updates[${index}].contentType`, before.contentType),
+          ...contentClassification(update, before),
           title: update.title === undefined
             ? before.title : requiredText(update.title, `updates[${index}].title`, 10_000),
           transcript: update.transcript === undefined
@@ -3698,7 +3804,8 @@ export class OrganizerStore {
             ? before.contentUrl : httpUrl(update.contentUrl, `updates[${index}].contentUrl`),
         };
         const changes = changedFields(before, after, editableFields);
-        return { before, after, changes };
+        const tags = contentTagChanges(before.tags, update, changes);
+        return { before, after, changes, tags };
       });
 
       const groupIds = [...new Set(records.map(({ after }) => after.groupId))];
@@ -3746,14 +3853,14 @@ export class OrganizerStore {
           UPDATE content_items
           SET content_group_id = ?, sequence = ?, content_type = ?, title = ?,
               transcript = ?, description = ?, published_at_utc = ?, content_host = ?,
-              content_status = ?, content_url = ?, updated_at_utc = ?
+              content_status = ?, content_url = ?, updated_at_utc = ?, medium = ?, video_duration_ms = ?
           WHERE content_id = ? AND COALESCE(updated_at_utc, created_at_utc) = ?
         `);
-        for (const { before, after } of changed) {
+        for (const { before, after, changes, tags } of changed) {
           const result = update.run(
             after.groupId, after.sequence, after.contentType, after.title, after.transcript,
             after.description, after.publishedAtUtc, after.contentHost, after.contentStatus,
-            after.contentUrl, now, before.id, before.version,
+            after.contentUrl, now, after.medium, after.videoDurationOverrideMs, before.id, before.version,
           );
           if (result.changes !== 1) {
             throw new OrganizerInputError(
@@ -3761,6 +3868,7 @@ export class OrganizerStore {
               409,
             );
           }
+          if (changes.tags) this.#saveContentTags(before.id, tags);
         }
         this.#activity({
           eventType: "content.batch_updated", status: "complete",
@@ -4003,8 +4111,8 @@ export class OrganizerStore {
         INSERT INTO content_items (
           content_group_id, sequence, content_type, title, transcript, description,
           published_at_utc, content_host, content_status, content_url,
-          primary_file_id, created_at_utc
-        ) VALUES (?, ?, 'video_promo', ?, ?, ?, ?, 'none', 'published', NULL, ?, ?)
+          primary_file_id, created_at_utc, medium
+        ) VALUES (?, ?, 'video_promo', ?, ?, ?, ?, 'none', 'published', NULL, ?, ?, 'video')
       `).run(
         item.groupId, sequence, item.title, item.transcript, item.description,
         item.publishedAtUtc, item.primaryFileId, now,
@@ -4037,7 +4145,7 @@ export class OrganizerStore {
   directorContent(idValue) {
     const id = identifier(idValue, "content id");
     const item = this.getContent(id);
-    if (!item || item.groupArchivedAtUtc || !item.contentType.startsWith("video_")) {
+    if (!item || item.groupArchivedAtUtc || item.medium !== "video") {
       throw new OrganizerInputError("Library video not found.", 404);
     }
     const { title, primaryFileId, groupName } = item;
@@ -4047,7 +4155,7 @@ export class OrganizerStore {
   directorFiles(idValue) {
     const id = identifier(idValue, "content id");
     const content = this.getContent(id);
-    if (!content || content.groupArchivedAtUtc || !content.contentType.startsWith("video_")) {
+    if (!content || content.groupArchivedAtUtc || content.medium !== "video") {
       throw new OrganizerInputError("Library video not found.", 404);
     }
     const { plan } = this.getDirectorPlan(id);
@@ -4073,7 +4181,7 @@ export class OrganizerStore {
       SELECT item.content_id, item.content_group_id, item.content_type, item.parent_content_id,
              item.primary_file_id, item.director_json, COALESCE(item.updated_at_utc, item.created_at_utc) AS version
       FROM content_items AS item
-      WHERE item.content_id = ? AND item.content_type IN ('video_promo', 'video_personal', 'video_tutorial')
+      WHERE item.content_id = ? AND item.medium = 'video'
         AND EXISTS (SELECT 1 FROM content_groups WHERE content_group_id = item.content_group_id AND archived_at_utc IS NULL)
       ${lock ? "FOR UPDATE" : ""}
     `).get(id);
@@ -4276,9 +4384,10 @@ export class OrganizerStore {
       if (!source) throw new OrganizerInputError("The clip’s source recording is no longer available.", 409);
       const now = new Date().toISOString();
       const result = this.database.prepare(`
-        INSERT INTO content_items (content_group_id, sequence, content_type, title, content_host, parent_content_id, director_json, created_at_utc)
-        VALUES (?, ?, ?, ?, 'none', ?, ?, ?)
-      `).run(parent.content_group_id, sequence, parent.content_type, clip.title.trim(), id, clipText, now);
+        INSERT INTO content_items (content_group_id, sequence, content_type, title, content_host, parent_content_id,
+          director_json, created_at_utc, medium, video_duration_ms)
+        VALUES (?, ?, ?, ?, 'none', ?, ?, ?, 'video', ?)
+      `).run(parent.content_group_id, sequence, parent.content_type, clip.title.trim(), id, clipText, now, clip.source.endMs - clip.source.startMs);
       const childId = Number(result.lastInsertRowid);
       linkContentFile(this.database, childId, clip.source.fileId, "recording");
       const remaining = { ...plan, clips: plan.clips.filter(({ id: draftId }) => draftId !== clipId) };
@@ -4306,13 +4415,17 @@ export class OrganizerStore {
     const id = identifier(idValue, "content id");
     const fileId = identifier(input?.fileId, "file id");
     const recording = role === "recording";
+    const durationMs = input?.durationMs;
+    if (recording && durationMs != null && (!Number.isSafeInteger(durationMs) || durationMs < 1 || durationMs > dayMilliseconds)) {
+      throw new OrganizerInputError("Recording duration must be between one millisecond and 24 hours.");
+    }
     if (!recording && role !== "keyboard_capture") throw new OrganizerInputError("Invalid source role.");
     const expected = input?.previousFileId === null ? null : identifier(input?.previousFileId, "previous file id");
     this.database.exec("START TRANSACTION");
     try {
       this.database.prepare("SELECT content_id FROM content_items WHERE content_id = ? FOR UPDATE").get(id);
       const content = this.getContent(id);
-      if (!content || content.groupArchivedAtUtc || !content.contentType.startsWith("video_")) {
+      if (!content || content.groupArchivedAtUtc || content.medium !== "video") {
         throw new OrganizerInputError("Library video not found.", 404);
       }
       const file = this.database.prepare(`
@@ -4333,6 +4446,9 @@ export class OrganizerStore {
       if (previousId !== fileId && recording) {
         this.database.prepare("UPDATE content_items SET primary_file_id = ?, updated_at_utc = ? WHERE content_id = ?")
           .run(fileId, new Date().toISOString(), id);
+      }
+      if (recording && durationMs != null) {
+        this.database.prepare("UPDATE files SET duration_ms = ? WHERE file_id = ? AND duration_ms IS NULL").run(durationMs, fileId);
       }
       if (previousId !== fileId && !recording) {
         this.database.prepare("DELETE FROM content_files_join WHERE content_id = ? AND file_role = 'keyboard_capture'").run(id);
@@ -4514,7 +4630,7 @@ export class OrganizerStore {
         ...before,
         groupId: input.groupId === undefined ? before.groupId : identifier(input.groupId, "content group id"),
         sequence: input.sequence === undefined ? before.sequence : optionalPositiveInteger(input.sequence, "sequence"),
-        contentType: input.contentType === undefined ? before.contentType : enumValue(input.contentType, contentTypes, "contentType", before.contentType),
+        ...contentClassification(input, before),
         title: input.title === undefined ? before.title : requiredText(input.title, "title", 10_000),
         transcript: input.transcript === undefined ? before.transcript : optionalText(input.transcript, "transcript", 1_000_000),
         description: input.description === undefined ? before.description : optionalText(input.description, "description", 1_000_000),
@@ -4537,8 +4653,9 @@ export class OrganizerStore {
       }
       const changes = changedFields(before, after, [
         "groupId", "sequence", "contentType", "title", "transcript", "description",
-        "publishedAtUtc", "contentHost", "contentStatus", "contentUrl",
+        "publishedAtUtc", "contentHost", "contentStatus", "contentUrl", "medium", "videoDurationOverrideMs",
       ]);
+      const tags = contentTagChanges(before.tags, input, changes);
       if (Object.keys(changes).length === 0) {
         this.database.exec("COMMIT");
         return before;
@@ -4548,16 +4665,17 @@ export class OrganizerStore {
         UPDATE content_items
         SET content_group_id = ?, sequence = ?, content_type = ?, title = ?,
             transcript = ?, description = ?, published_at_utc = ?, content_host = ?,
-            content_status = ?, content_url = ?, updated_at_utc = ?
+            content_status = ?, content_url = ?, updated_at_utc = ?, medium = ?, video_duration_ms = ?
         WHERE content_id = ? AND COALESCE(updated_at_utc, created_at_utc) = ?
       `).run(
         after.groupId, after.sequence, after.contentType, after.title, after.transcript,
         after.description, after.publishedAtUtc, after.contentHost, after.contentStatus,
-        after.contentUrl, now, id, input.version,
+        after.contentUrl, now, after.medium, after.videoDurationOverrideMs, id, input.version,
       );
       if (result.changes !== 1) {
         throw new OrganizerInputError("This content changed while you were saving it. Refresh and try again.", 409);
       }
+      if (changes.tags) this.#saveContentTags(id, tags);
       const updated = this.getContent(id);
       this.#activity({
         eventType: "content.updated", status: "complete", name: "Content updated",

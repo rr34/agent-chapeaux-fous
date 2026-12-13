@@ -386,6 +386,7 @@ export const nativeFirstClassObjectTypes = Object.freeze([
       field("groupId", "Owning content-group ID used by native content tools."),
       field("sequence", "Number within the owning content group."),
       field("contentStatus", "Current content lifecycle state."),
+      field("medium", "Content medium used by Library and Director workflows."),
       field("version", "Current optimistic-concurrency version returned by the authoritative read."),
     ],
     relationships: [

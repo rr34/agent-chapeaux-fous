@@ -16,6 +16,110 @@
 --   <schema and data SQL>
 --   -- end migration 0032
 
+-- migration 0083: content-library-medium-tags-and-video-duration
+-- writer downtime: required while extending the Library view and backfilling classifications.
+-- locking: the Library table and views take metadata locks. The backfill scans catalog records only.
+-- recovery: keep writers stopped and rerun the block. The legacy type remains available for replay.
+
+ALTER TABLE p_content_items
+  ADD COLUMN IF NOT EXISTS medium ENUM('video', 'audio', 'image', 'text', 'unknown') NOT NULL DEFAULT 'unknown'
+    COMMENT 'The medium of the Library item, including drafts and items without a local file.',
+  ADD COLUMN IF NOT EXISTS video_duration_ms BIGINT UNSIGNED NULL
+    COMMENT 'User-supplied video duration in milliseconds. Null uses the primary video file duration when known.',
+  ADD INDEX IF NOT EXISTS content_items_medium (person_id, medium),
+  ADD CONSTRAINT IF NOT EXISTS content_items_video_duration CHECK (video_duration_ms IS NULL OR video_duration_ms > 0);
+
+UPDATE p_content_items AS item
+LEFT JOIN p_files AS file ON file.person_id = item.person_id AND file.file_id = item.primary_file_id AND file.purged_at_utc IS NULL
+SET item.medium = CASE
+  WHEN item.content_type IN ('video_promo', 'video_personal', 'video_tutorial') THEN 'video'
+  WHEN item.content_type IN ('audio_promo', 'audio_personal', 'audio_tutorial') THEN 'audio'
+  WHEN item.content_type = 'image' THEN 'image'
+  WHEN file.media_kind IN ('video', 'audio', 'image') THEN CAST(file.media_kind AS CHAR)
+  WHEN file.media_kind = 'document' AND file.mime_type LIKE 'text/%' THEN 'text'
+  ELSE 'unknown'
+END
+WHERE item.medium = 'unknown';
+
+UPDATE p_content_items
+SET video_duration_ms = CAST(JSON_VALUE(director_json, '$.source.endMs') AS UNSIGNED)
+  - CAST(JSON_VALUE(director_json, '$.source.startMs') AS UNSIGNED)
+WHERE medium = 'video' AND parent_content_id IS NOT NULL AND video_duration_ms IS NULL
+  AND JSON_VALUE(director_json, '$.source.startMs') REGEXP '^[0-9]{1,10}$'
+  AND JSON_VALUE(director_json, '$.source.endMs') REGEXP '^[0-9]{1,10}$'
+  AND CAST(JSON_VALUE(director_json, '$.source.endMs') AS UNSIGNED)
+    > CAST(JSON_VALUE(director_json, '$.source.startMs') AS UNSIGNED);
+
+CREATE TABLE IF NOT EXISTS p_content_tags (
+  tag_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Stable identifier for this Library tag.',
+  person_id BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Account that owns this tag.',
+  slug VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT 'Normalized label, unique per account.',
+  label VARCHAR(100) NOT NULL COMMENT 'Display name for this Library tag.',
+  created_at_utc DATETIME(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3)) COMMENT 'UTC time the tag was created.',
+  PRIMARY KEY (tag_id),
+  UNIQUE KEY content_tags_owner_id (person_id, tag_id),
+  UNIQUE KEY content_tags_slug (person_id, slug)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Reusable tags for the Content Library.';
+
+CREATE TABLE IF NOT EXISTS p_content_items_tags_join (
+  person_id BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Account that owns both linked records.',
+  content_id BIGINT UNSIGNED NOT NULL COMMENT 'Library item receiving this tag.',
+  tag_id BIGINT UNSIGNED NOT NULL COMMENT 'Tag assigned to the item.',
+  created_at_utc DATETIME(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3)) COMMENT 'UTC time the tag was assigned.',
+  PRIMARY KEY (person_id, content_id, tag_id),
+  KEY content_items_tags_by_tag (person_id, tag_id, content_id),
+  CONSTRAINT content_items_tags_item_fk FOREIGN KEY (person_id, content_id)
+    REFERENCES p_content_items (person_id, content_id) ON DELETE CASCADE,
+  CONSTRAINT content_items_tags_tag_fk FOREIGN KEY (person_id, tag_id)
+    REFERENCES p_content_tags (person_id, tag_id) ON DELETE CASCADE
+) ENGINE=InnoDB COMMENT='Assigns Library tags to content items.';
+
+-- Backfill all accounts before restoring session ownership on inserts.
+DROP TRIGGER IF EXISTS t3_person_insert_content_tags;
+DROP TRIGGER IF EXISTS t3_person_insert_content_items_tags_join;
+
+INSERT IGNORE INTO p_content_tags (person_id, slug, label)
+SELECT DISTINCT person_id,
+  IF(content_type IN ('video_promo', 'audio_promo'), 'promo', 'personal'),
+  IF(content_type IN ('video_promo', 'audio_promo'), 'Promo', 'Personal')
+FROM p_content_items
+WHERE content_type IN ('video_promo', 'audio_promo', 'video_personal', 'audio_personal');
+
+INSERT IGNORE INTO p_content_items_tags_join (person_id, content_id, tag_id)
+SELECT item.person_id, item.content_id, tag.tag_id
+FROM p_content_items AS item JOIN p_content_tags AS tag ON tag.person_id = item.person_id
+  AND tag.slug = IF(item.content_type IN ('video_promo', 'audio_promo'), 'promo', 'personal')
+WHERE item.content_type IN ('video_promo', 'audio_promo', 'video_personal', 'audio_personal');
+
+CREATE OR REPLACE TRIGGER t3_person_insert_content_tags BEFORE INSERT ON p_content_tags
+FOR EACH ROW SET NEW.person_id = timev3_current_person_id();
+CREATE OR REPLACE TRIGGER t3_person_update_content_tags BEFORE UPDATE ON p_content_tags
+FOR EACH ROW SET NEW.person_id = OLD.person_id;
+CREATE OR REPLACE TRIGGER t3_person_insert_content_items_tags_join BEFORE INSERT ON p_content_items_tags_join
+FOR EACH ROW SET NEW.person_id = timev3_current_person_id();
+CREATE OR REPLACE TRIGGER t3_person_update_content_items_tags_join BEFORE UPDATE ON p_content_items_tags_join
+FOR EACH ROW SET NEW.person_id = OLD.person_id;
+
+CREATE OR REPLACE ALGORITHM=MERGE SQL SECURITY INVOKER VIEW content_tags AS
+SELECT tag_id, slug, label, created_at_utc FROM p_content_tags
+WHERE person_id = timev3_current_person_id() WITH CASCADED CHECK OPTION;
+
+CREATE OR REPLACE ALGORITHM=MERGE SQL SECURITY INVOKER VIEW content_items_tags_join AS
+SELECT content_id, tag_id, created_at_utc FROM p_content_items_tags_join
+WHERE person_id = timev3_current_person_id() WITH CASCADED CHECK OPTION;
+
+CREATE OR REPLACE ALGORITHM=MERGE SQL SECURITY INVOKER VIEW content_items AS
+SELECT content_id, content_group_id, sequence, content_type, title, transcript, description,
+       published_at_utc, content_host, content_status, content_url, relationship_to_user,
+       creator_contact_id, personal_notes, external_id, primary_file_id, consumed_at_utc,
+       source_event_id, created_at_utc, updated_at_utc, t3_ref_owner_c4fd0aae6bff8fbe,
+       t3_ref_owner_3f3a11d804340523, t3_ref_owner_55a472634ba31d53, director_json, parent_content_id,
+       medium, video_duration_ms
+FROM p_content_items
+WHERE person_id = timev3_current_person_id() WITH CASCADED CHECK OPTION;
+
+-- end migration 0083
+
 -- migration 0082: pin-individual-todos-to-weekly-paper
 -- writer downtime: required while changing the task and group views.
 -- locking: the table alterations and view replacements take metadata locks.

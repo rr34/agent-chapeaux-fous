@@ -213,6 +213,16 @@ const contentGroupArchiveOutputSchema = {
   required: ["archived", "group"],
 };
 
+const libraryMediumSchema = { type: "string", enum: ["video", "audio", "image", "text", "unknown"] };
+const libraryTagsSchema = { type: "array", maxItems: 50, items: { type: "string", minLength: 1, maxLength: 100 } };
+const libraryDurationSchema = { type: ["integer", "null"], minimum: 1 };
+const libraryClassificationSchema = {
+  medium: libraryMediumSchema,
+  tags: libraryTagsSchema,
+  videoDurationMs: libraryDurationSchema,
+  videoDurationOverrideMs: libraryDurationSchema,
+};
+
 const createdContentSchema = {
   type: "object",
   additionalProperties: false,
@@ -221,6 +231,7 @@ const createdContentSchema = {
     groupId: { type: "integer" },
     sequence: { type: ["integer", "null"] },
     contentType: { type: "string" },
+    ...libraryClassificationSchema,
     title: { type: "string" },
     publishedAtUtc: { type: "string" },
     contentHost: { type: "string" },
@@ -279,6 +290,7 @@ const contentListItemSchema = {
     groupId: { type: "integer" },
     sequence: { type: "integer" },
     contentType: { type: "string" },
+    ...libraryClassificationSchema,
     title: { type: "string" },
     titleCharacters: { type: "integer" },
     titleTruncated: { type: "boolean" },
@@ -643,11 +655,15 @@ export function registerVideoScriptTools(
                 },
                 contentType: {
                   type: "string",
+                  description: "Legacy classification for existing callers. Use medium and tags for new items.",
                   enum: [
                     "video_promo", "video_personal", "video_tutorial",
                     "audio_promo", "audio_personal", "audio_tutorial", "image", "other",
                   ],
                 },
+                medium: libraryMediumSchema,
+                tags: { ...libraryTagsSchema, description: "Reusable Content Library labels for this item." },
+                videoDurationOverrideMs: { ...libraryDurationSchema, description: "Declared video length in milliseconds." },
                 contentStatus: {
                   type: "string", enum: ["draft", "unlisted", "published", "unused", "obsolete"],
                   description: "Lifecycle status. Omit to create the item as a draft.",
@@ -659,7 +675,7 @@ export function registerVideoScriptTools(
               },
               required: [
                 "sequence", "title", "description", "transcript",
-                "contentHost", "contentType", "contentUrl",
+                "contentHost", "contentUrl",
               ],
             },
           },
@@ -678,6 +694,10 @@ export function registerVideoScriptTools(
             groupId: Number(content.groupId),
             sequence: content.sequence == null ? null : Number(content.sequence),
             contentType: content.contentType,
+            medium: content.medium,
+            tags: content.tags,
+            videoDurationMs: content.videoDurationMs,
+            videoDurationOverrideMs: content.videoDurationOverrideMs,
             title: content.title,
             publishedAtUtc: content.publishedAtUtc,
             contentHost: content.contentHost,
@@ -781,11 +801,16 @@ export function registerVideoScriptTools(
                 },
                 contentType: {
                   type: "string",
+                  description: "Legacy classification for existing callers. Use medium and tags for new updates.",
                   enum: [
                     "video_promo", "video_personal", "video_tutorial",
                     "audio_promo", "audio_personal", "audio_tutorial", "image", "other",
                   ],
                 },
+                medium: libraryMediumSchema,
+                addTags: { ...libraryTagsSchema, description: "Add these exact labels while preserving other assignments." },
+                removeTags: { ...libraryTagsSchema, description: "Remove these exact labels while preserving other assignments." },
+                videoDurationOverrideMs: { ...libraryDurationSchema, description: "Declared video length in milliseconds. Null uses the recording duration when known." },
                 contentStatus: {
                   type: "string", enum: ["draft", "unlisted", "published", "unused", "obsolete"],
                 },
@@ -835,6 +860,10 @@ export function registerVideoScriptTools(
             groupId: Number(content.groupId),
             sequence: content.sequence == null ? null : Number(content.sequence),
             contentType: content.contentType,
+            medium: content.medium,
+            tags: content.tags,
+            videoDurationMs: content.videoDurationMs,
+            videoDurationOverrideMs: content.videoDurationOverrideMs,
             title: content.title,
             publishedAtUtc: content.publishedAtUtc,
             contentHost: content.contentHost,

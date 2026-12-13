@@ -525,7 +525,7 @@ export class DirectorExtractions {
     try {
       if (contentId !== null && !database.prepare(`
         SELECT content_id FROM content_items AS item WHERE content_id = ?
-          AND content_type IN ('video_promo', 'video_personal', 'video_tutorial')
+          AND medium = 'video'
           AND (primary_file_id = ? OR (? = 1 AND EXISTS (
             SELECT 1 FROM content_files_join AS link WHERE link.content_id = item.content_id AND link.file_id = ?
               AND link.file_role IN ('primary', 'recording', 'face_crop')
@@ -1223,7 +1223,7 @@ export class DirectorExtractions {
     try {
       if (!database.prepare(`
         SELECT content_id FROM content_items WHERE content_id = ?
-          AND content_type IN ('video_promo', 'video_personal', 'video_tutorial') FOR UPDATE
+          AND medium = 'video' FOR UPDATE
       `).get(contentId)) throw inputError("Library video was not found.", 404);
       const concurrent = findJob();
       if (concurrent) {

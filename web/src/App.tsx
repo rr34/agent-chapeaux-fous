@@ -11,6 +11,8 @@ import { TrackerSchedule } from "./components/TrackerSchedule";
 import { AccountScreen, CorrespondenceScreen, MusicScreen, useWebMusicPlayer } from "./components/AdditionalScreens";
 import AuthApp from "./AuthApp";
 import { SectionFilter } from "./components/SectionFilter";
+import { formatDirectorTime, parseDirectorTime } from "./director-time";
+import { loadLibraryVideoLimits, saveLibraryVideoLimits, validLibraryVideoLimits, type LibraryVideoLength } from "./library-video-length";
 import { CodingSessionEditor, type DirectorContent } from "./components/CodingSessionEditor";
 import { Markdown } from "./components/Markdown";
 import { ObjectSelectionProvider, objectSelectionKey, useObjectSelection } from "./components/ObjectSelectionContext";
@@ -2164,14 +2166,31 @@ function LibraryScreen({ openDirector }: { openDirector: (contentId?: number) =>
   const [filterQuery, setFilterQuery] = useState("");
   const [serverQuery, setServerQuery] = useState("");
   const [selectedGroupId, setSelectedGroupId] = useState("all");
+  const [selectedTag, setSelectedTag] = useState("");
+  const [videoLength, setVideoLength] = useState<LibraryVideoLength>("all");
+  const [videoLimits, setVideoLimits] = useState(loadLibraryVideoLimits);
+  const [mediumStarts, setMediumStarts] = useState(() => formatDirectorTime(videoLimits.mediumStartsMs));
+  const [longStarts, setLongStarts] = useState(() => formatDirectorTime(videoLimits.longStartsMs));
+  const [lengthError, setLengthError] = useState("");
   const [addingContent, setAddingContent] = useState(false);
   const [addingGroup, setAddingGroup] = useState(false);
   const [editingContent, setEditingContent] = useState<Entity | null>(null);
   const [editingGroup, setEditingGroup] = useState<EditableGroup | null>(null);
   const [sequenceError, setSequenceError] = useState("");
-  const contentParameters = new URLSearchParams({ limit: serverQuery ? "5000" : "1000" });
+  const filteringLibrary = selectedTag !== "" || videoLength !== "all";
+  const contentParameters = new URLSearchParams({ limit: serverQuery || filteringLibrary ? "5000" : "1000" });
   if (serverQuery) contentParameters.set("q", serverQuery);
+  if (selectedTag) contentParameters.set("tag", selectedTag);
+  if (videoLength === "short" || videoLength === "medium") {
+    contentParameters.set("maxVideoMs", String(videoLength === "short" ? videoLimits.mediumStartsMs : videoLimits.longStartsMs));
+  }
+  if (videoLength === "medium" || videoLength === "long") {
+    contentParameters.set("minVideoMs", String(videoLength === "medium" ? videoLimits.mediumStartsMs : videoLimits.longStartsMs));
+  }
+  if (videoLength === "unknown") contentParameters.set("videoLength", "unknown");
   const { data, error, loading, reload } = useApi<{ content: Entity[] }>(`/api/content-items?${contentParameters}`);
+  const { data: tagData, error: tagError, reload: reloadTags } = useApi<{ tags: { slug: string; label: string }[] }>("/api/content-tags");
+  const tagOptions = tagData?.tags ?? [];
   const { data: groupData, error: groupError, loading: groupsLoading, reload: reloadGroups } = useApi<{ groups: Entity[] }>("/api/content-groups");
   const content = data?.content || [];
   const libraryGroupCounts = new Map<string, number>();
@@ -2218,9 +2237,22 @@ function LibraryScreen({ openDirector }: { openDirector: (contentId?: number) =>
         readKey(left, "sequence"), readKey(right, "sequence"),
       ));
     }
-    return filterQuery.trim() ? allGroups.filter((group) => group.items.length) : allGroups;
-  }, [filterQuery, groupData?.groups, selectedGroupId, visibleContent]);
-  const reloadLibrary = async () => { await Promise.all([reload(), reloadGroups()]); };
+    return filterQuery.trim() || filteringLibrary ? allGroups.filter((group) => group.items.length) : allGroups;
+  }, [filterQuery, filteringLibrary, groupData?.groups, selectedGroupId, visibleContent]);
+  const reloadLibrary = async () => { await Promise.all([reload(), reloadGroups(), reloadTags()]); };
+  const applyLengthLimits = (event: FormEvent) => {
+    event.preventDefault();
+    const limits = { mediumStartsMs: parseDirectorTime(mediumStarts), longStartsMs: parseDirectorTime(longStarts) };
+    if (!validLibraryVideoLimits(limits)) {
+      setLengthError("Enter positive times with the long cutoff after the medium cutoff.");
+      return;
+    }
+    setLengthError("");
+    setVideoLimits(limits);
+    saveLibraryVideoLimits(limits);
+    setMediumStarts(formatDirectorTime(limits.mediumStartsMs));
+    setLongStarts(formatDirectorTime(limits.longStartsMs));
+  };
   const setContentGroupSequenceMode = async (groupId: number, usesSequence: boolean) => {
     setSequenceError("");
     try {
@@ -2261,11 +2293,34 @@ function LibraryScreen({ openDirector }: { openDirector: (contentId?: number) =>
       </div>
     </>} />
     <SectionFilter query={filterQuery} onChange={setFilterQuery} onSearch={searchLibrary} searching={loading} count={visibleContent.length} noun="item" />
+    <div className="director-actions">
+      <label>Tag<select aria-label="Tag" value={selectedTag} onChange={(event) => setSelectedTag(event.target.value)}>
+        <option value="">All tags</option>
+        {tagOptions.map(({ slug, label }) => <option key={slug} value={slug}>{label}</option>)}
+      </select></label>
+      <label>Video length<select aria-label="Video length" value={videoLength} onChange={(event) => setVideoLength(event.target.value as LibraryVideoLength)}>
+        <option value="all">All lengths</option>
+        <option value="short">Short · under {formatDirectorTime(videoLimits.mediumStartsMs)}</option>
+        <option value="medium">Medium · {formatDirectorTime(videoLimits.mediumStartsMs)} to under {formatDirectorTime(videoLimits.longStartsMs)}</option>
+        <option value="long">Long · {formatDirectorTime(videoLimits.longStartsMs)} and up</option>
+        <option value="unknown">Unknown video length</option>
+      </select></label>
+      <details>
+        <summary>Adjust length cutoffs</summary>
+        <form className="director-actions" onSubmit={applyLengthLimits}>
+          <label>Medium starts at<input required type="text" value={mediumStarts} onChange={(event) => setMediumStarts(event.target.value)} /></label>
+          <label>Long starts at<input required type="text" value={longStarts} onChange={(event) => setLongStarts(event.target.value)} /></label>
+          <button className="button button--quiet" type="submit">Apply cutoffs</button>
+          {lengthError && <p className="inline-error" role="alert">{lengthError}</p>}
+        </form>
+      </details>
+    </div>
     {(loading || groupsLoading) && <Loading />}
     {error && <ErrorState error={error} retry={reloadLibrary} />}
     {groupError && <ErrorState error={groupError} retry={reloadLibrary} />}
+    {tagError && <ErrorState error={tagError} retry={reloadTags} />}
     {sequenceError && <p className="inline-error" role="alert">{sequenceError}</p>}
-    {!loading && !groupsLoading && !error && !groupError && !groups.length && <Empty>{filterQuery.trim() ? "No library items match the filter." : "Nothing here yet."}</Empty>}
+    {!loading && !groupsLoading && !error && !groupError && !groups.length && <Empty>{filterQuery.trim() || filteringLibrary ? "No library items match the filter." : "Nothing here yet."}</Empty>}
     {!loading && !groupsLoading && !error && !groupError && Boolean(groups.length) && <div className="library-groups">
       {groups.map((group) => <section className="library-group" key={group.id} aria-label={`${group.name} library group`}>
         {Number.isSafeInteger(Number(group.id)) && Number(group.id) > 0 ? <LibraryGroupCard
@@ -2283,7 +2338,8 @@ function LibraryScreen({ openDirector }: { openDirector: (contentId?: number) =>
           {group.items.map((entity, index) => {
             const entityId = entity.id || index;
             const title = textKey(entity, "title", "name") || `Item ${entityId}`;
-            const isVideo = textKey(entity, "contentType").startsWith("video_");
+            const isVideo = entity.medium === "video";
+            const duration = Number(entity.videoDurationMs);
             const fileId = Number(entity.primaryFileId);
             const transcript = textKey(entity, "transcript");
             return <LibraryItemCard
@@ -2295,6 +2351,7 @@ function LibraryScreen({ openDirector }: { openDirector: (contentId?: number) =>
                 attributes: [
                   ...(readKey(entity, "sequence") != null ? [{ label: "Sequence", value: `#${String(entity.sequence)}` }] : []),
                   ...(textKey(entity, "groupName") ? [{ label: "Group", value: textKey(entity, "groupName") }] : []),
+                  ...(isVideo && duration > 0 ? [{ label: "Length", value: formatDirectorTime(duration) }] : []),
                   ...(textKey(entity, "contentHost") ? [{ label: "Host", value: textKey(entity, "contentHost") }] : []),
                   ...(textKey(entity, "publishedAtUtc") ? [{ label: "Published", value: formatDisplayDate(textKey(entity, "publishedAtUtc")) }] : []),
                 ],
@@ -2302,7 +2359,8 @@ function LibraryScreen({ openDirector }: { openDirector: (contentId?: number) =>
                   ...(textKey(entity, "contentUrl") ? [{ label: "Open content", href: textKey(entity, "contentUrl") }] : []),
                   ...(isVideo && fileId > 0 ? [{ label: "Download recording", href: `/api/files/${fileId}/download` }] : []),
                 ],
-                badges: [textKey(entity, "contentType").replaceAll("_", " "), textKey(entity, "contentStatus", "status").replaceAll("_", " ")],
+                badges: [textKey(entity, "medium"), textKey(entity, "contentStatus", "status").replaceAll("_", " "),
+                  ...(Array.isArray(entity.tags) ? entity.tags.map(String) : [])],
               })}
               onEdit={() => setEditingContent(entity)}
               actions={isVideo ? [{ key: "manage-content", label: "Manage content",
@@ -2316,12 +2374,14 @@ function LibraryScreen({ openDirector }: { openDirector: (contentId?: number) =>
     </div>}
     {addingContent && <LibraryContentEditor
       groups={groupData?.groups || []}
+      knownTags={tagOptions.map(({ label }) => label)}
       initialGroupId={selectedGroupId === "all" ? undefined : Number(selectedGroupId)}
       onClose={() => setAddingContent(false)}
       onChanged={reloadLibrary}
     />}
     {addingGroup && <NewGroupEditor resource="content-groups" label="Library" onClose={() => setAddingGroup(false)} onChanged={reloadLibrary} />}
-    {editingContent && <LibraryContentEditor content={editingContent} groups={groupData?.groups || []} onClose={() => setEditingContent(null)} onChanged={reloadLibrary} />}
+    {editingContent && <LibraryContentEditor content={editingContent} groups={groupData?.groups || []} knownTags={tagOptions.map(({ label }) => label)}
+      onClose={() => setEditingContent(null)} onChanged={reloadLibrary} />}
     {editingGroup && <GroupEditor group={editingGroup} onClose={() => setEditingGroup(null)} onChanged={reloadLibrary} sequenceAction={{ enableConfirmation: `Enable automatic sequence numbers for ${editingGroup.name}? Existing unnumbered items will be numbered.`, execute: (usesSequence) => setContentGroupSequenceMode(editingGroup.id, usesSequence) }} deleteAction={editingGroup.nameEditable === false ? undefined : { label: "Archive group", description: "Only empty Library groups can be archived.", confirmation: `Archive the empty ${editingGroup.name} group?`, execute: async () => { await api(`/api/content-groups/${editingGroup.id}/archive`, { method: "POST" }); if (selectedGroupId === String(editingGroup.id)) setSelectedGroupId("all"); } }} />}
   </>;
 }
@@ -2777,7 +2837,7 @@ function DirectorScreen({ contentId }: { contentId?: string }) {
   );
   const library = useApi<{ content: Entity[] }>(contentId ? null : "/api/content-items?limit=1000");
   const content = data?.content;
-  const libraryVideos = library.data?.content.filter((item) => textKey(item, "contentType").startsWith("video_")) ?? [];
+  const libraryVideos = library.data?.content.filter((item) => item.medium === "video") ?? [];
   const currentError = contentId ? error : library.error;
   return <>
     <PageHeading eyebrow={content ? "Content Library: Agent Director" : "Content Library"}

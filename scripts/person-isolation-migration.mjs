@@ -8,8 +8,9 @@ import {
 import { baselineFilename, retiredPaymentTables } from "./agent-schema.mjs";
 import { parseMariaDbScript } from "./mariadb-schema.mjs";
 
+const schema82PersonTables = agentPersonTables.filter((table) => !["content_tags", "content_items_tags_join"].includes(table));
 export const schema69PersonTables = Object.freeze([
-  ...agentPersonTables.filter((table) => !["content_files_join", "content_metadata_tracks"].includes(table)), ...retiredPaymentTables,
+  ...schema82PersonTables.filter((table) => !["content_files_join", "content_metadata_tracks"].includes(table)), ...retiredPaymentTables,
 ]);
 
 function quote(name) {
@@ -489,8 +490,8 @@ export async function applyShortPersonTablePrefixMigration(connection, databaseN
 }
 
 export async function assertShortPersonTablePrefixMigration(connection, databaseName, schemaVersion = 72) {
-  const withoutTracks = agentPersonTables.filter((table) => table !== "content_metadata_tracks");
-  const personTables = schemaVersion >= 81 ? agentPersonTables : schemaVersion >= 79
+  const withoutTracks = schema82PersonTables.filter((table) => table !== "content_metadata_tracks");
+  const personTables = schemaVersion >= 83 ? agentPersonTables : schemaVersion >= 81 ? schema82PersonTables : schemaVersion >= 79
     ? [...withoutTracks, "metadata_tracks"] : schemaVersion === 78 ? withoutTracks : schema69PersonTables;
   const objects = await queryRows(connection, `
     SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES

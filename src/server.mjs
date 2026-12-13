@@ -1713,9 +1713,17 @@ const server = http.createServer(async (request, response) => {
           groupId: url.searchParams.get("groupId"),
           status: url.searchParams.get("status"),
           query: url.searchParams.get("q"),
+          tag: url.searchParams.get("tag"),
+          minVideoMs: url.searchParams.get("minVideoMs"),
+          maxVideoMs: url.searchParams.get("maxVideoMs"),
+          unknownVideoLength: url.searchParams.get("videoLength") === "unknown",
           limit: url.searchParams.get("limit") || 1000,
         }),
       });
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/api/content-tags") {
+      sendJson(response, 200, { tags: organizer.listContentTags() });
       return;
     }
     if (request.method === "GET" && url.pathname === "/api/video-scripts") {

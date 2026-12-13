@@ -43,7 +43,7 @@ const objectReaderSql = Object.freeze({
   "video.script": ["video_script_id", "SELECT video_script_id, title, status, version FROM video_scripts"],
   "video.content_group": ["content_group_id", `SELECT content_group_id, name, sort_position,
     archived_at_utc FROM content_groups`],
-  "video.content_item": ["content_id", `SELECT content_id, title, description, sequence, content_type,
+  "video.content_item": ["content_id", `SELECT content_id, title, description, sequence, medium,
     content_status, content_host, content_url, relationship_to_user, personal_notes FROM content_items`],
 });
 
@@ -300,7 +300,7 @@ export class ObjectNetworkService {
     }
     if (type === "video.content_item") {
       return this.#card(definition, id, row.title, { body: row.description || row.personal_notes, attributes: [
-        attribute("Status", row.content_status), attribute("Type", row.content_type),
+        attribute("Status", row.content_status), attribute("Medium", row.medium),
         attribute("Sequence", row.sequence), attribute("Host", row.content_host),
         attribute("URL", row.content_url), attribute("Ownership", row.relationship_to_user),
       ] });

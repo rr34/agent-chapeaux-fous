@@ -12,6 +12,21 @@ integrity checks succeed. Applied blocks remain in the ledger and are skipped
 on later runs. Versions are immutable after application, and pending versions
 must be sequential with no gaps.
 
+## Version 83: Content Library medium, tags, and video length
+
+Adds the item's medium, a nullable video duration in milliseconds, and
+account-scoped Library tag definitions and assignments. Backfills the medium
+from the old type, with primary-file metadata as the fallback for `other`.
+Copies promo and personal types to corresponding tags. The old tutorial
+default produces no tag. The old column is retained for compatibility.
+Known primary-video durations are read from Files without copying them.
+Existing promoted clips with saved start and end times get their clip duration.
+
+With Agent writers stopped and a verified backup, run
+`SLAYER_MIGRATION_BACKUP_CONFIRMED=1 SLAYER_MIGRATION_WRITERS_STOPPED=1 npm run db:migrate`
+followed by `npm run db:verify`. If interrupted, keep writers stopped and rerun.
+This migration locks catalog tables while altering them and only reads file metadata.
+
 ## Version 82: Pin individual to-dos to the weekly paper
 
 Adds the default-false `todo_personal.daily_paper_pinned` preference and

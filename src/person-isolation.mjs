@@ -14,7 +14,7 @@ export const agentPersonTables = Object.freeze([
   "jmap_email_sync_state", "jmap_email_sync_work", "jmap_email_sync_work_items",
   "todo_correspondence_join", "calendar_events_correspondence_join", "correspondence_files_join",
   "correspondence_participants_join", "object_relationship_edge_index", "content_files_join",
-  "content_metadata_tracks",
+  "content_metadata_tracks", "content_tags", "content_items_tags_join",
 ]);
 
 export function inspectPersonIsolation(database, applicationTables = agentPersonTables) {

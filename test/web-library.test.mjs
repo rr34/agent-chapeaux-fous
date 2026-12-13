@@ -47,17 +47,20 @@ test("the React library creates, edits, and permanently deletes content from the
   assert.match(editableItemsSource, /`\/api\/content-items\/\$\{Number\(content\.id\)\}`[\s\S]*method: "DELETE"/);
   assert.match(editableItemsSource, /aria-label="Confirm content deletion"/);
   assert.match(editableItemsSource, /!creating && !confirmingDelete[\s\S]*Delete permanently/);
-  for (const value of [
-    "video_promo", "video_personal", "video_tutorial", "audio_promo",
-    "audio_personal", "audio_tutorial", "image", "other",
-  ]) assert.match(editableItemsSource, new RegExp(`<option value="${value}">`));
+  const contentEditor = editableItemsSource.slice(editableItemsSource.indexOf("interface LibraryContentDraft"), editableItemsSource.indexOf("interface JournalTrackerDraft"));
+  for (const value of ["video", "audio", "image", "text", "unknown"]) {
+    assert.match(contentEditor, new RegExp(`<option value="${value}">`));
+  }
+  assert.match(contentEditor, /videoDurationOverrideMs: duration/u);
+  assert.match(contentEditor, /Remove tag/u);
   for (const value of ["draft", "unlisted", "published", "unused", "obsolete"]) {
     assert.match(editableItemsSource, new RegExp(`<option value="${value}">`));
   }
   assert.match(editableItemsSource, /contentStatus: String\(content\?\.contentStatus \|\| "draft"\)/u);
   assert.match(editableItemsSource, /<option value="unlisted">Unlisted<\/option>/u);
-  for (const retired of ["mobileUGC_tutorial", "mobileUGC_ad", "webUGC_tutorial", "webUGC_ad", "video_ad", "podcast", "unknown", "active", "queued"]) {
-    assert.doesNotMatch(editableItemsSource.slice(editableItemsSource.indexOf("interface LibraryContentDraft"), editableItemsSource.indexOf("interface JournalTrackerDraft")), new RegExp(`value="${retired}"`));
+  for (const retired of ["mobileUGC_tutorial", "mobileUGC_ad", "webUGC_tutorial", "webUGC_ad", "video_ad", "podcast",
+    "video_promo", "video_personal", "video_tutorial", "audio_promo", "audio_personal", "audio_tutorial", "other", "active", "queued"]) {
+    assert.doesNotMatch(contentEditor, new RegExp(`value="${retired}"`));
   }
 });
 
