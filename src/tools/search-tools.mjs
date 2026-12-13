@@ -25,7 +25,7 @@ export function registerSearchTools(registry, searchCoordinator) {
   const scopes = searchCoordinator.listProviders().map(({ id }) => id);
   registry.register({
     name: "global_search",
-    description: "Search across one or more application-owned data domains and return compact normalized discovery hits. Use this for broad requests such as finding everything related to a person or topic. Domain providers retain their native matching rules; phrase and proximity modes are applied only by providers that report support, and every provider reports its actual match mode, completeness, warnings, or error. This tool is read-only. Use a domain-specific tool for rich filters, complete native records, or follow-up actions.",
+    description: "Search across one or more application-owned data domains and return compact normalized discovery hits. Use this for broad requests such as finding everything related to a person or topic. The transcripts scope returns timed speech passages from Library recordings. Combine it with content or other scopes as needed. Use transcript_filters with transcripts to include a saved tag brief, restrict recordings by source tag, or choose a Library group. Domain providers report the match mode and completeness. This tool is read-only.",
     parameters: {
       type: "object",
       additionalProperties: false,
@@ -39,13 +39,24 @@ export function registerSearchTools(registry, searchCoordinator) {
         max_distance: { type: "integer", minimum: 1, maximum: 50 },
         context_tokens: { type: "integer", minimum: 5, maximum: 64 },
         limit: { type: "integer", minimum: 1, maximum: 100 },
+        ...(scopes.includes("transcripts") && { transcript_filters: {
+          type: "object", additionalProperties: false,
+          properties: {
+            match_tag: { type: "string", maxLength: 255, description: "Saved tag label or slug whose description supplies matching terms." },
+            source_tag: { type: "string", maxLength: 255, description: "Tag that recordings must carry, such as Livestream." },
+            group_id: { type: "integer", minimum: 1, description: "Limit to one Library group." },
+          },
+        } }),
       },
       required: ["query", "scopes", "match_mode", "max_distance", "context_tokens", "limit"],
     },
     async execute({
       query, scopes: selectedScopes, match_mode: mode, max_distance: maxDistance,
-      context_tokens: contextTokens, limit,
+      context_tokens: contextTokens, limit, transcript_filters: transcriptFilters,
     }) {
+      if (transcriptFilters && !selectedScopes.includes("transcripts")) {
+        throw Object.assign(new Error("Select the transcripts scope to use transcript filters."), { statusCode: 400 });
+      }
       return searchCoordinator.search({
         query,
         scopes: selectedScopes,
@@ -53,6 +64,11 @@ export function registerSearchTools(registry, searchCoordinator) {
         maxDistance,
         contextTokens,
         limit,
+        ...(transcriptFilters && { options: { transcripts: {
+          matchTag: transcriptFilters.match_tag,
+          sourceTag: transcriptFilters.source_tag,
+          groupId: transcriptFilters.group_id,
+        } } }),
       });
     },
   });

@@ -1105,7 +1105,7 @@ in the edge index.
 Native discovery has one in-process search coordinator shared by agent
 `global_search`, the user-facing Search screen and `/api/global-search`, and the
 internal native-object picker. Calendar, contacts, files, conversation history,
-to-dos, things, journal, content, video scripts, profile facts, correspondence,
+to-dos, things, journal, content, timed transcripts, video scripts, profile facts, correspondence,
 and connected live email retain their own matching and completeness rules
 behind provider adapters. The coordinator handles bounded
 cross-domain fan-out, compact normalized hits, stable references,
@@ -1594,6 +1594,18 @@ An item can use multiple reusable Library tags across groups. Users can edit
 tags in the item editor and filter by tag and group together. Tag names are
 normalized for reuse within one account. The existing content batch update
 tool accepts specific tag additions and removals.
+
+**Find transcript passages** searches the working text of timed speech
+tracks on original Library recordings. An editable match-tag description
+supplies search words and can serve as the brief for optional AI review.
+A source tag and the selected Library group can narrow the recordings.
+Director uses the existing transcript text index, then locates matches in
+the track's existing timed words and maps their passage starts onto the
+recording clock. Results open Director at that point. Search includes short
+terms such as AI and returns bounded candidates with neighboring text.
+The agent can include timed passages in `global_search` with the
+`transcripts` scope and optional tag and group filters. It can retrieve
+neighboring excerpts or search by tag alone with `video_transcript_search`.
 
 Video length comes from the primary recording when available. An item can
 store a duration in milliseconds for external videos or override the

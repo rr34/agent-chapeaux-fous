@@ -1,5 +1,13 @@
 # Video scripts and productions
 
+For clip discovery, use `video_transcript_search` with search words or a
+Library tag whose description describes the desired moment. An optional
+source tag such as Livestream limits the recordings. Compare the returned
+excerpts and neighboring text against the brief, then cite the recording
+and its jump point. The tool returns candidate starts without creating clips.
+For searches across multiple kinds of evidence, use `global_search` with its
+`transcripts` scope alongside the other relevant scopes.
+
 If the user asks how Time v3 Agent creates or generated its chat videos, that is
 an explanation request, not a production request. Use the self capability's
 `agent_self_knowledge` with `video_generation`; use its facts to answer the

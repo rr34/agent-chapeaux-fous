@@ -12,6 +12,16 @@ integrity checks succeed. Applied blocks remain in the ledger and are skipped
 on later runs. Versions are immutable after application, and pending versions
 must be sequential with no gaps.
 
+## Version 84: Library tag descriptions
+
+Adds an optional description to each Library tag and exposes it in the
+person-scoped tag view. Existing tags and assignments are preserved. Passage
+search uses the existing speech-track text index and word timings.
+
+With Agent writers stopped and a verified backup, run
+`SLAYER_MIGRATION_BACKUP_CONFIRMED=1 SLAYER_MIGRATION_WRITERS_STOPPED=1 npm run db:migrate`
+followed by `npm run db:verify`. If interrupted, keep writers stopped and rerun.
+
 ## Version 83: Content Library medium, tags, and video length
 
 Adds the item's medium, a nullable video duration in milliseconds, and

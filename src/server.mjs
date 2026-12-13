@@ -6,6 +6,7 @@ import { pipeline } from "node:stream/promises";
 import path from "node:path";
 import { reviewSpeechData } from "./director-speech.mjs";
 import { punctuateDirectorBatch, punctuateSpeech } from "./director-punctuation.mjs";
+import { LibraryPassageSearch, reviewLibraryPassages } from "./library-passage-search.mjs";
 import { downloadableKeyboardTrack } from "./director-keyboard-privacy.mjs";
 import { directorActivity, inferDirectorPlacements, matchKeyboardScreenText, splitDirectorTranscript, suggestDirectorPlacements } from "./director-cleanup.mjs";
 import { loadConfig } from "./config.mjs";
@@ -168,6 +169,7 @@ const printableReport = store.status.ready ? new PrintableReportService({
 }) : null;
 const videoScripts = store.status.ready ? new VideoScripts({ store, ledger }) : null;
 const videoContent = store.status.ready ? new VideoContent({ videoScripts, organizer }) : null;
+const libraryPassageSearch = store.status.ready ? new LibraryPassageSearch({ directorTracks, organizer }) : null;
 const videoContentReconciler = store.status.ready ? new VideoContentReconciler({
   ledger,
   mediaRoot: config.mediaRoot,
@@ -186,7 +188,7 @@ const legacyIntegrationTool = (tool) => (
 registry.setAccessPolicy((tool) => currentPersonId() === config.legacyPersonId || !legacyIntegrationTool(tool));
 registerNativeCapabilities(registry, nativeCapabilities);
 const searchCoordinator = store.status.ready
-  ? createNativeSearchCoordinator({ store, organizer, ledger })
+  ? createNativeSearchCoordinator({ store, organizer, ledger, libraryPassageSearch })
   : null;
 const shadowRequestSearch = new RequestSearchRunner(config.databaseTarget, { traceOnly: true });
 const interactiveRequestSearch = new RequestSearchRunner(config.databaseTarget);
@@ -246,6 +248,7 @@ if (store.status.ready) {
   registerVideoScriptTools(registry, videoScripts, {
     videoContent,
     videoContentReconciler,
+    libraryPassageSearch,
     onRenderQueued: () => videoRenderWorker?.notify(),
   });
   registerThingsTools(registry, physicalItems);
@@ -1724,6 +1727,36 @@ const server = http.createServer(async (request, response) => {
     }
     if (request.method === "GET" && url.pathname === "/api/content-tags") {
       sendJson(response, 200, { tags: organizer.listContentTags() });
+      return;
+    }
+    const contentTagDescription = /^\/api\/content-tags\/([^/]+)$/u.exec(url.pathname);
+    if (request.method === "PATCH" && contentTagDescription) {
+      requireRequestOrigin(request, new URL(config.publicUrl).origin);
+      const slug = decodeURIComponent(contentTagDescription[1]);
+      sendJson(response, 200, { tag: organizer.updateContentTagDescription(slug, await readJson(request, 16_384)) });
+      return;
+    }
+    if (request.method === "POST" && url.pathname === "/api/content-transcript-search") {
+      if (request.timev3Auth?.person.experience !== "full") {
+        throw Object.assign(new Error("A full web account is required to search timed transcripts."), { statusCode: 403 });
+      }
+      requireRequestOrigin(request, new URL(config.publicUrl).origin);
+      const input = (await readJson(request, 8192)) ?? {};
+      const result = libraryPassageSearch.search(input);
+      if (input.review !== true || !result.passages.length) {
+        sendJson(response, 200, { ...result, reviewed: false });
+        return;
+      }
+      const rate = identityStore.rateLimit({
+        action: "director_passage_search", subject: String(currentPersonId()), maximum: 30, windowSeconds: 3600,
+      });
+      if (!rate.allowed || !modelTransport.health().ready) {
+        sendJson(response, 200, { ...result, reviewed: false, reviewError: rate.allowed
+          ? "The configured AI model is unavailable. Word matches are available below."
+          : "AI review limit reached. Word matches are available below." });
+        return;
+      }
+      sendJson(response, 200, await reviewLibraryPassages(result, { transport: modelTransport, model: config.model, ledger }));
       return;
     }
     if (request.method === "GET" && url.pathname === "/api/video-scripts") {

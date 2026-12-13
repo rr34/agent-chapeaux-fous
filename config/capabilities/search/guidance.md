@@ -2,7 +2,7 @@ Use `global_search` when the user asks to discover information across multiple
 application-owned domains or does not know where something was stored. Stored
 uploads are searchable by title, description, original filename, and the
 originating request text. Native calendar, contacts, history, files, to-dos,
-things, journal, content, video scripts, profile facts, correspondence,
+things, journal, content, timed transcripts, video scripts, profile facts, correspondence,
 and connected live email participate through the same coordinator
 used by direct user search. Choose
 only the scopes relevant to the request. Use `terms` for ordinary discovery,
@@ -13,6 +13,15 @@ phrase or proximity matching when its result reports a fallback or another
 mode. Treat `partial=true`, provider errors, non-exhaustive results, and
 warnings literally. A zero-hit partial search does not prove that no matching
 data exists.
+
+For evidence of what someone said in a Library recording, include the
+`transcripts` scope. Combine it with `content` or other relevant scopes when
+the request spans sources. Use `transcript_filters.match_tag` to draw search
+terms from a saved tag description and `source_tag` or `group_id` to limit
+the recordings. Evaluate the excerpts against the objective and present
+`actionRef.director_path` as the jump to the start of a match. Use
+`video_transcript_search` for a tag-only search or for neighboring excerpts
+and full tag descriptions.
 
 Global results are compact discovery references. After identifying a result,
 use the domain-specific capability for rich filters, complete native fields, or

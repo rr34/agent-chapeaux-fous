@@ -20,11 +20,15 @@
     "promo library",
     "rename content group",
     "enable content sequence",
-    "disable content sequence"
+    "disable content sequence",
+    "timed transcript",
+    "find video moments",
+    "find clip candidates"
   ],
   "readOnlyTools": [
     "video_script_get",
-    "video_content_list"
+    "video_content_list",
+    "video_transcript_search"
   ],
   "resources": [
     {

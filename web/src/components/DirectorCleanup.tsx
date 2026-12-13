@@ -116,7 +116,7 @@ const timelineTime = (value: number) => formatDirectorTime(value / 1000);
 const failureMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 type PlaybackFocus = Pick<HTMLAttributes<HTMLElement>, "onFocus" | "onBlur" | "onKeyDown">;
 
-export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tracks, saved, jobList, screenOcrJobs, videoActivity, timelineHost, shortHost, renderHost, videoType, setVideoType, orientation, outputFileIds, settingsBusy, sources, extraction, gpu, keyboardId, busy, onSave, onReload, onTracksSaved, onTrackDeleted, deletedTrackId, detachedTrackIds }: {
+export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tracks, saved, jobList, screenOcrJobs, videoActivity, timelineHost, shortHost, renderHost, videoType, setVideoType, orientation, outputFileIds, settingsBusy, sources, extraction, gpu, keyboardId, busy, onSave, onReload, onTracksSaved, onTrackDeleted, deletedTrackId, detachedTrackIds, initialPositionMs }: {
   gpuRunning: boolean; contentId: number; recordingId: number | null; files: TimelineFile[]; tracks: DirectorTrack[]; saved?: CleanupState;
   jobList: KeyboardSyncJobs; keyboardId: number | null;
   videoActivity: VideoActivity[];
@@ -127,6 +127,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   sources: TimelineSources; extraction: (runHost: HTMLDivElement | null) => ReactNode;
   gpu: ReactNode; screenOcrJobs: ReturnType<typeof useDirectorScreenOcrJobs>;
   detachedTrackIds: number[];
+  initialPositionMs?: number;
   busy: boolean; onSave: (values: CleanupState, scope: "cleanup") => Promise<void>; onReload: () => void; onTracksSaved: () => Promise<void>; onTrackDeleted: (id: number) => Promise<void>; deletedTrackId: number | null;
 }) {
   const alignment = saved?.keyboard?.recordingFileId === recordingId ? saved?.keyboard : undefined;
@@ -142,6 +143,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   const [extractionRunHost, setExtractionRunHost] = useState<HTMLDivElement | null>(null);
   const [analysisRunHost, setAnalysisRunHost] = useState<HTMLDivElement | null>(null);
   const video = useRef<HTMLVideoElement>(null);
+  const initialSeek = useRef(initialPositionMs == null ? null : initialPositionMs / 1000);
   const frameIndex = useRef<ReturnType<typeof createDirectorFrameIndex> | null>(null);
   const frameSteps = useRef<Promise<void> | null>(null);
   const seekVersion = useRef(0);
@@ -611,9 +613,12 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
             onLoadedMetadata={(event) => {
               const player = event.currentTarget;
               if (Number.isFinite(player.duration)) setDetectedDuration(Math.round(player.duration * 1000));
-              if (pendingSeek.current != null) {
-                player.currentTime = Number.isFinite(player.duration) ? Math.min(player.duration, pendingSeek.current) : pendingSeek.current;
+              const target = pendingSeek.current ?? initialSeek.current;
+              if (target != null) {
+                player.currentTime = Number.isFinite(player.duration) ? Math.min(player.duration, target) : target;
+                setPosition(Math.round(player.currentTime * usPerSecond));
                 pendingSeek.current = null;
+                initialSeek.current = null;
               }
             }} onTimeUpdate={(event) => setPosition(Math.round(event.currentTarget.currentTime * usPerSecond))} />
           {previewingText && <section className="director-player-text" aria-label="Text beside video">

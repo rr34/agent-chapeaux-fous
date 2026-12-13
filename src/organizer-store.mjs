@@ -3398,7 +3398,34 @@ export class OrganizerStore {
   }
 
   listContentTags() {
-    return this.database.prepare("SELECT slug, label FROM content_tags ORDER BY slug").all();
+    return this.database.prepare("SELECT slug, label, description FROM content_tags ORDER BY slug").all();
+  }
+
+  updateContentTagDescription(slug, input) {
+    if (!Object.hasOwn(input ?? {}, "previousDescription") || !Object.hasOwn(input, "description")) {
+      throw new OrganizerInputError("Provide the current and new tag descriptions.");
+    }
+    const previous = optionalText(input.previousDescription, "previousDescription", 2000);
+    const description = optionalText(input.description, "description", 2000);
+    const database = this.database;
+    database.exec("START TRANSACTION");
+    try {
+      const tag = database.prepare("SELECT tag_id, slug, label, description FROM content_tags WHERE slug = ? FOR UPDATE").get(slug);
+      if (!tag) throw new OrganizerInputError("Library tag not found.", 404);
+      if (tag.description !== previous) throw new OrganizerInputError("The tag description changed. Reload it before saving.", 409);
+      if (description !== previous) {
+        database.prepare("UPDATE content_tags SET description = ? WHERE tag_id = ?").run(description, tag.tag_id);
+        this.#activity({
+          eventType: "content.tag_description_updated", status: "complete", name: "Library tag description saved",
+          subjectType: "content_tag", subjectId: tag.tag_id, contentText: tag.label, payload: { slug },
+        });
+      }
+      database.exec("COMMIT");
+      return { slug: tag.slug, label: tag.label, description };
+    } catch (error) {
+      database.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   #saveContentTags(contentId, tags) {

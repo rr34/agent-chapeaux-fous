@@ -16,6 +16,21 @@
 --   <schema and data SQL>
 --   -- end migration 0032
 
+-- migration 0084: library-tag-descriptions
+-- writer downtime: required while extending the Library tag table and view.
+-- locking: the table alteration and view replacement take metadata locks.
+-- recovery: keep writers stopped and rerun this replayable block.
+
+ALTER TABLE p_content_tags
+  ADD COLUMN IF NOT EXISTS description VARCHAR(2000) NULL
+    COMMENT 'User-written description of this Library tag, suitable as a brief for finding transcript passages.';
+
+CREATE OR REPLACE ALGORITHM=MERGE SQL SECURITY INVOKER VIEW content_tags AS
+SELECT tag_id, slug, label, created_at_utc, description FROM p_content_tags
+WHERE person_id = timev3_current_person_id() WITH CASCADED CHECK OPTION;
+
+-- end migration 0084
+
 -- migration 0083: content-library-medium-tags-and-video-duration
 -- writer downtime: required while extending the Library view and backfilling classifications.
 -- locking: the Library table and views take metadata locks. The backfill scans catalog records only.

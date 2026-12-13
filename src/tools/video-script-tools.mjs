@@ -27,6 +27,13 @@ const toolDescriptions = Object.freeze({
   },
   "video_content_create": { "summary": "Create up to 50 ordinary content-library items in one exact group, preserving explicit metadata and using the current UTC time when publication time is absent." },
   "video_content_list": { "summary": "Read one active content-library group's numbered items in ascending sequence order with bounded source-text excerpts and explicit pagination." },
+  "video_transcript_search": {
+    "protocol": "agent-slayer.tool-description",
+    "version": 1,
+    "summary": "Find bounded timestamped speech passages across Library recordings using search words and a saved tag description.",
+    "actionClasses": ["READ"],
+    "effectClassifications": ["READ-ONLY"]
+  },
   "video_content_update": { "summary": "Atomically update, obsolete, or retire up to 50 exact content-library items using versions returned by the owning sequence read." },
   "video_content_file_reconcile_preview": {
     "protocol": "agent-slayer.tool-description",
@@ -221,6 +228,29 @@ const libraryClassificationSchema = {
   tags: libraryTagsSchema,
   videoDurationMs: libraryDurationSchema,
   videoDurationOverrideMs: libraryDurationSchema,
+};
+const passageTagSchema = {
+  type: "object", additionalProperties: false,
+  properties: { slug: { type: "string" }, label: { type: "string" }, description: { type: ["string", "null"] } },
+};
+const passageSearchSchema = {
+  type: "object", additionalProperties: false,
+  properties: {
+    query: { type: "string" }, brief: { ...passageTagSchema, type: ["object", "null"] },
+    source: { ...passageTagSchema, type: ["object", "null"] },
+    terms: { type: "array", items: { type: "string" } },
+    unavailableTracks: { type: "integer" }, truncated: { type: "boolean" },
+    passages: { type: "array", items: { type: "object", additionalProperties: false, properties: {
+      contentId: { type: "integer" }, contentRef: { type: "string" }, title: { type: "string" },
+      groupName: { type: "string" }, sequence: { type: ["integer", "null"] }, publishedAtUtc: { type: "string" },
+      videoDurationMs: { type: ["integer", "null"] }, tags: { type: "array", items: passageTagSchema },
+      recordingId: { type: "integer" }, trackId: { type: "integer" }, trackRevision: { type: "integer" },
+      startMs: { type: "integer" }, directorPath: { type: "string" },
+      excerpt: { type: "string" }, before: { type: "string" }, after: { type: "string" },
+      matchedTerms: { type: "array", items: { type: "string" } },
+      content_id: { type: "integer" }, content_ref: { type: "string" }, content_title: { type: "string" },
+    } } },
+  },
 };
 
 const createdContentSchema = {
@@ -459,16 +489,41 @@ const nativeToolContracts = Object.freeze({
     objectTypes: ["video.content_group", "video.content_item"],
     allowUnboundInputs: true,
   },
+  video_transcript_search: { objectTypes: ["video.content_item"], allowUnboundInputs: true },
 });
 
 export function registerVideoScriptTools(
   registry, videoScripts, {
-    videoContent = null, videoContentReconciler = null, onRenderQueued = () => {},
+    videoContent = null, videoContentReconciler = null, libraryPassageSearch = null, onRenderQueued = () => {},
   } = {},
 ) {
   const capabilityRegistry = registry.withCapability?.(
     "video", toolDescriptions, nativeToolContracts,
   ) ?? registry;
+  capabilityRegistry.register({
+    name: "video_transcript_search",
+    title: "Find timed speech in Library recordings",
+    description: "Search the working text of timed speech tracks across original Library recordings. Supply a query, a match tag, or both. A match tag uses its saved description as a brief and does not require the sources to have that tag. An optional source tag and group ID filter the Library. Returns at most 12 lexical candidates with neighboring excerpts, tag descriptions, group, publication time, and a verified recording-clock start in milliseconds. Compare candidates to the user's intent using their excerpts. A result is a jump point, not a confirmed cut.",
+    parameters: {
+      type: "object", additionalProperties: false,
+      properties: {
+        query: { type: "string", maxLength: 500 },
+        matchTag: { type: "string", maxLength: 255, description: "Existing tag label or slug whose description defines the desired moment." },
+        sourceTag: { type: "string", maxLength: 255, description: "Existing source tag label or slug, for example Livestream." },
+        groupId: { type: "integer", minimum: 1 },
+      },
+    },
+    outputSchema: passageSearchSchema,
+    readResultCollectionPaths: ["/passages"],
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    execute(input) {
+      if (!libraryPassageSearch) throw new Error("Library passage search is unavailable.");
+      const result = libraryPassageSearch.search(input);
+      return { ...result, passages: result.passages.map((passage) => ({
+        ...passage, content_id: passage.contentId, content_ref: passage.contentRef, content_title: passage.title,
+      })) };
+    },
+  });
   capabilityRegistry.register({
     name: "video_script_get",
     title: "Read a generated-video script",

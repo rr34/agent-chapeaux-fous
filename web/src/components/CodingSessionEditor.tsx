@@ -168,7 +168,7 @@ function DirectorFileDelete({ label, master, onDelete }: { label: string; master
   </section>;
 }
 
-export function CodingSessionEditor({ content }: { content: DirectorContent }) {
+export function CodingSessionEditor({ content, initialPositionMs }: { content: DirectorContent; initialPositionMs?: number }) {
   const [uploadKind, setUploadKind] = useState<SourceUploadKind | null>(null);
   const uploadDialog = useRef<HTMLDialogElement>(null);
   const [mediaUploads, setMediaUploads] = useState<Partial<Record<MediaKind, MediaUpload>>>({});
@@ -511,6 +511,7 @@ export function CodingSessionEditor({ content }: { content: DirectorContent }) {
       })}
     </section>}
     <DirectorPlan gpuRunning={gpuRunning} contentId={contentId} recordingId={attachedId} tracks={tracks} files={attachedFiles}
+      initialPositionMs={attachedId === content.primaryFileId ? initialPositionMs : undefined}
       keyboardSyncJobs={keyboardSyncJobs} screenOcrJobs={screenOcrJobs} videoActivity={videoActivity}
       sources={{ controls: sourceControls, onUpload: openUpload, actions: sourceActions, search: matches,
         title: (track) => <DirectorTrackTitle endpoint={tracksUrl} track={track}

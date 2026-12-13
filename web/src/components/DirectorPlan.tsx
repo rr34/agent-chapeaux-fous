@@ -16,10 +16,11 @@ type Plan = { plan: { studio?: Studio } | null; version: string };
 const empty: Studio = { orientation: "portrait", opening: "", credits: "", hook: "", trackIds: [] };
 const noDetachedTracks: number[] = [];
 
-export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files, keyboardSyncJobs, screenOcrJobs, videoActivity, syncTrackId, sources, extraction, gpu, onTracksSaved, onTrackDeleted, deletedTrackId, detachedSource, sourceRevision }: {
+export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files, keyboardSyncJobs, screenOcrJobs, videoActivity, syncTrackId, sources, extraction, gpu, onTracksSaved, onTrackDeleted, deletedTrackId, detachedSource, sourceRevision, initialPositionMs }: {
   gpuRunning: boolean; contentId: number; recordingId: number | null; tracks: DirectorTrack[]; files: TimelineFile[]; keyboardSyncJobs: KeyboardSyncJobs;
   videoActivity: VideoActivity[];
   sourceRevision: number;
+  initialPositionMs?: number;
   detachedSource: { fileId: number; trackIds: number[] } | null;
   sources: TimelineSources; screenOcrJobs: ReturnType<typeof useDirectorScreenOcrJobs>;
   syncTrackId: number | null; extraction: (runHost: HTMLDivElement | null) => ReactNode; gpu: ReactNode;
@@ -120,6 +121,7 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
       <div ref={setTimelineHost} />
     </section>
     {data && <DirectorCleanup key={recordingId} gpuRunning={gpuRunning} contentId={contentId} recordingId={recordingId}
+      initialPositionMs={initialPositionMs}
       files={files} tracks={tracks} jobList={keyboardSyncJobs} screenOcrJobs={screenOcrJobs} videoActivity={videoActivity} timelineHost={timelineHost}
       shortHost={shortHost} renderHost={renderHost} videoType={videoType} setVideoType={setVideoType}
       orientation={studio.orientation} outputFileIds={studio.outputFileIds ?? []} settingsBusy={!loaded || busy}

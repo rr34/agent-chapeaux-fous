@@ -44,6 +44,8 @@ const capabilityPatterns = new Map([
   ["search", /\b(?:global|unified|cross[ -]?domain|everywhere)\s+search\b|\b(?:find|search|look for)\b.{0,80}\b(?:everything|anything|across (?:all|my)|everywhere|all (?:my|available) (?:data|records?|information))\b/iu],
 ]);
 
+const transcriptDiscoveryPattern = /\b(?:find|search|look for|look through|show me|where|which)\b.{0,110}\b(?:livestreams?|(?:video|timed|speech) transcripts?|video recordings?|video clips?|clip candidates)\b/iu;
+
 const explicitWebSearchPattern = /\b(?:web search|search (?:the )?(?:web|internet)|search online|research (?:the )?(?:web|internet)|research online|look up online|look .{0,50} up (?:on|using) (?:the )?(?:web|internet)|browse (?:the )?(?:web|internet)|use (?:the )?(?:web|internet)(?=\s+(?:search|to|for|as)\b|[.!?,;:]|$))\b/iu;
 
 export function explicitWebSearchRequested(text) {
@@ -79,7 +81,7 @@ const capabilitySummaries = new Map([
   ["history", "Search prior Agent Slayer conversations."],
   ["email", "Read, draft, send, organize, and clean up email."],
   ["video", "Create, read, update, and rename content-library groups and items, create source-grounded video scripts and Agent-interface MP4 productions, or add a completed generated video to a sequence."],
-  ["search", "Search across calendar, contacts, durable uploads, and conversation history with compact normalized results."],
+  ["search", "Search across native data, including Library items and timed speech transcripts, with compact normalized results."],
 ]);
 
 // Transitional native writes must be selected from explicit request intent or
@@ -223,7 +225,9 @@ export function selectRequestCapabilities({
   }
 
   for (const [capability, pattern] of capabilityPatterns) {
-    if (grouped.has(capability) && pattern.test(routingText)) {
+    const transcriptDiscovery = (capability === "video" || capability === "search")
+      && transcriptDiscoveryPattern.test(routingText);
+    if (grouped.has(capability) && (pattern.test(routingText) || transcriptDiscovery)) {
       selected.add(capability);
       reasons.push(`${capability}:request`);
     }

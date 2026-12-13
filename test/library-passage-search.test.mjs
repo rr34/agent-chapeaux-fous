@@ -1,0 +1,74 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { LibraryPassageSearch, matchedSpeechPassages, reviewLibraryPassages } from "../src/library-passage-search.mjs";
+
+const segments = [
+  { startMs: 100, endMs: 600, text: "The setup.", words: [{ word: " The setup.", startMs: 100, endMs: 600 }] },
+  { startMs: 700, endMs: 1500, text: "Captionz preview.", words: [
+    { word: " Captionz", corrected: " Captions", punctuated: " captions,", startMs: 720, endMs: 1100 },
+    { word: " preview.", startMs: 1150, endMs: 1500 },
+  ] },
+  { startMs: 1600, endMs: 1900, text: "This is the result.", words: [] },
+];
+
+test("passage matching uses current words and maps their starts to the recording clock", () => {
+  const [passage] = matchedSpeechPassages(segments, {
+    terms: ["captions", "captionz"], preferredTerms: ["captions"], offsetMs: 5000, durationMs: 20_000,
+  });
+  assert.deepEqual(passage, {
+    startMs: 5720, matchedTerms: ["captions"], score: 3, excerpt: "captions, preview.",
+    before: "The setup.", after: "This is the result.",
+  });
+  assert.deepEqual(matchedSpeechPassages(segments, {
+    terms: ["captions"], preferredTerms: [], offsetMs: 5000, durationMs: 5500,
+  }), []);
+});
+
+test("Library search returns the chosen tag brief and exact playable starts with the recording identity", () => {
+  const database = { prepare(sql) {
+    if (sql.includes("MATCH(track.original_text")) return { all(query, pattern, groupId, slug, limit) {
+      assert.match(query, /captions/u);
+      assert.match(pattern, /ai/u);
+      assert.equal(groupId, 9);
+      assert.equal(slug, "livestream");
+      assert.equal(limit, 25);
+      return [{
+        content_id: 75, recording_id: 12, track_id: 52, title: "Caption walkthrough",
+        recording_duration_ms: 20000, group_name: "Time v3", sequence: 8, video_duration_ms: 20000,
+        published_at_utc: "2026-09-01T00:00:00.000Z",
+      }];
+    } };
+    const brief = { slug: "show-the-result", label: "Show the result", description: "Find captions on the preview" };
+    if (sql.includes("WHERE slug = ? OR label = ?")) return { get(label) {
+      return label === "livestream" ? { slug: "livestream", label: "Livestream", description: null } : brief;
+    } };
+    return { all() { return [brief]; } };
+  } };
+  const service = new LibraryPassageSearch({
+    directorTracks: { database, read: () => ({ revision: 4, data: { recording: { fileId: 12, audioStartMs: 5000 }, segments } }) },
+    organizer: {},
+  });
+  const result = service.search({ matchTag: "show-the-result", sourceTag: "livestream", groupId: 9, query: "AI captions" });
+  assert.equal(result.brief.description, "Find captions on the preview");
+  assert.equal(result.passages[0].directorPath, "#director/75?at=5720&source=12");
+  assert.equal(result.passages[0].trackRevision, 4);
+  assert.deepEqual(result.passages[0].tags, [result.brief]);
+});
+
+test("AI passage review can select only a supplied recording and timestamp", async () => {
+  const passages = [{ startMs: 2000, excerpt: "First", before: "", after: "" },
+    { startMs: 8000, excerpt: "Second", before: "", after: "" }];
+  const ledger = { append() {} };
+  const result = { query: "caption", brief: null, passages };
+  const transport = { runTurn: async () => ({ text: JSON.stringify({ matches: [
+    { index: 1, reason: "Demonstrates the effect." },
+  ] }) }) };
+  const reviewed = await reviewLibraryPassages(result, { transport, model: "fixture", ledger });
+  assert.deepEqual(reviewed.matches, [{ ...passages[1], reason: "Demonstrates the effect." }]);
+  const unavailable = await reviewLibraryPassages(result, {
+    transport: { runTurn: async () => ({ text: JSON.stringify({ matches: [{ index: 9, reason: "Invalid" }] }) }) },
+    model: "fixture", ledger,
+  });
+  assert.equal(unavailable.reviewed, false);
+  assert.deepEqual(unavailable.passages, passages);
+});

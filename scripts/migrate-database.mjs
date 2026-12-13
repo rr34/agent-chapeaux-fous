@@ -390,6 +390,9 @@ export async function assertMigrationSpecificIntegrity(
   connection, migration, databaseName, schemaVersion = migration.version,
 ) {
   if (schemaVersion >= 70 && migration.version < 70) return;
+  if (migration.version === 84) {
+    await connection.query("SELECT description FROM content_tags LIMIT 0");
+  }
   if (migration.version === 83) {
     const [triggers] = await connection.query(`
       SELECT ACTION_STATEMENT FROM information_schema.TRIGGERS

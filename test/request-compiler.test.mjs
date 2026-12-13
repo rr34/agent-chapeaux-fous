@@ -462,6 +462,16 @@ test("a broad cross-domain discovery request selects global search", () => {
   assert.equal(selection.fallbackAll, false);
 });
 
+test("finding a moment in livestreams exposes both transcript search entry points", () => {
+  const selection = selectRequestCapabilities({
+    tools: [...tools, tool("video_transcript_search")],
+    text: "Find where I talk about caption styling in my livestreams and any related notes.",
+  });
+  assert.ok(names(selection).includes("global_search"));
+  assert.ok(names(selection).includes("video_transcript_search"));
+  assert.equal(selection.fallbackAll, false);
+});
+
 test("an email request receives email and durable-profile tools, not unrelated domains", () => {
   const selection = selectRequestCapabilities({ tools, text: "Show me unread email in my inbox." });
   assert.deepEqual(names(selection), ["contact_lookup_batch", "profile_fact_list", "profile_fact_set", "database_read", "database_aggregate", "email_search", "email_send"]);

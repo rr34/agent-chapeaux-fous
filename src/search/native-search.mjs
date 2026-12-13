@@ -5,6 +5,7 @@ import { HistorySearchProvider } from "./providers/history-search-provider.mjs";
 import { FileSearchProvider } from "./providers/file-search-provider.mjs";
 import { EmailSearchProvider } from "./providers/email-search-provider.mjs";
 import { NativeObjectDomainSearchProvider } from "./providers/native-object-domain-search-provider.mjs";
+import { TranscriptSearchProvider } from "./providers/transcript-search-provider.mjs";
 import { nativeFirstClassObjectTypes } from "../native-object-types.mjs";
 
 export const nativeObjectSearchDomains = Object.freeze([
@@ -33,7 +34,7 @@ if (missingGlobalSearchOwner) {
   throw new Error(`Local first-class object type ${missingGlobalSearchOwner} has no global search provider owner`);
 }
 
-export function createNativeSearchCoordinator({ store, organizer, ledger }) {
+export function createNativeSearchCoordinator({ store, organizer, ledger, libraryPassageSearch }) {
   return new SearchCoordinator({ providers: [
     new CalendarSearchProvider({ store, organizer }),
     new ContactSearchProvider({ organizer }),
@@ -42,6 +43,7 @@ export function createNativeSearchCoordinator({ store, organizer, ledger }) {
     ...nativeObjectSearchDomains.map(([id, description, domainTypes]) => new NativeObjectDomainSearchProvider({
       id, description, organizer, domainTypes,
     })),
+    ...(libraryPassageSearch ? [new TranscriptSearchProvider(libraryPassageSearch)] : []),
     new NativeObjectDomainSearchProvider({
       id: "objects",
       description: "Searchable first-class native objects.",

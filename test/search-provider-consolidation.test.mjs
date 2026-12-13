@@ -7,6 +7,8 @@ import { nativeFirstClassObjectTypes } from "../src/native-object-types.mjs";
 import { nativeObjectTypes } from "../src/native-object-search.mjs";
 import { ContactSearchProvider } from "../src/search/providers/contact-search-provider.mjs";
 import { searchRequest } from "../src/search/request-search.mjs";
+import { ToolRegistry } from "../src/tools/registry.mjs";
+import { registerSearchTools } from "../src/tools/search-tools.mjs";
 
 function objectFor(domainType) {
   const definitions = {
@@ -37,6 +39,42 @@ function organizer() {
     },
   };
 }
+
+test("agent global search combines Library items with different timed passages from the same recording", async () => {
+  const calls = [];
+  const libraryPassageSearch = { search(input) {
+    calls.push(input);
+    return {
+      passages: [1200, 5400].map((startMs) => ({
+        contentId: 7, contentRef: "agent-slayer://content-items/7", title: "Search notes",
+        recordingId: 2, trackId: 9, trackRevision: 4,
+        excerpt: "Here are the captions on the recording.", matchedTerms: ["captions"],
+        startMs, directorPath: `#director/7?at=${startMs}&source=2`,
+      })),
+      unavailableTracks: 1,
+    };
+  } };
+  const coordinator = createNativeSearchCoordinator({ store: {}, organizer: organizer(), ledger: {}, libraryPassageSearch });
+  const registry = new ToolRegistry();
+  registerSearchTools(registry, coordinator);
+  const definition = registry.toolDefinitions().find(({ name }) => name === "global_search");
+  assert.ok(definition.inputSchema.properties.scopes.items.enum.includes("transcripts"));
+  const result = await registry.execute("global_search", {
+    query: "captions", scopes: ["content", "transcripts"], match_mode: "phrase",
+    max_distance: 12, context_tokens: 12, limit: 10,
+    transcript_filters: { match_tag: "Caption demo", source_tag: "Livestream", group_id: 7 },
+  });
+  assert.deepEqual(calls, [{ query: "captions", matchTag: "Caption demo", sourceTag: "Livestream", groupId: 7 }]);
+  assert.deepEqual(result.hits.map(({ kind, actionRef }) => [kind, actionRef.passage_start_ms]), [
+    ["content_item", undefined], ["transcript_passage", 1200], ["transcript_passage", 5400],
+  ]);
+  assert.match(result.hits[1].snippet, /\[\[captions\]\]/u);
+  assert.equal(result.hits[2].actionRef.director_path, "#director/7?at=5400&source=2");
+  assert.equal(result.partial, true);
+  const provider = result.providers.find(({ scope }) => scope === "transcripts");
+  assert.equal(provider.matchMode, "terms");
+  assert.equal(provider.warnings.length, 2);
+});
 
 test("global discovery advertises every consolidated native domain while keeping object picker search internal", async () => {
   const coordinator = createNativeSearchCoordinator({ store: {}, organizer: organizer(), ledger: {} });

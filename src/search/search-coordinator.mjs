@@ -70,7 +70,8 @@ function deduplicatedHits(hits) {
   const seen = new Set();
   return hits.filter((hit) => {
     const identity = hit.ref || `${hit.provider}:${hit.kind}:${hit.id}`;
-    const key = JSON.stringify([identity, hit.actionRef.occurrence_starts_at_utc ?? null]);
+    const key = JSON.stringify([identity, hit.actionRef.occurrence_starts_at_utc ?? null,
+      hit.kind === "transcript_passage" ? hit.actionRef.passage_start_ms : null]);
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
