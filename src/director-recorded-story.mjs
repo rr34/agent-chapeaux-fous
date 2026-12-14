@@ -258,7 +258,7 @@ export function draftRecordedStory(packet, { orientation, musicFileId } = {}) {
 export function storyEditorPrompt(packet, options) {
   const { draft, notices } = draftRecordedStory(packet, options);
   return [
-    "Trim this verbose recording script into a coherent edit. The supplied JSON is already in Director’s script format. Keep that format.",
+    "Trim this Verbose Chronology Script into a coherent edit. The supplied JSON is already in Director’s script format. Keep that format.",
     "Delete redundant beats, shorten the edit by choosing fewer source lines, and rebase story timestamps and their evidence entries in the same order. Preserve source file IDs and source times. Keep recorded speech and keyboard text exact so original audio and key timing still work.",
     "Return one edited script starting at timestamp 0. The verbose source can be longer than a single render. Choose a runtime of up to eight minutes for this render.",
     "Put ⟦ and ⟧ directly around text inside M to highlight it. The same markers play only the marked words on recorded human speech lines and visually emphasize the marked code or text on other lines. Preserve all source words and whitespace, including outside the marks.",

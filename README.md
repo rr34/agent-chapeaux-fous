@@ -1665,7 +1665,7 @@ was authored, observed, inferred, or hypothetical and can link to an attached
 source file's own clock. Source timestamps and music timestamps retain their
 original clocks independently of story cuts.
 
-**Download verbose script JSON** writes a single portable document with the
+**Download Verbose Chronology Script JSON** writes a single portable document with the
 complete selected recording range, including unplaced material at the end.
 The export preserves long messages and a continuous story timeline without
 splitting it into render jobs. **Download editing prompt with script** embeds
@@ -1680,7 +1680,7 @@ recorded-speech line, as in `I checked the logs and ⟦found the cause⟧.`,
 plays the marked words and still captions the whole passage. Other
 captions use the marks for visual emphasis. The brackets are removed
 before matching the transcript, synthesizing speech, or rendering.
-The verbose export doubles literal brackets (`⟦⟦` and `⟧⟧`) to preserve
+The Verbose Chronology Script export doubles literal brackets (`⟦⟦` and `⟧⟧`) to preserve
 them as source text.
 
 Previously saved `highlights` and explicit `audioRanges` remain valid.

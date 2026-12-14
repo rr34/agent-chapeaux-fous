@@ -180,7 +180,7 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
           orientation: settings.orientation, musicFileId: settings.musicFileId }),
       });
       if (result.draft) downloadText(JSON.stringify(result.draft, null, 2),
-        `director-verbose-script-${contentId}.json`, "application/json");
+        `director-verbose-chronology-script-${contentId}.json`, "application/json");
       if (result.prompt) downloadText(result.prompt, `director-editing-brief-${contentId}.txt`, "text/plain;charset=utf-8");
       setNotice(result.notices.join(" "));
     });
@@ -222,7 +222,7 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
       </label>}
     </div>
     {recordingId != null && <details className="director-story-cast">
-      <summary>Verbose script from recording</summary>
+      <summary>Verbose Chronology Script</summary>
       <div className="director-actions">
         <label>Recording start (ms)
           <input type="number" min={0} value={recordingFrom} onChange={(event) => setRecordingFrom(event.target.value)} />
@@ -231,7 +231,7 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
           <input type="number" min={0} value={recordingTo} placeholder="End of recording" onChange={(event) => setRecordingTo(event.target.value)} />
         </label>
         <button type="button" className="button button--quiet" disabled={busy}
-          onClick={() => void recorded("recorded-draft")}>Download verbose script JSON</button>
+          onClick={() => void recorded("recorded-draft")}>Download Verbose Chronology Script JSON</button>
         <button type="button" className="button button--quiet" disabled={busy}
           onClick={() => void recorded("editing-prompt")}>Download editing prompt with script</button>
       </div>
