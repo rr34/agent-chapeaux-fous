@@ -2019,7 +2019,8 @@ Under **Use in video**, choose **Generate captions** or the planned
 **Livestream highlight reel**, which will use the whole current video.
 Caption styles render a ProRes 4444 MOV layer with alpha and normalized
 recording audio from the timeline's **In** and **Out** points. Place the MOV
-above the matching footage at the In point. **Cartoonish First Pass** shows
+above the matching footage at the In point. **Narration 1** shows a whole phrase in white and highlights the active word
+in teal. **Cartoonish First Pass** shows
 each timed word near the bottom of the frame. **Spinning Guitar String of
 Communication v1** sends the colored words onto a visible string at the
 lower left, then recedes toward the upper right. **v2** sweeps a rainbow

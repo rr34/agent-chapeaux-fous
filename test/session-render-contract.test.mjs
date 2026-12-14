@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { normalizeCaptionRender, normalizeSessionRender } from "../video/src/session-render-worker.mjs";
+import { recordedNarrationPhrases } from "../video/src/session-remotion/narration-timing.mjs";
 import { keyboardClockMapping, lastCueAt, sessionFrames } from "../video/src/session-timeline.mjs";
 import {
   captionAudioAt, deformGuitarStringVertex, driftMs, fixedGuitarStringLandings, guitarStringPoint, guitarStringSurfaceBursts,
@@ -60,6 +61,7 @@ test("caption overlays start at zero and cover the selection without production 
   assert.equal(input.captions[0].endMs, 950);
   assert.equal(normalizeCaptionRender({ ...manifest, captionStyle: "guitar-string" }).captionStyle, "guitar-string");
   assert.equal(normalizeCaptionRender({ ...manifest, captionStyle: "guitar-string-v2" }).captionStyle, "guitar-string-v2");
+  assert.equal(normalizeCaptionRender({ ...manifest, captionStyle: "narration-1" }).captionStyle, "narration-1");
   const v2 = { ...manifest, captionStyle: "guitar-string-v2" };
   assert.deepEqual(normalizeCaptionRender(v2).guitarString, { fontSizePercent: 100, spacing: "time" });
   const settings = { fontSizePercent: 145, spacing: "fixed" };
@@ -67,6 +69,23 @@ test("caption overlays start at zero and cover the selection without production 
   assert.throws(() => normalizeCaptionRender({ ...v2, guitarString: { spacing: "unknown" } }), /fixed spacing/);
   assert.throws(() => normalizeCaptionRender({ ...manifest, durationMs: 480_001 }), /480000/);
   assert.throws(() => normalizeCaptionRender({ ...manifest, captionStyle: "future" }), /Unknown caption style/);
+});
+
+test("Narration 1 groups timed words into phrases and breaks at longer pauses", () => {
+  const captions = [
+    { startMs: 100, endMs: 250, text: "Meet" },
+    { startMs: 260, endMs: 390, text: "the" },
+    { startMs: 400, endMs: 550, text: "whole" },
+    { startMs: 560, endMs: 700, text: "cast." },
+    { startMs: 750, endMs: 880, text: "Here" },
+    { startMs: 890, endMs: 1000, text: "goes" },
+    { startMs: 1800, endMs: 2000, text: "Next." },
+  ];
+  const phrases = recordedNarrationPhrases(captions);
+  assert.deepEqual(phrases.map(({ pieces }) => pieces.map(({ text }) => text).join("").trimEnd()),
+    ["Meet the whole cast.", "Here goes", "Next."]);
+  assert.deepEqual(phrases.map(({ startMs, endMs }) => [startMs, endMs]), [[100, 700], [750, 1000], [1800, 2000]]);
+  assert.deepEqual(phrases[0].pieces.filter(({ cues }) => cues.length).map(({ cues }) => cues[0].startMs), [100, 260, 400, 560]);
 });
 
 test("fixed guitar string spacing holds through a pause and advances by a slot on arrival", () => {

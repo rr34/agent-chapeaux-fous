@@ -11,6 +11,7 @@ export type SetSelectionPoint = (edge: 0 | 1, time?: number | null) => void;
 export type DirectorVideoType = "captions" | "highlight-reel";
 const captionStyles = {
   cartoonish: "Cartoonish First Pass",
+  "narration-1": "Narration 1",
   "guitar-string": "Spinning Guitar String of Communication v1",
   "guitar-string-v2": "Spinning Guitar String of Communication v2",
 };

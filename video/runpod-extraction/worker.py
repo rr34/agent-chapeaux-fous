@@ -896,7 +896,7 @@ def publish_matching_clips(clips, root, duration):
 def render_caption_overlay(spec):
     request_id, start, end, orientation, words = short_render_request(spec)
     style = spec.get("captionStyle")
-    if style not in ("cartoonish", "guitar-string", "guitar-string-v2"):
+    if style not in ("cartoonish", "guitar-string", "guitar-string-v2", "narration-1"):
         raise ExtractionError("Unknown caption style.")
     output = spec.get("outputUrls") or {}
     video_url, receipt_url = (r2_url(output.get(key)) for key in ("video", "receipt"))

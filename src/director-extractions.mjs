@@ -1022,7 +1022,7 @@ export class DirectorExtractions {
       || endMs - startMs < 1000 || endMs - startMs > 480_000 || !["portrait", "landscape"].includes(orientation)) {
       throw inputError("Choose a timed speech track and a segment from 1 second to 8 minutes.");
     }
-    if (!["cartoonish", "guitar-string", "guitar-string-v2"].includes(captionStyle)) throw inputError("Choose a supported caption style.");
+    if (!["cartoonish", "guitar-string", "guitar-string-v2", "narration-1"].includes(captionStyle)) throw inputError("Choose a supported caption style.");
     let guitarStringSettings;
     if (guitarString !== undefined) {
       if (captionStyle !== "guitar-string-v2") throw inputError("Guitar string size and spacing apply to v2.");
@@ -2025,7 +2025,8 @@ export class DirectorExtractions {
       if (!terminal.has(row.status)) {
         const stem = input.sourceFilename.replace(/\.mp4$/iu, "").slice(0, 175) || "recording";
         const outputName = input.captionStyle === "guitar-string-v2" ? "guitar-string-v2-captions"
-          : input.captionStyle === "guitar-string" ? "guitar-string-captions" : "captions";
+          : input.captionStyle === "guitar-string" ? "guitar-string-captions"
+            : input.captionStyle === "narration-1" ? "narration-1-captions" : "captions";
         const suffix = captionsOnly ? `${outputName}-${input.startMs}-${input.endMs}.mov` : `short-${input.startMs}-${input.endMs}.mp4`;
         const file = this.ledger.r2FileByKey(this.r2.bucket, input.keys.video) ?? this.ledger.registerFile({
           storagePath: input.keys.video, storageProvider: "r2", storageBucket: this.r2.bucket,

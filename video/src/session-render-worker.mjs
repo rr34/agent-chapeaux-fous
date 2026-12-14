@@ -142,7 +142,7 @@ async function speechLevels(source, input, ffmpeg) {
 }
 
 export function normalizeCaptionRender(manifest) {
-  if (!["cartoonish", "guitar-string", "guitar-string-v2"].includes(manifest.captionStyle)) throw new Error("Unknown caption style.");
+  if (!["cartoonish", "guitar-string", "guitar-string-v2", "narration-1"].includes(manifest.captionStyle)) throw new Error("Unknown caption style.");
   const durationMs = millisecond(manifest.durationMs, "Caption duration", 1000, 480_000);
   const input = normalizeSessionRender({
     title: "Captions", style: "speech-3d", orientation: manifest.orientation,
@@ -252,7 +252,8 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
       if (input.coverOnly) return { ...media, cover: "cover.png" };
     }
 
-    const renderOptions = input.style === "speech-3d"
+    const usesWebGl = input.style === "speech-3d" && input.captionStyle !== "narration-1";
+    const renderOptions = usesWebGl
       ? { ...selection, chromiumOptions: { gl: "swangle" }, concurrency: 2 }
       : selection;
     const composition = await selectComposition({ ...renderOptions, id: story ? "director-story" : captionsOnly ? "session-captions" : "session-video" });

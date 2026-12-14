@@ -1,5 +1,6 @@
 import React from "react";
 import { AbsoluteFill, Audio, Img, Sequence, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
+import { messageStyle, StoryNarration } from "./NarrationCaption.jsx";
 
 const palette = { ink: "#101722", teal: "#7bebc2", paper: "#ffffff" };
 export const storyFrame = (ms, fps) => Math.round(ms * fps / 1000);
@@ -15,37 +16,6 @@ function Identity({ entry, size = 180 }) {
     <div style={{ fontSize: size * .21, fontWeight: 700 }}>{entry.name}</div>
   </div>;
 }
-
-function NarrationOne({ message, words, elapsedMs }) {
-  if (!words?.timings.length) return <div style={messageStyle(message)}>{message}</div>;
-  const phrases = [];
-  let phrase = [];
-  let count = 0;
-  for (const [index, text] of words.pieces.entries()) {
-    phrase.push({ index, text });
-    if (text.trim()) count++;
-    if (count >= 12 || (count >= 4 && /[.!?;:]$/u.test(text))) {
-      phrases.push(phrase);
-      phrase = [];
-      count = 0;
-    }
-  }
-  if (phrase.some(({ text }) => text.trim())) phrases.push(phrase);
-  const active = words.timings.find(({ startMs, endMs }) => startMs <= elapsedMs && elapsedMs < endMs);
-  const previous = words.timings.findLast(({ startMs }) => startMs <= elapsedMs);
-  const piece = (active ?? previous)?.piece ?? 0;
-  const displayed = phrases.find((candidate) => candidate.some(({ index }) => index === piece)) ?? phrases[0];
-  return <div style={messageStyle(displayed.map(({ text }) => text).join(""))}>
-    {displayed.map(({ index, text }) => <span key={index} style={{
-      color: index === active?.piece ? palette.teal : palette.paper,
-    }}>{text}</span>)}
-  </div>;
-}
-
-const messageStyle = (message) => ({
-  fontSize: message.length > 450 ? 28 : message.length > 220 ? 42 : message.length > 110 ? 54 : 69,
-  fontWeight: 680, lineHeight: 1.13, whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxWidth: "100%",
-});
 
 function StoryScene({ scene, generatedVoice }) {
   const frame = useCurrentFrame();
@@ -66,7 +36,7 @@ function StoryScene({ scene, generatedVoice }) {
       </div>
     </>}
     {introduction && caption !== "interaction" && <Identity entry={sender} size={235} />}
-    {caption === "narration-1" ? <NarrationOne message={message} words={words} elapsedMs={frame * 1000 / fps} />
+    {caption === "narration-1" ? <StoryNarration message={message} words={words} elapsedMs={frame * 1000 / fps} />
       : <div style={messageStyle(message)}>{message}</div>}
     {generatedVoice && caption === "credits" && <div style={{ fontSize: 25 }}>Includes AI-generated narration</div>}
     {voice && <div style={{ position: "absolute", right: "5%", bottom: "5%", fontSize: 20 }}>AI-generated narration</div>}

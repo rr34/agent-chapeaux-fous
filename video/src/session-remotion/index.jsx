@@ -4,6 +4,7 @@ import {
   interpolate, registerRoot, staticFile, useCurrentFrame, useVideoConfig,
 } from "remotion";
 import { lastCueAt, sessionFrames } from "../session-timeline.mjs";
+import { NarrationCaption } from "./NarrationCaption.jsx";
 import { StoryVideo, storyFrame } from "./StoryVideo.jsx";
 import { SpeechWords } from "./SpeechWords.jsx";
 import { GuitarStringCaption, GuitarStringCaptionV2 } from "./GuitarStringCaption.jsx";
@@ -140,7 +141,12 @@ function CartoonishCaption({ input }) {
   </AbsoluteFill>;
 }
 
-const captionStyles = { cartoonish: CartoonishCaption, "guitar-string": GuitarStringCaption, "guitar-string-v2": GuitarStringCaptionV2 };
+const captionStyles = {
+  cartoonish: CartoonishCaption,
+  "guitar-string": GuitarStringCaption,
+  "guitar-string-v2": GuitarStringCaptionV2,
+  "narration-1": NarrationCaption,
+};
 function CaptionOverlay({ input }) {
   const Caption = captionStyles[input.captionStyle];
   return <Caption input={input} />;
