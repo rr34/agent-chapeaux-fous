@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { speechOriginalWords, speechSegmentText, speechWorkingWord } from "./director-speech.mjs";
+import { joinSpeechText, speechOriginalWords, speechSegmentText, speechWorkingWord } from "./director-speech.mjs";
+import { groupSpeechPositions } from "./director-speech-passages.mjs";
 import { requestMatchTerms } from "./search/request-matching.mjs";
 
 const trackLimit = 24;
@@ -15,16 +16,22 @@ const words = (text) => text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]
 
 export function matchedSpeechPassages(segments, { terms, preferredTerms, offsetMs, durationMs, limit = perTrackLimit }) {
   const preferred = new Set(preferredTerms);
-  const passages = segments.map((segment) => {
-    const text = speechSegmentText(segment).trim();
-    if (!text) return null;
+  const working = segments.map((segment) => {
     const originals = speechOriginalWords(segment);
-    const firstWord = segment.words.find((word, index) =>
-      word.endMs + offsetMs > 0 && speechWorkingWord(word, originals[index]).trim());
-    if (segment.words.length && !firstWord) return null;
-    const startMs = Math.max(0, (firstWord?.startMs ?? segment.startMs) + offsetMs);
-    if (durationMs != null && startMs >= durationMs) return null;
-    return { text, startMs };
+    return segment.words.map((word, index) => speechWorkingWord(word, originals[index]));
+  });
+  const passages = groupSpeechPositions(segments, (segment, word) => working[segment][word]).map(({ positions }) => {
+    let startMs = null;
+    const parts = new Map();
+    for (const { segment, word } of positions) {
+      const source = segments[segment];
+      const text = word == null ? speechSegmentText(source) : working[segment][word];
+      if (word != null && source.words[word].endMs + offsetMs <= 0) continue;
+      if (text.trim()) startMs ??= Math.max(0, (word == null ? source.startMs : source.words[word].startMs) + offsetMs);
+      parts.set(segment, (parts.get(segment) ?? "") + text);
+    }
+    if (startMs == null || (durationMs != null && startMs >= durationMs)) return null;
+    return { text: joinSpeechText(parts.values()), startMs };
   }).filter(Boolean);
   const ranked = passages.flatMap(({ text, startMs }, index) => {
     const tokens = new Set(words(text));

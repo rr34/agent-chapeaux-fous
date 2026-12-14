@@ -24,6 +24,17 @@ test("passage matching uses current words and maps their starts to the recording
   }), []);
 });
 
+test("passage matching searches a repaired sentence across its original timed fragments", () => {
+  const fragments = ["Little", "pieces", "are", "coming", "off."];
+  const speech = fragments.map((punctuated, index) => ({ startMs: index * 200, endMs: index * 200 + 150,
+    text: `${punctuated}.`, words: [{ word: `${punctuated}.`, punctuated, startMs: index * 200, endMs: index * 200 + 150 }],
+  }));
+  const [match] = matchedSpeechPassages(speech, { terms: ["pieces", "coming"], preferredTerms: [], offsetMs: 700, durationMs: 2000 });
+  assert.equal(match.excerpt, "Little pieces are coming off.");
+  assert.deepEqual(match.matchedTerms, ["pieces", "coming"]);
+  assert.equal(match.startMs, 700);
+});
+
 test("Library search returns the chosen tag brief and exact playable starts with the recording identity", () => {
   const database = { prepare(sql) {
     if (sql.includes("MATCH(track.original_text")) return { all(query, pattern, groupId, slug, limit) {

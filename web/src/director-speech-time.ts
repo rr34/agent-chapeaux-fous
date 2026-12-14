@@ -1,9 +1,11 @@
+import { groupSpeechPositions, type SpeechPosition } from "../../src/director-speech-passages.mjs";
+
 export type SpeechWord = { word: string; corrected?: string; punctuated?: string; startMs: number; endMs: number; probability: number };
 export type SpeechSegment = { text: string; startMs: number; endMs: number; words: SpeechWord[]; displayWords?: string[] };
 
 type TimedWord = { segment: number; word: number; part: number; startMs: number; endMs: number; latestEndMs: number };
 export type SpeechCursor = { segment: number; word: number | null; part: number | null };
-export type SpeechMatch = { key: string; segment: number; startMs: number; from: number; to: number };
+export type SpeechMatch = SpeechPosition & { key: string; startMs: number; from: number; to: number };
 
 export function speechWordText(segment: SpeechSegment, index: number) {
   const word = segment.words[index];
@@ -20,22 +22,36 @@ export function speechWordParts(segment: SpeechSegment, index: number) {
   }));
 }
 
+export function buildSpeechReview(segments: SpeechSegment[]) {
+  const passages = groupSpeechPositions(segments, (segment, word) => speechWordText(segments[segment], word));
+  const bySegment: number[] = [];
+  const byWord: number[][] = [];
+  for (const [index, { positions }] of passages.entries()) {
+    for (const { segment, word } of positions) {
+      bySegment[segment] ??= index;
+      if (word != null) (byWord[segment] ??= [])[word] = index;
+    }
+  }
+  return { passages, passageAt: (segment: number, word: number | null) =>
+    (word == null ? undefined : byWord[segment]?.[word]) ?? bySegment[segment] ?? 0 };
+}
+
 export function findSpeechMatches(segments: SpeechSegment[], query: string) {
   const word = query.trim();
   if (!word) return [];
   const literal = word.replace(/[.*+?^\${}()|[\]\\]/gu, "\\$&");
   const pattern = new RegExp(`(?<![\\p{L}\\p{M}\\p{N}_])${literal}(?![\\p{L}\\p{M}\\p{N}_])`, "giu");
   const matches: SpeechMatch[] = [];
-  const collect = (text: string, key: string, segment: number, startMs: number) => {
+  const collect = (text: string, key: string, segment: number, word: number | null, startMs: number) => {
     for (const match of text.matchAll(pattern)) {
-      matches.push({ key, segment, startMs, from: match.index, to: match.index + match[0].length });
+      matches.push({ key, segment, word, startMs, from: match.index, to: match.index + match[0].length });
     }
   };
   for (const [segment, passage] of segments.entries()) {
-    if (!passage.words.length) collect(passage.text, String(segment), segment, passage.startMs);
+    if (!passage.words.length) collect(passage.text, String(segment), segment, null, passage.startMs);
     for (const [index] of passage.words.entries()) {
       for (const { text, part, startMs } of speechWordParts(passage, index)) {
-        collect(text.trim(), `${segment}:${index}:${part}`, segment, startMs);
+        collect(text.trim(), `${segment}:${index}:${part}`, segment, index, startMs);
       }
     }
   }

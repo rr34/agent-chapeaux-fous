@@ -2020,16 +2020,22 @@ const server = http.createServer(async (request, response) => {
       const trackId = Number(rawTrackId);
       if (download === "punctuation" && ["GET", "POST"].includes(request.method)) {
         let revision;
+        let range;
         if (request.method === "POST") {
           requireRequestOrigin(request, new URL(config.publicUrl).origin);
-          ({ revision } = (await readJson(request, 4096)) ?? {});
+          ({ revision, range } = (await readJson(request, 4096)) ?? {});
+          if (range != null && (![range.startMs, range.endMs].every(Number.isSafeInteger) || range.endMs <= range.startMs)) {
+            throw Object.assign(new Error("Set a valid In and Out range for punctuation."), { statusCode: 400 });
+          }
         }
-        const status = directorTracks.speechPunctuationStatus(contentId, trackId);
+        const { report, ...status } = directorTracks.speechPunctuationStatus(contentId, trackId);
         const personId = currentPersonId();
         const key = `${personId}:${trackId}`;
         const existing = directorPunctuationJobs.get(key);
-        if (request.method === "GET" || existing?.status === "running" || status.punctuated) {
-          sendJson(response, 200, { ...status, job: existing ?? null });
+        if (request.method === "GET" || existing?.status === "running" || (status.punctuated && !range)) {
+          const job = existing?.status === "running" || existing?.revision === status.revision ? existing
+            : report && { ...report, status: "complete" };
+          sendJson(response, 200, { ...status, job });
           return;
         }
         if (status.revision !== revision) {
@@ -2047,20 +2053,19 @@ const server = http.createServer(async (request, response) => {
           throw Object.assign(new Error("The transcript changed. Reload it before punctuating."), { statusCode: 409 });
         }
         const operationId = randomUUID();
-        const job = { status: "running", processedWords: 0, totalWords: 0, skippedBatches: 0 };
+        const job = { status: "running", revision, processedWords: 0, totalWords: 0, skippedBatches: 0, failedBatches: 0, scoped: Boolean(range) };
         directorPunctuationJobs.set(key, job);
         sendJson(response, 202, { ...status, job });
         void runWithPerson(personId, async () => {
           try {
             const result = await punctuateSpeech(track.data, (batch) => punctuateDirectorBatch({
               transport: modelTransport, model: config.model, ledger, contentId, trackId, operationId, batch,
-            }), (progress) => Object.assign(job, progress));
-            if (result.totalWords === 0) throw new Error("This transcript has no words to punctuate.");
-            const complete = result.skippedBatches === 0;
-            if (result.changedWords || complete) {
-              directorTracks.saveSpeechPunctuation(contentId, track, { complete, changedWords: result.changedWords });
-            }
-            Object.assign(job, result, { status: "complete" });
+            }), (progress) => Object.assign(job, progress), range);
+            if (result.totalWords === 0) throw new Error(range ? "This transcript has no words in the selected range." : "This transcript has no words to punctuate.");
+            const complete = status.punctuated || (!range && result.skippedBatches === 0);
+            const saved = directorTracks.saveSpeechPunctuation(contentId, track, { complete, changedWords: result.changedWords,
+              report: { ...result, processedWords: job.processedWords, scoped: job.scoped } });
+            Object.assign(job, result, { status: "complete", revision: saved.revision });
           } catch (error) {
             job.status = "error";
             job.error = error.statusCode === 409 ? "The transcript changed during punctuation. Run the pass again."

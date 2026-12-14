@@ -2,7 +2,7 @@ import { formatDirectorTime } from "../director-time";
 import { showInTranscript } from "../director-text-playback";
 import { Fragment, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { api } from "../api";
-import { buildSpeechClock, findSpeechMatches, speechCursorAt, speechWordParts, speechWordText,
+import { buildSpeechClock, buildSpeechReview, findSpeechMatches, speechCursorAt, speechWordParts, speechWordText,
   type SpeechCursor, type SpeechMatch, type SpeechSegment } from "../director-speech-time";
 import { useApi } from "../hooks";
 import type { DirectorTrack, TrackDetails } from "./DirectorMetadata";
@@ -11,7 +11,7 @@ type SpeechSource = { track: DirectorTrack; offsetMs: number };
 type EditedWord = { segment: number; word: number; value: string };
 type Edit = { trackId: number; revision: number; words: EditedWord[] };
 const maxEditedWords = 5;
-const segmentsPerPage = 12;
+const passagesPerPage = 12;
 const emptySegments: SpeechSegment[] = [];
 
 export function DirectorSpeechTranscript({ contentId, sources, player, seek, onSaved }: {
@@ -25,6 +25,7 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
   const track = data?.track.id === source.track.id ? data.track : null;
   const segments = track?.data.segments ?? emptySegments;
   const clock = useMemo(() => buildSpeechClock(segments), [segments]);
+  const { passages, passageAt } = useMemo(() => buildSpeechReview(segments), [segments]);
   const [cursor, setCursor] = useState<SpeechCursor>({ segment: 0, word: null, part: null });
   const [playing, setPlaying] = useState(false);
   const [browsePage, setBrowsePage] = useState<number | null>(null);
@@ -56,10 +57,11 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
   const activeMatch = useRef<HTMLElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const wordButton = useRef<HTMLButtonElement | null>(null);
-  const lastPage = Math.floor(Math.max(0, segments.length - 1) / segmentsPerPage);
-  const currentPage = Math.floor((edit?.words[0].segment ?? selectedMatch?.segment ?? cursor.segment) / segmentsPerPage);
+  const lastPage = Math.floor(Math.max(0, passages.length - 1) / passagesPerPage);
+  const position = edit?.words[0] ?? selectedMatch ?? cursor;
+  const currentPage = Math.floor(passageAt(position.segment, position.word) / passagesPerPage);
   const page = Math.min(lastPage, edit ? currentPage : browsePage ?? currentPage);
-  const pageStart = page * segmentsPerPage;
+  const pageStart = page * passagesPerPage;
   const lastSelected = edit?.words.at(-1);
   let nextWord: EditedWord | null = null;
   if (edit && lastSelected && edit.words.length < maxEditedWords) {
@@ -232,7 +234,7 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
     const match = matches[index];
     player.current?.pause();
     seek((match.startMs + source.offsetMs) * 1000);
-    if (browsePage != null) setBrowsePage(Math.floor(match.segment / segmentsPerPage));
+    if (browsePage != null) setBrowsePage(Math.floor(passageAt(match.segment, match.word) / passagesPerPage));
     setSearchSelection({ matches, index });
   }
 
@@ -302,36 +304,36 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
         <div className="director-actions director-speech-pages">
           <button type="button" className="button button--quiet" disabled={page === 0 || Boolean(edit)}
             onClick={() => browse(page - 1)}>Previous passage</button>
-          <button type="button" className="button button--quiet" disabled={pageStart + segmentsPerPage >= segments.length || Boolean(edit)}
+          <button type="button" className="button button--quiet" disabled={pageStart + passagesPerPage >= passages.length || Boolean(edit)}
             onClick={() => browse(page + 1)}>Next passage</button>
         </div>
       </div>
       <div ref={panel} className="director-speech-text" role="region" aria-label="Timed transcript text" tabIndex={0}>
-        {segments.slice(pageStart, pageStart + segmentsPerPage).map((segment, index) => {
-          const position = pageStart + index;
-          return <p key={position}>
-            <span className="director-speech-time">{formatDirectorTime(segment.startMs + source.offsetMs)}</span>
-            {segment.words.length ? segment.words.map((word, index) => {
+        {passages.slice(pageStart, pageStart + passagesPerPage).map(({ startMs, positions }, index) => <p key={pageStart + index}>
+            <span className="director-speech-time">{formatDirectorTime(startMs + source.offsetMs)}</span>
+            {positions.map(({ segment: position, word: index }, indexInPassage) => {
+              const segment = segments[position];
+              if (index == null) return <Fragment key={position}>{highlighted(segment.text, String(position))}</Fragment>;
+              const word = segment.words[index];
               const parts = speechWordParts(segment, index);
               const selected = edit?.words.some((entry) => entry.segment === position && entry.word === index) ?? false;
-              if (!parts.length) return showRemoved && <Fragment key={index}>{" "}
+              if (!parts.length) return showRemoved && <Fragment key={`${position}:${index}`}>{" "}
                 <button type="button" className="director-speech-word director-speech-removed"
                   aria-label={`Restore ${word.word.trim()}`} aria-pressed={selected} disabled={busy || hasCorrection}
                   onClick={(event) => openWord(position, index, word.startMs, event.currentTarget)}>{word.word.trim()}</button>
               </Fragment>;
-              return <Fragment key={index}>{parts.map(({ text, part, startMs }) => {
+              return <Fragment key={`${position}:${index}`}>{parts.map(({ text, part, startMs }) => {
                 const active = cursor.segment === position && cursor.word === index && cursor.part === part;
                 return <Fragment key={part}>
-                  {text.match(/^\s*/u)?.[0]}
+                  {text.match(/^\s*/u)?.[0] || (indexInPassage > 0 && index === 0 && part === 0 && /^\p{Script=Latin}/u.test(text) ? " " : "")}
                   <button type="button" ref={active ? activeWord : undefined} className="director-speech-word"
                     aria-current={active ? "true" : undefined} aria-pressed={selected}
                     aria-label={`Edit ${text.trim()}`} disabled={busy || hasCorrection}
                     onClick={(event) => openWord(position, index, startMs, event.currentTarget)}>{highlighted(text.trim(), `${position}:${index}:${part}`)}</button>
                 </Fragment>;
               })}</Fragment>;
-            }) : highlighted(segment.text, String(position))}
-          </p>;
-        })}
+            })}
+          </p>)}
       </div>
       {!edit && <small>Select a word to pause the recording and edit it.</small>}
     </>}

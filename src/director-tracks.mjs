@@ -3,7 +3,7 @@ import { linkContentFile } from "./content-files.mjs";
 import { activityBins } from "./director-cleanup.mjs";
 import { filterKeyboardEvents, keyboardWindowOptions, validateKeyboardPrivacy } from "./director-keyboard-privacy.mjs";
 import { keyboardWindowEvents, reconstructKeyboardText } from "./director-keyboard-text.mjs";
-import { speechOriginalWords, speechSegmentText, speechWorkingWord } from "./director-speech.mjs";
+import { joinSpeechText, speechOriginalWords, speechSegmentText, speechWorkingWord } from "./director-speech.mjs";
 import { removeDirectorTrackReferences } from "./director-plan.mjs";
 
 export const maxDirectorTextBytes = 12 * 1024 ** 2;
@@ -147,7 +147,7 @@ function keyboardSearchText(data) {
 }
 
 export function transcriptText(data) {
-  return data.segments.map(speechSegmentText).join("").trim();
+  return joinSpeechText(data.segments.map(speechSegmentText));
 }
 
 function correctSpeech(data, input) {
@@ -197,7 +197,7 @@ function correctSpeech(data, input) {
 export function validateTranscription(data, input, result) {
   if (data?.version !== 1 || data.requestId !== input.requestId || data.sourceAudioFileId !== input.sourceFileId
     || data.timebase !== "audio_elapsed_ms" || data.durationMs !== result.durationMs || typeof data.text !== "string"
-    || !Array.isArray(data.segments) || Object.hasOwn(data, "punctuationRevision")) {
+    || !Array.isArray(data.segments) || Object.hasOwn(data, "punctuationRevision") || Object.hasOwn(data, "punctuationReport")) {
     throw invalid("The transcript did not match the submitted audio.");
   }
   const timing = (entry) => Number.isSafeInteger(entry?.startMs) && Number.isSafeInteger(entry?.endMs)
@@ -591,19 +591,25 @@ export class DirectorTracks {
 
   speechPunctuationStatus(contentId, trackId) {
     const row = this.database.prepare(`
-      SELECT revision, JSON_VALUE(track_json, '$.punctuationRevision') AS punctuation_revision
+      SELECT revision, JSON_VALUE(track_json, '$.punctuationRevision') AS punctuation_revision,
+        JSON_EXTRACT(track_json, '$.punctuationReport') AS punctuation_report
       FROM content_metadata_tracks AS track
       WHERE track.track_id = ? AND track.track_kind = 'speech' AND ${inContent}
     `).get(trackId, contentId, contentId);
     if (!row) throw invalid("Speech transcript not found.", 404);
-    return { revision: Number(row.revision), punctuated: Number(row.punctuation_revision) === Number(row.revision) };
+    const revision = Number(row.revision);
+    const report = row.punctuation_report ? JSON.parse(row.punctuation_report) : null;
+    return { revision, punctuated: Number(row.punctuation_revision) === revision,
+      report: report?.revision === revision ? report : null };
   }
 
-  saveSpeechPunctuation(contentId, track, { complete, changedWords }) {
+  saveSpeechPunctuation(contentId, track, { complete, changedWords, report }) {
     const advanceRevision = changedWords > 0;
-    if (complete) track.data.punctuationRevision = track.revision + Number(advanceRevision);
+    const revision = track.revision + Number(advanceRevision);
+    if (complete) track.data.punctuationRevision = revision;
+    if (report) track.data.punctuationReport = { ...report, revision };
     return this.saveCorrection(contentId, track.id, track.revision, track.data, transcriptText(track.data),
-      "punctuated", "Transcript punctuation saved", { advanceRevision, fillContentTranscript: true });
+      "punctuated", "Transcript punctuation saved", { advanceRevision, fillContentTranscript: complete && !report?.scoped });
   }
 
   async setKeyboardPrivacy(contentId, trackId, input) {

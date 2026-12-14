@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildSpeechClock, findSpeechMatches, speechCursorAt } from "../web/src/director-speech-time.ts";
+import { buildSpeechClock, buildSpeechReview, findSpeechMatches, speechCursorAt } from "../web/src/director-speech-time.ts";
 import { formatDirectorTime, normalizeDirectorTime, parseDirectorTime } from "../web/src/director-time.ts";
-import { punctuateSpeech } from "../src/director-punctuation.mjs";
+import { punctuateDirectorBatch, punctuateSpeech } from "../src/director-punctuation.mjs";
 import { reviewSpeechData, speechWordsInRange } from "../src/director-speech.mjs";
 import { transcriptText } from "../src/director-tracks.mjs";
 
@@ -70,10 +70,10 @@ test("speech search finds corrected and untimed whole words with their source po
     { word: " build", corrected: "", startMs: 500, endMs: 600 },
   ] }, { startMs: 1000, words: [], text: "Build, then BUILD again." }];
   assert.deepEqual(findSpeechMatches(transcript, " BUILD "), [
-    { key: "0:0:0", segment: 0, startMs: 100, from: 0, to: 5 },
-    { key: "0:2:1", segment: 0, startMs: 400, from: 0, to: 5 },
-    { key: "1", segment: 1, startMs: 1000, from: 0, to: 5 },
-    { key: "1", segment: 1, startMs: 1000, from: 12, to: 17 },
+    { key: "0:0:0", segment: 0, word: 0, startMs: 100, from: 0, to: 5 },
+    { key: "0:2:1", segment: 0, word: 2, startMs: 400, from: 0, to: 5 },
+    { key: "1", segment: 1, word: null, startMs: 1000, from: 0, to: 5 },
+    { key: "1", segment: 1, word: null, startMs: 1000, from: 12, to: 17 },
   ]);
   assert.equal(findSpeechMatches([{ startMs: 0, words: [], text: "Try C++ first." }], "C++").length, 1);
 });
@@ -108,7 +108,7 @@ test("punctuation crosses Whisper segments and feeds transcript text, search, an
 });
 
 test("punctuation passes give neighboring context and discard changes to words or token boundaries", async () => {
-  const text = `start ${"word ".repeat(425)}Don't split C++ or OR.`;
+  const text = `start ${"word ".repeat(805)}Don't split C++ or OR.`;
   const data = { segments: [{ words: [], text }] };
   const batches = [];
   const result = await punctuateSpeech(data, async (batch) => {
@@ -123,4 +123,51 @@ test("punctuation passes give neighboring context and discard changes to words o
   const saved = structuredClone(data);
   await punctuateSpeech(data, async (batch) => batch.text.replace("Don't split", "Do not split"));
   assert.deepEqual(data, saved);
+});
+
+test("long punctuation passes use 800-word batches with a two-minute deadline", async () => {
+  const data = { segments: [{ words: [], text: "word ".repeat(7546).trimEnd() }] };
+  const sizes = [];
+  const transport = { async runTurn({ input, runTimeoutMs }) {
+    const { text } = JSON.parse(input);
+    assert.equal(runTimeoutMs, 120_000);
+    sizes.push(text.split(" ").length);
+    return { text: JSON.stringify({ text }) };
+  } };
+  const result = await punctuateSpeech(data, (batch) => punctuateDirectorBatch({ transport, batch, ledger: { append() {} } }));
+  assert.deepEqual(sizes, [...Array(9).fill(800), 346]);
+  assert.equal(result.skippedBatches, 0);
+});
+
+test("a range repair rejoins fragmented sentences without editing words outside that range", async () => {
+  const fragments = ["Before.", "Little.", "Pieces.", "Are.", "Coming.", "Off.", "After."];
+  const data = { recording: { audioStartMs: 0 }, segments: fragments.map((word, index) => ({ text: word,
+    startMs: index * 200, endMs: index * 200 + 150,
+    words: [{ word, startMs: index * 200, endMs: index * 200 + 150 }],
+  })) };
+  const report = await punctuateSpeech(data, async (batch) => {
+    assert.deepEqual(batch, { before: "Before.", text: "Little. Pieces. Are. Coming. Off.", after: "After." });
+    return "Little pieces are coming off.";
+  }, undefined, { startMs: 200, endMs: 1200 });
+  assert.deepEqual(report, { changedWords: 5, skippedBatches: 0, failedBatches: 0, totalWords: 5 });
+  assert.equal(transcriptText(data), "Before. Little pieces are coming off. After.");
+  assert.deepEqual(speechWordsInRange(data, 200, 1200).map(({ startMs }) => startMs), [0, 200, 400, 600, 800]);
+  const review = buildSpeechReview(reviewSpeechData(data).segments);
+  assert.deepEqual(review.passages.map(({ startMs, positions }) => [startMs, positions.length]), [[0, 1], [200, 5], [1200, 1]]);
+  assert.equal(review.passageAt(4, 0), 1);
+});
+
+test("a rejected punctuation batch is retried in pieces and a failed request keeps other edits", async () => {
+  const original = `FIRST. ${"word ".repeat(418)}LAST.`;
+  const data = { segments: [{ words: [], text: original }] };
+  let calls = 0;
+  const result = await punctuateSpeech(data, async ({ text }) => {
+    calls++;
+    if (calls === 1) return text.replace("word", "different");
+    if (calls === 3) throw new Error("Timed out");
+    return text.replace("FIRST.", "First,");
+  });
+  assert.equal(calls, 3);
+  assert.deepEqual(result, { changedWords: 1, skippedBatches: 1, failedBatches: 1, totalWords: 420 });
+  assert.equal(transcriptText(data), original.replace("FIRST.", "First,"));
 });

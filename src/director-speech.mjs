@@ -27,6 +27,18 @@ export function speechWorkingWord(word, original) {
   return word.punctuated ?? word.corrected ?? original;
 }
 
+export function joinSpeechText(segments) {
+  const parts = [];
+  let previous = "";
+  for (const text of segments) {
+    if (!text) continue;
+    if (/[\p{Script=Latin}\p{N}.,!?…]$/u.test(previous) && /^[\p{Script=Latin}\p{N}]/u.test(text)) parts.push(" ");
+    parts.push(text);
+    previous = text;
+  }
+  return parts.join("").trim();
+}
+
 export function reviewSpeechData(data) {
   const segments = data.segments.map((segment) => {
     if (!segment.words.length) return { ...segment, text: segment.punctuatedText ?? segment.text };
@@ -34,7 +46,7 @@ export function reviewSpeechData(data) {
     const text = segment.words.map((word, index) => speechWorkingWord(word, originals[index])).join("");
     return { ...segment, text, ...(originals.some((word, i) => word !== segment.words[i].word) && { displayWords: originals }) };
   });
-  return { ...data, text: segments.map(({ text }) => text).join("").trim(), segments };
+  return { ...data, text: joinSpeechText(segments.map(({ text }) => text)), segments };
 }
 
 export function speechWordsInRange(data, startMs, endMs) {

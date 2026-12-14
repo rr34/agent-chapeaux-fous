@@ -778,7 +778,8 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
         {activityFailure && <p className="object-editor-note" role="status">{activityFailure}</p>}
       </> : <p>Attach a video source to establish the recording clock.</p>}
     </DirectorRow>}
-    <DirectorPunctuation contentId={contentId} tracks={tracks.filter(({ kind }) => kind === "speech")} onSaved={onTracksSaved} />
+    <DirectorPunctuation contentId={contentId} tracks={tracks.filter(({ kind }) => kind === "speech")}
+      alignedTracks={speechTracks} recordingRange={shortRange} onSaved={onTracksSaved} />
     <div className="director-actions" ref={setAnalysisRunHost} aria-live="polite" />
     </section>
   </>;

@@ -1979,7 +1979,8 @@ screen text follow the playhead and offer timestamp links. Plain text and
 unplaced passages can be read without timestamps. The speech viewer also
 supports timed word review beside the video.
 Under **CPU analysis and transcript placement**, **Speech transcript** follows
-the original recording and highlights the timed word during playback.
+the original recording and highlights the timed word during playback. Review
+passages follow the working sentence punctuation across Whisper segments.
 **Find in transcript** highlights whole-word matches in the corrected speech.
 Move between matches to seek to the word or to the passage if word timing is unavailable.
 Select a word to pause at its recording time and edit it. Clicking outside
@@ -1996,16 +1997,22 @@ Library.
 **Punctuate transcript** under **CPU analysis and transcript placement**
 uses the configured AI model to punctuate the selected speech transcript.
 It runs separately from the CPU and GPU passes and can continue while you
-leave Director. The model sees bounded passages with neighboring text.
+leave Director. Set **In** and **Out** and choose **Punctuate In/Out range**
+to repair a specific passage, including after a completed full pass. The model
+sees up to 800 words or 8,000 characters per batch, with neighboring text for
+context. Each batch has a two-minute model deadline.
 Director accepts punctuation and capitalization changes only when the words
 and their order match the saved transcript. It saves accepted edits directly
 to the same track, preserving original Whisper text and word timings, and
-updates search and subsequent caption renders. Passages that fail validation
-keep their previous text. When the pass saves the track, it also fills the
-current Library item's **Transcript** field with the working text if that
-field is null. **Download transcript text** exports the working
-text after punctuation and manual corrections. A completed pass is skipped
-when the same transcript revision is submitted again.
+updates search and subsequent caption renders. Transcript review, caption text,
+and the searchable text projection use those same working words. Director
+retries rejected long passages in smaller pieces and keeps previous text where
+it still cannot apply a validated edit. The saved report shows how many words
+changed and how many passages kept their previous text. A completed full pass
+fills the current Library item's **Transcript** field if that field is null.
+**Download transcript text** exports the working text after punctuation and
+manual corrections. A completed full pass is skipped when the same transcript
+revision is submitted again.
 
 Under **Use in video**, choose **Generate captions** or the planned
 **Livestream highlight reel**, which will use the whole current video.
