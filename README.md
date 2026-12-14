@@ -1592,8 +1592,9 @@ writes cannot change content tables.
 Content Library items have a medium of video, audio, image, text, or unknown.
 Video items can open in Director before they have an attached recording.
 An item can use multiple reusable Library tags across groups. Users can edit
-tags in the item editor and filter by tag and group together. Tag names are
-normalized for reuse within one account. The existing content batch update
+tags in the item editor and filter by tag and group together. Click a tag on a
+Library item to filter by that tag. Tag names are normalized for reuse within
+one account. The existing content batch update
 tool accepts specific tag additions and removals. Choose **Edit tag descriptions**
 on the Library page to update the description of an existing tag.
 
@@ -1683,13 +1684,9 @@ the script and music mark revisions, and the rendered cut times. A completion
 receipt identifies the MP4 and PNG with size and hash. The existing recording
 caption and Agent-interface video tools retain their own render paths.
 
-Under **Short suggestions from spoken marks**, choose a timed speech
-transcript from the original recording. A pair of configurable spoken phrases
-bounds a candidate. A hindsight phrase followed by a duration, such as “mark
-video, the last three minutes,” proposes the preceding range. Preview and
-adjust candidates, save selected clip drafts in the original plan, then
-promote individual drafts to numbered Library children. Promotion keeps the
-source recording, selected range, and parent relation.
+When the original recording's plan contains saved clip drafts, **Saved clip
+drafts** lists them for promotion to numbered Library children. Promotion
+keeps the source recording, selected range, and parent relation.
 
 ### Coding-session render worker
 
@@ -1815,6 +1812,8 @@ two crops, it uses the face crop. **Extract audio as a separate WAV** saves
 one 16 kHz mono derivative, either by itself or with the video outputs.
 The RunPod worker downloads the source once, saves the chosen assets in
 Files, and records their source offsets and durations.
+The run controls show which checked operations already have saved results for
+the selected source and ask for confirmation before repeating them.
 
 **Normalize audio loudness** is selected by default when extracting audio.
 For spoken recordings, the worker uses gated integrated loudness to choose
@@ -1942,7 +1941,9 @@ Chat replies use matching screen text or speech and can stay untimed.
 A terminal command's block can be placed at its submit time while the
 output lines remain part of that block.
 The CPU analysis pass matches and saves the checked transcripts together.
-All imported transcripts are checked by default. Matching uses a local text
+New or revised transcripts are checked by default. Saved placements are
+marked on each transcript. Check **Place again** to repeat placement.
+Matching uses a local text
 index over the recording evidence and leaves passages without a clear match
 untimed. Original transcript text remains in the track. Placements, source
 revisions, and review status are saved in the item's Director plan under
@@ -1983,9 +1984,10 @@ five neighboring word corrections together. Clear a field
 to remove the word or enter two words to split it. Split parts share the
 original interval, with estimated boundaries. Director keeps the original
 words, timings, and confidence scores and shows punctuation from the source
-transcript when it can match it to the timed words. **Delete transcript** in
-the speech review removes the selected track and its saved edits from every
-item using it. Its source audio stays in the Library.
+transcript when it can match it to the timed words. Expand the speech track
+under **Gather sources** to find **Delete transcript**. It removes the track
+and its saved edits from every item using it. Its source audio stays in the
+Library.
 
 **Punctuate transcript** under **CPU analysis and transcript placement**
 uses the configured AI model to punctuate the selected speech transcript.

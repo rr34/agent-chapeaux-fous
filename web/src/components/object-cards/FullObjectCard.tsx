@@ -7,6 +7,7 @@ export interface FullObjectCardData {
   body?: string | null;
   attributes?: Array<{ label: string; value: string }>;
   badges?: string[];
+  badgeLinks?: Array<{ label: string; href: string }>;
 }
 
 export interface FullObjectCardAction {
@@ -57,8 +58,9 @@ export function FullObjectCard({
         {titleAccessory}
       </div> : <strong className="first-class-object-title">{object.display}</strong>}
       {object.body && object.body !== object.display && <p className="first-class-object-body">{object.body}</p>}
-      {Boolean(object.badges?.length) && <div className="first-class-object-badges">
-        {object.badges!.map((badge) => <span className="pill" key={badge}>{badge}</span>)}
+      {Boolean(object.badges?.length || object.badgeLinks?.length) && <div className="first-class-object-badges">
+        {object.badges?.map((badge) => <span className="pill" key={badge}>{badge}</span>)}
+        {object.badgeLinks?.map(({ label, href }) => <a className="pill" href={href} key={href}>{label}</a>)}
       </div>}
       {attributes.length > 0 && <dl className="first-class-object-attributes">{attributes.map(({ label, value }) => <div key={`${label}-${value}`}>
         <dt>{label}</dt><dd>{value}</dd>

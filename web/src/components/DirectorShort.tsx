@@ -18,6 +18,7 @@ type CaptionStyle = keyof typeof captionStyles;
 type GuitarStringSettings = { fontSizePercent: number; spacing: "fixed" | "time" };
 type ShortJob = {
   id: number; sourceFileId: number; startMs: number; endMs: number; outputFileId: number | null;
+  trackId: number; trackRevision: number; orientation: "portrait" | "landscape"; analysisJobId: number | null;
   status: "preparing" | "rendering" | "complete" | "error" | "cancelled"; error: string | null;
   outputFormat: "mp4" | "prores-4444-alpha";
   captionStyle: CaptionStyle;
@@ -90,6 +91,14 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
   const validRange = start != null && end != null && start >= 0 && end > start && end <= duration;
   const renderable = validRange && end - start >= second && end - start <= 480 * second;
   const canRender = videoType === "captions" && renderable && track && renderAnalysis && !active && !busy && !settingsBusy && data?.configured;
+  const previousRender = renderable && jobs.find((job) => job.status === "complete" && job.outputFileId != null
+    && job.sourceFileId === recordingId && job.startMs === Math.round(start / 1000) && job.endMs === Math.round(end / 1000)
+    && job.trackId === track?.id && job.trackRevision === track.revision && job.orientation === orientation
+    && job.analysisJobId === renderAnalysis?.id && job.captionStyle === captionStyle
+    && (captionStyle !== "guitar-string-v2" || (job.guitarString?.fontSizePercent === guitarString.fontSizePercent
+      && job.guitarString?.spacing === guitarString.spacing))
+    && outputFileIds.length === (job.clipOutputs?.length ?? 0)
+    && outputFileIds.every((id) => job.clipOutputs?.some(({ sourceFileId }) => sourceFileId === id)));
   const musicEnd = Math.round(duration / 1000);
   const musicRange = musicEnd >= 1000 && duration < 480 * second;
   const musicKey = `0:${musicEnd}`;
@@ -182,6 +191,7 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
 
   async function render() {
     if (!canRender) return;
+    if (previousRender && !window.confirm(`Render #${previousRender.id} already has these outputs. Create another render?`)) return;
     const input = { contentId, sourceFileId: recordingId, trackId: track.id, trackRevision: track.revision,
       startMs: Math.round(start / 1000), endMs: Math.round(end / 1000), orientation, captionStyle, outputFileIds,
       analysisJobId: renderAnalysis.id, ...(captionStyle === "guitar-string-v2" && { guitarString }) };
@@ -236,7 +246,8 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
     {runHost && createPortal(<>
       <button type="button" className="button" disabled={!canAnalyze} onClick={() => void startAnalysis()}>
         {analyzing || analysisRunning || harmonyRunning ? "Running CPU analysis…"
-          : !runMeasurements && !runHarmony && hasSelectedTranscripts ? "Place selected transcripts" : "Run CPU analysis"}
+          : !runMeasurements && !runHarmony && hasSelectedTranscripts ? "Place selected transcripts"
+          : !canAnalyze && results.length === analysisTools.length ? "CPU analysis complete" : "Run CPU analysis"}
       </button>
       {gpuRunning && <span className="object-editor-note">Waiting for the GPU pass to finish.</span>}
       {results.length === analysisTools.length && <span role="status">All four audio measurements saved.</span>}
@@ -309,8 +320,9 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
     </>, controlsHost)}
     {renderHost && createPortal(<>
         <div className="director-actions">
-          <button type="button" className="button" disabled={!canRender} onClick={() => void render()}>
-            {busy ? "Submitting…" : "Render outputs"}
+          {previousRender && <span role="status">Outputs ready · #{previousRender.id}</span>}
+          <button type="button" className={previousRender ? "button button--quiet" : "button"} disabled={!canRender} onClick={() => void render()}>
+            {busy ? "Submitting…" : active ? "Render in progress…" : previousRender ? "Render again…" : "Render outputs"}
           </button>
         </div>
         {videoType === "captions" && <>

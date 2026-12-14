@@ -116,7 +116,7 @@ const timelineTime = (value: number) => formatDirectorTime(value / 1000);
 const failureMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 type PlaybackFocus = Pick<HTMLAttributes<HTMLElement>, "onFocus" | "onBlur" | "onKeyDown">;
 
-export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tracks, saved, jobList, screenOcrJobs, videoActivity, timelineHost, shortHost, renderHost, videoType, setVideoType, orientation, outputFileIds, settingsBusy, sources, extraction, gpu, keyboardId, busy, onSave, onReload, onTracksSaved, onTrackDeleted, deletedTrackId, detachedTrackIds, initialPositionMs }: {
+export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tracks, saved, jobList, screenOcrJobs, videoActivity, timelineHost, shortHost, renderHost, videoType, setVideoType, orientation, outputFileIds, settingsBusy, sources, extraction, gpu, keyboardId, busy, onSave, onReload, onTracksSaved, deletedTrackId, detachedTrackIds, initialPositionMs }: {
   gpuRunning: boolean; contentId: number; recordingId: number | null; files: TimelineFile[]; tracks: DirectorTrack[]; saved?: CleanupState;
   jobList: KeyboardSyncJobs; keyboardId: number | null;
   videoActivity: VideoActivity[];
@@ -128,7 +128,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   gpu: ReactNode; screenOcrJobs: ReturnType<typeof useDirectorScreenOcrJobs>;
   detachedTrackIds: number[];
   initialPositionMs?: number;
-  busy: boolean; onSave: (values: CleanupState, scope: "cleanup") => Promise<void>; onReload: () => void; onTracksSaved: () => Promise<void>; onTrackDeleted: (id: number) => Promise<void>; deletedTrackId: number | null;
+  busy: boolean; onSave: (values: CleanupState, scope: "cleanup") => Promise<void>; onReload: () => void; onTracksSaved: () => Promise<void>; deletedTrackId: number | null;
 }) {
   const alignment = saved?.keyboard?.recordingFileId === recordingId ? saved?.keyboard : undefined;
   const keyboardTracks = tracks.filter((track) => track.kind === "keyboard");
@@ -156,6 +156,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   const [activityFailure, setActivityFailure] = useState("");
   const [transcriptId, setTranscriptId] = useState(0);
   const [excludedTranscripts, setExcludedTranscripts] = useState<Set<number>>(() => new Set());
+  const [repeatPlacements, setRepeatPlacements] = useState<Partial<Record<number, number>>>({});
   const [drafts, setDrafts] = useState<Record<number, Transcript>>({});
   const [failure, setFailure] = useState("");
   const [message, setMessage] = useState("");
@@ -168,7 +169,6 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   const pendingId = pending?.id;
   const updateJobs = jobList.setData;
   const transcript = transcriptTracks.find(({ id }) => id === transcriptId);
-  const selectedTranscripts = transcriptTracks.filter(({ id }) => !excludedTranscripts.has(id));
   const transcriptRevision = transcript?.revision;
   const view = useApi<TrackView>(transcript ? `${base}/${transcript.id}?revision=${transcriptRevision}` : null);
   const active = files.find((file) => file.fileId === recordingId);
@@ -181,6 +181,9 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   const skipUs = parseDirectorTime(skipInterval) * 1000;
   const canSkip = Number.isSafeInteger(skipUs) && skipUs > 0;
   const savedTranscripts: Transcript[] = saved?.cleanup && saved.cleanup.recordingFileId === recordingId ? saved.cleanup.transcripts : [];
+  const savedPlacementRevisions = new Map(savedTranscripts.map(({ trackId, revision }) => [trackId, revision]));
+  const selectedTranscripts = transcriptTracks.filter(({ id, revision }) => savedPlacementRevisions.get(id) === revision
+    ? repeatPlacements[id] === revision : !excludedTranscripts.has(id));
   const stored = savedTranscripts.find(({ trackId, revision }) => trackId === transcriptId && revision === transcriptRevision);
   const draft = drafts[transcriptId]?.revision === transcriptRevision ? drafts[transcriptId] : stored;
   const activityKey = tracks.filter(({ kind }) => kind === "speech" || kind === "keyboard")
@@ -434,6 +437,11 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
       }
       if (matched.length) {
         await saveTranscripts(matched);
+        setRepeatPlacements((current) => {
+          const remaining = { ...current };
+          for (const { trackId } of matched) delete remaining[trackId];
+          return remaining;
+        });
         const placements = matched.flatMap((track) => track.placements);
         setMessage(`${placements.filter(({ sourceUs }) => sourceUs != null).length} of ${placements.length} passages placed and saved.`);
       }
@@ -623,7 +631,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
             }} onTimeUpdate={(event) => setPosition(Math.round(event.currentTarget.currentTime * usPerSecond))} />
           {previewingText && <section className="director-player-text" aria-label="Text beside video">
             {selectedSpeech && <DirectorSpeechTranscript key={selectedSpeech.track.id} contentId={contentId} sources={[selectedSpeech]}
-              player={video} seek={seek} onSaved={onTracksSaved} onDeleted={onTrackDeleted} />}
+              player={video} seek={seek} onSaved={onTracksSaved} />}
             {selectedTextTrack && !selectedSpeech && <DirectorTrackTextPreview key={selectedTextTrack.id}
               contentId={contentId} track={selectedTextTrack} position={position} seek={seek}
               placements={selectedPlacements?.revision === selectedTextTrack.revision ? selectedPlacements.placements : undefined}
@@ -679,23 +687,31 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
       </DirectorRow>}
     {transcriptTracks.length > 0 && <DirectorRow title="Transcript placement">
       <p className="director-status-note">The CPU pass places and saves the checked transcripts.</p>
-      {transcriptTracks.map(({ id, label }) => <div key={id} className="director-actions">
-        <label className="object-editor-check">
-          <input type="checkbox" checked={!excludedTranscripts.has(id)} disabled={matching || busy}
-            onChange={(event) => {
-              const checked = event.target.checked;
-              setExcludedTranscripts((current) => {
-                const next = new Set(current);
-                if (checked) next.delete(id);
-                else next.add(id);
-                return next;
-              });
-            }} />
-          {label}
-        </label>
-        <button type="button" className="button button--quiet" aria-label={`Review ${label}`}
-          aria-expanded={transcriptId === id} onClick={() => setTranscriptId(transcriptId === id ? 0 : id)}>Review</button>
-      </div>)}
+      {transcriptTracks.map(({ id, revision, label }) => {
+        const placed = savedPlacementRevisions.get(id) === revision;
+        return <div key={id} className="director-actions">
+          <label className="object-editor-check">
+            <input type="checkbox" checked={placed ? repeatPlacements[id] === revision : !excludedTranscripts.has(id)} disabled={matching || busy}
+              onChange={(event) => {
+                const checked = event.target.checked;
+                if (placed) {
+                  setRepeatPlacements((current) => ({ ...current, [id]: checked ? revision : undefined }));
+                  return;
+                }
+                setExcludedTranscripts((current) => {
+                  const next = new Set(current);
+                  if (checked) next.delete(id);
+                  else next.add(id);
+                  return next;
+                });
+              }} />
+            {placed ? `Place ${label} again` : label}
+          </label>
+          {placed && <span className="director-job-status" data-status="complete">Placement saved</span>}
+          <button type="button" className="button button--quiet" aria-label={`Review ${label}`}
+            aria-expanded={transcriptId === id} onClick={() => setTranscriptId(transcriptId === id ? 0 : id)}>Review</button>
+        </div>;
+      })}
       {matching && <p role="status">Finding transcript placements…</p>}
       {message && <p role="status">{message}</p>}
       {failure && <p className="inline-error" role="alert">{failure} <button className="button button--quiet" type="button"
@@ -756,7 +772,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
           </details>)}
         </div>}
         {speechTracks.length > 0 && !selectedSpeech && <DirectorSpeechTranscript contentId={contentId} sources={speechTracks}
-          player={video} seek={seek} onSaved={onTracksSaved} onDeleted={onTrackDeleted} />}
+          player={video} seek={seek} onSaved={onTracksSaved} />}
         {speechTracks.length === 0 && tracks.some(({ id, kind }) => kind === "speech" && activities[id]) &&
           <p className="object-editor-note">Transcribe the recording’s extracted audio to review words in sync with the video.</p>}
         {activityFailure && <p className="object-editor-note" role="status">{activityFailure}</p>}

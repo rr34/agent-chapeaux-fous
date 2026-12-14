@@ -1,5 +1,5 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
-import { DirectorClipMarkers, type ClipPlan } from "./DirectorClipMarkers";
+import { DirectorClipDrafts, type ClipDraft } from "./DirectorClipDrafts";
 import { DirectorStory } from "./DirectorStory";
 import { api } from "../api";
 import { useApi } from "../hooks";
@@ -14,11 +14,11 @@ type Studio = {
   orientation: "portrait" | "landscape"; opening: string; credits: string; hook: string; trackIds: number[]; outputFileIds?: number[];
 } & CleanupState;
 type OutputOption = { id: number; label: string; kind: "Video" | "Audio" | "Metadata"; field: "outputFileIds" | "trackIds" };
-type Plan = { plan: (ClipPlan & { studio?: Studio }) | null; version: string; promotedClip?: boolean };
+type Plan = { plan: { clips?: ClipDraft[]; studio?: Studio } | null; version: string; promotedClip?: boolean };
 const empty: Studio = { orientation: "landscape", opening: "", credits: "", hook: "", trackIds: [] };
 const noDetachedTracks: number[] = [];
 
-export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files, keyboardSyncJobs, screenOcrJobs, videoActivity, syncTrackId, sources, extraction, gpu, onTracksSaved, onTrackDeleted, deletedTrackId, detachedSource, sourceRevision, initialPositionMs }: {
+export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files, keyboardSyncJobs, screenOcrJobs, videoActivity, syncTrackId, sources, extraction, gpu, onTracksSaved, deletedTrackId, detachedSource, sourceRevision, initialPositionMs }: {
   gpuRunning: boolean; contentId: number; recordingId: number | null; tracks: DirectorTrack[]; files: TimelineFile[]; keyboardSyncJobs: KeyboardSyncJobs;
   videoActivity: VideoActivity[];
   sourceRevision: number;
@@ -26,7 +26,7 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
   detachedSource: { fileId: number; trackIds: number[] } | null;
   sources: TimelineSources; screenOcrJobs: ReturnType<typeof useDirectorScreenOcrJobs>;
   syncTrackId: number | null; extraction: (runHost: HTMLDivElement | null) => ReactNode; gpu: ReactNode;
-  onTracksSaved: () => Promise<void>; onTrackDeleted: (id: number) => Promise<void>; deletedTrackId: number | null;
+  onTracksSaved: () => Promise<void>; deletedTrackId: number | null;
 }) {
   const path = `/api/content-items/${contentId}/director-plan`;
   const { data, error, reload, setData } = useApi<Plan>(path);
@@ -35,6 +35,7 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
   const [message, setMessage] = useState("");
   const [failure, setFailure] = useState("");
   const [loaded, setLoaded] = useState(false);
+  const [promotionRecordingId, setPromotionRecordingId] = useState<number | null>(null);
   const [timelineHost, setTimelineHost] = useState<HTMLElement | null>(null);
   const [shortHost, setShortHost] = useState<HTMLDivElement | null>(null);
   const [renderHost, setRenderHost] = useState<HTMLDivElement | null>(null);
@@ -129,25 +130,19 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
       orientation={studio.orientation} outputFileIds={studio.outputFileIds ?? []} settingsBusy={!loaded || busy}
       sources={sources} extraction={extraction} gpu={gpu}
       keyboardId={syncTrackId} saved={data.plan?.studio}
-      busy={busy} onSave={saveCleanup} onTracksSaved={onTracksSaved} onTrackDeleted={onTrackDeleted}
+      busy={busy} onSave={saveCleanup} onTracksSaved={onTracksSaved}
       deletedTrackId={deletedTrackId} detachedTrackIds={detachedSource?.trackIds ?? noDetachedTracks} onReload={() => void reload()} />}
     <section className="director-stage director-row-body" aria-labelledby="director-use">
       <h2 id="director-use">Use in video</h2>
       <DirectorStory key={contentId} contentId={contentId} files={files} />
-      {recordingId != null && data && !data.promotedClip && <DirectorClipMarkers key={recordingId} contentId={contentId} fileId={recordingId}
-        durationMs={files.find(({ fileId }) => fileId === recordingId)?.durationMs ?? null}
-        tracks={tracks} saved={data.plan} busy={busy} onSave={async (plan) => {
-          setBusy(true);
-          try {
-            const result = await api<Plan>(path, { method: "PUT", body: JSON.stringify({ version: data.version, plan }) });
-            setData(result);
-          } finally { setBusy(false); }
-        }} onPromote={async (clipId, sequence) => {
+      {recordingId != null && data && !data.promotedClip && (Boolean(data.plan?.clips?.length) || promotionRecordingId === recordingId) &&
+        <DirectorClipDrafts key={recordingId} clips={data.plan?.clips ?? []} busy={busy} onPromote={async (clipId, sequence) => {
           setBusy(true);
           try {
             const { content } = await api<{ content: { id: number } }>(`${path}/promote`, {
               method: "POST", body: JSON.stringify({ version: data.version, clipId, sequence }),
             });
+            setPromotionRecordingId(recordingId);
             await reload();
             return content.id;
           } finally { setBusy(false); }

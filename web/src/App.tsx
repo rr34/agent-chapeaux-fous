@@ -235,12 +235,13 @@ function cardAttribute(label: string, value: unknown) {
 }
 
 function objectCardData({
-  id, type, label, display, body = null, attributes = [], badges = [], links = [],
+  id, type, label, display, body = null, attributes = [], badges = [], badgeLinks, links = [],
 }: ObjectCardModel): ObjectCardModel {
   return {
     id, type, label, display, body,
     attributes: attributes.filter((attribute): attribute is { label: string; value: string } => Boolean(attribute)),
     badges: badges.filter(Boolean),
+    badgeLinks,
     links,
   };
 }
@@ -2168,11 +2169,14 @@ function ThingsScreen() {
   </>;
 }
 
-function LibraryScreen({ openDirector }: { openDirector: (contentId?: number) => void }) {
+function libraryTagHref(slug: string) {
+  return slug ? `#content?${new URLSearchParams({ tag: slug })}` : "#content";
+}
+
+function LibraryScreen({ selectedTag, openDirector }: { selectedTag: string; openDirector: (contentId?: number) => void }) {
   const [filterQuery, setFilterQuery] = useState("");
   const [serverQuery, setServerQuery] = useState("");
   const [selectedGroupId, setSelectedGroupId] = useState("all");
-  const [selectedTag, setSelectedTag] = useState("");
   const [videoLength, setVideoLength] = useState<LibraryVideoLength>("all");
   const [videoLimits, setVideoLimits] = useState(loadLibraryVideoLimits);
   const [mediumStarts, setMediumStarts] = useState(() => formatDirectorTime(videoLimits.mediumStartsMs));
@@ -2197,6 +2201,7 @@ function LibraryScreen({ openDirector }: { openDirector: (contentId?: number) =>
   const { data, error, loading, reload } = useApi<{ content: Entity[] }>(`/api/content-items?${contentParameters}`);
   const { data: tagData, error: tagError, reload: reloadTags } = useApi<{ tags: LibraryTag[] }>("/api/content-tags");
   const tagOptions = tagData?.tags ?? [];
+  const tagSlugs = new Map(tagOptions.map(({ label, slug }) => [label, slug]));
   const { data: groupData, error: groupError, loading: groupsLoading, reload: reloadGroups } = useApi<{ groups: Entity[] }>("/api/content-groups");
   const content = data?.content || [];
   const libraryGroupCounts = new Map<string, number>();
@@ -2302,8 +2307,9 @@ function LibraryScreen({ openDirector }: { openDirector: (contentId?: number) =>
     <LibraryTagDescriptions tags={tagOptions} onTagsChanged={reloadTags} />
     <LibraryPassageSearch tags={tagOptions} groupId={selectedGroupId === "all" ? null : Number(selectedGroupId)} />
     <div className="director-actions">
-      <label>Tag<select aria-label="Tag" value={selectedTag} onChange={(event) => setSelectedTag(event.target.value)}>
+      <label>Tag<select aria-label="Tag" value={selectedTag} onChange={(event) => { location.hash = libraryTagHref(event.target.value); }}>
         <option value="">All tags</option>
+        {selectedTag && !tagOptions.some(({ slug }) => slug === selectedTag) && <option value={selectedTag}>{selectedTag}</option>}
         {tagOptions.map(({ slug, label }) => <option key={slug} value={slug}>{label}</option>)}
       </select></label>
       <label>Video length<select aria-label="Video length" value={videoLength} onChange={(event) => setVideoLength(event.target.value as LibraryVideoLength)}>
@@ -2350,6 +2356,11 @@ function LibraryScreen({ openDirector }: { openDirector: (contentId?: number) =>
             const duration = Number(entity.videoDurationMs);
             const fileId = Number(entity.primaryFileId);
             const transcript = textKey(entity, "transcript");
+            const tags = Array.isArray(entity.tags) ? entity.tags.map(String) : [];
+            const badgeLinks = tags.flatMap((label) => {
+              const slug = tagSlugs.get(label);
+              return slug ? [{ label, href: libraryTagHref(slug) }] : [];
+            });
             return <LibraryItemCard
               as="li"
               key={entityId}
@@ -2368,7 +2379,8 @@ function LibraryScreen({ openDirector }: { openDirector: (contentId?: number) =>
                   ...(isVideo && fileId > 0 ? [{ label: "Download recording", href: `/api/files/${fileId}/download` }] : []),
                 ],
                 badges: [textKey(entity, "medium"), textKey(entity, "contentStatus", "status").replaceAll("_", " "),
-                  ...(Array.isArray(entity.tags) ? entity.tags.map(String) : [])],
+                  ...tags.filter((label) => !tagSlugs.has(label))],
+                badgeLinks,
               })}
               onEdit={() => setEditingContent(entity)}
               actions={isVideo ? [{ key: "manage-content", label: "Manage content",
@@ -2834,9 +2846,15 @@ function directorRoute(view: string) {
   return /^director(?:\/([1-9]\d*)(?:\?at=(\d+)&source=([1-9]\d*))?)?$/u.exec(view);
 }
 
+function libraryRoute(view: string) {
+  if (view === "content") return "";
+  if (!view.startsWith("content?")) return null;
+  return new URLSearchParams(view.slice("content?".length)).get("tag") ?? "";
+}
+
 function workspaceView() {
   const view = location.hash.slice(1);
-  return directorRoute(view) || navigation.some(([id]) => id === view) ? view : "agent";
+  return directorRoute(view) || libraryRoute(view) !== null || navigation.some(([id]) => id === view) ? view : "agent";
 }
 
 function DirectorScreen({ contentId, startMs, sourceId }: { contentId?: string; startMs?: number; sourceId?: number }) {
@@ -2869,6 +2887,7 @@ function DirectorScreen({ contentId, startMs, sourceId }: { contentId?: string; 
 function Workspace() {
   const [view, setView] = useState(workspaceView);
   const director = directorRoute(view);
+  const libraryTag = libraryRoute(view);
   const [experience, setExperience] = useState<"full" | "light" | null>(null);
   const musicPlayer = useWebMusicPlayer(view === "music");
   const [calendarGenerationNotice, setCalendarGenerationNotice] = useState<string | null>(null);
@@ -3009,14 +3028,14 @@ function Workspace() {
   else if (view === "routine") screen = <RoutineScreen onGenerated={(message) => { setCalendarGenerationNotice(message); go("calendar"); }} />;
   else if (view === "journal") screen = <JournalScreen />;
   else if (view === "account") screen = <AccountScreen usage={<UsageScreen />} />;
-  else if (view === "content") screen = <LibraryScreen openDirector={(id) => go(id === undefined ? "director" : `director/${id}`)} />;
+  else if (libraryTag !== null) screen = <LibraryScreen selectedTag={libraryTag} openDirector={(id) => go(id === undefined ? "director" : `director/${id}`)} />;
   else if (director) screen = <DirectorScreen key={view} contentId={director[1]}
     startMs={director[2] == null ? undefined : Number(director[2])} sourceId={director[3] == null ? undefined : Number(director[3])} />;
   else if (view === "files") screen = <FilesScreen />;
   else if (view === "music") screen = <MusicScreen player={musicPlayer} />;
   else if (view === "correspondence") screen = <CorrespondenceScreen />;
   else screen = <GenericScreen kind={view as keyof typeof genericScreens} />;
-  return <ObjectSelectionProvider selections={agentObjectSelections} toggleSelection={toggleObjectSelection} changeSelections={changeObjectSelections}><div className={`app-shell${musicPlayer.queue.length ? " has-music-player" : ""}${director ? " app-shell--director" : ""}`}><aside className="sidebar"><a className="brand" href="/app"><img src="/brand/icon-192-opaque.png" alt="" /><span>Time v3<br />Agent</span></a><nav>{visibleNavigation.map(([id, label]) => <button className={view === id || (director && id === "content") ? "active" : ""} onClick={() => go(id)} key={id}><NavigationIcon id={id} label={label} />{label}</button>)}</nav></aside><main className="workspace">{screen}</main>{musicPlayer.element}{experience !== "light" && <AgentComposer
+  return <ObjectSelectionProvider selections={agentObjectSelections} toggleSelection={toggleObjectSelection} changeSelections={changeObjectSelections}><div className={`app-shell${musicPlayer.queue.length ? " has-music-player" : ""}${director ? " app-shell--director" : ""}`}><aside className="sidebar"><a className="brand" href="/app"><img src="/brand/icon-192-opaque.png" alt="" /><span>Time v3<br />Agent</span></a><nav>{visibleNavigation.map(([id, label]) => <button className={view === id || (id === "content" && (director || libraryTag !== null)) ? "active" : ""} onClick={() => go(id)} key={id}><NavigationIcon id={id} label={label} />{label}</button>)}</nav></aside><main className="workspace">{screen}</main>{musicPlayer.element}{experience !== "light" && <AgentComposer
     text={agentDraft}
     setText={setAgentDraft}
     selections={agentObjectSelections}

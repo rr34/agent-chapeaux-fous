@@ -19,7 +19,7 @@ test("the React library renders content as grouped list rows", () => {
   assert.match(librarySource, /<ul className="library-list">/);
   assert.match(librarySource, /<LibraryItemCard\s+as="li"/);
   assert.match(librarySource, /type: "video\.content_item"/);
-  assert.match(appSource, /view === "content"\) screen = <LibraryScreen/);
+  assert.match(appSource, /libraryTag !== null\) screen = <LibraryScreen selectedTag=\{libraryTag\}/);
   assert.match(styles, /\.library-groups/);
   assert.match(styles, /\.library-list/);
   assert.match(styles, /\.object-card-sequence/);

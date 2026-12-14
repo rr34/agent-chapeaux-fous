@@ -76,7 +76,7 @@ function PunctuationAction({ path, track, onSaved }: {
     <div className="director-actions">
       <button className="button button--quiet" type="button" disabled={!data || submitting || running || data.punctuated}
         onClick={() => void start()}>
-        {submitting || running ? "Punctuating transcript…" : "Punctuate transcript"}
+        {submitting || running ? "Punctuating transcript…" : data?.punctuated ? "Punctuation complete" : "Punctuate transcript"}
       </button>
       <a href={`${path}/text`}>Download transcript text</a>
     </div>

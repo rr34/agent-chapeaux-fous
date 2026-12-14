@@ -522,7 +522,7 @@ export function CodingSessionEditor({ content, initialPositionMs }: { content: D
       sources={{ controls: sourceControls, onUpload: openUpload, actions: sourceActions, search: matches,
         title: (track) => <DirectorTrackTitle endpoint={tracksUrl} track={track}
           onRenamed={trackRenamed} onConflict={() => void catalog.reload()} /> }} sourceRevision={sourceRevision}
-      syncTrackId={keyboard?.id ?? null} onTracksSaved={refreshAll} onTrackDeleted={trackDeleted}
+      syncTrackId={keyboard?.id ?? null} onTracksSaved={refreshAll}
       deletedTrackId={deletedTrackId} detachedSource={detachedSource} extraction={(runHost) => <>
       <DirectorRow title="Metadata extraction">
         <label className="object-editor-check"><input type="checkbox" checked={extractVideo}

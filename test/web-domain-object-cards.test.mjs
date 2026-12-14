@@ -73,7 +73,8 @@ test("full and expanded cards show their complete provided information", () => {
   const sharedBodyRule = styles.match(/^\.first-class-object-body \{[^}]*\}/mu)?.[0] || "";
 
   assert.match(full, /<p className="first-class-object-body">\{object\.body\}<\/p>/);
-  assert.match(full, /object\.badges!\.map/);
+  assert.match(full, /object\.badges\?\.map/);
+  assert.match(full, /object\.badgeLinks\?\.map\([^\n]+<a className="pill" href=\{href\}/);
   assert.match(full, /attributes\.map/);
   assert.match(full, /className="first-class-object-details"/);
   assert.match(simple, /full=\{<SimpleObjectCard \{\.\.\.props\}[\s\S]*mode="full" \/>\}/);

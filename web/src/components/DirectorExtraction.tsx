@@ -33,6 +33,12 @@ function activityFiles(job: Extraction) {
   return job.videoActivityFiles ?? (job.videoActivity ? [{ ...job.videoActivity, sourceFileId: job.sourceFileId, crop: job.crop }] : []);
 }
 
+function sameCrop(saved: Crop | null, selected: Crop | null) {
+  if (!saved || !selected) return saved === selected;
+  return saved.x === selected.x && saved.y === selected.y && saved.width === selected.width && saved.height === selected.height
+    && saved.sourceWidth === selected.sourceWidth && saved.sourceHeight === selected.sourceHeight;
+}
+
 function rectangle(a: Point, b: Point): Rectangle {
   return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), width: Math.abs(a.x - b.x), height: Math.abs(a.y - b.y) };
 }
@@ -283,10 +289,24 @@ export function DirectorExtraction({ open, runHost, extractCrop, extractScreen, 
     ? chosenAudio : alignedAudio[0]?.fileId ?? null;
   const workerReady = syncOnly ? keyboardSyncJobs.data?.configured : configured;
   const syncPending = keyboardSyncJobs.data?.jobs.some((job) => pendingStatus.has(job.status));
-  const canStart = workerReady && (!syncEnabled || syncTrack) && (!needsCrop || crop) && (!extractScreen || screenCrop) && sourceFileId
+  const completed = jobs.filter((job) => job.status === "complete" && job.sourceFileId === sourceFileId);
+  const completedSteps = [
+    extractCrop && completed.some((job) => job.faceFileId != null && (!crop || sameCrop(job.crop, crop))) && "face crop",
+    extractScreen && completed.some((job) => job.screenFileId != null && (!screenCrop || sameCrop(job.screenCrop, screenCrop))) && "screen crop",
+    extractAudio && completed.some((job) => job.audioFileId != null && Boolean(job.audioNormalization) === normalizeAudio) && "audio extraction",
+    detectActivity && completed.some((job) => activityFiles(job).some((scan) => scan.sourceFileId === sourceFileId
+      && sameCrop(scan.crop, restrictActivity && !extractCrop ? crop : null))) && "video activity detection",
+    syncTrack && keyboardSyncJobs.data?.jobs.some((job) => job.status === "complete" && job.alignmentSaved
+      && job.sourceFileId === sourceFileId && job.trackId === syncTrack.id && job.trackRevision === syncTrack.revision) && "keyboard sync",
+  ].filter(Boolean);
+  const completedLabel = completedSteps.join(", ");
+  const selectedStepCount = [extractCrop, extractScreen, extractAudio, detectActivity, syncEnabled].filter(Boolean).length;
+  const complete = selectedStepCount > 0 && completedSteps.length === selectedStepCount;
+  const canStart = workerReady && (!syncEnabled || (syncTrack && keyboardSyncJobs.data)) && (!needsCrop || crop) && (!extractScreen || screenCrop) && sourceFileId
     && !busy && !pendingIds && !(syncEnabled && syncPending) && !needsAttachment;
   async function start() {
     if (!canStart) return;
+    if (completedLabel && !window.confirm(`Already saved for this source: ${completedLabel}. Continue with all checked operations?`)) return;
     setBusy(true);
     setError("");
     const input = syncOnly ? { sourceFileId, contentId, trackId: syncTrack?.id, audioFileId, autoAlignKeyboard: true }
@@ -370,9 +390,13 @@ export function DirectorExtraction({ open, runHost, extractCrop, extractScreen, 
     </p>}
     {syncOnly && !attachedId && <p className="object-editor-note">Attach a main source video to find tap patterns.</p>}
     {mediaEnabled && localUrl && !sourceFileId && <p className="object-editor-note">Upload the selected MP4 before running the pass.</p>}
-    {runHost && createPortal(<button className="button" type="button" disabled={!canStart} onClick={() => void start()}>
-      {busy ? "Submitting…" : "Run CPU extraction"}
-    </button>, runHost)}
+    {runHost && createPortal(<>
+      {completedLabel && <span role="status">{complete ? "Extraction complete" : "Already saved"} · {completedLabel}</span>}
+      <button className={complete ? "button button--quiet" : "button"} type="button" disabled={!canStart} onClick={() => void start()}>
+        {busy ? "Submitting…" : pendingIds || (syncEnabled && syncPending) ? "CPU extraction in progress…"
+          : complete ? "Rerun CPU extraction…" : completedLabel ? "Run CPU extraction…" : "Run CPU extraction"}
+      </button>
+    </>, runHost)}
     </>}
     {(pendingIds || syncPending) && <p className="director-status-note" role="status">
       {pendingIds ? "CPU pass in progress." : "Keyboard sync in progress."}
