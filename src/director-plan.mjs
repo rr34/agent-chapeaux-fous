@@ -105,18 +105,24 @@ export function validateDirectorPlan(plan, { child = false } = {}) {
       || typeof entry.title !== "string" || !entry.title.trim() || entry.title.length > 200)) {
       throw invalid("Each clip needs a stable ID and title.");
     }
-    const clips = entry.clips === undefined ? [] : entry.clips;
-    if (!Array.isArray(clips) || (isChild && clips.length) || clips.length > 100) {
-      throw invalid("Only original videos can hold clip drafts.");
-    }
-    const ids = new Set();
-    for (const clip of clips) {
-      validate(clip, true);
-      if (ids.has(clip.id)) throw invalid("Clip IDs must be unique within a Director plan.");
-      ids.add(clip.id);
-      if (clip.source.fileId !== source.fileId || clip.source.startMs < source.startMs || clip.source.endMs > source.endMs) {
-        throw invalid("Clip ranges must stay within the original plan’s source range.");
+    for (const [label, clips] of [["clips", entry.clips === undefined ? [] : entry.clips], ["short suggestions", entry.suggestions === undefined ? [] : entry.suggestions]]) {
+      if (!Array.isArray(clips) || (isChild && clips.length) || clips.length > 100) {
+        throw invalid(`Only original videos can hold ${label}.`);
       }
+      const ids = new Set();
+      for (const clip of clips) {
+        validate(clip, true);
+        if (ids.has(clip.id)) throw invalid("Clip IDs must be unique within a Director plan.");
+        ids.add(clip.id);
+        if (clip.source.fileId !== source.fileId || clip.source.startMs < source.startMs || clip.source.endMs > source.endMs) {
+          throw invalid("Clip ranges must stay within the original plan’s source range.");
+        }
+      }
+    }
+    if (entry.markerPhrases != null && (isChild || !isObject(entry.markerPhrases)
+      || !["startPhrase", "endPhrase", "hindsightPhrase"].every((name) =>
+        typeof entry.markerPhrases[name] === "string" && entry.markerPhrases[name].length <= 120))) {
+      throw invalid("Invalid spoken marker phrases.");
     }
   }
 

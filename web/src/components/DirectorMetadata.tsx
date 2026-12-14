@@ -6,7 +6,7 @@ import { speechWordText, type SpeechSegment as TimedSpeechSegment } from "../dir
 
 export type DirectorTrack = {
   id: number;
-  kind: "keyboard" | "chat" | "terminal" | "text" | "speech" | "audio_analysis" | "screen_ocr";
+  kind: "keyboard" | "chat" | "terminal" | "text" | "speech" | "audio_analysis" | "screen_ocr" | "music_marks";
   label: string;
   fileId: number | null;
   originalFilename: string | null;
@@ -40,7 +40,7 @@ export type TrackDetails = DirectorTrack & {
 
 const textSourceKinds = { text: "Plain text", chat: "Chat transcript", terminal: "Terminal transcript", keyboard: "Keyboard capture" };
 export type TextSourceKind = keyof typeof textSourceKinds;
-export const trackKinds = { ...textSourceKinds, speech: "Audio transcript", audio_analysis: "Audio analysis", screen_ocr: "Screen text" };
+export const trackKinds = { ...textSourceKinds, speech: "Audio transcript", audio_analysis: "Audio analysis", screen_ocr: "Screen text", music_marks: "Music marks" };
 function errorMessage(error: unknown) { return error instanceof Error ? error.message : "The request failed."; }
 
 export function DirectorRow({ title, detail, children }: { title: string; detail?: ReactNode; children: ReactNode }) {
@@ -247,6 +247,11 @@ export function DirectorTrackRow({ endpoint, track, onSaved, onDeleted, keyboard
     } catch (caught) { setFailure(errorMessage(caught)); }
     finally { setBusy(false); }
   }
+
+  if (track.kind === "music_marks") return <div className="director-actions">
+    <a href={`${path}/data`}>Download music marks JSON</a>
+    <DirectorTrackDelete endpoint={endpoint} track={track} onDeleted={onDeleted} />
+  </div>;
 
   const controls = <>
     <div className="director-actions">

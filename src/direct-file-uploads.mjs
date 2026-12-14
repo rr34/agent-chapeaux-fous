@@ -6,9 +6,10 @@ const maxKeyboardSize = 64 * 1024 ** 2;
 const uploadTypes = {
   recording: { extension: /\.mp4$/iu, mimeType: "video/mp4", mediaKind: "video", maxBytes: maxRecordingSize },
   keyboard: { extension: /\.(jsonl|ndjson)$/iu, mimeType: "application/x-ndjson", mediaKind: "document", maxBytes: maxKeyboardSize },
+  icon: { extension: /\.(svg|png|jpe?g|webp)$/iu, mediaKind: "image", maxBytes: 20 * 1024 ** 2 },
   audio: { extension: /\.(wav|mp3|m4a)$/iu, mediaKind: "audio", maxBytes: 4 * 1024 ** 3 },
 };
-const audioMimeTypes = { wav: "audio/wav", mp3: "audio/mpeg", m4a: "audio/mp4" };
+const uploadMimeTypes = { svg: "image/svg+xml", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", wav: "audio/wav", mp3: "audio/mpeg", m4a: "audio/mp4" };
 
 function inputError(message, statusCode = 400) {
   return Object.assign(new Error(message), { statusCode });
@@ -56,12 +57,12 @@ export class DirectFileUploads {
     const type = Object.hasOwn(uploadTypes, kind) ? uploadTypes[kind] : null;
     if (!type || typeof filename !== "string" || !type.extension.test(filename)
       || filename.length > 255 || /[\\/\u0000-\u001f\u007f]/u.test(filename)) {
-      throw inputError("Choose an MP4 recording, a JSON Lines keyboard log, or WAV, MP3, or M4A audio.");
+      throw inputError("Choose an MP4 recording, a JSON Lines keyboard log, WAV, MP3, or M4A audio, or an SVG, PNG, JPEG, or WebP icon.");
     }
     if (!Number.isSafeInteger(byteSize) || byteSize <= 0 || byteSize > type.maxBytes) {
       throw inputError("File size is outside the allowed upload range.", 413);
     }
-    const contentType = type.mimeType ?? audioMimeTypes[filename.split(".").at(-1).toLowerCase()];
+    const contentType = type.mimeType ?? uploadMimeTypes[filename.split(".").at(-1).toLowerCase()];
     const upload = await this.r2.beginMultipart({ byteSize, contentType, prefix: `files/${owner}` });
     const expiresAt = this.now() + intentTtlMs;
     return {
@@ -99,7 +100,7 @@ export class DirectFileUploads {
     const type = uploadTypes[kind];
     return this.ledger.registerDirectR2File({
       storagePath: object.storage_path, storageBucket: object.storage_bucket,
-      filename, mimeType: type.mimeType ?? audioMimeTypes[filename.split(".").at(-1).toLowerCase()],
+      filename, mimeType: type.mimeType ?? uploadMimeTypes[filename.split(".").at(-1).toLowerCase()],
       mediaKind: type.mediaKind, byteSize: object.byte_size,
     });
   }

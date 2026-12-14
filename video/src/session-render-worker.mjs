@@ -65,7 +65,7 @@ export function normalizeSessionRender(manifest, durationMs) {
   if (!title) throw new Error("A title is required.");
   const startMs = millisecond(manifest.startMs ?? 0, "Range start", 0, durationMs - 1);
   const endMs = millisecond(manifest.endMs ?? durationMs, "Range end", startMs + 1, durationMs);
-  const orientation = manifest.orientation ?? "portrait";
+  const orientation = manifest.orientation ?? "landscape";
   if (!["portrait", "landscape"].includes(orientation)) throw new Error("Invalid orientation.");
   for (const name of ["coverOnly", "includeCoverFrame"]) {
     if (manifest[name] != null && typeof manifest[name] !== "boolean") throw new Error(`Invalid ${name}.`);
@@ -153,8 +153,40 @@ export function normalizeCaptionRender(manifest) {
     && { guitarString: normalizeGuitarStringSettings(manifest.guitarString) }) };
 }
 
+async function storyRenderInput(manifest, root) {
+  const { render } = manifest;
+  const durationMs = millisecond(render?.durationMs, "Runtime", 500, 480_000);
+  if (!["landscape", "portrait"].includes(render.orientation)) throw new Error("Invalid story orientation.");
+  millisecond(render.coverMs ?? 0, "Cover time", 0, durationMs - 34);
+  if (render.range != null) {
+    millisecond(render.range.startMs, "Preview start", 0, durationMs - 500);
+    millisecond(render.range.endMs, "Preview end", render.range.startMs + 500, durationMs);
+  }
+  const assets = new Set();
+  const staged = async (file, extensions) => {
+    if (file != null) assets.add(await inputFile(root, file, extensions));
+  };
+  await staged(render.music, /\.wav$/iu);
+  const scenes = cues(render.scenes, "story scene", 500);
+  let nextMs = 0;
+  for (const scene of scenes) {
+    if (scene.startMs !== nextMs || !["opening", "credits", "narration-1", "interaction", "message"].includes(scene.caption)) {
+      throw new Error("Invalid story scene timeline.");
+    }
+    nextMs = millisecond(scene.endMs, "Scene end", nextMs + 34, durationMs);
+    if (!label(scene.message, "message", 2000)) throw new Error("Story message is empty.");
+    await staged(scene.voice, /\.wav$/iu);
+    for (const entry of [scene.sender, scene.receiver, scene.language, scene.channel]) {
+      if (!label(entry?.name, "registry name", 150)) throw new Error("Missing story registry name.");
+      await staged(entry.icon, /\.(svg|png|jpe?g|webp)$/iu);
+    }
+  }
+  if (nextMs !== durationMs) throw new Error("Story scenes must span the runtime.");
+  return { input: render, assets };
+}
+
 export async function runContainerJob({ manifest, inputDirectory, outputDirectory, browserExecutable, ffprobe, ffmpeg = "ffmpeg" }) {
-  if (manifest?.version !== 1 || !["session.inspect", "session.render", "session.render-captions"].includes(manifest.task)) {
+  if (manifest?.version !== 1 || !["session.inspect", "session.render", "session.render-captions", "session.render-story"].includes(manifest.task)) {
     throw new Error("Unknown container job version or task.");
   }
   const root = await fs.realpath(inputDirectory);
@@ -164,7 +196,8 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
   }
   if ((await fs.readdir(output)).length) throw new Error("Use an empty output directory for each job attempt.");
   const captionsOnly = manifest.task === "session.render-captions";
-  const source = captionsOnly ? null : await inputFile(root, manifest.source, /\.mp4$/iu);
+  const story = manifest.task === "session.render-story" ? await storyRenderInput(manifest, root) : null;
+  const source = captionsOnly || story ? null : await inputFile(root, manifest.source, /\.mp4$/iu);
   const media = source ? await inspectSessionMedia(source, ffprobe) : null;
   if (manifest.task === "session.inspect") {
     await run(ffmpeg, ["-nostdin", "-v", "error", "-i", source, "-map", "0:a:0",
@@ -172,18 +205,18 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
     return { ...media, audio: "source-audio.wav" };
   }
 
-  const input = captionsOnly ? normalizeCaptionRender(manifest) : normalizeSessionRender(manifest, media.durationMs);
+  const input = story?.input ?? (captionsOnly ? normalizeCaptionRender(manifest) : normalizeSessionRender(manifest, media.durationMs));
   if (source && input.style === "speech-3d" && !input.audioFeatures) input.audioLevels = await speechLevels(source, input, ffmpeg);
   // Stage only referenced assets. The composition can never see sibling job files.
   const working = await fs.mkdtemp(path.join(output, ".session-"));
   try {
     const assets = path.join(working, "assets");
     await fs.mkdir(assets);
-    const filenames = new Set(source ? [source] : []);
-    if (input.coverImage !== null) {
+    const filenames = new Set(story?.assets ?? (source ? [source] : []));
+    if (input.coverImage != null) {
       filenames.add(await inputFile(root, input.coverImage, /\.(png|jpe?g|webp)$/iu));
     }
-    for (const cue of input.voice) {
+    for (const cue of input.voice ?? []) {
       filenames.add(await inputFile(root, cue.file, /\.(wav|mp3|m4a)$/iu));
     }
     const serveUrl = await bundle({
@@ -213,7 +246,7 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
     }
     const inputProps = { input, fps };
     const selection = { serveUrl, inputProps, browserExecutable, logLevel: "warn" };
-    if (!captionsOnly) {
+    if (!captionsOnly && !story) {
       const cover = await selectComposition({ ...selection, id: "session-cover" });
       await renderStill({ ...selection, composition: cover, output: path.join(output, "cover.png") });
       if (input.coverOnly) return { ...media, cover: "cover.png" };
@@ -222,10 +255,17 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
     const renderOptions = input.style === "speech-3d"
       ? { ...selection, chromiumOptions: { gl: "swangle" }, concurrency: 2 }
       : selection;
-    const composition = await selectComposition({ ...renderOptions, id: captionsOnly ? "session-captions" : "session-video" });
+    const composition = await selectComposition({ ...renderOptions, id: story ? "director-story" : captionsOnly ? "session-captions" : "session-video" });
+    if (story) {
+      const frame = Math.min(composition.durationInFrames - 1, Math.round((input.coverMs ?? 0) * fps / 1000));
+      await renderStill({ ...selection, composition, frame, output: path.join(output, "cover.png") });
+    }
     const video = captionsOnly ? "captions.mov" : "video.mp4";
     let lastProgress = -1;
-    await renderMedia({ ...renderOptions, composition,
+    const frameRange = story && input.range ? [
+      Math.round(input.range.startMs * fps / 1000), Math.round(input.range.endMs * fps / 1000) - 1,
+    ] : undefined;
+    await renderMedia({ ...renderOptions, composition, frameRange,
       ...(captionsOnly ? { codec: "prores", proResProfile: "4444", pixelFormat: "yuva444p10le", imageFormat: "png", muted: true }
         : { codec: "h264", audioCodec: "aac" }),
       outputLocation: path.join(output, video),
@@ -238,8 +278,8 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
       },
     });
     return { ...media, ...(!captionsOnly && { cover: "cover.png" }), video, fps,
-      width: composition.width, height: composition.height, durationInFrames: composition.durationInFrames,
-      frames: sessionFrames(input, fps) };
+      width: composition.width, height: composition.height, durationInFrames: frameRange ? frameRange[1] - frameRange[0] + 1 : composition.durationInFrames,
+      ...(!story && { frames: sessionFrames(input, fps) }) };
   } finally {
     await fs.rm(working, { recursive: true, force: true });
   }

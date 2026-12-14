@@ -1633,6 +1633,64 @@ Video production uses `SLAYER_VIDEO_OUTPUT_ROOT`, `SLAYER_TTS_MODEL`,
 `REMOTION_BROWSER_EXECUTABLE` may select an installed Chromium executable.
 `OPENAI_API_KEY` is required when a queued production reaches narration.
 
+### Agent Director storytelling
+
+Open a numbered video item in **Manage content**, then choose **Storytelling**
+under **Use in video**. A Library video can have a story without a source
+recording. The item owns immutable script revisions. Rendering uses the saved
+revision and attaches its MP4 and PNG cover to that same Library item. Full
+renders and optional time-range renders have independent attempts. New
+Director output settings default to 3:2 landscape. Existing explicit choices
+keep their saved dimensions.
+
+The account-scoped character, language, and channel registries keep stable
+keys, names, aliases, descriptions, and icon references to Files. The Agent
+can resolve a pasted list and create, edit, or archive up to 100 entries in a
+native mutation batch. Director's **Cast draft** starts with all active cast
+members selected and lets the user exclude individual members. It asks for
+missing character descriptions and icons during script review. Character
+edits apply to the reusable registry. An explicit placeholder choice permits
+rendering an incomplete cast. Use existing logo assets such as transparent
+Devicon SVGs when available and retain uploaded icon assets in Files.
+
+Every script scene uses `timestamp`, `X`, `M`, `Y`, `L`, and `C`. Timestamps
+are nonnegative integer milliseconds from story start. Sender and receiver
+keys come from the character registry, and language and channel keys come
+from their respective registries. The channel and participants determine the
+caption by default. Each line accepts a `caption` override. Opening and credits
+use the same line structure. An optional evidence list records whether a line
+was authored, observed, inferred, or hypothetical and can link to an attached
+source file's own clock. Source timestamps and music timestamps retain their
+original clocks independently of story cuts.
+
+Expand an uploaded **Source audio** lane to play and edit **Music marks**.
+Focus the mark keys and use Space for playback and the displayed key for each
+mark type. Each key press inserts a mark at the music file's elapsed
+milliseconds. One file-scoped `music_marks` text metadata track holds all
+mark types for that audio file. It supports custom names and shortcuts,
+timestamp editing, JSON download, and up to 10,000 marks. Save the sheet before previewing
+the script. Story cuts use nearby marks within 350 ms where there is room.
+Cuts preserve authored order and narration length. Unused music marks stay
+available for other cuts and scripts.
+
+**Narration 1** shows whole phrases with white text and highlights the active
+word using timed speech. When spoken narration is selected, the server
+generates and transcribes it before staging the job. The final cut can move to
+fit measured speech. The video discloses AI-generated narration. The RunPod
+CPU worker receives the versioned `session.render-story` manifest and signed
+URLs for its own inputs and outputs. The job records resolved scene settings,
+the script and music mark revisions, and the rendered cut times. A completion
+receipt identifies the MP4 and PNG with size and hash. The existing recording
+caption and Agent-interface video tools retain their own render paths.
+
+Under **Short suggestions from spoken marks**, choose a timed speech
+transcript from the original recording. A pair of configurable spoken phrases
+bounds a candidate. A hindsight phrase followed by a duration, such as “mark
+video, the last three minutes,” proposes the preceding range. Preview and
+adjust candidates, save selected clip drafts in the original plan, then
+promote individual drafts to numbered Library children. Promotion keeps the
+source recording, selected range, and parent relation.
+
 ### Coding-session render worker
 
 On a video card in Content Library, **Manage content** opens the full-width
@@ -2162,7 +2220,7 @@ sudo -H bash scripts/publish-runpod-worker.sh --gpu registry.timev3tech.com
 Each command prints its tagged image address. Use
 `agent-director-transcription` on the **gpu** Queue endpoint and
 `agent-director-extraction` on **cpu**. The CPU image includes Chromium and
-Remotion for 3D speech shorts. Its audio analysis uses FFmpeg, SciPy,
+Remotion for 3D speech shorts and storytelling renders. Its audio analysis uses FFmpeg, SciPy,
 librosa, and Chromium's AnalyserNode. Both images support audio extraction
 and loudness normalization. The GPU image uses CUDA 12.9 and cuDNN 9,
 with PaddlePaddle and PaddleOCR installed separately from Whisper.

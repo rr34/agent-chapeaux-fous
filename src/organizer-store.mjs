@@ -4238,7 +4238,8 @@ export class OrganizerStore {
 
   getDirectorPlan(idValue) {
     const row = this.#directorPlanRow(identifier(idValue, "content id"));
-    return { plan: row.director_json === null ? null : JSON.parse(row.director_json), version: row.version };
+    return { plan: row.director_json === null ? null : JSON.parse(row.director_json), version: row.version,
+      promotedClip: row.parent_content_id != null };
   }
 
   saveDirectorStudio(idValue, input) {
@@ -4248,7 +4249,7 @@ export class OrganizerStore {
       const row = this.#directorPlanRow(id, true);
       if (row.version !== input?.version) throw new OrganizerInputError("The Director plan changed. Reload it before saving.", 409);
       const previous = row.director_json === null ? { version: 1 } : JSON.parse(row.director_json);
-      const priorStudio = previous.studio ?? { orientation: "portrait", opening: "", credits: "", hook: "", trackIds: [] };
+      const priorStudio = previous.studio ?? { orientation: "landscape", opening: "", credits: "", hook: "", trackIds: [] };
       const scope = input?.scope;
       const replacesMedia = scope !== "cleanup" && scope !== "keyboard" && Object.hasOwn(input?.studio ?? {}, "outputFileIds");
       const studio = validateDirectorStudio(scope === "cleanup"

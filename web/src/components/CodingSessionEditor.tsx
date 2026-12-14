@@ -8,6 +8,7 @@ import { DirectorKeyboardFileExtraction, DirectorRow, DirectorTextImport, Direct
 import { syncUrl, type SyncJob, pendingStatus, type SourceUploadKind, type SourceLaneActions } from "./DirectorCleanup";
 import { DirectorScreenOcr, useDirectorScreenOcrJobs } from "./DirectorScreenOcr";
 import { DirectorGpuJob, type GpuJob } from "./DirectorGpuJob";
+import { DirectorMusicMarks } from "./DirectorMusicMarks";
 import { DirectorPlan } from "./DirectorPlan";
 
 type DirectorFile = {
@@ -240,6 +241,10 @@ export function CodingSessionEditor({ content, initialPositionMs }: { content: D
   }, [mediaUploads]);
 
   async function trackDeleted(id: number) {
+    const track = tracks.find((entry) => entry.id === id);
+    if (track?.kind === "music_marks" && track.fileId != null) {
+      window.dispatchEvent(new CustomEvent("director-marks-deleted", { detail: track.fileId }));
+    }
     setDeletedTrackId(id);
     const withoutDeleted = (list: DirectorTrackList | null) =>
       list && { ...list, tracks: list.tracks.filter((track) => track.id !== id) };
@@ -436,6 +441,7 @@ export function CodingSessionEditor({ content, initialPositionMs }: { content: D
             </label>
             <button className="button button--quiet" type="submit" disabled={videoSourceBusy}>Save video offset</button>
           </form>}
+        {file.mediaKind === "audio" && file.role !== "extracted_audio" && <DirectorMusicMarks contentId={contentId} fileId={file.fileId} onSaved={refreshAll} />}
       </SourceFileDetails>
     </div>;
   }

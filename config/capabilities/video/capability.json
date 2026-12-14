@@ -25,12 +25,17 @@
     "disable content sequence",
     "timed transcript",
     "find video moments",
-    "find clip candidates"
+    "find clip candidates",
+    "agent director",
+    "storytelling",
+    "show characters",
+    "cast list"
   ],
   "readOnlyTools": [
     "video_script_get",
     "video_content_list",
-    "video_transcript_search"
+    "video_transcript_search",
+    "show_registry_find"
   ],
   "resources": [
     {

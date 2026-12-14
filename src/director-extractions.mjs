@@ -1,5 +1,6 @@
+import { alignStoryCuts, storyCaptionTiming } from "./director-story.mjs";
 import { createHash } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { normalizeGuitarStringSettings } from "../video/src/session-remotion/guitar-string-motion.mjs";
@@ -21,6 +22,7 @@ import { downloadScreenOcr, readScreenOcr, saveScreenOcr, screenOcrFilename, scr
 const template = "director-extraction-v1";
 const transcriptTemplate = "director-transcription-v1";
 const syncTemplate = "director-keyboard-sync-v1";
+const storyTemplate = "director-story-v1";
 const shortTemplate = "director-speech-short-v1";
 const captionFormat = "prores-4444-alpha";
 const captionMime = "video/quicktime";
@@ -30,12 +32,12 @@ const analysisTemplate = "director-audio-analysis-v1";
 const harmonyTemplate = "director-harmony-v1";
 const screenOcrTemplate = "director-screen-ocr-v1";
 const jobKinds = { [template]: "extraction", [transcriptTemplate]: "transcription", [syncTemplate]: "keyboard sync",
-  [shortTemplate]: "short render", [analysisTemplate]: "audio analysis", [harmonyTemplate]: "harmony analysis", [screenOcrTemplate]: "screen OCR" };
-const templateFor = (type) => type === "ocr" ? screenOcrTemplate : type === "harmony" ? harmonyTemplate : type === "analysis" ? analysisTemplate : type === "short" ? shortTemplate
+  [storyTemplate]: "story render", [shortTemplate]: "short render", [analysisTemplate]: "audio analysis", [harmonyTemplate]: "harmony analysis", [screenOcrTemplate]: "screen OCR" };
+const templateFor = (type) => type === "story" ? storyTemplate : type === "ocr" ? screenOcrTemplate : type === "harmony" ? harmonyTemplate : type === "analysis" ? analysisTemplate : type === "short" ? shortTemplate
   : type === "sync" ? syncTemplate : type ? transcriptTemplate : template;
-const typeFor = (jobTemplate) => jobTemplate === screenOcrTemplate ? "ocr" : jobTemplate === harmonyTemplate ? "harmony" : jobTemplate === analysisTemplate ? "analysis" : jobTemplate === shortTemplate ? "short"
+const typeFor = (jobTemplate) => jobTemplate === storyTemplate ? "story" : jobTemplate === screenOcrTemplate ? "ocr" : jobTemplate === harmonyTemplate ? "harmony" : jobTemplate === analysisTemplate ? "analysis" : jobTemplate === shortTemplate ? "short"
   : jobTemplate === syncTemplate ? "sync" : jobTemplate === transcriptTemplate;
-const rendererFor = (jobTemplate) => jobTemplate === shortTemplate ? "remotion" : "other";
+const rendererFor = (jobTemplate) => [shortTemplate, storyTemplate].includes(jobTemplate) ? "remotion" : "other";
 
 function vocabularyTerms(terms) {
   if (!Array.isArray(terms) || terms.length > 40 || terms.some((term) =>
@@ -174,6 +176,7 @@ function publicJob(row, includeActivityRanges = true) {
   };
   const outputId = row.output_file_id == null ? null : Number(row.output_file_id);
   if (row.template === syncTemplate) return publicSyncJob(row);
+  if (row.template === storyTemplate) return { ...common, revision: input.revision, range: input.range ?? null, outputFileId: outputId, coverFileId: input.coverFileId ?? null };
   if (row.template === shortTemplate) return { ...common, startMs: input.startMs, endMs: input.endMs,
     orientation: input.orientation, trackId: input.trackId, trackRevision: input.trackRevision, outputFileId: outputId,
     analysisJobId: input.analysisJobId ?? null, outputFormat: input.outputFormat ?? "mp4", captionStyle: input.captionStyle ?? "cartoonish",
@@ -398,23 +401,23 @@ export class DirectorExtractions {
   pendingIds() {
     return this.database.prepare(`
       SELECT video_job_id, template FROM video_jobs
-      WHERE (((renderer = 'other' AND template IN (?, ?, ?, ?, ?, ?)) OR (renderer = 'remotion' AND template = ?))
+      WHERE (((renderer = 'other' AND template IN (?, ?, ?, ?, ?, ?)) OR (renderer = 'remotion' AND template IN (?, ?)))
           AND status IN ('preparing', 'rendering'))
         OR (renderer = 'other' AND status = 'complete' AND (
           (template = ? AND JSON_VALUE(input_json, '$.audioStagingPending') IS NOT NULL)
           OR (template = ? AND JSON_VALUE(input_json, '$.harmonyStagingPending') IS NOT NULL)
           OR (template = ? AND JSON_VALUE(input_json, '$.ocrStagingPending') IS NOT NULL)))
       ORDER BY video_job_id
-    `).all(template, transcriptTemplate, syncTemplate, analysisTemplate, harmonyTemplate, screenOcrTemplate, shortTemplate, analysisTemplate, harmonyTemplate, screenOcrTemplate).map((row) => ({
+    `).all(template, transcriptTemplate, syncTemplate, analysisTemplate, harmonyTemplate, screenOcrTemplate, shortTemplate, storyTemplate, analysisTemplate, harmonyTemplate, screenOcrTemplate).map((row) => ({
       id: Number(row.video_job_id), transcription: typeFor(row.template),
     }));
   }
 
-  recordEvent(id, type, name, status, payload, primaryFileId = null, jobTemplate = template) {
+  recordEvent(id, type, name, status, payload, primaryFileId = null, jobTemplate = template, serviceName = "RunPod") {
     return this.ledger.append({
       type: `video.${jobKinds[jobTemplate].replace(" ", "-")}.${type}`, name, status,
       actorType: type === "requested" ? "user" : "service",
-      actorName: type === "requested" ? "web" : "RunPod",
+      actorName: type === "requested" ? "web" : serviceName,
       channel: "web", subjectType: "video_job", subjectId: String(id),
       primaryFileId, payload,
     });
@@ -1369,7 +1372,7 @@ export class DirectorExtractions {
       return { syncError: "The keyboard capture changed during sync." };
     }
     const plan = item.director_json ? JSON.parse(item.director_json) : { version: 1 };
-    const studio = plan.studio ?? { orientation: "portrait", trackIds: [], opening: "", credits: "", hook: "" };
+    const studio = plan.studio ?? { orientation: "landscape", trackIds: [], opening: "", credits: "", hook: "" };
     const alignment = { trackId: Number(track.track_id), trackRevision: Number(track.timing_revision ?? track.revision), recordingFileId: sourceFileId, ...points };
     if (studio.keyboard?.trackId === alignment.trackId && studio.keyboard.recordingFileId === sourceFileId
       && studio.keyboard.trackRevision === alignment.trackRevision
@@ -1461,7 +1464,7 @@ export class DirectorExtractions {
       }
       return { ...report, matches: validateSyncMatches(report.matches, input.patterns, report.sourceDurationMs) };
     }
-    if (["short", "analysis", "harmony", "ocr"].includes(transcription)) return report;
+    if (["story", "short", "analysis", "harmony", "ocr"].includes(transcription)) return report;
     return transcription ? validateTranscriptionReceipt(report, input) : validateReceipt(report, input);
   }
 
@@ -1500,6 +1503,7 @@ export class DirectorExtractions {
     const verify = () => this.receipt(input, transcription);
     const finish = (receipt) => {
       if (transcription === "sync") return this.finishSync(id, input, receipt);
+      if (transcription === "story") return this.finishStory(id, input, receipt);
       if (transcription === "short") return this.finishShort(id, input, receipt);
       if (transcription === "analysis") return this.finishAudioAnalysis(id, input, receipt);
       if (transcription === "harmony") return this.finishHarmony(id, input, receipt);
@@ -1510,6 +1514,9 @@ export class DirectorExtractions {
     const receipt = await verify();
     const gpuTiming = reportsGpuTiming(row.template);
     if (receipt && !gpuTiming) return finish(receipt);
+    if (transcription === "story" && !input.render && !this.preparingStories.has(id)) {
+      return fail("Story preparation was interrupted. Start a new render.");
+    }
     let result;
     if (input.providerJobId) {
       try { result = await this.workerForStatus(input)?.status(input.providerJobId); }
@@ -1759,6 +1766,219 @@ export class DirectorExtractions {
     }
     if (input.keys.transcript) await this.r2.remove(input.keys.transcript).catch(() => {});
     return job;
+  }
+
+  preparingStories = new Set();
+
+  createStory({ requestId, contentId, revision, allowPlaceholders = false, narration = true, range: requestedRange = null } = {}, { story, speech, transcriber }) {
+    if (!requestIdPattern.test(requestId ?? "") || !Number.isSafeInteger(contentId)
+      || !Number.isSafeInteger(revision) || typeof allowPlaceholders !== "boolean" || typeof narration !== "boolean") {
+      throw inputError("Choose a saved script revision and a render request ID.");
+    }
+    const range = requestedRange == null ? null : { startMs: requestedRange.startMs, endMs: requestedRange.endMs };
+    if (range && (!Number.isSafeInteger(range.startMs) || !Number.isSafeInteger(range.endMs)
+      || range.startMs < 0 || range.endMs - range.startMs < 500)) throw inputError("Choose a preview range of at least half a second.");
+    const worker = this.workerForSubmission(false);
+    const database = this.database;
+    const prepared = story.transaction(() => {
+      database.prepare("SELECT content_id FROM content_items WHERE content_id = ? FOR UPDATE").get(contentId);
+      const variant = range ? `${range.startMs}:${range.endMs}` : "full";
+      const prior = database.prepare(`SELECT * FROM video_jobs WHERE template = ? AND content_id = ?
+        AND (JSON_VALUE(input_json, '$.requestId') = ? OR (
+          COALESCE(JSON_VALUE(input_json, '$.variant'), 'full') = ? AND status IN ('preparing', 'rendering')))
+        ORDER BY JSON_VALUE(input_json, '$.requestId') = ? DESC, video_job_id DESC LIMIT 1`)
+        .get(storyTemplate, contentId, requestId, variant, requestId);
+      if (prior) {
+        const previous = data(prior);
+        if (previous.requestId === requestId && previous.revision === revision
+          && previous.narration === narration && previous.allowPlaceholders === allowPlaceholders
+          && (previous.variant ?? "full") === variant) return { job: publicJob(prior) };
+        throw inputError("This story output already has an active render or that request ID was used.", 409);
+      }
+      const script = story.latest(contentId);
+      if (!script || script.revision !== revision) throw inputError("Save the current script before rendering.", 409);
+      if (range && range.endMs > script.durationMs) throw inputError("The preview range must stay within the saved script runtime.");
+      const preview = story.preview(contentId, script);
+      if (preview.missing.length && !allowPlaceholders) throw inputError("Fill in the missing cast details or explicitly render with placeholders.", 409);
+      const music = script.musicFileId ? story.music(contentId, script.musicFileId) : null;
+      if (music && (music.storage_provider !== "r2" || music.storage_bucket !== this.r2.bucket
+        || Number(music.byte_size) < 1 || Number(music.byte_size) > 256 * 1024 ** 2)) {
+        throw inputError("Choose an uploaded R2 music file of up to 256 MiB.");
+      }
+      const marks = music ? story.marks(contentId, script.musicFileId).marks : [];
+      const icons = new Map();
+      for (const scene of preview.scenes) {
+        for (const entry of [scene.sender, scene.receiver, scene.language, scene.channel]) {
+          if (!entry?.iconFileId || icons.has(entry.iconFileId)) continue;
+          const icon = story.icon(entry.iconFileId);
+          if (icon.storage_bucket !== this.r2.bucket) throw inputError("Upload the icon to the configured Files bucket.");
+          icons.set(entry.iconFileId, icon);
+        }
+      }
+      const narratorLines = preview.scenes.filter(({ caption }) => caption === "narration-1");
+      if (narration && narratorLines.reduce((length, { line }) => length + line.M.length, 0) > 16_000) {
+        throw inputError("This render supports up to 16,000 characters of narration.");
+      }
+      const prefix = `director/${currentPersonId()}/${contentId}/stories/${requestId}`;
+      const requestedAtMs = this.now();
+      const now = new Date(requestedAtMs).toISOString();
+      const input = { version: 1, requestId, revision, narration, allowPlaceholders, variant, range, title: script.title,
+        sourceFileId: script.musicFileId, orientation: script.orientation, musicTrackId: preview.musicTrackId, musicRevision: preview.musicRevision,
+        story: script, scenes: preview.scenes, marks, requestedAtMs, providerEndpointId: worker.endpointId,
+        keys: { video: `${prefix}/story.mp4`, cover: `${prefix}/cover.png`, receipt: `${prefix}/result.json` } };
+      const row = database.prepare(`INSERT INTO video_jobs (renderer, template, status, input_json, started_at_utc, content_id)
+        VALUES ('remotion', ?, 'preparing', ?, ?, ?) RETURNING video_job_id`)
+        .get(storyTemplate, JSON.stringify(input), now, contentId);
+      const id = Number(row.video_job_id);
+      const event = this.recordEvent(id, "requested", "Story render requested", "queued",
+        { contentId, revision, musicTrackId: preview.musicTrackId, musicRevision: preview.musicRevision, narration, range }, script.musicFileId, storyTemplate);
+      database.prepare("UPDATE video_jobs SET request_event_id = ? WHERE video_job_id = ?").run(event, id);
+      return { id, input, now, prefix, music, icons, job: publicJob(this.row(id, storyTemplate)) };
+    });
+    if (prepared.id) {
+      this.preparingStories.add(prepared.id);
+      void this.prepareStory(prepared, { worker, speech, transcriber }).catch((error) => {
+        const message = errorSummary(error, "story render");
+        try { this.fail(prepared.id, message, storyTemplate); }
+        catch { /* The persisted render attempt remains available to the job monitor. */ }
+      }).finally(() => this.preparingStories.delete(prepared.id));
+    }
+    return prepared.job;
+  }
+
+  async prepareStory({ id, input, now, prefix, music, icons }, { worker, speech, transcriber }) {
+    const expiresInSeconds = 36 * 60 * 60;
+    const download = async (storageKey, file, bytes) => ({
+      file, bytes, url: await this.r2.signDownload(storageKey, { expiresInSeconds }),
+    });
+    const assets = [];
+    const files = new Map();
+    const suffixes = { "image/svg+xml": "svg", "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" };
+    for (const [fileId, icon] of icons) {
+      const file = `icon-${fileId}.${suffixes[icon.mime_type]}`;
+      files.set(fileId, file);
+      assets.push(await download(icon.storage_path, file, Number(icon.byte_size)));
+    }
+    const musicAsset = music && await download(music.storage_path, "music.audio", Number(music.byte_size));
+    if (musicAsset) assets.push(musicAsset);
+    const narrationMs = [];
+    const scenes = [];
+    const directory = await mkdtemp(join(tmpdir(), "director-story-"));
+    try {
+      for (const [index, scene] of input.scenes.entries()) {
+        const { line, caption, sender, receiver, channel, language } = scene;
+        const visual = (entry) => ({ name: entry.name, icon: files.get(entry.iconFileId) ?? null });
+        const sceneInput = { caption, message: line.M, introduction: line.C === "introduction",
+          sender: visual(sender), receiver: visual(receiver), channel: visual(channel), language: visual(language) };
+        if (input.narration && caption === "narration-1") {
+          this.recordEvent(id, "narration-requested", "Generating story narration", "processing", { line: index + 1 }, null, storyTemplate, "OpenAI speech");
+          const voice = await speech.synthesize(line.M, { instructions: "Read the supplied words clearly with natural, conversational pacing." });
+          const file = `voice-${index}.wav`;
+          const filename = join(directory, file);
+          await writeFile(filename, voice.bytes, { mode: 0o600 });
+          const timing = await transcriber.transcribe(filename, { wordTimestamps: true });
+          if (!timing.words?.length) throw inputError(`Line ${index + 1} has no timed narration words.`);
+          const key = `${prefix}/${file}`;
+          const upload = await this.r2.signUpload(key, { contentType: "audio/wav" });
+          const response = await fetch(upload.url, {
+            method: "PUT", headers: upload.headers, body: voice.bytes, redirect: "error", signal: AbortSignal.timeout(120_000),
+          });
+          if (!response.ok) throw inputError("The generated narration could not be staged.");
+          assets.push(await download(key, file, voice.bytes.length));
+          sceneInput.voice = file;
+          sceneInput.words = storyCaptionTiming(line.M, timing.words);
+          narrationMs[index] = Math.max(1, voice.durationMs, timing.durationMs);
+          this.recordEvent(id, "narration-saved", "Timed narration saved", "complete",
+            { line: index + 1, model: voice.model, voice: voice.voice, durationMs: narrationMs[index], wordCount: timing.words.length },
+            null, storyTemplate, "Agent Director");
+        }
+        scenes.push(sceneInput);
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+    // Give any longer reads enough room before fitting cuts to nearby marks.
+    let earliest = 0;
+    const natural = input.story.lines.map((line, index) => {
+      const timestamp = Math.max(line.timestamp, earliest);
+      earliest = timestamp + Math.max(250, narrationMs[index] ? narrationMs[index] + 100 : 0);
+      return { ...line, timestamp };
+    });
+    const durationMs = Math.max(input.story.durationMs, earliest);
+    if (durationMs > 480_000) throw inputError("The narrated story exceeds the eight-minute render limit.");
+    const cuts = alignStoryCuts(natural, input.marks, durationMs, { narrationMs });
+    for (const [i, scene] of scenes.entries()) {
+      scene.startMs = cuts[i];
+      scene.endMs = cuts[i + 1] ?? durationMs;
+    }
+    const [video, cover, receipt] = await Promise.all([
+      this.r2.signUpload(input.keys.video, { contentType: "video/mp4", expiresInSeconds }),
+      this.r2.signUpload(input.keys.cover, { contentType: "image/png", expiresInSeconds }),
+      this.r2.signUpload(input.keys.receipt, { contentType: "application/json", expiresInSeconds }),
+    ]);
+    const coverIndex = input.story.lines.findLastIndex(({ timestamp }) => timestamp <= input.story.coverMs);
+    const coverOffset = input.story.coverMs - input.story.lines[coverIndex].timestamp;
+    const coverMs = Math.min(scenes[coverIndex].endMs - 34, scenes[coverIndex].startMs + coverOffset);
+    const render = { durationMs, coverMs, range: input.range, scenes, music: musicAsset?.file ?? null, orientation: input.orientation };
+    input.render = render;
+    this.database.prepare("UPDATE video_jobs SET input_json = ? WHERE video_job_id = ? AND status = 'preparing'").run(JSON.stringify(input), id);
+    await this.submit(id, input, { version: 1, task: "session.render-story", requestId: input.requestId, render, assets,
+      outputUrls: { video: video.url, cover: cover.url, receipt: receipt.url } }, storyTemplate, now, worker);
+  }
+
+  async finishStory(id, input, result) {
+    const { width, height, durationMs, video, cover } = result ?? {};
+    const [expectedWidth, expectedHeight] = input.orientation === "portrait" ? [1080, 1620] : [1620, 1080];
+    const expectedDuration = input.range ? input.range.endMs - input.range.startMs : input.render?.durationMs;
+    if (result?.version !== 1 || result.requestId !== input.requestId || !input.render
+      || width !== expectedWidth || height !== expectedHeight || !Number.isSafeInteger(durationMs)
+      || Math.abs(durationMs - expectedDuration) > 100
+      || !Number.isSafeInteger(video?.bytes) || video.bytes < 1 || video.bytes >= 512 * 1024 ** 2
+      || !/^[a-f0-9]{64}$/u.test(video.sha256 ?? "")
+      || !Number.isSafeInteger(cover?.bytes) || cover.bytes < 1 || cover.bytes > 20 * 1024 ** 2
+      || !/^[a-f0-9]{64}$/u.test(cover.sha256 ?? "")) {
+      return this.fail(id, "The story output did not match its render manifest.", storyTemplate);
+    }
+    const [object, coverObject] = await Promise.all([this.r2.stat(input.keys.video), this.r2.stat(input.keys.cover)]);
+    if (object?.byte_size !== video.bytes || object.mime_type !== "video/mp4"
+      || coverObject?.byte_size !== cover.bytes || coverObject.mime_type !== "image/png") {
+      throw inputError("The story MP4 or cover could not be verified in Files.", 502);
+    }
+    const database = this.database;
+    database.exec("START TRANSACTION");
+    try {
+      const row = this.row(id, storyTemplate, true);
+      if (!terminal.has(row.status)) {
+        const base = input.title.replace(/[\\/\p{Cc}]/gu, "-").slice(0, 170);
+        const filename = input.range ? `${base}-preview-${input.range.startMs}-${input.range.endMs}` : base;
+        const file = this.ledger.r2FileByKey(this.r2.bucket, input.keys.video) ?? this.ledger.registerFile({
+          storagePath: input.keys.video, storageProvider: "r2", storageBucket: this.r2.bucket,
+          originalFilename: `${filename}.mp4`, mimeType: "video/mp4", mediaKind: "video",
+          sha256: video.sha256, byteSize: video.bytes, durationMs, width, height,
+        });
+        const coverFile = this.ledger.r2FileByKey(this.r2.bucket, input.keys.cover) ?? this.ledger.registerFile({
+          storagePath: input.keys.cover, storageProvider: "r2", storageBucket: this.r2.bucket,
+          originalFilename: `${filename}-cover.png`, mimeType: "image/png", mediaKind: "image",
+          sha256: cover.sha256, byteSize: cover.bytes, width, height,
+        });
+        if (row.content_id != null) {
+          linkContentFile(database, row.content_id, file.fileId, "export");
+          linkContentFile(database, row.content_id, coverFile.fileId, "cover");
+        }
+        const now = new Date(this.now()).toISOString();
+        database.prepare(`UPDATE video_jobs SET status = 'complete', output_file_id = ?, error_text = NULL,
+          input_json = JSON_SET(input_json, '$.coverFileId', ?), completed_at_utc = ?, updated_at_utc = ? WHERE video_job_id = ?`)
+          .run(file.fileId, coverFile.fileId, now, now, id);
+        this.recordEvent(id, "completed", "Story video saved", "complete",
+          { fileId: file.fileId, coverFileId: coverFile.fileId, revision: input.revision }, file.fileId, storyTemplate);
+      }
+      const job = publicJob(this.row(id, storyTemplate));
+      database.exec("COMMIT");
+      return job;
+    } catch (error) {
+      database.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   async finishShort(id, input, result) {

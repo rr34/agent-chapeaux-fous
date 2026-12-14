@@ -218,6 +218,10 @@ export function validateTranscription(data, input, result) {
   return data;
 }
 
+function musicMarksKey(fileId) {
+  return createHash("sha256").update(`director-music-marks:${fileId}`).digest("hex");
+}
+
 function encodeTrack(data) {
   const json = JSON.stringify(data);
   if (Buffer.byteLength(json) > maxTrackBytes) throw invalid("The track exceeds the supported size.", 413);
@@ -492,6 +496,37 @@ export class DirectorTracks {
       database.exec("ROLLBACK");
       throw error;
     }
+  }
+
+  musicMarks(fileId) {
+    const row = this.database.prepare(`
+      SELECT ${trackColumns}, track_json FROM content_metadata_tracks
+      WHERE file_id = ? AND track_kind = 'music_marks' AND import_key = ?
+    `).get(fileId, musicMarksKey(fileId));
+    return row ? { ...publicTrack(row), data: JSON.parse(row.track_json) } : null;
+  }
+
+  // The caller locks the linked audio file and keeps validation and storage in one transaction.
+  saveMusicMarks(fileId, current, payload) {
+    const data = encodeTrack({ version: 1, timebase: "audio_elapsed_ms", ...payload });
+    const search = payload.types.map(({ name }) => name).join("\n");
+    let row;
+    if (current) {
+      const result = this.database.prepare(`
+        UPDATE content_metadata_tracks SET track_json = ?, search_text = ?, revision = revision + 1, updated_at_utc = ?
+        WHERE track_id = ? AND revision = ?
+      `).run(data, search, new Date().toISOString(), current.id, current.revision);
+      if (result.changes !== 1) throw invalid("The track changed. Reload it before saving.", 409);
+      row = this.database.prepare(`SELECT ${trackColumns} FROM content_metadata_tracks WHERE track_id = ?`).get(current.id);
+    } else {
+      row = this.database.prepare(`
+        INSERT INTO content_metadata_tracks (file_id, track_kind, label, track_json, search_text, import_key)
+        VALUES (?, 'music_marks', 'Music marks', ?, ?, ?) RETURNING ${trackColumns}
+      `).get(fileId, data, search, musicMarksKey(fileId));
+    }
+    const track = publicTrack(row);
+    this.event(track, "music_marks_saved", "Music marks saved");
+    return track;
   }
 
   // The caller owns the job transaction so its receipt and track commit together.

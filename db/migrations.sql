@@ -16,6 +16,103 @@
 --   <schema and data SQL>
 --   -- end migration 0032
 
+-- migration 0085: director-storytelling
+-- writer downtime: not required. Creates isolated tables, scoped views and insert triggers.
+-- locking: creation takes brief metadata locks on referenced media and Library tables.
+-- recovery: rerun this replayable block after any partial DDL commit.
+
+CREATE TABLE IF NOT EXISTS p_show_characters (
+  person_id BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Account that owns this show character.',
+  entry_key VARCHAR(100) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT 'Stable identifier used by scripts.',
+  name VARCHAR(150) NOT NULL COMMENT 'Current display name.',
+  description VARCHAR(2000) NULL COMMENT 'User-written description.',
+  icon_file_id BIGINT UNSIGNED NULL COMMENT 'Optional icon in Files. Retained render jobs snapshot the asset.',
+  aliases_json LONGTEXT NOT NULL CHECK (JSON_VALID(aliases_json)) COMMENT 'Alternate names.',
+  archived TINYINT UNSIGNED NOT NULL DEFAULT 0 CHECK (archived IN (0,1)) COMMENT 'Hidden from new casts and retained for saved scripts.',
+  revision INT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'Optimistic concurrency version.',
+  PRIMARY KEY (person_id, entry_key),
+  CONSTRAINT show_characters_icon_fk FOREIGN KEY (person_id, icon_file_id) REFERENCES p_files (person_id, file_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Reusable show characters.';
+
+CREATE TABLE IF NOT EXISTS p_show_languages (
+  person_id BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Account that owns this show language.',
+  entry_key VARCHAR(100) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT 'Stable identifier used by scripts.',
+  name VARCHAR(150) NOT NULL COMMENT 'Current display name.',
+  description VARCHAR(2000) NULL COMMENT 'User-written description.',
+  icon_file_id BIGINT UNSIGNED NULL COMMENT 'Optional icon in Files. Retained render jobs snapshot the asset.',
+  aliases_json LONGTEXT NOT NULL CHECK (JSON_VALID(aliases_json)) COMMENT 'Alternate names.',
+  archived TINYINT UNSIGNED NOT NULL DEFAULT 0 CHECK (archived IN (0,1)) COMMENT 'Hidden from new casts and retained for saved scripts.',
+  revision INT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'Optimistic concurrency version.',
+  PRIMARY KEY (person_id, entry_key),
+  CONSTRAINT show_languages_icon_fk FOREIGN KEY (person_id, icon_file_id) REFERENCES p_files (person_id, file_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Reusable show languages.';
+
+CREATE TABLE IF NOT EXISTS p_show_channels (
+  person_id BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Account that owns this show channel.',
+  entry_key VARCHAR(100) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT 'Stable identifier used by scripts.',
+  name VARCHAR(150) NOT NULL COMMENT 'Current display name.',
+  description VARCHAR(2000) NULL COMMENT 'User-written description.',
+  icon_file_id BIGINT UNSIGNED NULL COMMENT 'Optional icon in Files. Retained render jobs snapshot the asset.',
+  aliases_json LONGTEXT NOT NULL CHECK (JSON_VALID(aliases_json)) COMMENT 'Alternate names.',
+  archived TINYINT UNSIGNED NOT NULL DEFAULT 0 CHECK (archived IN (0,1)) COMMENT 'Hidden from new casts and retained for saved scripts.',
+  revision INT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'Optimistic concurrency version.',
+  PRIMARY KEY (person_id, entry_key),
+  CONSTRAINT show_channels_icon_fk FOREIGN KEY (person_id, icon_file_id) REFERENCES p_files (person_id, file_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Reusable show channels.';
+
+CREATE TABLE IF NOT EXISTS p_show_scripts (
+  person_id BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Account that owns this script.',
+  content_id BIGINT UNSIGNED NOT NULL COMMENT 'Stable Library item this script tells the story of.',
+  revision INT UNSIGNED NOT NULL COMMENT 'Immutable revision number scoped to the Library item.',
+  title VARCHAR(255) NOT NULL COMMENT 'Library title at the time of editing.',
+  script_json LONGTEXT NOT NULL CHECK (JSON_VALID(script_json)) COMMENT 'Versioned six-field lines and script settings in elapsed milliseconds.',
+  created_at_utc DATETIME(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3)) COMMENT 'UTC time this revision was saved.',
+  PRIMARY KEY (person_id, content_id, revision),
+  CONSTRAINT show_scripts_item_fk FOREIGN KEY (person_id, content_id) REFERENCES p_content_items (person_id, content_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Immutable Director storytelling scripts.';
+
+CREATE OR REPLACE TRIGGER show_characters_person_bi BEFORE INSERT ON p_show_characters
+FOR EACH ROW SET NEW.person_id = timev3_current_person_id();
+
+CREATE OR REPLACE TRIGGER show_characters_person_bu BEFORE UPDATE ON p_show_characters
+FOR EACH ROW SET NEW.person_id = OLD.person_id;
+
+CREATE OR REPLACE ALGORITHM=MERGE SQL SECURITY INVOKER VIEW show_characters AS
+SELECT entry_key, name, description, icon_file_id, aliases_json, archived, revision FROM p_show_characters
+WHERE person_id = timev3_current_person_id() WITH CASCADED CHECK OPTION;
+
+CREATE OR REPLACE TRIGGER show_languages_person_bi BEFORE INSERT ON p_show_languages
+FOR EACH ROW SET NEW.person_id = timev3_current_person_id();
+
+CREATE OR REPLACE TRIGGER show_languages_person_bu BEFORE UPDATE ON p_show_languages
+FOR EACH ROW SET NEW.person_id = OLD.person_id;
+
+CREATE OR REPLACE ALGORITHM=MERGE SQL SECURITY INVOKER VIEW show_languages AS
+SELECT entry_key, name, description, icon_file_id, aliases_json, archived, revision FROM p_show_languages
+WHERE person_id = timev3_current_person_id() WITH CASCADED CHECK OPTION;
+
+CREATE OR REPLACE TRIGGER show_channels_person_bi BEFORE INSERT ON p_show_channels
+FOR EACH ROW SET NEW.person_id = timev3_current_person_id();
+
+CREATE OR REPLACE TRIGGER show_channels_person_bu BEFORE UPDATE ON p_show_channels
+FOR EACH ROW SET NEW.person_id = OLD.person_id;
+
+CREATE OR REPLACE ALGORITHM=MERGE SQL SECURITY INVOKER VIEW show_channels AS
+SELECT entry_key, name, description, icon_file_id, aliases_json, archived, revision FROM p_show_channels
+WHERE person_id = timev3_current_person_id() WITH CASCADED CHECK OPTION;
+
+CREATE OR REPLACE TRIGGER show_scripts_person_bi BEFORE INSERT ON p_show_scripts
+FOR EACH ROW SET NEW.person_id = timev3_current_person_id();
+
+CREATE OR REPLACE TRIGGER show_scripts_person_bu BEFORE UPDATE ON p_show_scripts
+FOR EACH ROW SET NEW.person_id = OLD.person_id;
+
+CREATE OR REPLACE ALGORITHM=MERGE SQL SECURITY INVOKER VIEW show_scripts AS
+SELECT content_id, revision, title, script_json, created_at_utc FROM p_show_scripts
+WHERE person_id = timev3_current_person_id() WITH CASCADED CHECK OPTION;
+
+-- end migration 0085
+
 -- migration 0084: library-tag-descriptions
 -- writer downtime: required while extending the Library tag table and view.
 -- locking: the table alteration and view replacement take metadata locks.

@@ -1411,3 +1411,26 @@ button.director-source-status:focus-visible { outline: 2px solid var(--accent); 
 @media (max-width: 700px) {
   .director-speech-pages { margin-inline-start: 0; }
 }
+
+.director-story, .director-music-marks { display: grid; gap: 12px; margin-block: 12px; }
+.director-story > summary, .director-music-marks > summary { cursor: pointer; font-weight: 650; }
+.director-story[open] > *, .director-music-marks[open] > * { margin-block: 10px; }
+.director-story-json { display: block; width: 100%; font-family: monospace; }
+.director-story-character { display: block; padding: 4px 0; }
+.director-story-character-editor { display: grid; gap: 6px; margin-block: 12px; }
+.director-story-character-editor textarea { display: block; width: 100%; }
+.director-music-pads { padding: 10px; border: 1px solid var(--line); border-radius: 8px; }
+.director-music-pads:focus-visible { outline: 2px solid var(--olive); outline-offset: 3px; }
+.director-music-pads kbd { font-weight: 700; }
+.director-mark-list { max-height: 19rem; overflow: auto; padding-inline-start: 1.4rem; }
+.director-mark-list li { margin: 4px 0; }
+.director-mark-list li > * { margin-inline-end: 8px; }
+.director-mark-list input { max-width: 8rem; }
+.director-story-preview {
+  display: grid; align-content: center; justify-items: center; gap: 10px; max-width: 34rem;
+  background: linear-gradient(145deg, #102b2d, #101722 64%, #201a35);
+  color: white; padding: 7%; border-radius: 8px; text-align: center; overflow: auto;
+}
+.director-story-preview strong { color: #7bebc2; }
+.director-story-preview p { margin: 0; overflow-wrap: anywhere; font-size: clamp(1rem, 2.2vw, 1.5rem); }
+.director-story video { width: min(100%, 40rem); }

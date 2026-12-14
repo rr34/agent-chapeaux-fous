@@ -811,7 +811,7 @@ def run_session_renderer(staged, rendered, manifest):
         subprocess.run(["node", "/worker/video/src/session-render-worker.mjs", str(job), str(staged), str(rendered)],
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=45 * 60)
     except (OSError, subprocess.SubprocessError):
-        raise ExtractionError("Remotion could not render the selected captions.") from None
+        raise ExtractionError("Remotion could not render the video.") from None
 
 
 def publish_short(export, video_url, receipt_url, mime, report):
@@ -1016,6 +1016,55 @@ def render_short(spec):
         })
 
 
+def render_story(spec):
+    request_id = spec.get("requestId")
+    render, assets, output = spec.get("render"), spec.get("assets"), spec.get("outputUrls")
+    if (spec.get("version") != 1 or not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9-]{36}", request_id)
+            or not isinstance(render, dict) or not isinstance(assets, list) or len(assets) > 1000 or not isinstance(output, dict)):
+        raise ExtractionError("Invalid story render job.")
+    video_url, cover_url, receipt_url = (r2_url(output.get(name)) for name in ("video", "cover", "receipt"))
+    with TemporaryDirectory(prefix="director-story-") as directory:
+        root = Path(directory)
+        staged, rendered = root / "input", root / "output"
+        staged.mkdir()
+        rendered.mkdir()
+        read_bytes = 0
+        names = set()
+        for asset in assets:
+            if not isinstance(asset, dict):
+                raise ExtractionError("Invalid story render asset.")
+            name, size = asset.get("file"), asset.get("bytes")
+            if (not isinstance(name, str) or not re.fullmatch(r"(?:icon-[0-9]+\.(?:svg|png|jpg|webp)|voice-[0-9]+\.wav|music\.audio)", name)
+                    or name in names or type(size) is not int or not 0 < size <= 256 * 1024 ** 2):
+                raise ExtractionError("Invalid story render asset.")
+            names.add(name)
+            read_bytes += size
+            if read_bytes > 512 * 1024 ** 2:
+                raise ExtractionError("The story media exceeds the staging limit.")
+            download(r2_url(asset.get("url")), staged / name, size)
+        if render.get("music") == "music.audio":
+            try:
+                subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe",
+                                "-i", str(staged / "music.audio"), "-t", str(int(render["durationMs"]) / 1000),
+                                "-vn", "-ar", "48000", "-ac", "2", str(staged / "music.wav")],
+                               check=True, capture_output=True, timeout=180)
+            except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError):
+                raise ExtractionError("The music could not be decoded.") from None
+            render = {**render, "music": "music.wav"}
+        run_session_renderer(staged, rendered, {"version": 1, "task": "session.render-story", "render": render})
+        export = rendered / "video.mp4"
+        picture, sound, duration, _ = media_probe(export)
+        if not picture or (render.get("music") or any(scene.get("voice") for scene in render["scenes"])) and not sound:
+            raise ExtractionError("The story is missing its expected media streams.")
+        cover = rendered / "cover.png"
+        put(cover_url, cover, "image/png")
+        return publish_short(export, video_url, receipt_url, "video/mp4", {
+            "cover": {"bytes": cover.stat().st_size, "sha256": digest(cover)},
+            "version": 1, "requestId": request_id, "durationMs": duration,
+            "width": picture["width"], "height": picture["height"],
+        })
+
+
 def handler(event):
     spec = event.get("input") or {}
     task = spec.get("task") if isinstance(spec, dict) else None
@@ -1024,6 +1073,8 @@ def handler(event):
             return run_keyboard_sync(spec)
         if task == "session.extract":
             return run_extraction(spec)
+        if task == "session.render-story":
+            return render_story(spec)
         if task == "session.render-3d-short":
             return render_short(spec)
         if task in ("session.render-captions", "session.render-caption-outputs"):

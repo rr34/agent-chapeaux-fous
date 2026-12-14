@@ -4,6 +4,7 @@ import {
   interpolate, registerRoot, staticFile, useCurrentFrame, useVideoConfig,
 } from "remotion";
 import { lastCueAt, sessionFrames } from "../session-timeline.mjs";
+import { StoryVideo, storyFrame } from "./StoryVideo.jsx";
 import { SpeechWords } from "./SpeechWords.jsx";
 import { GuitarStringCaption, GuitarStringCaptionV2 } from "./GuitarStringCaption.jsx";
 
@@ -167,6 +168,11 @@ function SessionVideo({ input, fps }) {
 
 function Root() {
   return <>
+    <Composition id="director-story" component={StoryVideo} width={1620} height={1080} fps={30} durationInFrames={30}
+      defaultProps={{ fps: 30, input: { orientation: "landscape", durationMs: 1000, scenes: [] } }}
+      calculateMetadata={({ props: { input, fps } }) => ({
+        ...dimensions(input), fps, durationInFrames: storyFrame(input.durationMs, fps),
+      })} />
     <Still id="session-cover" component={Cover} width={1080} height={1620}
       defaultProps={defaultProps} calculateMetadata={({ props }) => dimensions(props.input)} />
     <Composition id="session-captions" component={CaptionOverlay} width={1080} height={1620}

@@ -390,6 +390,9 @@ export async function assertMigrationSpecificIntegrity(
   connection, migration, databaseName, schemaVersion = migration.version,
 ) {
   if (schemaVersion >= 70 && migration.version < 70) return;
+  if (migration.version === 85) {
+    await assertShortPersonTablePrefixMigration(connection, databaseName, 85);
+  }
   if (migration.version === 84) {
     await connection.query("SELECT description FROM content_tags LIMIT 0");
   }

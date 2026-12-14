@@ -12,6 +12,17 @@ integrity checks succeed. Applied blocks remain in the ledger and are skipped
 on later runs. Versions are immutable after application, and pending versions
 must be sequential with no gaps.
 
+## Version 85: Agent Director storytelling
+
+Creates the account-scoped show registries and immutable script revisions.
+The additive tables and views take brief metadata locks on their referenced
+Library and Files tables. Music marks use existing file-scoped metadata tracks.
+
+With a verified recoverable backup, run the migration on the server with
+`SLAYER_MIGRATION_BACKUP_CONFIRMED=1 npm run db:migrate` and then run
+`npm run db:verify`. The block can be rerun after partial DDL. Publish the
+updated RunPod CPU worker before using the new story render action.
+
 ## Version 84: Library tag descriptions
 
 Adds an optional description to each Library tag and exposes it in the

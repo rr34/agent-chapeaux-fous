@@ -116,3 +116,11 @@ For a request for the script alone:
 - Call `video_script_create` exactly once. It persists the script without creating an MP4 job.
 
 After either tool succeeds, report the returned script and production status directly. The React client has no dedicated Video Scripts screen.
+
+For a pasted show cast or other Director vocabulary, use
+`show_registry_find` and `show_registry_save`. Match names and aliases before
+creating entries. Use current revisions to update known entries and revision
+0 for new entries. Ask the user to resolve ambiguous identities. Keep a
+missing description or icon empty so Director can request it during script
+review. Return the saved entries and the missing fields using the mutation
+receipt. These entries are reused by scripts across the account's Library.

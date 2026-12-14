@@ -1,10 +1,14 @@
 import { openApplicationDatabase } from "./database-connection.mjs";
 import { legacyPersonDataTablePrefix, personDataTablePrefix } from "./person-isolation.mjs";
 
-export const requiredDatabaseSchemaVersion = 84;
+export const requiredDatabaseSchemaVersion = 85;
 
 export const requiredDatabaseShape = {
   database_meta: ["singleton", "schema_version"],
+  show_characters: ["entry_key", "name", "description", "icon_file_id", "aliases_json", "archived", "revision"],
+  show_languages: ["entry_key", "name", "description", "icon_file_id", "aliases_json", "archived", "revision"],
+  show_channels: ["entry_key", "name", "description", "icon_file_id", "aliases_json", "archived", "revision"],
+  show_scripts: ["content_id", "revision", "title", "script_json", "created_at_utc"],
   activity_events: [
     "event_seq", "event_id", "event_type", "event_phase", "status", "actor_type",
     "source", "channel", "session_id", "turn_id", "trace_id", "operation_id",

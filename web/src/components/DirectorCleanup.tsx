@@ -545,7 +545,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
       ranges = placements.placements.flatMap(({ sourceUs }) => sourceUs == null ? [] : [[sourceUs, sourceUs] as Range]);
     }
     const importedTranscript = track.kind === "chat" || track.kind === "terminal";
-    const timing = track.kind === "text" ? "Untimed text" : importedTranscript ? "Awaiting placement" : "Awaiting alignment";
+    const timing = track.kind === "music_marks" ? "" : track.kind === "text" ? "Untimed text" : importedTranscript ? "Awaiting placement" : "Awaiting alignment";
     const detail = [`#${track.id}`,
       !offset && ranges.length === 0 && timing].filter(Boolean).join(" · ");
     addLane(track.kind, { key: `track:${track.id}`, label: importedTranscript ? track.label || "Untitled transcript" : laneLabels[track.kind],
@@ -563,7 +563,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
     return kinds.flatMap((kind) => {
       const matches = lanesByKind.get(kind)?.filter((lane) => lane.fileId != null && lane.fileId === parent.fileId
         || includeOrphans && !files.some(({ fileId }) => fileId === lane.fileId));
-      return matches?.length ? matches : kind === "audio_analysis" ? [] : [missingLane(kind, parent.key)];
+      return matches?.length ? matches : kind === "audio_analysis" || kind === "music_marks" ? [] : [missingLane(kind, parent.key)];
     });
   }
   const extractedAudio = sourceLanes("extractedAudio");
@@ -582,7 +582,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
       lanes: [...extractedAudio.map((lane, index) => ({
         ...lane, children: childLanes(lane, ["speech", "ffmpeg", "scipy", "librosa", "analyserNode", "harmony", "audio_analysis"], index === 0),
       })), ...sourceLanes("sourceAudio").map((lane) => ({
-        ...lane, children: childLanes(lane, ["speech"]),
+        ...lane, children: childLanes(lane, ["speech", "music_marks"]),
       }))],
     },
     { title: "Text metadata", lanes: [...sourceLanes("keyboard", "text"), ...otherLanes],
