@@ -27,10 +27,12 @@ CREATE TABLE IF NOT EXISTS p_show_characters (
   name VARCHAR(150) NOT NULL COMMENT 'Current display name.',
   description VARCHAR(2000) NULL COMMENT 'User-written description.',
   icon_file_id BIGINT UNSIGNED NULL COMMENT 'Optional icon in Files. Retained render jobs snapshot the asset.',
-  aliases_json LONGTEXT NOT NULL CHECK (JSON_VALID(aliases_json)) COMMENT 'Alternate names.',
-  archived TINYINT UNSIGNED NOT NULL DEFAULT 0 CHECK (archived IN (0,1)) COMMENT 'Hidden from new casts and retained for saved scripts.',
+  aliases_json LONGTEXT NOT NULL COMMENT 'Alternate names.',
+  archived TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Hidden from new casts and retained for saved scripts.',
   revision INT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'Optimistic concurrency version.',
   PRIMARY KEY (person_id, entry_key),
+  CONSTRAINT show_characters_aliases_json_check CHECK (JSON_VALID(aliases_json)),
+  CONSTRAINT show_characters_archived_check CHECK (archived IN (0, 1)),
   CONSTRAINT show_characters_icon_fk FOREIGN KEY (person_id, icon_file_id) REFERENCES p_files (person_id, file_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Reusable show characters.';
 
@@ -40,10 +42,12 @@ CREATE TABLE IF NOT EXISTS p_show_languages (
   name VARCHAR(150) NOT NULL COMMENT 'Current display name.',
   description VARCHAR(2000) NULL COMMENT 'User-written description.',
   icon_file_id BIGINT UNSIGNED NULL COMMENT 'Optional icon in Files. Retained render jobs snapshot the asset.',
-  aliases_json LONGTEXT NOT NULL CHECK (JSON_VALID(aliases_json)) COMMENT 'Alternate names.',
-  archived TINYINT UNSIGNED NOT NULL DEFAULT 0 CHECK (archived IN (0,1)) COMMENT 'Hidden from new casts and retained for saved scripts.',
+  aliases_json LONGTEXT NOT NULL COMMENT 'Alternate names.',
+  archived TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Hidden from new casts and retained for saved scripts.',
   revision INT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'Optimistic concurrency version.',
   PRIMARY KEY (person_id, entry_key),
+  CONSTRAINT show_languages_aliases_json_check CHECK (JSON_VALID(aliases_json)),
+  CONSTRAINT show_languages_archived_check CHECK (archived IN (0, 1)),
   CONSTRAINT show_languages_icon_fk FOREIGN KEY (person_id, icon_file_id) REFERENCES p_files (person_id, file_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Reusable show languages.';
 
@@ -53,10 +57,12 @@ CREATE TABLE IF NOT EXISTS p_show_channels (
   name VARCHAR(150) NOT NULL COMMENT 'Current display name.',
   description VARCHAR(2000) NULL COMMENT 'User-written description.',
   icon_file_id BIGINT UNSIGNED NULL COMMENT 'Optional icon in Files. Retained render jobs snapshot the asset.',
-  aliases_json LONGTEXT NOT NULL CHECK (JSON_VALID(aliases_json)) COMMENT 'Alternate names.',
-  archived TINYINT UNSIGNED NOT NULL DEFAULT 0 CHECK (archived IN (0,1)) COMMENT 'Hidden from new casts and retained for saved scripts.',
+  aliases_json LONGTEXT NOT NULL COMMENT 'Alternate names.',
+  archived TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Hidden from new casts and retained for saved scripts.',
   revision INT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'Optimistic concurrency version.',
   PRIMARY KEY (person_id, entry_key),
+  CONSTRAINT show_channels_aliases_json_check CHECK (JSON_VALID(aliases_json)),
+  CONSTRAINT show_channels_archived_check CHECK (archived IN (0, 1)),
   CONSTRAINT show_channels_icon_fk FOREIGN KEY (person_id, icon_file_id) REFERENCES p_files (person_id, file_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Reusable show channels.';
 
@@ -65,9 +71,10 @@ CREATE TABLE IF NOT EXISTS p_show_scripts (
   content_id BIGINT UNSIGNED NOT NULL COMMENT 'Stable Library item this script tells the story of.',
   revision INT UNSIGNED NOT NULL COMMENT 'Immutable revision number scoped to the Library item.',
   title VARCHAR(255) NOT NULL COMMENT 'Library title at the time of editing.',
-  script_json LONGTEXT NOT NULL CHECK (JSON_VALID(script_json)) COMMENT 'Versioned six-field lines and script settings in elapsed milliseconds.',
+  script_json LONGTEXT NOT NULL COMMENT 'Versioned six-field lines and script settings in elapsed milliseconds.',
   created_at_utc DATETIME(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3)) COMMENT 'UTC time this revision was saved.',
   PRIMARY KEY (person_id, content_id, revision),
+  CONSTRAINT show_scripts_script_json_check CHECK (JSON_VALID(script_json)),
   CONSTRAINT show_scripts_item_fk FOREIGN KEY (person_id, content_id) REFERENCES p_content_items (person_id, content_id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Immutable Director storytelling scripts.';
 
