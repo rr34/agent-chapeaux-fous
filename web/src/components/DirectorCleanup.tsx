@@ -471,8 +471,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
     const range = main && duration > 0 ? [0, duration] as Range : mediaCoverage(file);
     const name = file.title || file.filename || `File #${file.fileId}`;
     const timing = main || file.sourceOffsetMs != null ? "Duration unknown" : "Awaiting alignment";
-    const method = kind === "face" || kind === "screen" ? file.uploadedVideo ? "upload" : "generate"
-      : file.role === "export" && !kind ? "generate" : sourceMethod(kind);
+    const method = kind === "face" || kind === "screen" ? file.uploadedVideo ? "upload" : "generate" : sourceMethod(kind);
     addLane(kind, { key: `file:${file.fileId}`, label: kind ? laneLabels[kind] : name,
       fileId: file.fileId, uploadKind: kind ? sourceUploads[kind] : file.role === "keyboard_capture" ? "keyboard" : undefined,
       detail: [kind && name, main && "Master clock", !range && timing].filter(Boolean).join(" · "), ranges: range ? [range] : [] }, method);

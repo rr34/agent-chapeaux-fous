@@ -365,7 +365,12 @@ export function CodingSessionEditor({ content, initialPositionMs }: { content: D
   }, [recording]);
 
   const distinctFiles = new Map<number, DirectorFile>();
+  const exportFiles: DirectorFile[] = [];
   for (const file of files) {
+    if (file.role === "export") {
+      exportFiles.push(file);
+      continue;
+    }
     const previous = distinctFiles.get(file.fileId);
     if (!previous || (previous.role !== "face_crop" && file.role !== "primary")) distinctFiles.set(file.fileId, file);
   }
@@ -534,7 +539,7 @@ export function CodingSessionEditor({ content, initialPositionMs }: { content: D
         </div>;
       })}
     </section>}
-    <DirectorPlan gpuRunning={gpuRunning} contentId={contentId} recordingId={attachedId} tracks={tracks} files={attachedFiles}
+    <DirectorPlan gpuRunning={gpuRunning} contentId={contentId} recordingId={attachedId} tracks={tracks} files={attachedFiles} exportFiles={exportFiles}
       initialPositionMs={attachedId === content.primaryFileId ? initialPositionMs : undefined}
       keyboardSyncJobs={keyboardSyncJobs} screenOcrJobs={screenOcrJobs} videoActivity={videoActivity}
       sources={{ controls: sourceControls, onUpload: openUpload, actions: sourceActions, search: matches,

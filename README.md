@@ -2092,7 +2092,9 @@ renders the extruded words on a transparent canvas and adds the aligned
 normalized audio without re-encoding the ProRes stream. The worker verifies
 the video alpha and audio streams before uploading. Director records the
 analysis job, source range, and transcript revision, then links the MOV and
-matching clips to the same Library item as exports.
+matching clips to the same Library item as exports. Download attached exports
+under **Generated downloads** at the bottom of **Use in video**. Full-length
+crops and extracted audio remain in the parallel source timeline for alignment.
 
 See [RunPod worker deployment](#runpod-worker-deployment) for the publish
 command. Remote frame previews use `GET` from the Agent web origin in the

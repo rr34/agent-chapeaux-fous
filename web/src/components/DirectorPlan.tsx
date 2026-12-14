@@ -18,8 +18,9 @@ type Plan = { plan: { clips?: ClipDraft[]; studio?: Studio } | null; version: st
 const empty: Studio = { orientation: "landscape", opening: "", credits: "", hook: "", trackIds: [] };
 const noDetachedTracks: number[] = [];
 
-export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files, keyboardSyncJobs, screenOcrJobs, videoActivity, syncTrackId, sources, extraction, gpu, onTracksSaved, deletedTrackId, detachedSource, sourceRevision, initialPositionMs }: {
-  gpuRunning: boolean; contentId: number; recordingId: number | null; tracks: DirectorTrack[]; files: TimelineFile[]; keyboardSyncJobs: KeyboardSyncJobs;
+export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files, exportFiles, keyboardSyncJobs, screenOcrJobs, videoActivity, syncTrackId, sources, extraction, gpu, onTracksSaved, deletedTrackId, detachedSource, sourceRevision, initialPositionMs }: {
+  gpuRunning: boolean; contentId: number; recordingId: number | null; tracks: DirectorTrack[]; files: TimelineFile[];
+  exportFiles: TimelineFile[]; keyboardSyncJobs: KeyboardSyncJobs;
   videoActivity: VideoActivity[];
   sourceRevision: number;
   initialPositionMs?: number;
@@ -53,8 +54,10 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
     if (kind === "screen_ocr") continue;
     outputOptions.set(`track:${id}`, { id, label, kind: "Metadata", field: "trackIds" });
   }
+  const exportedFileIds = new Set(exportFiles.map(({ fileId }) => fileId));
+  const outputFileIds = (studio.outputFileIds ?? []).filter((id) => outputOptions.has(`file:${id}`) || !exportedFileIds.has(id));
   const selectedKeys = new Set([
-    ...(studio.outputFileIds ?? []).map((id) => `file:${id}`),
+    ...outputFileIds.map((id) => `file:${id}`),
     ...studio.trackIds.map((id) => `track:${id}`),
   ]);
   const selectedOutputs = [...selectedKeys].flatMap((key) => {
@@ -101,7 +104,7 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
         method: "PUT", body: JSON.stringify({ version: data.version, studio: {
           orientation: studio.orientation, opening: studio.opening, credits: studio.credits, hook: studio.hook,
           trackIds: studio.trackIds,
-          outputFileIds: studio.outputFileIds ?? [],
+          outputFileIds,
         } }),
       });
       setData(result);
@@ -127,7 +130,7 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
       initialPositionMs={initialPositionMs}
       files={files} tracks={tracks} jobList={keyboardSyncJobs} screenOcrJobs={screenOcrJobs} videoActivity={videoActivity} timelineHost={timelineHost}
       shortHost={shortHost} renderHost={renderHost} videoType={videoType} setVideoType={setVideoType}
-      orientation={studio.orientation} outputFileIds={studio.outputFileIds ?? []} settingsBusy={!loaded || busy}
+      orientation={studio.orientation} outputFileIds={outputFileIds} settingsBusy={!loaded || busy}
       sources={sources} extraction={extraction} gpu={gpu}
       keyboardId={syncTrackId} saved={data.plan?.studio}
       busy={busy} onSave={saveCleanup} onTracksSaved={onTracksSaved}
@@ -208,6 +211,14 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
       {message && <p className="object-editor-note" role="status">{message}</p>}
       {(failure || error != null) && <p className="inline-error" role="alert">{failure || String(error)}</p>}
       <div className="director-operation" ref={setRenderHost} />
+      {exportFiles.length > 0 && <>
+        <h3>Generated downloads</h3>
+        <ul className="director-analysis-options">
+          {exportFiles.map(({ fileId, title, filename }) => <li key={fileId}>
+            <a href={`/api/files/${fileId}/download`}>{title || filename || `File #${fileId}`}</a>
+          </li>)}
+        </ul>
+      </>}
     </section>
   </>;
 }
