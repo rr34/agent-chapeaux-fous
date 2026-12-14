@@ -12,7 +12,7 @@ import { AccountScreen, CorrespondenceScreen, MusicScreen, useWebMusicPlayer } f
 import AuthApp from "./AuthApp";
 import { SectionFilter } from "./components/SectionFilter";
 import { LibraryPassageSearch } from "./components/LibraryPassageSearch";
-import { LibraryTagDescriptions, type LibraryTag } from "./components/LibraryTagDescriptions";
+import { LibraryTagEditor, type LibraryTag } from "./components/LibraryTagEditor";
 import { formatDirectorTime, parseDirectorTime } from "./director-time";
 import { loadLibraryVideoLimits, saveLibraryVideoLimits, validLibraryVideoLimits, type LibraryVideoLength } from "./library-video-length";
 import { CodingSessionEditor, type DirectorContent } from "./components/CodingSessionEditor";
@@ -2184,6 +2184,7 @@ function LibraryScreen({ selectedTag, openDirector }: { selectedTag: string; ope
   const [lengthError, setLengthError] = useState("");
   const [addingContent, setAddingContent] = useState(false);
   const [addingGroup, setAddingGroup] = useState(false);
+  const [tagEditor, setTagEditor] = useState<"add" | "edit" | null>(null);
   const [editingContent, setEditingContent] = useState<Entity | null>(null);
   const [editingGroup, setEditingGroup] = useState<EditableGroup | null>(null);
   const [sequenceError, setSequenceError] = useState("");
@@ -2303,15 +2304,23 @@ function LibraryScreen({ selectedTag, openDirector }: { selectedTag: string; ope
         <button className="button" type="button" onClick={() => setAddingContent(true)}>Add content</button>
       </div>
     </>} />
-    <SectionFilter query={filterQuery} onChange={setFilterQuery} onSearch={searchLibrary} searching={loading} count={visibleContent.length} noun="item" />
-    <LibraryTagDescriptions tags={tagOptions} onTagsChanged={reloadTags} />
+    <SectionFilter query={filterQuery} onChange={setFilterQuery} onSearch={searchLibrary} searching={loading} count={visibleContent.length} noun="item"
+      controls={<div className="library-tag-controls">
+        <label className="section-filter-field">Tag<select aria-label="Tag" value={selectedTag} onChange={(event) => { location.hash = libraryTagHref(event.target.value); }}>
+          <option value="">All tags</option>
+          {selectedTag && !tagOptions.some(({ slug }) => slug === selectedTag) && <option value={selectedTag}>{selectedTag}</option>}
+          {tagOptions.map(({ slug, label }) => <option key={slug} value={slug}>{label}</option>)}
+        </select></label>
+        <div className="library-tag-actions">
+          <button className="button button--quiet" type="button" onClick={() => setTagEditor("add")}>Add tag</button>
+          <button className="button button--quiet" type="button" disabled={!tagOptions.length}
+            onClick={() => setTagEditor("edit")}>Edit tag descriptions</button>
+        </div>
+      </div>} />
+    {tagEditor && <LibraryTagEditor mode={tagEditor} tags={tagOptions} selectedTag={selectedTag}
+      onTagsChanged={reloadTags} onClose={() => setTagEditor(null)} />}
     <LibraryPassageSearch tags={tagOptions} groupId={selectedGroupId === "all" ? null : Number(selectedGroupId)} />
     <div className="director-actions">
-      <label>Tag<select aria-label="Tag" value={selectedTag} onChange={(event) => { location.hash = libraryTagHref(event.target.value); }}>
-        <option value="">All tags</option>
-        {selectedTag && !tagOptions.some(({ slug }) => slug === selectedTag) && <option value={selectedTag}>{selectedTag}</option>}
-        {tagOptions.map(({ slug, label }) => <option key={slug} value={slug}>{label}</option>)}
-      </select></label>
       <label>Video length<select aria-label="Video length" value={videoLength} onChange={(event) => setVideoLength(event.target.value as LibraryVideoLength)}>
         <option value="all">All lengths</option>
         <option value="short">Short · under {formatDirectorTime(videoLimits.mediumStartsMs)}</option>

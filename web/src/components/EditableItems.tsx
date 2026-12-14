@@ -19,7 +19,7 @@ import { HandleInput } from "./HandleInput";
 
 type Changed = () => void | Promise<void>;
 
-function EditorFrame({ title, onClose, children }: {
+export function EditorFrame({ title, onClose, children }: {
   title: string;
   onClose: () => void;
   children: ReactNode;

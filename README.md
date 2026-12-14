@@ -1594,9 +1594,10 @@ Video items can open in Director before they have an attached recording.
 An item can use multiple reusable Library tags across groups. Users can edit
 tags in the item editor and filter by tag and group together. Click a tag on a
 Library item to filter by that tag. Tag names are normalized for reuse within
-one account. The existing content batch update
-tool accepts specific tag additions and removals. Choose **Edit tag descriptions**
-on the Library page to update the description of an existing tag.
+one account. The existing content batch update tool accepts specific tag
+additions and removals. Use **Add tag** beside the tag filter to create a
+reusable tag with an optional description. **Edit tag descriptions** opens the
+selected tag when a tag filter is active.
 
 **Find transcript passages** searches the working text of timed speech
 tracks on original Library recordings. An editable match-tag description

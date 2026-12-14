@@ -189,6 +189,11 @@ function contactMethods(value, resolveTimeV3Handle = null) {
   });
 }
 
+function tagSlug(label) {
+  return label.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "");
+}
+
 function normalizedTags(value) {
   if (value == null) return null;
   if (!Array.isArray(value) || value.length > 50) {
@@ -198,8 +203,7 @@ function normalizedTags(value) {
   const seen = new Set();
   for (const [index, valueItem] of value.entries()) {
     const label = requiredText(valueItem, `tags[${index}]`, 100);
-    const slug = label.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase()
-      .replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "");
+    const slug = tagSlug(label);
     if (!slug) throw new OrganizerInputError(`tags[${index}] must contain a letter or number.`);
     if (seen.has(slug)) continue;
     seen.add(slug);
@@ -3399,6 +3403,29 @@ export class OrganizerStore {
 
   listContentTags() {
     return this.database.prepare("SELECT slug, label, description FROM content_tags ORDER BY slug").all();
+  }
+
+  createContentTag(input) {
+    const label = requiredText(input?.label, "Tag name", 100);
+    const slug = tagSlug(label);
+    if (!slug) throw new OrganizerInputError("The tag name must contain a letter or number.");
+    if ([...slug].length > 255) throw new OrganizerInputError("Choose a shorter tag name.");
+    const description = optionalText(input?.description, "Tag description", 2000);
+    const database = this.database;
+    database.exec("START TRANSACTION");
+    try {
+      const { lastInsertRowid } = database.prepare(`
+        INSERT INTO content_tags (slug, label, description) VALUES (?, ?, ?)
+      `).run(slug, label, description);
+      this.#activity({ eventType: "content.tag_created", status: "complete", name: "Library tag created",
+        subjectType: "content_tag", subjectId: lastInsertRowid, contentText: label, payload: { slug } });
+      database.exec("COMMIT");
+      return { slug, label, description };
+    } catch (error) {
+      database.exec("ROLLBACK");
+      if (error?.code === "ER_DUP_ENTRY") throw new OrganizerInputError("A Library tag with that name already exists.", 409);
+      throw error;
+    }
   }
 
   updateContentTagDescription(slug, input) {

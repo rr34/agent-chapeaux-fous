@@ -1734,6 +1734,11 @@ const server = http.createServer(async (request, response) => {
       sendJson(response, 200, { tags: organizer.listContentTags() });
       return;
     }
+    if (request.method === "POST" && url.pathname === "/api/content-tags") {
+      requireRequestOrigin(request, new URL(config.publicUrl).origin);
+      sendJson(response, 201, { tag: organizer.createContentTag(await readJson(request, 16_384)) });
+      return;
+    }
     const contentTagDescription = /^\/api\/content-tags\/([^/]+)$/u.exec(url.pathname);
     if (request.method === "PATCH" && contentTagDescription) {
       requireRequestOrigin(request, new URL(config.publicUrl).origin);

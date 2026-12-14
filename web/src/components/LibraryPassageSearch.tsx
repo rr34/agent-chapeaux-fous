@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { api } from "../api";
 import { formatDirectorTime } from "../director-time";
-import type { LibraryTag } from "./LibraryTagDescriptions";
+import type { LibraryTag } from "./LibraryTagEditor";
 
 type Passage = {
   contentId: number; trackId: number; startMs: number; directorPath: string;
