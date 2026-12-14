@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { normalizeCaptionRender, normalizeSessionRender } from "../video/src/session-render-worker.mjs";
+import { captionOverlayScale, defaultNarrationHighlight } from "../video/src/session-remotion/narration-settings.mjs";
 import { recordedNarrationPhrases } from "../video/src/session-remotion/narration-timing.mjs";
 import { keyboardClockMapping, lastCueAt, sessionFrames } from "../video/src/session-timeline.mjs";
 import {
@@ -69,6 +70,16 @@ test("caption overlays start at zero and cover the selection without production 
   assert.throws(() => normalizeCaptionRender({ ...v2, guitarString: { spacing: "unknown" } }), /fixed spacing/);
   assert.throws(() => normalizeCaptionRender({ ...manifest, durationMs: 480_001 }), /480000/);
   assert.throws(() => normalizeCaptionRender({ ...manifest, captionStyle: "future" }), /Unknown caption style/);
+});
+
+test("Narration 2 overlays validate the highlight and render at twice the base dimensions", () => {
+  const manifest = { captionStyle: "narration-2", durationMs: 1000, orientation: "landscape",
+    captions: [{ startMs: 0, endMs: 750, text: "Word" }] };
+  assert.equal(normalizeCaptionRender(manifest).highlightColor, defaultNarrationHighlight);
+  assert.equal(normalizeCaptionRender({ ...manifest, highlightColor: "#22BBEE" }).highlightColor, "#22bbee");
+  assert.throws(() => normalizeCaptionRender({ ...manifest, highlightColor: "gold" }), /highlight color/);
+  assert.equal(captionOverlayScale("narration-2"), 2);
+  assert.equal(captionOverlayScale("narration-1"), 1);
 });
 
 test("Narration 1 groups timed words into phrases and breaks at longer pauses", () => {

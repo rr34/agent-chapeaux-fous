@@ -1,7 +1,10 @@
+import { escapeStoryMarkup, storyMessagePresentation, validateStoryAudioRanges } from "../video/src/session-remotion/story-emphasis.mjs";
+import { hasInteractionCard, storyCaptionStyles, storyCardMs } from "../video/src/session-remotion/story-caption-spec.mjs";
+import { normalizeNarrationHighlight } from "../video/src/session-remotion/narration-settings.mjs";
 import { alignTimedWordsToDisplay } from "../video/src/word-timing.mjs";
 
 export const registryKinds = ["characters", "languages", "channels"];
-export const captionTypes = ["opening", "credits", "narration-1", "interaction", "message"];
+export const captionTypes = Object.keys(storyCaptionStyles);
 export const defaultMarkTypes = [
   { id: "beat", name: "Beat", key: "f" },
   { id: "hard", name: "Hard beat", key: "j" },
@@ -12,11 +15,10 @@ export const defaultMarkTypes = [
 const entryKey = /^[a-z0-9][a-z0-9_-]{0,99}$/u;
 const markId = /^[a-z0-9-]{1,60}$/u;
 const musicLimit = 86_400_000;
-const storyLimit = 480_000;
 const builtIn = {
-  characters: { narrator: "Narrator", viewer: "Viewer" },
-  languages: { english: "English" },
-  channels: { title_card: "Title card", credits: "Credits", narration: "Narration", introduction: "Introduction" },
+  characters: { narrator: "Narrator", viewer: "Viewer", unidentified: "Unidentified participant" },
+  languages: { english: "English", unspecified_language: "Unspecified language" },
+  channels: { title_card: "Title card", credits: "Credits", narration: "Narration", introduction: "Introduction", unspecified_channel: "Unspecified channel" },
 };
 
 export function storyError(message, statusCode = 400) {
@@ -94,19 +96,24 @@ export function captionFor(line) {
 }
 
 export function validateStory(input) {
-  if (!Array.isArray(input?.lines) || !input.lines.length || input.lines.length > 500) {
-    throw storyError("Enter between 1 and 500 script lines.");
-  }
-  const durationMs = integer(input.durationMs, 500, storyLimit, "Runtime");
+  if (!Array.isArray(input?.lines) || !input.lines.length) throw storyError("Enter at least one script line.");
+  const durationMs = integer(input.durationMs, 500, Number.MAX_SAFE_INTEGER, "Runtime");
   let prior = -34;
   const lines = input.lines.map((line) => {
-    if (!line || Object.keys(line).some((field) => !["timestamp", "X", "M", "Y", "L", "C", "caption"].includes(field))
-      || (line.caption != null && !captionTypes.includes(line.caption))) throw storyError("Use the six script fields and an optional supported caption.");
+    if (!line || Object.keys(line).some((field) => !["timestamp", "X", "M", "Y", "L", "C", "caption", "highlight", "highlights", "audioRanges"].includes(field))
+      || (line.caption != null && !captionTypes.includes(line.caption))) throw storyError("Use the six script fields and supported caption styles.");
+    if (line.highlight != null && typeof line.highlight !== "boolean") throw storyError("Use a boolean highlight for a whole beat.");
     const timestamp = integer(line.timestamp, 0, durationMs - 250, "Script timestamp");
     if (timestamp - prior < 34) throw storyError("Script lines must be at least 34 ms apart.");
     prior = timestamp;
-    return { timestamp, X: key(line.X), M: label(line.M, "a message", 2000), Y: key(line.Y), L: key(line.L), C: key(line.C),
-      ...(line.caption && { caption: line.caption }) };
+    if (typeof line.M !== "string" || !line.M.trim()) throw storyError("Enter a message for each script line.");
+    try {
+      if (!storyMessagePresentation(line).message.trim()) throw new Error("Enter a message for each script line.");
+    } catch (error) { throw storyError(error.message); }
+    return { timestamp, X: key(line.X), M: line.M, Y: key(line.Y), L: key(line.L), C: key(line.C),
+      ...(line.caption && { caption: line.caption }), ...(line.highlight && { highlight: true }),
+      ...(line.highlights?.length && { highlights: line.highlights }),
+      ...(line.audioRanges !== undefined && { audioRanges: line.audioRanges }) };
   });
   if (lines[0].timestamp !== 0) throw storyError("Start the first script line at 0 ms.");
   const orientation = input.orientation ?? "landscape";
@@ -122,12 +129,43 @@ export function validateStory(input) {
     }
     const source = entry.source == null ? null : {
       fileId: integer(entry.source.fileId, 1, Number.MAX_SAFE_INTEGER, "Evidence file ID"),
-      ms: integer(entry.source.ms, 0, musicLimit, "Evidence time"),
+      ms: entry.source.ms === null && entry.source.trackId != null ? null : integer(entry.source.ms, 0, musicLimit, "Evidence time"),
     };
-    if (entry.kind === "observed" && !source) throw storyError("An observed interaction needs a source time and file.");
+    if (entry.kind === "observed" && source?.ms == null) throw storyError("An observed interaction needs a source time and file.");
+    if (source && entry.source.trackId != null) {
+      source.trackId = integer(entry.source.trackId, 1, Number.MAX_SAFE_INTEGER, "Evidence track ID");
+      source.trackRevision = integer(entry.source.trackRevision, 1, Number.MAX_SAFE_INTEGER, "Evidence track revision");
+      if (entry.source.entryId != null) source.entryId = integer(entry.source.entryId, 0, Number.MAX_SAFE_INTEGER, "Keyboard entry ID");
+      if (entry.source.line != null) source.line = integer(entry.source.line, 1, Number.MAX_SAFE_INTEGER, "Transcript line");
+      if (entry.source.textOffset != null) source.textOffset = integer(entry.source.textOffset, 0, Number.MAX_SAFE_INTEGER, "Keyboard text offset");
+      if (entry.source.endMs != null && source.ms == null) throw storyError("A source range needs a start time.");
+      if (entry.source.endMs != null) source.endMs = integer(entry.source.endMs, source.ms + 34, musicLimit, "Evidence end time");
+    }
     return { timestamp: entry.timestamp, kind: entry.kind, source };
   });
-  return { version: 1, durationMs, orientation, musicFileId, coverMs, lines, evidence: provenance };
+  const sources = new Map(provenance.map(({ timestamp, source }) => [timestamp, source]));
+  for (const line of lines) {
+    const source = sources.get(line.timestamp);
+    const recordedSpeech = captionFor(line) === "guitar-string-v2" && Boolean(source?.trackId)
+      && source.ms != null && source.endMs != null;
+    if (!recordedSpeech && line.audioRanges === undefined) continue;
+    if (!recordedSpeech) throw storyError("Audio ranges apply to a recorded speech line with timed evidence.");
+    try {
+      const { message, audioRanges } = storyMessagePresentation(line, { recordedSpeech });
+      if (audioRanges === undefined) continue;
+      const validated = validateStoryAudioRanges(audioRanges, source.endMs - source.ms, message);
+      if (line.audioRanges !== undefined) line.audioRanges = validated;
+    } catch (error) { throw storyError(error.message); }
+  }
+  let narrationHighlightColor;
+  if (lines.some(({ caption }) => caption === "narration-2")) {
+    try { narrationHighlightColor = normalizeNarrationHighlight(input.narrationHighlightColor); }
+    catch (error) { throw storyError(error.message); }
+  }
+  if (input.alternating != null && typeof input.alternating !== "boolean") throw storyError("Choose whether to show interaction cards.");
+  return { version: 1, durationMs, orientation, musicFileId, coverMs, lines, evidence: provenance,
+    ...(input.alternating && { alternating: true }),
+    ...(narrationHighlightColor && { narrationHighlightColor }) };
 }
 
 export function alignStoryCuts(lines, marks, durationMs, { windowMs = 350, minimumMs = 450, narrationMs = [] } = {}) {
@@ -318,11 +356,20 @@ export class DirectorStory {
       if (story.musicFileId) this.music(id, story.musicFileId);
       const evidenceSources = story.evidence.some(({ source }) => source)
         ? new Map(this.organizer.directorFiles(id).map((file) => [file.fileId, file])) : new Map();
+      const evidenceTracks = new Map();
       for (const { source } of story.evidence) {
         if (!source) continue;
         const file = evidenceSources.get(source.fileId);
-        if (!file || (file.durationMs != null && source.ms > file.durationMs)) {
+        if (!file || (file.durationMs != null && (source.endMs ?? source.ms) > file.durationMs)) {
           throw storyError("Evidence must point to a time within an attached source file.");
+        }
+        if (source.trackId) {
+          if (!evidenceTracks.has(source.trackId)) evidenceTracks.set(source.trackId, this.tracks.read(id, source.trackId));
+          const track = evidenceTracks.get(source.trackId);
+          if (track.revision !== source.trackRevision) throw storyError("An evidence track changed. Refresh the recording draft.", 409);
+          if (source.endMs != null && (track.kind !== "speech" || track.fileId !== source.fileId)) {
+            throw storyError("Speech ranges must refer to the original audio used by the timed transcript.");
+          }
         }
       }
       this.database.prepare("INSERT INTO show_scripts (content_id, revision, title, script_json) VALUES (?, ?, ?, ?)")
@@ -343,7 +390,7 @@ export class DirectorStory {
     const lines = [];
     let timestamp = 0;
     function add(M, C, X = "narrator") {
-      lines.push({ timestamp, X, M, Y: "viewer", L: "english", C });
+      lines.push({ timestamp, X, M: escapeStoryMarkup(M), Y: "viewer", L: "english", C });
       timestamp += Math.max(2400, Math.ceil(M.split(/\s+/u).length * 405) + 800);
     }
     add(content.title.slice(0, 255), "title_card");
@@ -363,7 +410,11 @@ export class DirectorStory {
       cuts, missing, musicTrackId: music?.trackId ?? null, musicRevision: music?.revision || null,
       scenes: story.lines.map((line, index) => {
         const resolve = (kind, id) => references[kind].find((entry) => entry.id === id);
-        return { line, caption: captionFor(line), startMs: cuts[index], endMs: cuts[index + 1] ?? story.durationMs,
+        const caption = story.alternating && captionFor(line) === "interaction" ? "message" : captionFor(line);
+        const startMs = cuts[index];
+        const endMs = cuts[index + 1] ?? story.durationMs;
+        return { line, caption, startMs, endMs, cardMs: hasInteractionCard(story.alternating, caption)
+          ? Math.max(0, Math.min(storyCardMs, endMs - startMs - 250)) : 0,
           sender: resolve("characters", line.X), receiver: resolve("characters", line.Y),
           language: resolve("languages", line.L), channel: resolve("channels", line.C) };
       }),

@@ -1,0 +1,1 @@
+export const defaultNarrationHighlight: string;

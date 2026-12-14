@@ -1,3 +1,4 @@
+import { draftRecordedStory, recordedStoryPacket, storyEditorPrompt } from "./director-recorded-story.mjs";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import fsp from "node:fs/promises";
 import http from "node:http";
@@ -2239,7 +2240,7 @@ const server = http.createServer(async (request, response) => {
       sendJson(response, 200, { revision: track.revision, placements });
       return;
     }
-    const storyRoute = /^\/api\/content-items\/(\d+)\/story(?:\/(cast|preview|registry|marks\/(\d+)))?$/u.exec(url.pathname);
+    const storyRoute = /^\/api\/content-items\/(\d+)\/story(?:\/(cast|recorded-draft|editing-prompt|preview|registry|marks\/(\d+)))?$/u.exec(url.pathname);
     if (storyRoute && ["GET", "PUT", "POST"].includes(request.method)) {
       if (request.timev3Auth?.person.experience !== "full") throw storyError("Agent Director requires a full web account.", 403);
       const content = organizer.directorContent(storyRoute[1]);
@@ -2254,6 +2255,11 @@ const server = http.createServer(async (request, response) => {
         result = directorStory.updateRegistry(input?.kind, input?.entries);
       } else if (action === "cast" && request.method === "POST") {
         result = { draft: directorStory.castDraft(content, await readJson(request, 64 * 1024)) };
+      } else if (["recorded-draft", "editing-prompt"].includes(action) && request.method === "POST") {
+        const input = (await readJson(request, 8192)) ?? {};
+        const packet = recordedStoryPacket(content, directorStory, input);
+        result = action === "editing-prompt" ? { prompt: storyEditorPrompt(packet, input), notices: packet.notices }
+          : draftRecordedStory(packet, input);
       } else if (action === "preview" && request.method === "GET") {
         const saved = directorStory.latest(content.id);
         result = { preview: saved && directorStory.preview(content.id, saved) };

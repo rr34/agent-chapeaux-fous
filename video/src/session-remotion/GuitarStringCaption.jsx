@@ -213,7 +213,7 @@ function createScene(canvas, width, height, wordsOnly) {
     shards.instanceMatrix.needsUpdate = true;
   }
 
-  function draw(words, timeMs, audioAt, wordAt, fixedSpacing, fontScale) {
+  function draw(words, timeMs, audioAt, wordAt, fixedSpacing, fontScale, highlighted) {
     const audio = audioAt(timeMs);
     const [energy, , , onset] = audio;
     const active = new Set(words.map(({ index }) => index));
@@ -252,7 +252,8 @@ function createScene(canvas, width, height, wordsOnly) {
         wave.phase.value = timeMs / 1600 + word.index * 0.09;
         wave.trail.value = mix;
         wave.motion.value.set(...guitarStringSurfaceMotion(word, timeMs, audio));
-        color.copy(white);
+        if (highlighted(word.index)) color.setHex(0xffd778);
+        else color.copy(white);
       } else {
         color.setHex(rgb[word.index % rgb.length]).lerp(white, mix);
       }
@@ -297,7 +298,8 @@ export function GuitarStringWords({ input, frame, width, height, fps, wordsOnly 
     const timeMs = frame * 1000 / fps;
     scene.current.draw(guitarStringWordsAt(captions, timeMs, landings), timeMs,
       (at) => captionAudioAt(audioFeatures, at, fps),
-      (index, at) => guitarStringWordAt(captions, index, at, landings), fixedSpacing, fontScale);
+      (index, at) => guitarStringWordAt(captions, index, at, landings), fixedSpacing, fontScale,
+      (index) => captions[index]?.emphasized);
   }, [captions, audioFeatures, frame, width, height, fps, wordsOnly, landings, fixedSpacing, fontScale]);
   return <canvas ref={canvas} style={{ display: "block", width: "100%", height: "100%" }} />;
 }

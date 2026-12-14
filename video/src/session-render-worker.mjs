@@ -1,3 +1,5 @@
+import { storyCaptionStyles } from "./session-remotion/story-caption-spec.mjs";
+import { captionOverlayScale, normalizeNarrationHighlight } from "./session-remotion/narration-settings.mjs";
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -142,15 +144,16 @@ async function speechLevels(source, input, ffmpeg) {
 }
 
 export function normalizeCaptionRender(manifest) {
-  if (!["cartoonish", "guitar-string", "guitar-string-v2", "narration-1"].includes(manifest.captionStyle)) throw new Error("Unknown caption style.");
+  if (!["cartoonish", "guitar-string", "guitar-string-v2", "narration-1", "narration-2"].includes(manifest.captionStyle)) throw new Error("Unknown caption style.");
   const durationMs = millisecond(manifest.durationMs, "Caption duration", 1000, 480_000);
   const input = normalizeSessionRender({
     title: "Captions", style: "speech-3d", orientation: manifest.orientation,
     openingMs: 0, creditsMs: 0, captions: manifest.captions, audioFeatures: manifest.audioFeatures,
   }, durationMs);
   if (!input.captions.length) throw new Error("The selected range has no timed words.");
-  return { ...input, captionStyle: manifest.captionStyle, ...(manifest.captionStyle === "guitar-string-v2"
-    && { guitarString: normalizeGuitarStringSettings(manifest.guitarString) }) };
+  return { ...input, captionStyle: manifest.captionStyle,
+    ...(manifest.captionStyle === "narration-2" && { highlightColor: normalizeNarrationHighlight(manifest.highlightColor) }),
+    ...(manifest.captionStyle === "guitar-string-v2" && { guitarString: normalizeGuitarStringSettings(manifest.guitarString) }) };
 }
 
 async function storyRenderInput(manifest, root) {
@@ -167,22 +170,58 @@ async function storyRenderInput(manifest, root) {
     if (file != null) assets.add(await inputFile(root, file, extensions));
   };
   await staged(render.music, /\.wav$/iu);
-  const scenes = cues(render.scenes, "story scene", 500);
+  if (!Array.isArray(render.scenes)) throw new Error("Invalid story scene list.");
+  const scenes = render.scenes;
   let nextMs = 0;
   for (const scene of scenes) {
-    if (scene.startMs !== nextMs || !["opening", "credits", "narration-1", "interaction", "message"].includes(scene.caption)) {
+    if (scene.startMs !== nextMs || !Object.hasOwn(storyCaptionStyles, scene.caption)) {
       throw new Error("Invalid story scene timeline.");
     }
     nextMs = millisecond(scene.endMs, "Scene end", nextMs + 34, durationMs);
-    if (!label(scene.message, "message", 2000)) throw new Error("Story message is empty.");
+    if (typeof scene.message !== "string" || !scene.message.trim()) throw new Error("Story message is empty.");
+    millisecond(scene.cardMs ?? 0, "Interaction card", 0, scene.endMs - scene.startMs - 34);
     await staged(scene.voice, /\.wav$/iu);
+    const displayMs = scene.endMs - scene.startMs - (scene.cardMs ?? 0);
+    for (const clip of scene.voiceClips ?? []) {
+      millisecond(clip.atMs, "Speech playback start", 0, displayMs - 34);
+      millisecond(clip.durationMs, "Speech playback duration", 34, displayMs - clip.atMs);
+      await staged(clip.file, /\.wav$/iu);
+    }
     for (const entry of [scene.sender, scene.receiver, scene.language, scene.channel]) {
       if (!label(entry?.name, "registry name", 150)) throw new Error("Missing story registry name.");
       await staged(entry.icon, /\.(svg|png|jpe?g|webp)$/iu);
     }
   }
   if (nextMs !== durationMs) throw new Error("Story scenes must span the runtime.");
-  return { input: render, assets };
+  const input = scenes.some(({ caption }) => caption === "narration-2")
+    ? { ...render, highlightColor: normalizeNarrationHighlight(render.highlightColor) } : render;
+  return { input, assets };
+}
+
+function keyboardClickWav() {
+  const samples = 2400;
+  const rate = 48000;
+  const bytes = Buffer.alloc(44 + samples * 2);
+  bytes.write("RIFF", 0);
+  bytes.writeUInt32LE(bytes.length - 8, 4);
+  bytes.write("WAVEfmt ", 8);
+  bytes.writeUInt32LE(16, 16);
+  bytes.writeUInt16LE(1, 20);
+  bytes.writeUInt16LE(1, 22);
+  bytes.writeUInt32LE(rate, 24);
+  bytes.writeUInt32LE(rate * 2, 28);
+  bytes.writeUInt16LE(2, 32);
+  bytes.writeUInt16LE(16, 34);
+  bytes.write("data", 36);
+  bytes.writeUInt32LE(samples * 2, 40);
+  let seed = 741;
+  for (let i = 0; i < samples; i++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const time = i / rate;
+    const signal = (seed / 0xffffffff - .5) * .55 + Math.sin(time * Math.PI * 2 * 860) * .22;
+    bytes.writeInt16LE(Math.round(18000 * signal * Math.exp(-time * 140)), 44 + i * 2);
+  }
+  return bytes;
 }
 
 export async function runContainerJob({ manifest, inputDirectory, outputDirectory, browserExecutable, ffprobe, ffmpeg = "ffmpeg" }) {
@@ -244,6 +283,10 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
     for (const filename of filenames) {
       await fs.copyFile(filename, path.join(publicDirectory, path.basename(filename)));
     }
+    if (story && input.scenes.some(({ caption }) => caption === "rgb-typing")) {
+      input.keyboardClick = "director-keyboard-click.wav";
+      await fs.writeFile(path.join(publicDirectory, input.keyboardClick), keyboardClickWav());
+    }
     const inputProps = { input, fps };
     const selection = { serveUrl, inputProps, browserExecutable, logLevel: "warn" };
     if (!captionsOnly && !story) {
@@ -252,7 +295,9 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
       if (input.coverOnly) return { ...media, cover: "cover.png" };
     }
 
-    const usesWebGl = input.style === "speech-3d" && input.captionStyle !== "narration-1";
+    const usesWebGl = input.style === "speech-3d" && !["narration-1", "narration-2"].includes(input.captionStyle)
+      || story && input.scenes.some(({ caption }) => caption === "guitar-string-v2");
+    const scale = captionsOnly ? captionOverlayScale(input.captionStyle) : 1;
     const renderOptions = usesWebGl
       ? { ...selection, chromiumOptions: { gl: "swangle" }, concurrency: 2 }
       : selection;
@@ -266,7 +311,13 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
     const frameRange = story && input.range ? [
       Math.round(input.range.startMs * fps / 1000), Math.round(input.range.endMs * fps / 1000) - 1,
     ] : undefined;
-    await renderMedia({ ...renderOptions, composition, frameRange,
+    // Preserve the source PNG alpha precision and avoid spending the default
+    // ProRes bitrate on the mostly transparent 2× canvas.
+    const highResolutionCaptionEncoding = scale > 1 ? {
+      ffmpegOverride: ({ args }) => args.includes("prores_ks")
+        ? [...args.slice(0, -1), "-alpha_bits", "8", "-bits_per_mb", "192", args.at(-1)] : args,
+    } : {};
+    await renderMedia({ ...renderOptions, ...highResolutionCaptionEncoding, composition, frameRange, scale,
       ...(captionsOnly ? { codec: "prores", proResProfile: "4444", pixelFormat: "yuva444p10le", imageFormat: "png", muted: true }
         : { codec: "h264", audioCodec: "aac" }),
       outputLocation: path.join(output, video),
@@ -279,7 +330,7 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
       },
     });
     return { ...media, ...(!captionsOnly && { cover: "cover.png" }), video, fps,
-      width: composition.width, height: composition.height, durationInFrames: frameRange ? frameRange[1] - frameRange[0] + 1 : composition.durationInFrames,
+      width: composition.width * scale, height: composition.height * scale, durationInFrames: frameRange ? frameRange[1] - frameRange[0] + 1 : composition.durationInFrames,
       ...(!story && { frames: sessionFrames(input, fps) }) };
   } finally {
     await fs.rm(working, { recursive: true, force: true });

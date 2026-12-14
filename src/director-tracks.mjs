@@ -314,6 +314,22 @@ export class DirectorTracks {
     return { tracks: rows.slice(0, 200).map(publicTrack), hasMore: rows.length > 200 };
   }
 
+  *recordingStoryTracks(contentId) {
+    const page = this.database.prepare(`
+      SELECT ${trackColumns} FROM content_metadata_tracks AS track
+      WHERE ${inContent} AND track.analysis_job_id IS NULL
+        AND track.track_kind IN ('speech', 'keyboard', 'chat', 'terminal') AND track.track_id > ?
+      ORDER BY track.track_id LIMIT 100
+    `);
+    let cursor = 0;
+    for (;;) {
+      const rows = page.all(contentId, contentId, cursor);
+      for (const row of rows) yield publicTrack(row);
+      if (rows.length < 100) return;
+      cursor = Number(rows.at(-1).track_id);
+    }
+  }
+
   read(contentId, trackId) {
     const row = this.database.prepare(`
       SELECT ${trackColumns}, original_text, track_json, JSON_VALUE(track.track_json, '$.timingRevision') AS timing_revision

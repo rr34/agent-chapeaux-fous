@@ -6,7 +6,7 @@
 !video/src/session-render-worker.mjs
 !video/src/session-timeline.mjs
 !video/src/session-remotion/
-!video/src/session-remotion/index.jsx
-!video/src/session-remotion/SpeechWords.jsx
-!video/src/session-remotion/GuitarStringCaption.jsx
-!video/src/session-remotion/guitar-string-motion.mjs
+!video/src/session-remotion/*.jsx
+!video/src/session-remotion/*.mjs
+!video/src/session-remotion/fonts/
+!video/src/session-remotion/fonts/*

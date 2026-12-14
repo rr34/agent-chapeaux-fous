@@ -134,7 +134,7 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
       deletedTrackId={deletedTrackId} detachedTrackIds={detachedSource?.trackIds ?? noDetachedTracks} onReload={() => void reload()} />}
     <section className="director-stage director-row-body" aria-labelledby="director-use">
       <h2 id="director-use">Use in video</h2>
-      <DirectorStory key={contentId} contentId={contentId} files={files} />
+      <DirectorStory key={contentId} contentId={contentId} files={files} recordingId={recordingId} />
       {recordingId != null && data && !data.promotedClip && (Boolean(data.plan?.clips?.length) || promotionRecordingId === recordingId) &&
         <DirectorClipDrafts key={recordingId} clips={data.plan?.clips ?? []} busy={busy} onPromote={async (clipId, sequence) => {
           setBusy(true);

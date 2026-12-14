@@ -1665,6 +1665,41 @@ was authored, observed, inferred, or hypothetical and can link to an attached
 source file's own clock. Source timestamps and music timestamps retain their
 original clocks independently of story cuts.
 
+**Download verbose script JSON** writes a single portable document with the
+complete selected recording range, including unplaced material at the end.
+The export preserves long messages and a continuous story timeline without
+splitting it into render jobs. **Download editing prompt with script** embeds
+the same JSON and asks the editor to trim it in place. Load the returned
+script in **Editor’s script JSON**. The eight-minute limit applies when a
+render is submitted, independently of the amount of text shown in a cut.
+
+Put `⟦` and `⟧` around the important text directly inside the message
+(`M`). For example, `⟦return total;⟧` emphasizes a code line. **Code Rain**
+holds marked rows while the rest scrolls quickly. The same pair on a
+recorded-speech line, as in `I checked the logs and ⟦found the cause⟧.`,
+plays the marked words and still captions the whole passage. Other
+captions use the marks for visual emphasis. The brackets are removed
+before matching the transcript, synthesizing speech, or rendering.
+The verbose export doubles literal brackets (`⟦⟦` and `⟧⟧`) to preserve
+them as source text.
+
+Previously saved `highlights` and explicit `audioRanges` remain valid.
+Explicit audio ranges override the default selection from inline marks.
+An empty audio range list makes the passage silent. Without inline marks
+or audio ranges, a recorded-speech line plays its full passage. The
+optional `"highlight": true` still flags an entire beat for review.
+
+With **Show an interaction card before each message**, the MP4 shows sender,
+receiver, language, and channel before cutting to the message. A recorded
+speech line can run the guitar string with the original audio and timed
+transcript words. The first pass uses green Narration 2 for Codex replies.
+**Code Rain** uses real additions from an imported Git patch, such as the
+output of `git log -p` for the recorded session. Colors are decorative.
+**Human Typing · RGB** uses printable keys from the privacy-filtered keyboard
+capture, compresses long gaps into the scene duration, and plays a synthesized
+click when each word finishes. **Linux Terminal** stages the imported terminal
+text in white on black. **Livestream Chat** appears as a planned choice.
+
 Expand an uploaded **Source audio** lane to play and edit **Music marks**.
 Focus the mark keys and use Space for playback and the displayed key for each
 mark type. Each key press inserts a mark at the music file's elapsed
@@ -1676,7 +1711,9 @@ Cuts preserve authored order and narration length. Unused music marks stay
 available for other cuts and scripts.
 
 **Narration 1** shows whole phrases with white text and highlights the active
-word using timed speech. When spoken narration is selected, the server
+word using timed speech. A script line with `"caption": "narration-2"` uses
+extruded Barlow lettering and the script's word highlight color. When spoken
+narration is selected, the server
 generates and transcribes it before staging the job. The final cut can move to
 fit measured speech. The video discloses AI-generated narration. The RunPod
 CPU worker receives the versioned `session.render-story` manifest and signed
@@ -2019,8 +2056,11 @@ Under **Use in video**, choose **Generate captions** or the planned
 **Livestream highlight reel**, which will use the whole current video.
 Caption styles render a ProRes 4444 MOV layer with alpha and normalized
 recording audio from the timeline's **In** and **Out** points. Place the MOV
-above the matching footage at the In point. **Narration 1** shows a whole phrase in white and highlights the active word
-in teal. **Cartoonish First Pass** shows
+above the matching footage at the In point. **Narration 1** shows a whole
+phrase in white and highlights the active word in teal. **Narration 2** uses
+extruded Barlow Semi Condensed ExtraBold and an adjustable **Word highlight
+color**. Its transparent overlay renders at 3240 × 2160 in landscape or
+2160 × 3240 in portrait. **Cartoonish First Pass** shows
 each timed word near the bottom of the frame. **Spinning Guitar String of
 Communication v1** sends the colored words onto a visible string at the
 lower left, then recedes toward the upper right. **v2** sweeps a rainbow

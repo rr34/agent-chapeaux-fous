@@ -1,3 +1,8 @@
+import { alignTimedWordsToDisplay } from "../video/src/word-timing.mjs";
+import { parseStoryMarkup, storyMessagePresentation, storySpeechClock } from "../video/src/session-remotion/story-emphasis.mjs";
+import { resolveStoryAudioRanges, storyKeyboardEntries, storyKeyCues, storySpeechWords } from "./director-recorded-story.mjs";
+import { hasInteractionCard, storyCardMs } from "../video/src/session-remotion/story-caption-spec.mjs";
+import { captionOverlayScale, normalizeNarrationHighlight } from "../video/src/session-remotion/narration-settings.mjs";
 import { alignStoryCuts, storyCaptionTiming } from "./director-story.mjs";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -180,7 +185,7 @@ function publicJob(row, includeActivityRanges = true) {
   if (row.template === shortTemplate) return { ...common, startMs: input.startMs, endMs: input.endMs,
     orientation: input.orientation, trackId: input.trackId, trackRevision: input.trackRevision, outputFileId: outputId,
     analysisJobId: input.analysisJobId ?? null, outputFormat: input.outputFormat ?? "mp4", captionStyle: input.captionStyle ?? "cartoonish",
-    clipOutputs: input.clipOutputs ?? [], ...(input.guitarString && { guitarString: input.guitarString }) };
+    clipOutputs: input.clipOutputs ?? [], ...(input.highlightColor && { highlightColor: input.highlightColor }), ...(input.guitarString && { guitarString: input.guitarString }) };
   if (row.template === screenOcrTemplate) return { ...common, screenFileId: input.screenFileId, sourceOffsetMs: input.sourceOffsetMs,
     result: input.ocr ? { snapshots: input.ocr.snapshots, pages: input.ocr.pages } : null, runpod: input.runpod ?? null };
   if (row.template === harmonyTemplate) return { ...common, startMs: input.startMs, endMs: input.endMs,
@@ -1015,14 +1020,20 @@ export class DirectorExtractions {
   }
 
   async createShort({ requestId, contentId, sourceFileId, trackId, trackRevision, analysisJobId, startMs, endMs, orientation,
-    captionStyle = "cartoonish", outputFileIds = [], guitarString } = {}) {
+    captionStyle = "cartoonish", outputFileIds = [], guitarString, highlightColor } = {}) {
     if (!requestIdPattern.test(requestId ?? "") || ![contentId, sourceFileId, trackId, trackRevision].every((id) => Number.isSafeInteger(id) && id > 0)
       || !Number.isSafeInteger(startMs) || !Number.isSafeInteger(endMs) || startMs < 0 || endMs > ttlMs
       || !Number.isSafeInteger(analysisJobId) || analysisJobId < 1
       || endMs - startMs < 1000 || endMs - startMs > 480_000 || !["portrait", "landscape"].includes(orientation)) {
       throw inputError("Choose a timed speech track and a segment from 1 second to 8 minutes.");
     }
-    if (!["cartoonish", "guitar-string", "guitar-string-v2", "narration-1"].includes(captionStyle)) throw inputError("Choose a supported caption style.");
+    if (!["cartoonish", "guitar-string", "guitar-string-v2", "narration-1", "narration-2"].includes(captionStyle)) throw inputError("Choose a supported caption style.");
+    if (highlightColor !== undefined && captionStyle !== "narration-2") throw inputError("The highlight color applies to Narration 2.");
+    let narrationColor;
+    if (captionStyle === "narration-2") {
+      try { narrationColor = normalizeNarrationHighlight(highlightColor); }
+      catch (error) { throw inputError(error.message); }
+    }
     let guitarStringSettings;
     if (guitarString !== undefined) {
       if (captionStyle !== "guitar-string-v2") throw inputError("Guitar string size and spacing apply to v2.");
@@ -1034,7 +1045,8 @@ export class DirectorExtractions {
     }
     if (!Array.isArray(outputFileIds) || outputFileIds.length > 200 || new Set(outputFileIds).size !== outputFileIds.length
       || !outputFileIds.every((id) => Number.isSafeInteger(id) && id > 0)) throw inputError("Choose valid audio and video outputs.");
-    const options = { requestId, sourceFileId, trackId, trackRevision, analysisJobId, startMs, endMs, orientation, captionStyle };
+    const options = { requestId, sourceFileId, trackId, trackRevision, analysisJobId, startMs, endMs, orientation, captionStyle,
+      ...(narrationColor && { highlightColor: narrationColor }) };
     const find = () => this.database.prepare(`
       SELECT * FROM video_jobs WHERE renderer = 'remotion' AND template = ? AND content_id = ?
         AND (JSON_VALUE(input_json, '$.requestId') = ? OR status IN ('preparing', 'rendering'))
@@ -1156,7 +1168,7 @@ export class DirectorExtractions {
       `).get(shortTemplate, JSON.stringify(input), now, contentId);
       id = Number(row.video_job_id);
       const event = this.recordEvent(id, "requested", "Caption render requested", "queued",
-        { sourceFileId, trackId, trackRevision, analysisJobId, startMs, endMs, orientation, captionStyle, outputFileIds }, sourceFileId, shortTemplate);
+        { sourceFileId, trackId, trackRevision, analysisJobId, startMs, endMs, orientation, captionStyle, outputFileIds, ...(narrationColor && { highlightColor: narrationColor }) }, sourceFileId, shortTemplate);
       database.prepare("UPDATE video_jobs SET request_event_id = ? WHERE video_job_id = ?").run(event, id);
       database.exec("COMMIT");
     } catch (error) {
@@ -1166,6 +1178,7 @@ export class DirectorExtractions {
     return this.submit(id, input, { version: 1, task: "session.render-caption-outputs", requestId,
       startMs, endMs, orientation, captionStyle, captions, outputUrls: { video: video.url, receipt: receipt.url },
       ...(guitarStringSettings && { guitarString: guitarStringSettings }),
+      ...(narrationColor && { highlightColor: narrationColor }),
       voice: { sourceUrl: voiceUrl, offsetMs: audioStartMs }, clips: signedClips,
       analysis: { ...grid, audioStartMs, ...renderMetrics },
     }, shortTemplate, now, worker);
@@ -1798,6 +1811,7 @@ export class DirectorExtractions {
       const script = story.latest(contentId);
       if (!script || script.revision !== revision) throw inputError("Save the current script before rendering.", 409);
       if (range && range.endMs > script.durationMs) throw inputError("The preview range must stay within the saved script runtime.");
+      if (script.durationMs > 480_000) throw inputError("Trim the saved draft to eight minutes before rendering.");
       const preview = story.preview(contentId, script);
       if (preview.missing.length && !allowPlaceholders) throw inputError("Fill in the missing cast details or explicitly render with placeholders.", 409);
       const music = script.musicFileId ? story.music(contentId, script.musicFileId) : null;
@@ -1815,14 +1829,14 @@ export class DirectorExtractions {
           icons.set(entry.iconFileId, icon);
         }
       }
-      const narratorLines = preview.scenes.filter(({ caption }) => caption === "narration-1");
-      if (narration && narratorLines.reduce((length, { line }) => length + line.M.length, 0) > 16_000) {
+      const narratorLines = preview.scenes.filter(({ caption }) => ["narration-1", "narration-2"].includes(caption));
+      if (narration && narratorLines.reduce((length, { line }) => length + parseStoryMarkup(line.M).message.length, 0) > 16_000) {
         throw inputError("This render supports up to 16,000 characters of narration.");
       }
       const prefix = `director/${currentPersonId()}/${contentId}/stories/${requestId}`;
       const requestedAtMs = this.now();
       const now = new Date(requestedAtMs).toISOString();
-      const input = { version: 1, requestId, revision, narration, allowPlaceholders, variant, range, title: script.title,
+      const input = { version: 1, requestId, revision, narration, allowPlaceholders, variant, range, contentId, title: script.title,
         sourceFileId: script.musicFileId, orientation: script.orientation, musicTrackId: preview.musicTrackId, musicRevision: preview.musicRevision,
         story: script, scenes: preview.scenes, marks, requestedAtMs, providerEndpointId: worker.endpointId,
         keys: { video: `${prefix}/story.mp4`, cover: `${prefix}/cover.png`, receipt: `${prefix}/result.json` } };
@@ -1862,17 +1876,66 @@ export class DirectorExtractions {
     const musicAsset = music && await download(music.storage_path, "music.audio", Number(music.byte_size));
     if (musicAsset) assets.push(musicAsset);
     const narrationMs = [];
+    const voiceCuts = [];
+    const selectiveSpeech = new Map();
+    const keyEntries = new Map();
+    const evidence = new Map(input.story.evidence.map(({ timestamp, source }) => [timestamp, source]));
     const scenes = [];
     const directory = await mkdtemp(join(tmpdir(), "director-story-"));
     try {
       for (const [index, scene] of input.scenes.entries()) {
         const { line, caption, sender, receiver, channel, language } = scene;
         const visual = (entry) => ({ name: entry.name, icon: files.get(entry.iconFileId) ?? null });
-        const sceneInput = { caption, message: line.M, introduction: line.C === "introduction",
+        const source = evidence.get(line.timestamp);
+        const track = source?.trackId && ["rgb-typing", "guitar-string-v2"].includes(caption)
+          ? this.tracks.read(input.contentId, source.trackId) : null;
+        const recordedSpeech = caption === "guitar-string-v2" && track?.kind === "speech" && source.endMs != null;
+        const { message, highlights, audioRanges: requestedAudio } = storyMessagePresentation(line, { recordedSpeech });
+        const sceneInput = { caption, message, introduction: line.C === "introduction", highlights,
           sender: visual(sender), receiver: visual(receiver), channel: visual(channel), language: visual(language) };
-        if (input.narration && caption === "narration-1") {
+        if (track && track.revision !== source.trackRevision) throw inputError("A story evidence track changed. Refresh the recording draft.", 409);
+        if (caption === "rgb-typing" && track?.kind === "keyboard" && source.entryId != null) {
+          if (!keyEntries.has(track.id)) keyEntries.set(track.id, await storyKeyboardEntries(this.tracks, track));
+          sceneInput.keyCues = storyKeyCues(keyEntries.get(track.id), source.entryId, message, source.textOffset);
+          if (!sceneInput.keyCues) throw inputError("Keep the exact captured text for a scene using recorded key timing.");
+        }
+        if (recordedSpeech) {
+          const audio = this.ledger.file(source.fileId);
+          if (track.fileId !== source.fileId || !audio || audio.media_kind !== "audio" || audio.storage_provider !== "r2"
+            || audio.storage_bucket !== this.r2.bucket || audio.purged_at_utc) throw inputError("The original speech audio is unavailable.");
+          const captions = storySpeechWords(track, source.ms, source.endMs, message);
+          if (!captions.length) throw inputError("No timed speech was found for the guitar string caption.");
+          const file = `voice-${index}.wav`;
+          const durationMs = source.endMs - source.ms;
+          const audioRanges = resolveStoryAudioRanges(message, captions, requestedAudio);
+          const sourceUrl = audioRanges?.length === 0 ? null : await this.r2.signDownload(audio.storage_path, { expiresInSeconds });
+          sceneInput.voiceGenerated = false;
+          if (sceneInput.highlights.length || audioRanges?.length) {
+            const { pieces, pieceIndexes } = alignTimedWordsToDisplay(message,
+              captions.map(({ text }) => ({ word: text })));
+            let offset = 0;
+            const emphasizedPieces = pieces.map((text) => {
+              const start = offset;
+              offset += text.length;
+              return sceneInput.highlights.some((span) => span.start < offset && span.end > start);
+            });
+            sceneInput.speech = captions.map((word, i) => ({
+              ...word, emphasized: Boolean(emphasizedPieces[pieceIndexes[i]]) || Boolean(audioRanges?.some(
+                ({ startMs, endMs }) => startMs < word.endMs && endMs > word.startMs)),
+            }));
+          } else sceneInput.speech = captions;
+          if (audioRanges !== undefined) {
+            selectiveSpeech.set(index, { source, sourceUrl, ranges: audioRanges, durationMs });
+            narrationMs[index] = audioRanges.reduce((total, range) => total + range.endMs - range.startMs, 0);
+          } else {
+            voiceCuts.push({ file, startMs: source.ms, durationMs, sourceUrl });
+            sceneInput.voice = file;
+            narrationMs[index] = durationMs;
+          }
+        }
+        if (input.narration && ["narration-1", "narration-2"].includes(caption)) {
           this.recordEvent(id, "narration-requested", "Generating story narration", "processing", { line: index + 1 }, null, storyTemplate, "OpenAI speech");
-          const voice = await speech.synthesize(line.M, { instructions: "Read the supplied words clearly with natural, conversational pacing." });
+          const voice = await speech.synthesize(message, { instructions: "Read the supplied words clearly with natural, conversational pacing." });
           const file = `voice-${index}.wav`;
           const filename = join(directory, file);
           await writeFile(filename, voice.bytes, { mode: 0o600 });
@@ -1886,11 +1949,15 @@ export class DirectorExtractions {
           if (!response.ok) throw inputError("The generated narration could not be staged.");
           assets.push(await download(key, file, voice.bytes.length));
           sceneInput.voice = file;
-          sceneInput.words = storyCaptionTiming(line.M, timing.words);
+          sceneInput.words = storyCaptionTiming(message, timing.words);
           narrationMs[index] = Math.max(1, voice.durationMs, timing.durationMs);
           this.recordEvent(id, "narration-saved", "Timed narration saved", "complete",
             { line: index + 1, model: voice.model, voice: voice.voice, durationMs: narrationMs[index], wordCount: timing.words.length },
             null, storyTemplate, "Agent Director");
+        }
+        if (hasInteractionCard(input.story.alternating, caption)) {
+          sceneInput.cardMs = storyCardMs;
+          narrationMs[index] = storyCardMs + Math.max(250, narrationMs[index] ?? 0);
         }
         scenes.push(sceneInput);
       }
@@ -1910,6 +1977,19 @@ export class DirectorExtractions {
     for (const [i, scene] of scenes.entries()) {
       scene.startMs = cuts[i];
       scene.endMs = cuts[i + 1] ?? durationMs;
+      const selection = selectiveSpeech.get(i);
+      if (!selection) continue;
+      const displayMs = scene.endMs - scene.startMs - (scene.cardMs ?? 0);
+      const clock = storySpeechClock(selection.durationMs, Math.max(1, displayMs - 120), selection.ranges);
+      scene.speech = scene.speech.map((word) => {
+        const startMs = Math.min(displayMs - 1, clock.at(word.startMs));
+        return { ...word, startMs, endMs: Math.max(startMs + 1, clock.at(word.endMs)) };
+      });
+      scene.voiceClips = clock.clips.map(({ startMs, endMs, atMs }, index) => {
+        const file = `voice-${i}-${index}.wav`;
+        voiceCuts.push({ file, startMs: selection.source.ms + startMs, durationMs: endMs - startMs, sourceUrl: selection.sourceUrl });
+        return { file, atMs, durationMs: endMs - startMs };
+      });
     }
     const [video, cover, receipt] = await Promise.all([
       this.r2.signUpload(input.keys.video, { contentType: "video/mp4", expiresInSeconds }),
@@ -1919,10 +1999,10 @@ export class DirectorExtractions {
     const coverIndex = input.story.lines.findLastIndex(({ timestamp }) => timestamp <= input.story.coverMs);
     const coverOffset = input.story.coverMs - input.story.lines[coverIndex].timestamp;
     const coverMs = Math.min(scenes[coverIndex].endMs - 34, scenes[coverIndex].startMs + coverOffset);
-    const render = { durationMs, coverMs, range: input.range, scenes, music: musicAsset?.file ?? null, orientation: input.orientation };
+    const render = { durationMs, coverMs, range: input.range, scenes, highlightColor: input.story.narrationHighlightColor, music: musicAsset?.file ?? null, orientation: input.orientation };
     input.render = render;
     this.database.prepare("UPDATE video_jobs SET input_json = ? WHERE video_job_id = ? AND status = 'preparing'").run(JSON.stringify(input), id);
-    await this.submit(id, input, { version: 1, task: "session.render-story", requestId: input.requestId, render, assets,
+    await this.submit(id, input, { version: 1, task: "session.render-story", requestId: input.requestId, render, assets, voiceCuts,
       outputUrls: { video: video.url, cover: cover.url, receipt: receipt.url } }, storyTemplate, now, worker);
   }
 
@@ -1995,11 +2075,13 @@ export class DirectorExtractions {
           && /^[a-f0-9]{64}$/u.test(clip.sha256 ?? "")
           && (kind === "audio" || [clip.width, clip.height].every((size) => Number.isSafeInteger(size) && size > 0));
       });
-    const [expectedWidth, expectedHeight] = input.orientation === "portrait" ? [1080, 1620] : [1620, 1080];
+    const scale = captionsOnly ? captionOverlayScale(input.captionStyle) : 1;
+    const [expectedWidth, expectedHeight] = input.orientation === "portrait" ? [1080 * scale, 1620 * scale] : [1620 * scale, 1080 * scale];
     if (result?.version !== 1 || result.requestId !== input.requestId || result.startMs !== input.startMs || result.endMs !== input.endMs
       || width !== expectedWidth || height !== expectedHeight || !Number.isSafeInteger(durationMs)
       || Math.abs(durationMs - (input.endMs - input.startMs)) > (captionsOnly ? 34 : 150)
       || (captionsOnly && result.format !== captionFormat)
+      || (input.highlightColor && result.highlightColor !== input.highlightColor)
       || (input.guitarString && (result.guitarString?.fontSizePercent !== input.guitarString.fontSizePercent
         || result.guitarString?.spacing !== input.guitarString.spacing))
       || (input.voiceFileId && result.hasVoice !== true) || !clipReceiptsMatch
@@ -2026,7 +2108,7 @@ export class DirectorExtractions {
         const stem = input.sourceFilename.replace(/\.mp4$/iu, "").slice(0, 175) || "recording";
         const outputName = input.captionStyle === "guitar-string-v2" ? "guitar-string-v2-captions"
           : input.captionStyle === "guitar-string" ? "guitar-string-captions"
-            : input.captionStyle === "narration-1" ? "narration-1-captions" : "captions";
+            : ["narration-1", "narration-2"].includes(input.captionStyle) ? `${input.captionStyle}-captions` : "captions";
         const suffix = captionsOnly ? `${outputName}-${input.startMs}-${input.endMs}.mov` : `short-${input.startMs}-${input.endMs}.mp4`;
         const file = this.ledger.r2FileByKey(this.r2.bucket, input.keys.video) ?? this.ledger.registerFile({
           storagePath: input.keys.video, storageProvider: "r2", storageBucket: this.r2.bucket,

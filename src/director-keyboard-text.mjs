@@ -39,7 +39,7 @@ function terminalWindow(window) {
       && /^(windows terminal|windows powershell|command prompt|git bash)$/iu.test(window.title ?? ""));
 }
 
-export function reconstructKeyboardText(events) {
+export function reconstructKeyboardText(events, { includeTiming = false } = {}) {
   // Clipboard reads may have reached disk after newer keys. Keep source order for ties.
   events.sort((left, right) => left.elapsedUs - right.elapsedUs || left.line - right.line);
   const entries = [];
@@ -56,6 +56,7 @@ export function reconstructKeyboardText(events) {
     .map(({ elapsedUs }) => elapsedUs));
   let entry = null;
   let text = [];
+  let keyTimes = [];
   let caret = 0;
   let incomplete = false;
   const has = (keys) => [...keys].some((key) => held.has(key));
@@ -76,19 +77,21 @@ export function reconstructKeyboardText(events) {
         const { issues, ...data } = entry;
         entries.push({
           ...data, endUs: event ? Math.max(entry.endUs, event.elapsedUs) : entry.endUs,
-          text: value, boundary, issues: [...issues],
+          text: value, ...(includeTiming && { keyTimes }), boundary, issues: [...issues],
         });
       }
     }
     entry = null;
     text = [];
+    keyTimes = [];
     caret = 0;
   }
 
-  function insert(value) {
+  function insert(value, elapsedUs) {
     const inserted = Array.from(value);
     if (inserted.length === 1) text.splice(caret, 0, inserted[0]);
     else text = text.slice(0, caret).concat(inserted, text.slice(caret));
+    if (includeTiming) keyTimes = keyTimes.slice(0, caret).concat(inserted.map(() => elapsedUs), keyTimes.slice(caret));
     caret += inserted.length;
   }
 
@@ -165,7 +168,7 @@ export function reconstructKeyboardText(events) {
     if (!alt && !windows && ((controlled && key === 0x56) || (shifted && key === 0x2d))) {
       const current = touch(event);
       if (clipboard?.text != null && clipboard.elapsedUs < event.elapsedUs && !overlap && !clipboardTimes.has(event.elapsedUs)) {
-        insert(clipboard.text);
+        insert(clipboard.text, event.elapsedUs);
         current.pasted = true;
       } else {
         current.issues.add("paste_text_unknown");
@@ -173,7 +176,7 @@ export function reconstructKeyboardText(events) {
       continue;
     }
     if (key === 0x0d && !windows && !alt) {
-      if (shifted && !controlled) { touch(event); insert("\n"); }
+      if (shifted && !controlled) { touch(event); insert("\n", event.elapsedUs); }
       else { finish("enter", event); incomplete = false; }
       continue;
     }
@@ -203,8 +206,10 @@ export function reconstructKeyboardText(events) {
       touch(event);
       if (key === 0x08 && caret > 0) {
         text.splice(--caret, 1);
+        if (includeTiming) keyTimes.splice(caret, 1);
       } else if (key === 0x2e && caret < text.length) {
         text.splice(caret, 1);
+        if (includeTiming) keyTimes.splice(caret, 1);
       } else {
         entry.issues.add("edit_outside_capture");
       }
@@ -218,7 +223,7 @@ export function reconstructKeyboardText(events) {
     const character = usCharacter(key, shifted, caps);
     if (character !== null) {
       touch(event);
-      insert(character);
+      insert(character, event.elapsedUs);
     } else if ((key >= 0x21 && key <= 0x28) || key === 0xe5) {
       if (entry) {
         touch(event).issues.add("navigation_or_input_unknown");

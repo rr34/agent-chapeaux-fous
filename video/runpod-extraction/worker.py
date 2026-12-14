@@ -896,7 +896,7 @@ def publish_matching_clips(clips, root, duration):
 def render_caption_overlay(spec):
     request_id, start, end, orientation, words = short_render_request(spec)
     style = spec.get("captionStyle")
-    if style not in ("cartoonish", "guitar-string", "guitar-string-v2", "narration-1"):
+    if style not in ("cartoonish", "guitar-string", "guitar-string-v2", "narration-1", "narration-2"):
         raise ExtractionError("Unknown caption style.")
     output = spec.get("outputUrls") or {}
     video_url, receipt_url = (r2_url(output.get(key)) for key in ("video", "receipt"))
@@ -927,6 +927,11 @@ def render_caption_overlay(spec):
         }
         if style == "guitar-string-v2" and "guitarString" in spec:
             manifest["guitarString"] = spec["guitarString"]
+        if style == "narration-2":
+            color = spec.get("highlightColor", "#ffbf57")
+            if not isinstance(color, str) or not re.fullmatch(r"#[a-fA-F0-9]{6}", color):
+                raise ExtractionError("Invalid narration highlight color.")
+            manifest["highlightColor"] = color.lower()
         run_session_renderer(staged, rendered, manifest)
         export = rendered / "captions.mov"
         if with_media:
@@ -947,6 +952,8 @@ def render_caption_overlay(spec):
         }
         if "guitarString" in manifest:
             report["guitarString"] = manifest["guitarString"]
+        if "highlightColor" in manifest:
+            report["highlightColor"] = manifest["highlightColor"]
         if with_media:
             report.update({"hasVoice": True, "clips": publish_matching_clips(clip_specs, root, duration)})
         return publish_short(export, video_url, receipt_url, "video/quicktime", report)
@@ -1042,6 +1049,22 @@ def render_story(spec):
             if read_bytes > 512 * 1024 ** 2:
                 raise ExtractionError("The story media exceeds the staging limit.")
             download(r2_url(asset.get("url")), staged / name, size)
+        cuts = spec.get("voiceCuts", [])
+        if not isinstance(cuts, list) or len(cuts) > 15000:
+            raise ExtractionError("Invalid recorded speech cut list.")
+        for cut in cuts:
+            if not isinstance(cut, dict):
+                raise ExtractionError("Invalid recorded speech cut.")
+            name, start, duration = cut.get("file"), cut.get("startMs"), cut.get("durationMs")
+            if (not isinstance(name, str) or not re.fullmatch(r"voice-[0-9]+(?:-[0-9]+)?\.wav", name) or name in names
+                    or type(start) is not int or type(duration) is not int or start < 0 or not 34 <= duration <= 480000):
+                raise ExtractionError("Invalid recorded speech cut.")
+            names.add(name)
+            try:
+                with seekable_recording(r2_url(cut.get("sourceUrl"))) as source:
+                    cut_caption_media(source, staged / name, start, duration, "audio")
+            except (OSError, subprocess.SubprocessError):
+                raise ExtractionError("Could not cut recorded speech for the story.") from None
         if render.get("music") == "music.audio":
             try:
                 subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe",
@@ -1054,7 +1077,10 @@ def render_story(spec):
         run_session_renderer(staged, rendered, {"version": 1, "task": "session.render-story", "render": render})
         export = rendered / "video.mp4"
         picture, sound, duration, _ = media_probe(export)
-        if not picture or (render.get("music") or any(scene.get("voice") for scene in render["scenes"])) and not sound:
+        expects_audio = render.get("music") or any(
+            scene.get("voice") or scene.get("voiceClips") or scene.get("caption") == "rgb-typing" for scene in render["scenes"]
+        )
+        if not picture or (not render.get("range") and expects_audio and not sound):
             raise ExtractionError("The story is missing its expected media streams.")
         cover = rendered / "cover.png"
         put(cover_url, cover, "image/png")

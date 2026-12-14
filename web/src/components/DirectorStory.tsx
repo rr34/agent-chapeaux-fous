@@ -1,4 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { escapeStoryMarkup, markedTextPieces, storyMessagePresentation, type StoryAudioRange, type StoryHighlight } from "../../../video/src/session-remotion/story-emphasis.mjs";
+import { plannedStoryCaption, storyCaptionStyles } from "../../../video/src/session-remotion/story-caption-spec.mjs";
+import { defaultNarrationHighlight } from "../../../video/src/session-remotion/narration-settings.mjs";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { useApi } from "../hooks";
 import { uploadDirectorSource } from "../r2-multipart";
@@ -9,21 +12,26 @@ type Character = {
   id: string; name: string; description: string | null; aliases: string[];
   iconFileId: number | null; revision: number; archived: boolean; system: boolean;
 };
-type Line = { timestamp: number; X: string; M: string; Y: string; L: string; C: string; caption?: string };
-type Settings = { durationMs: number; coverMs: number; orientation: "landscape" | "portrait"; musicFileId: number | null };
+type Line = { timestamp: number; X: string; M: string; Y: string; L: string; C: string; caption?: string; highlight?: boolean; highlights?: StoryHighlight[]; audioRanges?: StoryAudioRange[] };
+type Settings = { durationMs: number; coverMs: number; orientation: "landscape" | "portrait"; musicFileId: number | null; narrationHighlightColor: string; alternating: boolean };
 type Script = Settings & { lines: Line[]; revision: number; evidence?: unknown[] };
 type Scene = {
-  startMs: number; endMs: number; caption: string; line: Line;
+  cardMs?: number; startMs: number; endMs: number; caption: string; line: Line;
   sender: Character; receiver: Character; language: { name: string }; channel: { name: string };
 };
 type Preview = { scenes: Scene[]; missing: Character[]; musicRevision: number | null };
 type StoryRange = { startMs: number; endMs: number };
 type Job = { range: StoryRange | null; id: number; revision: number; status: string; error: string | null; outputFileId: number | null; coverFileId: number | null };
 
-const defaults: Settings = { durationMs: 10000, coverMs: 0, orientation: "landscape", musicFileId: null };
-const captions: Record<string, string> = { opening: "Opening", credits: "Credits", "narration-1": "Narration 1", interaction: "Interaction", message: "Message" };
+const defaults: Settings = { durationMs: 10000, coverMs: 0, orientation: "landscape", musicFileId: null, narrationHighlightColor: defaultNarrationHighlight, alternating: false };
+const captions = storyCaptionStyles;
 
-export function DirectorStory({ contentId, files }: { contentId: number; files: TimelineFile[] }) {
+function storySettings(script: Script): Settings {
+  return { orientation: script.orientation, durationMs: script.durationMs, coverMs: script.coverMs ?? 0,
+    musicFileId: script.musicFileId, alternating: Boolean(script.alternating), narrationHighlightColor: script.narrationHighlightColor ?? defaultNarrationHighlight };
+}
+
+export function DirectorStory({ contentId, files, recordingId }: { contentId: number; files: TimelineFile[]; recordingId: number | null }) {
   const path = `/api/content-items/${contentId}/story`;
   const jobsPath = "/api/director/stories";
   const data = useApi<{ script: Script | null; characters: Character[] }>(path);
@@ -45,6 +53,10 @@ export function DirectorStory({ contentId, files }: { contentId: number; files: 
   const [request, setRequest] = useState<{ id: string; key: string } | null>(null);
   const [rangeStart, setRangeStart] = useState("");
   const [rangeEnd, setRangeEnd] = useState("");
+  const [recordingFrom, setRecordingFrom] = useState("0");
+  const [recordingTo, setRecordingTo] = useState("");
+  const [editorJson, setEditorJson] = useState("");
+  const [captionLine, setCaptionLine] = useState(0);
   const musicId = data.data?.script?.musicFileId;
   const audio = files.filter(({ mediaKind, role }) => mediaKind === "audio" && role !== "extracted_audio");
   const cast = data.data?.characters.filter(({ archived, system }) => !archived && !system) ?? [];
@@ -52,6 +64,13 @@ export function DirectorStory({ contentId, files }: { contentId: number; files: 
     ["queued", "preparing", "rendering"].includes(job.status) && (range
       ? job.range?.startMs === range.startMs && job.range?.endMs === range.endMs : !job.range));
   const range = { startMs: Number(rangeStart), endMs: Number(rangeEnd) };
+  let editableLines: Line[] = [];
+  try {
+    const parsed = JSON.parse(lines) as unknown;
+    if (Array.isArray(parsed) && parsed.every((line) => line && typeof line.M === "string")) editableLines = parsed;
+  } catch { /* Keep the JSON editor available during incomplete edits. */ }
+  const selection = editableLines[Math.min(captionLine, editableLines.length - 1)];
+
 
   useEffect(() => {
     if (!data.data || revision != null) return;
@@ -59,7 +78,7 @@ export function DirectorStory({ contentId, files }: { contentId: number; files: 
     setRevision(script?.revision ?? 0);
     if (script) {
       setLines(JSON.stringify(script.lines, null, 2));
-      setSettings({ orientation: script.orientation, durationMs: script.durationMs, coverMs: script.coverMs ?? 0, musicFileId: script.musicFileId });
+      setSettings(storySettings(script));
       setEvidence(JSON.stringify(script.evidence ?? [], null, 2));
       setReviewing(true);
     }
@@ -133,6 +152,40 @@ export function DirectorStory({ contentId, files }: { contentId: number; files: 
     });
   }
 
+  function loadDraft(draft: Script) {
+    setLines(JSON.stringify(draft.lines, null, 2));
+    setEvidence(JSON.stringify(draft.evidence ?? [], null, 2));
+    setSettings(storySettings(draft));
+    setCaptionLine(0);
+    setDirty(true);
+    setLinesEdited(true);
+    setRequest(null);
+  }
+
+  function downloadText(text: string, name: string, type: string) {
+    const url = URL.createObjectURL(new Blob([text], { type }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = name;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function recorded(action: "recorded-draft" | "editing-prompt") {
+    return act(async () => {
+      const result = await api<{ draft?: Script; prompt?: string; notices: string[] }>(`${path}/${action}`, {
+        method: "POST", body: JSON.stringify({ fromMs: Number(recordingFrom), toMs: recordingTo ? Number(recordingTo) : null,
+          orientation: settings.orientation, musicFileId: settings.musicFileId }),
+      });
+      if (result.draft) downloadText(JSON.stringify(result.draft, null, 2),
+        `director-verbose-script-${contentId}.json`, "application/json");
+      if (result.prompt) downloadText(result.prompt, `director-editing-brief-${contentId}.txt`, "text/plain;charset=utf-8");
+      setNotice(result.notices.join(" "));
+    });
+  }
+
   function render(range: StoryRange | null) {
     return act(async () => {
       const key = JSON.stringify({ revision, allowPlaceholders, narration, range });
@@ -146,7 +199,7 @@ export function DirectorStory({ contentId, files }: { contentId: number; files: 
     });
   }
 
-  return <details className="director-story">
+  return <details className="director-story" data-story-content={contentId}>
     <summary>Storytelling</summary>
     <div className="object-editor-grid">
       <label>Orientation <select value={settings.orientation} disabled={busy} onChange={(event) => {
@@ -159,11 +212,44 @@ export function DirectorStory({ contentId, files }: { contentId: number; files: 
           <option value={settings.musicFileId}>Detached music file</option>}
         {audio.map(({ fileId, title, filename }) => <option key={fileId} value={fileId}>{title || filename || `Audio #${fileId}`}</option>)}
       </select></label>
-      <label>Runtime (ms) <input type="number" min={500} max={480000} step={1} value={settings.durationMs} disabled={busy}
+      <label>Runtime (ms) <input type="number" min={500} step={1} value={settings.durationMs} disabled={busy}
         onChange={(event) => change("durationMs", Number(event.target.value))} /></label>
       <label>Cover time in script (ms) <input type="number" min={0} max={Math.max(0, settings.durationMs - 34)} step={1}
         value={settings.coverMs} disabled={busy} onChange={(event) => change("coverMs", Number(event.target.value))} /></label>
+      {lines.includes('"narration-2"') && <label>Narration 2 word highlight color
+        <input type="color" value={settings.narrationHighlightColor} disabled={busy}
+          onChange={(event) => change("narrationHighlightColor", event.target.value)} />
+      </label>}
     </div>
+    {recordingId != null && <details className="director-story-cast">
+      <summary>Verbose script from recording</summary>
+      <div className="director-actions">
+        <label>Recording start (ms)
+          <input type="number" min={0} value={recordingFrom} onChange={(event) => setRecordingFrom(event.target.value)} />
+        </label>
+        <label>Recording end (ms)
+          <input type="number" min={0} value={recordingTo} placeholder="End of recording" onChange={(event) => setRecordingTo(event.target.value)} />
+        </label>
+        <button type="button" className="button button--quiet" disabled={busy}
+          onClick={() => void recorded("recorded-draft")}>Download verbose script JSON</button>
+        <button type="button" className="button button--quiet" disabled={busy}
+          onClick={() => void recorded("editing-prompt")}>Download editing prompt with script</button>
+      </div>
+      <label>Editor’s script JSON
+        <textarea value={editorJson} rows={4} className="director-story-json" onChange={(event) => setEditorJson(event.target.value)} />
+      </label>
+      <button type="button" className="button button--quiet" disabled={busy || !editorJson.trim() || linesEdited}
+        onClick={() => void act(async () => {
+          const script = JSON.parse(editorJson) as Partial<Script>;
+          if (!Array.isArray(script?.lines) || !Number.isSafeInteger(script.durationMs)) {
+            throw new Error("The edited script needs lines and durationMs.");
+          }
+          loadDraft({ ...settings, alternating: true, narrationHighlightColor: "#72ff8f", ...script } as Script);
+          setEditorJson("");
+        })}>Load editor’s script</button>
+    </details>}
+    <label><input type="checkbox" checked={settings.alternating} disabled={busy}
+      onChange={(event) => change("alternating", event.target.checked)} /> Show an interaction card before each message</label>
     <details className="director-story-cast">
       <summary>Cast draft · {cast.length - cast.filter(({ id }) => excluded.includes(id)).length} selected</summary>
       <p>Paste a cast list into the Agent and ask it to save the characters to the storytelling registry. Then refresh the cast here.</p>
@@ -186,8 +272,33 @@ export function DirectorStory({ contentId, files }: { contentId: number; files: 
       <textarea className="director-story-json" spellCheck={false} rows={12} value={lines} disabled={busy || revision == null}
         onChange={(event) => { setLines(event.target.value); setDirty(true); setLinesEdited(true); setRequest(null); }} />
     </label>
+    {selection && <div className="director-actions">
+      <label>Script line <select value={Math.min(captionLine, editableLines.length - 1)} disabled={busy}
+        onChange={(event) => setCaptionLine(Number(event.target.value))}>
+        {editableLines.map((line, index) => <option key={index} value={index}>{line.M.slice(0, 70)}</option>)}
+      </select></label>
+      <label>Caption style <select value={selection.caption ?? ""} disabled={busy} onChange={(event) => {
+        const next = { ...selection };
+        if (event.target.value) next.caption = event.target.value;
+        else delete next.caption;
+        setLines(JSON.stringify(editableLines.map((line) => line === selection ? next : line), null, 2));
+        setDirty(true); setLinesEdited(true); setRequest(null);
+      }}>
+        <option value="">Infer from script</option>
+        {Object.entries(captions).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+        <option value={plannedStoryCaption.id} disabled>{plannedStoryCaption.label}</option>
+      </select></label>
+      <label><input type="checkbox" checked={Boolean(selection.highlight)} disabled={busy} onChange={(event) => {
+        const next = { ...selection };
+        if (event.target.checked) next.highlight = true;
+        else delete next.highlight;
+        setLines(JSON.stringify(editableLines.map((line) => line === selection ? next : line), null, 2));
+        setDirty(true); setLinesEdited(true); setRequest(null);
+      }} /> Editorial highlight</label>
+    </div>}
     <p>Each line has an elapsed millisecond timestamp, sender (X), message (M), receiver (Y), language (L), and channel (C).
-      Set <code>caption</code> to override the inferred style. Opening and credits use regular script lines.</p>
+      Put <code>⟦</code> and <code>⟧</code> around text inside <code>M</code>. Recorded speech plays the marked words.
+      Code and other captions visually emphasize the marked text.</p>
     <details>
       <summary>Script evidence</summary>
       <p>For a recorded interaction, reference a script timestamp, a kind (observed, inferred, authored or hypothetical),
@@ -203,7 +314,7 @@ export function DirectorStory({ contentId, files }: { contentId: number; files: 
         const script = data.data?.script;
         setLines(JSON.stringify(script?.lines ?? [], null, 2));
         setEvidence(JSON.stringify(script?.evidence ?? [], null, 2));
-        setSettings(script ? { durationMs: script.durationMs, coverMs: script.coverMs ?? 0, orientation: script.orientation, musicFileId: script.musicFileId } : defaults);
+        setSettings(script ? storySettings(script) : defaults);
         setDirty(false);
         setLinesEdited(false);
         setFailure("");
@@ -216,7 +327,7 @@ export function DirectorStory({ contentId, files }: { contentId: number; files: 
           setRevision(script?.revision ?? 0);
           setLines(JSON.stringify(script?.lines ?? [], null, 2));
           setEvidence(JSON.stringify(script?.evidence ?? [], null, 2));
-          setSettings(script ? { durationMs: script.durationMs, coverMs: script.coverMs ?? 0, orientation: script.orientation, musicFileId: script.musicFileId } : defaults);
+          setSettings(script ? storySettings(script) : defaults);
           setPreview(null);
           setReviewing(Boolean(script));
         });
@@ -227,12 +338,13 @@ export function DirectorStory({ contentId, files }: { contentId: number; files: 
         <legend>Cast details needed</legend>
         {preview.missing.map((character) => <CharacterDetails key={`${character.id}:${character.revision}`} path={path}
           character={character} onSaved={(description) => {
-            const oldIntro = character.name + (character.description ? `. ${character.description.slice(0, 1800)}` : "");
-            const newIntro = character.name + (description ? `. ${description.slice(0, 1800)}` : "");
+            const previousIntro = character.name + (character.description ? `. ${character.description.slice(0, 1800)}` : "");
+            const oldIntro = escapeStoryMarkup(previousIntro);
+            const newIntro = escapeStoryMarkup(character.name + (description ? `. ${description.slice(0, 1800)}` : ""));
             setNotice("Character saved to the registry.");
             try {
               const draft = JSON.parse(lines) as Line[];
-              const matchesIntro = (line: Line) => line?.C === "introduction" && line.X === character.id && line.M === oldIntro;
+              const matchesIntro = (line: Line) => line?.C === "introduction" && line.X === character.id && (line.M === oldIntro || line.M === previousIntro);
               if (newIntro !== oldIntro && Array.isArray(draft) && draft.some(matchesIntro)) {
                 setLines(JSON.stringify(draft.map((line) => matchesIntro(line) ? { ...line, M: newIntro } : line), null, 2));
                 setDirty(true);
@@ -249,8 +361,8 @@ export function DirectorStory({ contentId, files }: { contentId: number; files: 
     {preview && !dirty && <>
       <div className="director-actions">
         <label><input type="checkbox" checked={narration} onChange={(event) => { setNarration(event.target.checked); setRequest(null); }} />
-          Generate spoken narration for Narration 1</label>
-        <button type="button" className="button button--quiet" disabled={busy || Boolean(pending(null)) || !jobs.data?.configured
+          Generate spoken narration</label>
+        <button type="button" className="button button--quiet" disabled={busy || settings.durationMs > 480000 || Boolean(pending(null)) || !jobs.data?.configured
           || Boolean(preview.missing.length && !allowPlaceholders)} onClick={() => void render(null)}>Render story MP4</button>
       </div>
       <details>
@@ -260,11 +372,12 @@ export function DirectorStory({ contentId, files }: { contentId: number; files: 
             onChange={(event) => setRangeStart(event.target.value)} /></label>
           <label>End (ms) <input type="number" min={500} max={settings.durationMs} value={rangeEnd}
             onChange={(event) => setRangeEnd(event.target.value)} /></label>
-          <button type="button" className="button button--quiet" disabled={busy || pending(range) || !jobs.data?.configured
+          <button type="button" className="button button--quiet" disabled={busy || settings.durationMs > 480000 || pending(range) || !jobs.data?.configured
             || range.startMs < 0 || range.endMs > settings.durationMs || range.endMs - range.startMs < 500
             || Boolean(preview.missing.length && !allowPlaceholders)} onClick={() => void render(range)}>Render time range</button>
         </div>
       </details>
+      {settings.durationMs > 480000 && <p>Trim the edited story to eight minutes for one render.</p>}
       {jobs.data && !jobs.data.configured && <p>Story rendering requires the configured RunPod CPU worker.</p>}
     </>}
     {notice && <p role="status">{notice}</p>}
@@ -292,6 +405,10 @@ function StoryPreview({ preview, musicId, orientation }: {
   const audio = useRef<HTMLAudioElement>(null);
   const duration = preview.scenes.at(-1)?.endMs ?? 0;
   const current = preview.scenes.findLast(({ startMs }) => startMs <= time) ?? preview.scenes[0];
+  const showCard = current && time < current.startMs + (current.cardMs ?? 0);
+  const presentations = useMemo(() => new Map(preview.scenes.map(({ line }) =>
+    [line.timestamp, storyMessagePresentation(line)])), [preview.scenes]);
+  const presentation = current && presentations.get(current.line.timestamp);
 
   useEffect(() => {
     if (!playing) return;
@@ -324,11 +441,12 @@ function StoryPreview({ preview, musicId, orientation }: {
   return <section aria-label="Story preview">
     <div className="director-story-preview" style={{ aspectRatio: orientation === "portrait" ? "2 / 3" : "3 / 2" }}>
       {current && <>
-        <strong>{captions[current.caption]}</strong>
-        {(current.caption === "interaction" || current.line.C === "introduction") && <span>
+        <strong>{showCard ? "Interaction" : captions[current.caption]}</strong>
+        {(showCard || current.caption === "interaction" || current.line.C === "introduction") && <span>
           {current.line.C === "introduction" ? current.sender.name : `${current.sender.name} → ${current.receiver.name} · ${current.language.name} · ${current.channel.name}`}
         </span>}
-        <p>{current.line.M}</p>
+        {!showCard && presentation && <p>{markedTextPieces(presentation.message, presentation.highlights)
+          .map((part, index) => part.marked ? <mark key={index}>{part.text}</mark> : part.text)}</p>}
       </>}
     </div>
     {musicId && <audio ref={audio} preload="metadata" src={`/api/files/${musicId}/preview`} />}
@@ -349,7 +467,7 @@ function StoryPreview({ preview, musicId, orientation }: {
       <ol className="director-mark-list">
         {preview.scenes.map(({ line, startMs, caption }) => <li key={line.timestamp}>
           <button type="button" className="button button--quiet" onClick={() => seek(startMs)}>{formatDirectorTime(startMs)}</button>
-          <span>{captions[caption]} · {line.M.slice(0, 90)}</span>
+          <span>{line.highlight || presentations.get(line.timestamp)?.highlights.length ? "Highlight · " : ""}{captions[caption]} · {presentations.get(line.timestamp)?.message.slice(0, 90)}</span>
           {line.timestamp !== startMs && <small>Music mark · from {formatDirectorTime(line.timestamp)}</small>}
         </li>)}
       </ol>

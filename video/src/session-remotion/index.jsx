@@ -146,6 +146,7 @@ const captionStyles = {
   "guitar-string": GuitarStringCaption,
   "guitar-string-v2": GuitarStringCaptionV2,
   "narration-1": NarrationCaption,
+  "narration-2": NarrationCaption,
 };
 function CaptionOverlay({ input }) {
   const Caption = captionStyles[input.captionStyle];

@@ -21,10 +21,12 @@ export function narrationPhrases(pieces, timings) {
     endMs = null;
   }
 
+  let offset = 0;
   for (const [index, text] of pieces.entries()) {
     const cues = byPiece.get(index) ?? [];
     if (endMs != null && cues.length && cues[0].startMs - endMs >= pauseMs) close();
-    if (words || text.trim()) phrase.push({ text, cues });
+    if (words || text.trim()) phrase.push({ text, cues, offset });
+    offset += text.length;
     if (!text.trim()) continue;
     words++;
     if (cues.length) {

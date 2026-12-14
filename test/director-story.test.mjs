@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { alignStoryCuts, captionFor, defaultMarkTypes, storyCaptionTiming, validateMusicMarks, validateStory } from "../src/director-story.mjs";
+import { escapeStoryMarkup, parseStoryMarkup, storyMessagePresentation, timedCodeRows } from "../video/src/session-remotion/story-emphasis.mjs";
 
 const line = (timestamp, C) => ({ timestamp, X: "narrator", M: "Meet the cast", Y: "viewer", L: "english", C });
 
@@ -10,6 +11,75 @@ test("opening and credits are ordinary script lines and can infer or override th
   assert.deepEqual(story.lines.map(captionFor), ["opening", "credits"]);
   assert.equal(captionFor({ ...story.lines[0], caption: "narration-1" }), "narration-1");
   assert.throws(() => validateStory({ durationMs: 8000, lines: [line(0, "title_card"), line(12, "credits")] }), /at least 34 ms/);
+});
+
+test("Narration 2 can override a story caption and saves the chosen highlight", () => {
+  const story = validateStory({ durationMs: 3000, narrationHighlightColor: "#F867A1",
+    lines: [{ ...line(0, "narration"), caption: "narration-2" }] });
+  assert.equal(captionFor(story.lines[0]), "narration-2");
+  assert.equal(story.narrationHighlightColor, "#f867a1");
+});
+
+test("editorial highlights round-trip as optional script line metadata", () => {
+  const highlighted = { ...line(0, "narration"), highlight: true };
+  assert.deepEqual(validateStory({ durationMs: 3000, lines: [highlighted] }).lines, [highlighted]);
+  assert.throws(() => validateStory({ durationMs: 3000, lines: [{ ...highlighted, highlight: "yes" }] }), /boolean highlight/u);
+});
+
+test("one inline marker round-trips in readable JSON and adapts to the caption", () => {
+  const M = "Before ⟦this fixed it⟧ after.";
+  const speech = { ...line(0, "narration"), M, caption: "guitar-string-v2" };
+  const source = { fileId: 2, ms: 60000, endMs: 70000, trackId: 3, trackRevision: 1 };
+  const input = { durationMs: 2500, lines: [speech], evidence: [{ timestamp: 0, kind: "observed", source }] };
+  assert.deepEqual(validateStory(input).lines, [speech]);
+  const visual = storyMessagePresentation(speech);
+  assert.equal(visual.message, "Before this fixed it after.");
+  assert.equal(visual.message.slice(visual.highlights[0].start, visual.highlights[0].end), "this fixed it");
+  assert.equal(visual.audioRanges, undefined);
+  assert.deepEqual(storyMessagePresentation(speech, { recordedSpeech: true }).audioRanges, [{ startWord: 2, endWord: 4 }]);
+  assert.deepEqual(storyMessagePresentation({ M: "⟦First⟧ ⟦second⟧" }, { recordedSpeech: true }).audioRanges,
+    [{ startWord: 1, endWord: 1 }, { startWord: 2, endWord: 2 }]);
+  assert.throws(() => validateStory({ ...input, lines: [{ ...speech, audioRanges: null }] }), /Audio ranges/u);
+
+  const code = storyMessagePresentation({ M: "// 🌿\n⟦  return total;\n  // finished⟧\n}" });
+  assert.equal(code.message, "// 🌿\n  return total;\n  // finished\n}");
+  assert.deepEqual(timedCodeRows(code.message, code.highlights, 80, 4000).filter(({ marked }) => marked).map(({ text }) => text),
+    ["  return total;", "  // finished"]);
+});
+
+test("literal brackets and regular Markdown survive captured script text", () => {
+  const message = "**plain Markdown** and ⟦literal⟧, a stray ⟧, and 🌿";
+  assert.deepEqual(parseStoryMarkup(escapeStoryMarkup(message)), { message, spans: [] });
+  assert.throws(() => parseStoryMarkup("Before ⟦unfinished"), /Close the inline highlight/u);
+  assert.throws(() => parseStoryMarkup("Before ⟦ ⟧ after"), /needs text/u);
+});
+
+test("inline highlights and selective speech audio preserve the original message and evidence", async () => {
+  const { storyTextSpans, storySpeechClock, timedCodeRows } = await import("../video/src/session-remotion/story-emphasis.mjs");
+  const code = Array.from({ length: 500 }, (_, i) => `  line ${i + 1}`).join("\n");
+  const highlighted = { ...line(0, "terminal"), M: code, caption: "code-rain", highlights: [{ startLine: 123, endLine: 124 }] };
+  const validated = validateStory({ durationMs: 8000, lines: [highlighted] });
+  assert.equal(validated.lines[0].M, code);
+  assert.deepEqual(validated.lines[0].highlights, highlighted.highlights);
+  const spans = storyTextSpans(code, highlighted.highlights);
+  assert.equal(code.slice(spans[0].start, spans[0].end), "  line 123\n  line 124\n");
+  const rows = timedCodeRows(code, spans, 80, 4000);
+  assert.equal(rows.length, 500);
+  assert.deepEqual(rows.filter(({ marked }) => marked).map(({ text }) => text), ["  line 123", "  line 124"]);
+  assert.ok(rows[123].startMs - rows[122].startMs > rows[122].startMs - rows[121].startMs);
+
+  const source = { fileId: 2, ms: 60000, endMs: 70000, trackId: 3, trackRevision: 1 };
+  const speech = { ...line(0, "narration"), caption: "guitar-string-v2", audioRanges: [{ startMs: 4000, endMs: 5000 }] };
+  const input = { durationMs: 2500, lines: [speech], evidence: [{ timestamp: 0, kind: "observed", source }] };
+  const result = validateStory(input);
+  assert.deepEqual(result.lines[0], speech);
+  assert.deepEqual(result.evidence[0].source, source);
+  const clock = storySpeechClock(10000, 2000, speech.audioRanges);
+  assert.deepEqual(clock.clips, [{ startMs: 4000, endMs: 5000, atMs: 444 }]);
+  assert.equal(clock.at(5000) - clock.at(4000), 1000);
+  assert.equal(clock.at(10000), 2000);
+  assert.equal(storySpeechClock(10000, 2000, []).at(10000), 2000);
+  assert.throws(() => validateStory({ ...input, lines: [{ ...speech, audioRanges: [{ startMs: 4000, endMs: 11000 }] }] }), /within the source passage/u);
 });
 
 test("hundreds of keyboard marks retain their source timestamps and custom shortcuts", () => {

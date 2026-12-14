@@ -6,27 +6,34 @@ function invalid(message) {
   return Object.assign(new Error(message), { statusCode: 400 });
 }
 
-export function splitDirectorTranscript(track) {
+export function splitDirectorTranscript(track, { includeSpeakers = false, speakerNames = [], customBoundaries = true, maxBlocks = 300 } = {}) {
   const lines = (track.data.text ?? track.originalText ?? "").split(/\r?\n/u);
   const blocks = [];
   let start = 0;
   const terminalPrompt = /^(?:PS\s+[^>]*>|\$\s+|[^\s]+@[^\s]+[: ][^$#\n]*[$#]\s+|[A-Z]:\\[^>]*>)/iu;
-  const chatSpeaker = /^(?:(?:#+|\*\*)\s*)?(?:(you(?: said)?|user|human)|(assistant|codex(?: said)?|chatgpt(?: said)?))(?:\*\*)?\s*(?::|$)/iu;
-  const boundary = track.kind === "chat" ? chatSpeaker : terminalPrompt;
-  const structured = lines.some((line) => boundary.test(line.trimStart()));
+  const chatSpeaker = /^(?:(?:#+|\*\*)\s*)?(?:(you(?: said)?|user|human)|(assistant|codex(?: said)?|chatgpt(?: said)?|claude(?: said)?))(?:\*\*)?\s*(?::|$)/iu;
+  const names = [...new Set(speakerNames)].filter((name) => name.trim() && !/[:\n\r]/u.test(name)).slice(0, 1500);
+  const customSpeaker = names.length ? new RegExp(
+    `^(?:(?:#+|\\*\\*)\\s*)?(${names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join("|")})(?: said)?(?:\\*\\*)?\\s*(?::|$)`, "iu",
+  ) : null;
+  const isBoundary = (line) => track.kind === "chat" ? chatSpeaker.test(line) || (customBoundaries && customSpeaker?.test(line)) : terminalPrompt.test(line);
+  const structured = lines.some((line) => isBoundary(line.trimStart()));
   for (let index = 1; index <= lines.length; index++) {
-    if (index !== lines.length && !(structured ? boundary.test(lines[index].trimStart()) : !lines[index - 1].trim())) continue;
+    if (index !== lines.length && !(structured ? isBoundary(lines[index].trimStart()) : !lines[index - 1].trim())) continue;
     const excerpt = lines.slice(start, index).join("\n").trim();
     if (excerpt) {
       const speaker = track.kind === "chat" ? chatSpeaker.exec(excerpt.split("\n", 1)[0]) : null;
+      const speakerName = speaker?.[1] ?? speaker?.[2]
+        ?? (track.kind === "chat" ? customSpeaker?.exec(excerpt.split("\n", 1)[0])?.[1] : null);
       const command = track.kind === "terminal" && terminalPrompt.exec(excerpt);
       blocks.push({ line: start + 1, endLine: index, excerpt: excerpt.slice(0, 360),
+        ...(includeSpeakers && speakerName && { speaker: speakerName }),
         ...(speaker?.[2] && { reply: true }),
         ...(command && { command: excerpt.slice(command[0].length).split("\n", 1)[0].slice(0, 360) }) });
     }
     start = index;
   }
-  if (blocks.length > 300) throw invalid("This transcript has more than 300 blocks. Split it into smaller tracks for alignment.");
+  if (blocks.length > maxBlocks) throw invalid("This transcript has more than 300 blocks. Split it into smaller tracks for alignment.");
   return blocks;
 }
 
