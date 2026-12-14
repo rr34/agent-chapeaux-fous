@@ -2124,7 +2124,8 @@ const server = http.createServer(async (request, response) => {
       }
       requireRequestOrigin(request, new URL(config.publicUrl).origin);
       if (request.method === "POST" && !rawTrackId) {
-        const body = await readBody(request, maxDirectorTextBytes, "Director text imports are limited to 4 MiB.");
+        const body = await readBody(request, maxDirectorTextBytes,
+          `Director text imports are limited to ${maxDirectorTextBytes / 1024 ** 2} MiB.`);
         let text;
         try { text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body); }
         catch { throw Object.assign(new Error("The source text must be valid UTF-8."), { statusCode: 400 }); }

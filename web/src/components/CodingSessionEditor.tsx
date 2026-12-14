@@ -24,6 +24,7 @@ const sourceLabels = {
   audio: { name: "Audio file (WAV, MP3, or M4A)", button: "Add audio", accept: ".wav,.mp3,.m4a" },
 };
 type VideoMetadata = { durationMs: number; width: number; height: number };
+type VideoClassification = "recording" | "face" | "screen";
 type MediaKind = keyof typeof sourceLabels;
 type UploadedMedia = { fileId: number; metadata?: VideoMetadata };
 type MediaUpload =
@@ -275,15 +276,17 @@ export function CodingSessionEditor({ content, initialPositionMs }: { content: D
     } finally { attaching.current = false; }
   }
 
-  async function changeVideoSource(fileId: number, action: "face" | "screen" | "clock" | "offset", values?: VideoMetadata | { offsetMs: number }) {
+  async function changeVideoSource(fileId: number, action: "face" | "screen" | "clock" | "offset" | "classify",
+    values?: VideoMetadata | { offsetMs: number } | { classification: VideoClassification }) {
     // Uploads can finish together. Each source update has its own server-side transaction.
+    const editingSource = action !== "face" && action !== "screen";
     setAttachError("");
-    if (action === "clock" || action === "offset") setVideoSourceBusy(true);
+    if (editingSource) setVideoSourceBusy(true);
     try {
       const result = await api<{ recordingId: number | null }>(`/api/content-items/${contentId}/director-video-source`, {
         method: "PUT", body: JSON.stringify({ fileId, action, recordingFileId: attachedFile.current, ...values }),
       });
-      if (action === "clock") {
+      if ((action === "clock" || action === "classify") && result.recordingId !== attachedFile.current) {
         attachedFile.current = result.recordingId;
         setAttachedId(result.recordingId);
         setRecording(null);
@@ -292,10 +295,10 @@ export function CodingSessionEditor({ content, initialPositionMs }: { content: D
       setSourceRevision((revision) => revision + 1);
       await sources.reload();
     } catch (error) {
-      if (action === "face" || action === "screen") throw error;
+      if (!editingSource) throw error;
       setAttachError(error instanceof Error ? error.message : "Could not save the video source.");
     } finally {
-      if (action === "clock" || action === "offset") setVideoSourceBusy(false);
+      if (editingSource) setVideoSourceBusy(false);
     }
   }
 
@@ -412,6 +415,8 @@ export function CodingSessionEditor({ content, initialPositionMs }: { content: D
     }
     const file = attachedFiles.find((entry) => entry.fileId === fileId);
     if (!file) return null;
+    const isVideoSource = videoSources.some((entry) => entry.fileId === file.fileId);
+    const classificationLabel = `director-video-classification-${file.fileId}`;
     return <div className="director-lane-actions">
       <SourceFileDetails file={file} title={label} onRenamed={(id, name) => {
         sources.setData((current) => current && { ...current, files: current.files.map((entry) =>
@@ -424,7 +429,20 @@ export function CodingSessionEditor({ content, initialPositionMs }: { content: D
         <DirectorFileDelete label={file.title || file.filename || label} master={file.fileId === attachedId}
           onDelete={() => removeFile(file.fileId)} />
       </>}>
-        {videoSources.some((entry) => entry.fileId === file.fileId) && file.fileId !== attachedId && attachedId != null &&
+        {isVideoSource && <label><span id={classificationLabel}>Video classification</span>
+          <select aria-labelledby={classificationLabel} value={file.screenCrop ? "screen" : file.role === "face_crop" ? "face" : "recording"}
+            disabled={videoSourceBusy} onChange={(event) => {
+              const classification = event.target.value as VideoClassification;
+              if (file.fileId === attachedId && classification !== "recording"
+                && !window.confirm("This video is the master clock. Changing its classification will clear the master clock so you can select or upload another recording. Continue?")) return;
+              void changeVideoSource(file.fileId, "classify", { classification });
+            }}>
+            <option value="recording">Recording</option>
+            <option value="face">Face video</option>
+            <option value="screen">Screen capture</option>
+          </select>
+        </label>}
+        {isVideoSource && file.fileId !== attachedId && attachedId != null &&
           <form className="director-actions" key={`${attachedId}:${file.sourceOffsetMs}`} onSubmit={(event) => {
             event.preventDefault();
             const offset = parseDirectorTime(String(new FormData(event.currentTarget).get("offset") ?? ""));

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DirectorTracks, summarizeKeyboard, transcriptText, validateTranscription } from "../src/director-tracks.mjs";
+import { DirectorTracks, maxDirectorTextBytes, summarizeKeyboard, transcriptText, validateTranscription } from "../src/director-tracks.mjs";
 import { validateDirectorStudio } from "../src/director-plan.mjs";
 import { keyboardClockMapping } from "../video/src/session-timeline.mjs";
 import { downloadableKeyboardTrack } from "../src/director-keyboard-privacy.mjs";
@@ -52,6 +52,49 @@ test("terminal tracks preserve pasted text and imported log filenames", () => {
   assert.equal(uploaded.kind, "terminal");
   assert.equal(uploaded.originalFilename, "terminal.log");
   assert.deepEqual(inserts.map((values) => values[4]), [text, text]);
+});
+
+test("all Director text source types accept imports above the former 4 MiB limit", () => {
+  const originalBytes = [];
+  const database = {
+    exec() {},
+    prepare(sql) {
+      return { get(...values) {
+        if (sql.includes("FROM content_items")) return { content_id: 11 };
+        if (sql.includes("WHERE import_key")) return undefined;
+        const [content_id, track_kind, label, original_filename, original] = values;
+        originalBytes.push(Buffer.byteLength(original));
+        return { track_id: originalBytes.length, content_id, track_kind, label, original_filename, revision: 1 };
+      } };
+    },
+  };
+  const tracks = new DirectorTracks({ store: { requireReady: () => database }, ledger: { append() {} } });
+  const text = "é".repeat(3 * 1024 ** 2);
+  for (const kind of ["text", "chat", "terminal"]) {
+    assert.equal(tracks.importText(11, { kind, text }).kind, kind);
+  }
+  const capture = JSON.stringify({ type: "session_start", elapsedUs: 0, data: { note: text } });
+  assert.equal(tracks.importText(11, { kind: "keyboard", filename: "capture.jsonl", text: capture }).kind, "keyboard");
+  assert.deepEqual(originalBytes, [6 * 1024 ** 2, 6 * 1024 ** 2, 6 * 1024 ** 2, Buffer.byteLength(capture)]);
+  assert.throws(() => tracks.importText(11, { kind: "text", text: "é".repeat(maxDirectorTextBytes / 2 + 1) }), { statusCode: 413 });
+});
+
+test("a large text edit saves searchable text in the same transaction within the packet budget", () => {
+  const calls = [];
+  const database = {
+    exec(sql) { calls.push(sql); },
+    prepare(sql) {
+      return { run(...values) {
+        assert.ok(values.reduce((bytes, value) => bytes + Buffer.byteLength(String(value)), 0) < 16 * 1024 ** 2);
+        calls.push(sql.includes("revision = revision +") ? "track" : "search");
+        return { changes: 1 };
+      } };
+    },
+  };
+  const tracks = new DirectorTracks({ store: { requireReady: () => database }, ledger: { append() {} } });
+  tracks.read = () => ({ id: 3, contentId: 11, kind: "text", revision: 1, originalText: "Original" });
+  tracks.edit(11, 3, { revision: 1, text: "a".repeat(9 * 1024 ** 2) });
+  assert.deepEqual(calls, ["START TRANSACTION", "track", "search", "COMMIT"]);
 });
 
 test("saving speech punctuation fills only a null transcript on the current Library item", () => {

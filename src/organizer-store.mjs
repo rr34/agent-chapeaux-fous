@@ -4520,9 +4520,13 @@ export class OrganizerStore {
   setDirectorVideoSource(idValue, input, bucket) {
     const id = identifier(idValue, "content id");
     const fileId = identifier(input?.fileId, "file id");
-    const { action } = input;
-    if (!["face", "screen", "clock", "offset"].includes(action)) throw new OrganizerInputError("Choose a video source action.");
+    const { action, classification } = input;
+    if (!["face", "screen", "clock", "offset", "classify"].includes(action)) throw new OrganizerInputError("Choose a video source action.");
     const adding = action === "face" || action === "screen";
+    const classifying = action === "classify";
+    if (classifying && !["recording", "face", "screen"].includes(classification)) {
+      throw new OrganizerInputError("Choose Recording, Face video, or Screen capture.");
+    }
     const expectedClock = adding ? null
       : input.recordingFileId === null ? null : identifier(input.recordingFileId, "current clock file id");
     this.database.exec("START TRANSACTION");
@@ -4546,6 +4550,7 @@ export class OrganizerStore {
       if (!adding && expectedClock !== recordingId) throw new OrganizerInputError("The master clock changed. Reload the sources.", 409);
       const plan = row.director_json == null ? { version: 1 } : JSON.parse(row.director_json);
       const sources = directorVideoSettings(plan);
+      let linksChanged = false;
       if (adding) {
         const { durationMs, width, height } = input;
         if (!Number.isSafeInteger(durationMs) || durationMs < 1 || durationMs > dayMilliseconds
@@ -4560,6 +4565,15 @@ export class OrganizerStore {
         sources.roles[fileId] = action;
       } else if (action === "clock") {
         linkContentFile(this.database, id, fileId, "recording");
+      } else if (classifying) {
+        const role = classification === "recording" ? "recording" : "face_crop";
+        linkContentFile(this.database, id, fileId, role);
+        const result = this.database.prepare(`
+          DELETE FROM content_files_join WHERE content_id = ? AND file_id = ?
+            AND file_role IN ('primary', 'recording', 'face_crop') AND file_role <> ?
+        `).run(id, fileId, role);
+        linksChanged = !linked || result.changes > 0;
+        sources.roles[fileId] = classification;
       } else {
         const { offsetMs } = input;
         if (!recordingId || fileId === recordingId || !Number.isSafeInteger(offsetMs) || Math.abs(offsetMs) > dayMilliseconds) {
@@ -4568,6 +4582,8 @@ export class OrganizerStore {
         sources.offsets = sources.offsets.filter((entry) => !((entry.fileId === fileId && entry.recordingFileId === recordingId)
           || (entry.fileId === recordingId && entry.recordingFileId === fileId)));
         sources.offsets.push({ fileId, recordingFileId: recordingId, offsetMs });
+      }
+      if (action === "offset" || classifying) {
         const cleanup = plan.studio?.cleanup;
         if (cleanup?.recordingFileId === recordingId) {
           const { screenFiles, sourceOffsets } = directorMediaClocks(this.database, id, recordingId, { videoSources: sources });
@@ -4588,18 +4604,22 @@ export class OrganizerStore {
           }
         }
       }
-      const nextRecordingId = action === "clock" ? fileId : recordingId;
+      let nextRecordingId = recordingId;
+      if (action === "clock") nextRecordingId = fileId;
+      if (classifying && classification !== "recording" && fileId === recordingId) nextRecordingId = null;
       const text = JSON.stringify({ ...plan, videoSources: sources });
       if (Buffer.byteLength(text) > 250_000) throw new OrganizerInputError("Director plan exceeds the saved size limit.");
-      const changed = nextRecordingId !== recordingId || text !== row.director_json;
+      const changed = linksChanged || nextRecordingId !== recordingId || text !== row.director_json;
       if (changed) {
         this.database.prepare(`
           UPDATE content_items SET primary_file_id = ?, director_json = ?, updated_at_utc = ? WHERE content_id = ?
         `).run(nextRecordingId, text, new Date().toISOString(), id);
         this.#activity({ eventType: "content.director.video_source", status: "complete",
-          name: adding ? `Uploaded ${action} video attached` : action === "clock" ? "Master clock selected" : "Video clock offset saved",
+          name: adding ? `Uploaded ${action} video attached` : action === "clock" ? "Master clock selected"
+            : classifying ? "Video source classification saved" : "Video clock offset saved",
           subjectType: "content_item", subjectId: id, contentText: null,
-          payload: { fileId, recordingId: nextRecordingId, ...(action === "offset" && { offsetMs: input.offsetMs }) } });
+          payload: { fileId, recordingId: nextRecordingId, ...(classifying && { classification }),
+            ...(action === "offset" && { offsetMs: input.offsetMs }) } });
       }
       this.database.exec("COMMIT");
       return { fileId, recordingId: nextRecordingId };

@@ -2,7 +2,7 @@
 export function directorVideoSettings(plan) {
   const settings = plan?.videoSources;
   const roles = Object.fromEntries(Object.entries(settings?.roles ?? {}).filter(([file, role]) =>
-    Number.isSafeInteger(Number(file)) && Number(file) > 0 && ["face", "screen"].includes(role)));
+    Number.isSafeInteger(Number(file)) && Number(file) > 0 && ["recording", "face", "screen"].includes(role)));
   const offsets = Array.isArray(settings?.offsets) ? settings.offsets.filter((entry) =>
     [entry?.fileId, entry?.recordingFileId].every((id) => Number.isSafeInteger(id) && id > 0)
     && Number.isSafeInteger(entry.offsetMs) && Math.abs(entry.offsetMs) <= 86_400_000) : [];
@@ -36,6 +36,9 @@ export function directorMediaClocks(database, contentId, recordingId, plan) {
       link(audioFileId, sourceFileId, timing?.audioStartMs);
     }
   }
+  for (const [fileId, role] of Object.entries(roles)) {
+    if (role !== "screen") screenFiles.delete(Number(fileId));
+  }
   for (const { fileId, recordingFileId, offsetMs } of offsets) link(fileId, recordingFileId, offsetMs);
   const sourceOffsets = new Map();
   if (recordingId != null) {
@@ -46,5 +49,6 @@ export function directorMediaClocks(database, contentId, recordingId, plan) {
       }
     }
   }
-  return { screenFiles, sourceOffsets, audioOrigins, uploadedVideos: new Set(Object.keys(roles).map(Number)) };
+  return { screenFiles, sourceOffsets, audioOrigins,
+    uploadedVideos: new Set(Object.entries(roles).filter(([, role]) => role !== "recording").map(([fileId]) => Number(fileId))) };
 }

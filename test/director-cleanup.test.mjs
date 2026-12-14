@@ -157,6 +157,16 @@ test("an uploaded screen can become the clock while earlier derivatives retain t
   assert.equal(clocks.audioOrigins.get(6), 1);
 });
 
+test("explicit video classification overrides screen detection while keeping source offsets", () => {
+  const plan = { videoSources: { roles: { 4: "screen", 5: "face", 7: "recording" } } };
+  const jobs = [5, 7].map((screenFileId) => ({ template: "director-extraction-v1", output_file_id: null,
+    input_json: JSON.stringify({ sourceFileId: 1, screenFileId, timing: { videoStartMs: 100 } }) }));
+  const database = { prepare: () => ({ all: () => jobs }) };
+  const { screenFiles, sourceOffsets } = directorMediaClocks(database, 40, 1, plan);
+  assert.deepEqual([...screenFiles], [4]);
+  assert.deepEqual([...sourceOffsets], [[1, 0], [5, 100], [7, 100]]);
+});
+
 test("screen text locates transcript blocks and proposes only unique keyboard sync points", async () => {
   const evidence = { trackId: 15, trackRevision: 1, kind: "screen", sourceUs: 9_500_000, screenOffsetMs: 0,
     text: "Please inspect the Reactor migration" };

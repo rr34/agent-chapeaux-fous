@@ -6,8 +6,10 @@ import { keyboardWindowEvents, reconstructKeyboardText } from "./director-keyboa
 import { speechOriginalWords, speechSegmentText, speechWorkingWord } from "./director-speech.mjs";
 import { removeDirectorTrackReferences } from "./director-plan.mjs";
 
-export const maxDirectorTextBytes = 4 * 1024 ** 2;
+export const maxDirectorTextBytes = 12 * 1024 ** 2;
 const maxTrackBytes = 8 * 1024 ** 2;
+// Leave room for prepared-statement parameters below MariaDB's 16 MiB packet limit.
+const maxTextWriteBytes = 15 * 1024 ** 2;
 const maxStoredKeyboardBytes = 64 * 1024 ** 2;
 const textKinds = new Map([
   ["text", "Text source"],
@@ -222,10 +224,22 @@ function musicMarksKey(fileId) {
   return createHash("sha256").update(`director-music-marks:${fileId}`).digest("hex");
 }
 
-function encodeTrack(data) {
+function encodeTrack(data, limit = maxTrackBytes) {
   const json = JSON.stringify(data);
-  if (Buffer.byteLength(json) > maxTrackBytes) throw invalid("The track exceeds the supported size.", 413);
+  if (Buffer.byteLength(json) > limit) throw invalid("The track exceeds the supported size.", 413);
   return json;
+}
+
+function trackTextWrite(data, search) {
+  const json = encodeTrack(data, maxTextWriteBytes);
+  const bytes = Buffer.byteLength(json) + Buffer.byteLength(search);
+  return { json, inlineSearch: bytes <= maxTextWriteBytes ? search : "", bytes };
+}
+
+function writeDeferredSearch(database, trackId, search, inlineSearch) {
+  if (search !== inlineSearch) {
+    database.prepare("UPDATE content_metadata_tracks SET search_text = ? WHERE track_id = ?").run(search, trackId);
+  }
 }
 
 export class DirectorTracks {
@@ -357,12 +371,20 @@ export class DirectorTracks {
         throw invalid("Library item not found.", 404);
       }
       const existing = database.prepare(`SELECT ${trackColumns} FROM content_metadata_tracks WHERE import_key = ?`).get(key);
+      const search = kind === "keyboard" ? keyboardSearchText(data) : "";
+      const { json, inlineSearch, bytes } = trackTextWrite(data, search);
+      const inlineOriginal = bytes + Buffer.byteLength(original) <= maxTextWriteBytes ? original : null;
       const track = publicTrack(existing ?? database.prepare(`
         INSERT INTO content_metadata_tracks (content_id, track_kind, label, original_filename, original_text, track_json, search_text, import_key)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${trackColumns}
-      `).get(contentId, kind, name, filename, original, encodeTrack(data),
-        kind === "keyboard" ? keyboardSearchText(data) : "", key));
-      if (!existing) this.event(track, "imported", "Source text imported");
+      `).get(contentId, kind, name, filename, inlineOriginal, json, inlineSearch, key));
+      if (!existing) {
+        if (inlineOriginal === null) {
+          database.prepare("UPDATE content_metadata_tracks SET original_text = ? WHERE track_id = ?").run(original, track.id);
+        }
+        writeDeferredSearch(database, track.id, search, inlineSearch);
+        this.event(track, "imported", "Source text imported");
+      }
       database.exec("COMMIT");
       return track;
     } catch (error) {
@@ -484,12 +506,17 @@ export class DirectorTracks {
     try {
       if (!linked(true)) throw invalid("The attached keyboard file changed.", 409);
       const previous = find();
+      const search = keyboardSearchText(data);
+      const { json, inlineSearch } = trackTextWrite(data, search);
       const track = publicTrack(previous ?? database.prepare(`
         INSERT INTO content_metadata_tracks (file_id, track_kind, label, original_filename, track_json, search_text, import_key)
         VALUES (?, 'keyboard', ?, ?, ?, ?, ?) RETURNING ${trackColumns}
       `).get(fileId, file.original_filename ?? "Keyboard capture", file.original_filename,
-        encodeTrack(data), keyboardSearchText(data), key));
-      if (!previous) this.event(track, "text_extracted", "Typed text extracted from keyboard capture");
+        json, inlineSearch, key));
+      if (!previous) {
+        writeDeferredSearch(database, track.id, search, inlineSearch);
+        this.event(track, "text_extracted", "Typed text extracted from keyboard capture");
+      }
       database.exec("COMMIT");
       return track;
     } catch (error) {
@@ -645,13 +672,15 @@ export class DirectorTracks {
   } = {}) {
     const database = this.database;
     const now = new Date().toISOString();
+    const { json, inlineSearch } = trackTextWrite(data, search);
     database.exec("START TRANSACTION");
     try {
       const changed = database.prepare(`
         UPDATE content_metadata_tracks AS track SET track_json = ?, search_text = ?, revision = revision + ?, updated_at_utc = ?
         WHERE track_id = ? AND revision = ? AND ${inContent}
-      `).run(encodeTrack(data), search, Number(advanceRevision), now, trackId, revision, contentId, contentId);
+      `).run(json, inlineSearch, Number(advanceRevision), now, trackId, revision, contentId, contentId);
       if (changed.changes !== 1) throw invalid("The track changed. Reopen it before saving.", 409);
+      writeDeferredSearch(database, trackId, search, inlineSearch);
       const saved = this.read(contentId, trackId);
       this.event(saved, action, name);
       if (fillContentTranscript && search) {

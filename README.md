@@ -1719,7 +1719,7 @@ supplies the card's download, and earlier recording links survive replacement.
 The `content_metadata_tracks` view exposes `p_content_metadata_tracks`.
 Each track has an integer primary key and one owner, either a Library item
 or a media file. When Director
-imports UTF-8 TXT, LOG, JSON, JSONL, NDJSON, or pasted text up to 4 MiB, it
+imports UTF-8 TXT, LOG, JSON, JSONL, NDJSON, or pasted text up to 12 MiB, it
 preserves the original text and filename in MariaDB. Text imports create
 no Files row or R2 object. `track_json` is application-validated `LONGTEXT`
 for corrections and source facts. The review UI loads a track's payload
@@ -1748,7 +1748,11 @@ range. Both items can reference the same stored bytes. The child's
 
 Expanded timeline lanes list the attached media's size and duration.
 **Video sources** accepts separate face and screen MP4s in
-addition to the main recording. **Master clock** selects which attached video
+addition to the main recording. Expand an attached video and use **Video
+classification** to move it between Recording, Face video, and Screen capture
+without uploading it again. Reclassifying the active recording as face or
+screen clears the master clock so you can select or upload the intended recording.
+**Master clock** selects which attached video
 sets timeline zero, supplies the preview, and serves as the primary Library
 download. The master recording is the reference for aligned timestamps.
 Director uses the following timing units:
