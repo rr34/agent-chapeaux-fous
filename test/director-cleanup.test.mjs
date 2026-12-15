@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { matchKeyboardScreenText, splitDirectorTranscript, suggestDirectorPlacements } from "../src/director-cleanup.mjs";
+import { matchKeyboardScreenText } from "../src/director-cleanup.mjs";
 import { directorMediaClocks } from "../src/director-video-sources.mjs";
 import { keyboardClock } from "../src/director-keyboard-clock.mjs";
 import { validateDirectorStudio } from "../src/director-plan.mjs";
@@ -14,11 +14,6 @@ const studio = {
     last: { keyboardUs: 30_000_000, sourceUs: 22_020_000 },
   },
 };
-const chat = {
-  id: 11, revision: 1, kind: "chat", data: {},
-  originalText: "You said:\nPlease inspect the Reactor migration\n\nChatGPT said:\nThe migration has already run.",
-};
-
 test("keyboard alignment preserves signed preroll and corrects drift across both anchors", () => {
   const { at } = keyboardClock(studio.keyboard);
   assert.equal(at(0), -8_010_000);
@@ -104,36 +99,7 @@ test("marked sync uses matching recorder sequences and ignores regular typing an
   });
 });
 
-test("placement matches submitted text first and bounds AI choices to evidence after the prompt", async () => {
-  assert.deepEqual(splitDirectorTranscript(chat).map(({ line, endLine }) => [line, endLine]), [[1, 3], [4, 5]]);
-  const keyboard = {
-    id: 8, kind: "keyboard", revision: 3, data: { textEntries: [
-      { startUs: 11_000_000, endUs: 15_000_000, text: "Please inspect the Reactor migration", boundary: "enter" },
-    ] },
-  };
-  const speech = {
-    id: 9, kind: "speech", revision: 2, data: { recording: { fileId: 5, audioStartMs: 200 },
-      segments: [{ text: "That's finished successfully.", words: [], startMs: 10_000, endMs: 11_000 }] },
-  };
-  const input = { track: chat, sources: [keyboard, speech], recordingId: 5, durationMs: 30_000, studio };
-  const placements = await suggestDirectorPlacements({ ...input, infer: async ([item]) => {
-    assert.equal(item.line, 4);
-    assert.deepEqual(item.candidates.map(({ trackId }) => trackId), [9]);
-    return [{ line: 1, candidate: 100 }, { line: 4, candidate: 0 }];
-  } });
-  assert.deepEqual(placements.map(({ sourceUs, evidence, reviewed }) => [sourceUs, evidence.method, evidence.trackRevision, reviewed]),
-    [[7_005_000, "matched", 3, false], [10_200_000, "inferred", 2, false]]);
-  const fitted = await suggestDirectorPlacements({ ...input, studio: { ...studio, keyboard: {
-    ...studio.keyboard, intermediate: [{ keyboardUs: 20_000_000, sourceUs: 12_310_000 }],
-  } } });
-  assert.equal(fitted[0].sourceUs, 7_105_000);
-  const hallucinated = await suggestDirectorPlacements({ ...input, infer: async () => [{ line: 4, candidate: 200 }] });
-  assert.equal(hallucinated[1].sourceUs, null);
-  const stale = await suggestDirectorPlacements({ ...input, sources: [{ ...keyboard, revision: 4 }] });
-  assert.equal(stale[0].sourceUs, null);
-});
-
-test("cleanup saves parallel transcripts independently and rejects reversed placements", () => {
+test("legacy transcript placement data validates when saving an existing Director plan", () => {
   const placement = { line: 1, endLine: 3, sourceUs: 9_000_000, reviewed: true };
   const cleanup = {
     version: 1, recordingFileId: 5, durationUs: 20_000_000,
@@ -167,44 +133,12 @@ test("explicit video classification overrides screen detection while keeping sou
   assert.deepEqual([...sourceOffsets], [[1, 0], [5, 100], [7, 100]]);
 });
 
-test("screen text locates transcript blocks and proposes only unique keyboard sync points", async () => {
+test("screen text proposes only unique keyboard sync points", () => {
   const evidence = { trackId: 15, trackRevision: 1, kind: "screen", sourceUs: 9_500_000, screenOffsetMs: 0,
     text: "Please inspect the Reactor migration" };
   const keyboard = { data: { textEntries: [{ endUs: 11_000_000, text: evidence.text }] } };
-  const placements = await suggestDirectorPlacements({
-    track: chat, sources: [], recordingId: 5, durationMs: 30_000, studio, screenEvidence: [evidence],
-  });
-  assert.equal(placements[0].sourceUs, 9_500_000);
-  assert.deepEqual(placements[0].evidence, { trackId: 15, trackRevision: 1, kind: "screen", sourceUs: 9_500_000,
-    screenOffsetMs: 0, method: "matched" });
   assert.deepEqual(matchKeyboardScreenText(keyboard, [evidence]), [{
     keyboardUs: 11_000_000, sourceUs: 9_500_000, excerpt: "please inspect the reactor migration",
   }]);
   assert.deepEqual(matchKeyboardScreenText(keyboard, [evidence, { ...evidence, sourceUs: 22_000_000 }]), []);
-});
-
-test("chat replies use screen or speech evidence and existing placements constrain AI review", async () => {
-  const replyText = "The migration has already run.";
-  const keyboard = { id: 8, revision: 3, kind: "keyboard", data: { textEntries: [
-    { startUs: 20_000_000, endUs: 21_000_000, boundary: "enter", text: replyText },
-  ] } };
-  const fixed = [{ line: 1, sourceUs: 4_000_000 }];
-  const input = { track: chat, sources: [keyboard], recordingId: 5, durationMs: 30_000, studio, fixed };
-  const result = await suggestDirectorPlacements({ ...input, infer: async () => assert.fail("Keyboard evidence cannot time a reply.") });
-  assert.equal(result[0].sourceUs, 4_000_000);
-  assert.equal(result[1].sourceUs, null);
-  const matched = await suggestDirectorPlacements({ ...input, screenEvidence: [
-    { trackId: 14, trackRevision: 1, screenOffsetMs: 0, kind: "screen", sourceUs: 11_000_000, text: replyText },
-  ] });
-  assert.equal(matched[1].sourceUs, 11_000_000);
-});
-
-test("a terminal block uses its command's submission time while preserving output text", async () => {
-  const terminal = { kind: "terminal", data: { text: "$ ls\nalpha.txt\nbeta.txt" } };
-  const keyboard = { id: 8, revision: 3, kind: "keyboard", data: { textEntries: [
-    { startUs: 14_000_000, endUs: 15_000_000, boundary: "enter", text: "ls", window: { app: "terminal" } },
-  ] } };
-  const [placed] = await suggestDirectorPlacements({ track: terminal, sources: [keyboard], recordingId: 5, durationMs: 30_000, studio });
-  assert.equal(placed.sourceUs, 7_005_000);
-  assert.equal(placed.excerpt, "$ ls\nalpha.txt\nbeta.txt");
 });

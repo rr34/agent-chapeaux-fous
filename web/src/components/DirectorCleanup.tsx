@@ -16,12 +16,8 @@ import { useDirectorHarmonyJobs } from "./DirectorHarmony";
 import type { useDirectorScreenOcrJobs } from "./DirectorScreenOcr";
 
 type KeyboardAlignment = { trackId: number; recordingFileId: number; trackRevision?: number; first: Anchor; last?: Anchor; intermediate?: Anchor[] };
-type Evidence = { trackId: number; trackRevision?: number; kind: string; method: "matched" | "inferred"; sourceUs: number; screenOffsetMs?: number };
-type Placement = { line: number; endLine: number; excerpt?: string; sourceUs: number | null; evidence: Evidence | null; reviewed: boolean };
-type Transcript = { trackId: number; revision: number; placements: Placement[] };
 export type CleanupState = {
   keyboard?: KeyboardAlignment;
-  cleanup?: { version: 1; recordingFileId: number; durationUs: number; transcripts: Transcript[] };
 };
 export type TimelineFile = {
   fileId: number; title?: string | null; filename: string | null; sourceOffsetMs: number | null; durationMs: number | null;
@@ -100,9 +96,6 @@ type Activity = {
   id: number; revision: number; ranges: Range[]; startUs: number | null; endUs: number | null; lastUs: number | null;
   recording: { fileId: number; audioStartMs: number } | null;
 };
-type TrackView = {
-  activity: Activity; blocks: Pick<Placement, "line" | "endLine" | "excerpt">[];
-};
 type TapMatch = Anchor & { score: number };
 export type SyncJob = {
   id: number; status: string; error: string | null; trackId: number; trackRevision: number; sourceFileId: number;
@@ -116,7 +109,7 @@ const timelineTime = (value: number) => formatDirectorTime(value / 1000);
 const failureMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 type PlaybackFocus = Pick<HTMLAttributes<HTMLElement>, "onFocus" | "onBlur" | "onKeyDown">;
 
-export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tracks, saved, jobList, screenOcrJobs, videoActivity, timelineHost, shortHost, renderHost, videoType, setVideoType, orientation, outputFileIds, settingsBusy, sources, extraction, gpu, keyboardId, busy, onSave, onReload, onTracksSaved, deletedTrackId, detachedTrackIds, initialPositionMs }: {
+export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tracks, saved, jobList, screenOcrJobs, videoActivity, timelineHost, shortHost, renderHost, videoType, setVideoType, orientation, outputFileIds, settingsBusy, sources, extraction, gpu, keyboardId, onReload, onTracksSaved, initialPositionMs }: {
   gpuRunning: boolean; contentId: number; recordingId: number | null; files: TimelineFile[]; tracks: DirectorTrack[]; saved?: CleanupState;
   jobList: KeyboardSyncJobs; keyboardId: number | null;
   videoActivity: VideoActivity[];
@@ -126,13 +119,11 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   outputFileIds: number[];
   sources: TimelineSources; extraction: (runHost: HTMLDivElement | null) => ReactNode;
   gpu: ReactNode; screenOcrJobs: ReturnType<typeof useDirectorScreenOcrJobs>;
-  detachedTrackIds: number[];
   initialPositionMs?: number;
-  busy: boolean; onSave: (values: CleanupState, scope: "cleanup") => Promise<void>; onReload: () => void; onTracksSaved: () => Promise<void>; deletedTrackId: number | null;
+  onReload: () => void; onTracksSaved: () => Promise<void>;
 }) {
   const alignment = saved?.keyboard?.recordingFileId === recordingId ? saved?.keyboard : undefined;
   const keyboardTracks = tracks.filter((track) => track.kind === "keyboard");
-  const transcriptTracks = tracks.filter((track) => track.kind === "chat" || track.kind === "terminal");
   const keyboard = keyboardTracks.find((track) => track.id === keyboardId);
   const [detectedDuration, setDetectedDuration] = useState(0);
   const [position, setPosition] = useState(0);
@@ -154,13 +145,6 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   const pendingSeek = useRef<number | null>(null);
   const [activities, setActivities] = useState<Record<number, Activity>>({});
   const [activityFailure, setActivityFailure] = useState("");
-  const [transcriptId, setTranscriptId] = useState(0);
-  const [excludedTranscripts, setExcludedTranscripts] = useState<Set<number>>(() => new Set());
-  const [repeatPlacements, setRepeatPlacements] = useState<Partial<Record<number, number>>>({});
-  const [drafts, setDrafts] = useState<Record<number, Transcript>>({});
-  const [failure, setFailure] = useState("");
-  const [message, setMessage] = useState("");
-  const [matching, setMatching] = useState(false);
   const [syncFailure, setSyncFailure] = useState("");
   const base = `/api/content-items/${contentId}/director-cleanup`;
   const latest = jobList.data?.jobs.find((job) => job.sourceFileId === recordingId && job.trackId === keyboardId
@@ -168,24 +152,13 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   const pending = jobList.data?.jobs.find((job) => pendingStatus.has(job.status));
   const pendingId = pending?.id;
   const updateJobs = jobList.setData;
-  const transcript = transcriptTracks.find(({ id }) => id === transcriptId);
-  const transcriptRevision = transcript?.revision;
-  const view = useApi<TrackView>(transcript ? `${base}/${transcript.id}?revision=${transcriptRevision}` : null);
   const active = files.find((file) => file.fileId === recordingId);
 
   const duration = (active?.durationMs ?? (detectedDuration || latest?.sourceDurationMs || 0)) * 1000;
-  const screenClockKey = JSON.stringify(files.filter(({ screenCrop }) => screenCrop)
-    .map(({ fileId, sourceOffsetMs }) => [fileId, sourceOffsetMs]).sort(([left], [right]) => (left ?? 0) - (right ?? 0)));
   const analysisList = useDirectorAudioAnalysisJobs(contentId, Boolean(recordingId));
   const harmonyList = useDirectorHarmonyJobs(contentId, Boolean(recordingId));
   const skipUs = parseDirectorTime(skipInterval) * 1000;
   const canSkip = Number.isSafeInteger(skipUs) && skipUs > 0;
-  const savedTranscripts: Transcript[] = saved?.cleanup && saved.cleanup.recordingFileId === recordingId ? saved.cleanup.transcripts : [];
-  const savedPlacementRevisions = new Map(savedTranscripts.map(({ trackId, revision }) => [trackId, revision]));
-  const selectedTranscripts = transcriptTracks.filter(({ id, revision }) => savedPlacementRevisions.get(id) === revision
-    ? repeatPlacements[id] === revision : !excludedTranscripts.has(id));
-  const stored = savedTranscripts.find(({ trackId, revision }) => trackId === transcriptId && revision === transcriptRevision);
-  const draft = drafts[transcriptId]?.revision === transcriptRevision ? drafts[transcriptId] : stored;
   const activityKey = tracks.filter(({ kind }) => kind === "speech" || kind === "keyboard")
     .map(({ id, revision }) => `${id}:${revision}`).join(",");
   const currentAlignment = alignment && keyboardTracks.some((track) => track.id === alignment.trackId
@@ -201,22 +174,6 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   }, [recordingId]);
 
   useEffect(() => {
-    if (deletedTrackId == null && !detachedTrackIds.length) return;
-    const removed = new Set([deletedTrackId, ...detachedTrackIds]);
-    setTranscriptId((selected) => removed.has(selected) ? 0 : selected);
-    setDrafts((current) => Object.fromEntries(Object.values(current)
-      .filter(({ trackId }) => !removed.has(trackId))
-      .map((track) => [track.trackId, { ...track, placements: track.placements.map((entry) =>
-        entry.evidence && removed.has(entry.evidence.trackId) ? { ...entry, evidence: null, sourceUs: entry.reviewed ? entry.sourceUs : null } : entry,
-      ) }])));
-  }, [deletedTrackId, detachedTrackIds]);
-  useEffect(() => {
-    setDrafts((current) => Object.fromEntries(Object.values(current).map((track) => [track.trackId, {
-      ...track, placements: track.placements.map((entry) => entry.evidence?.kind === "screen"
-        ? { ...entry, evidence: null, sourceUs: entry.reviewed ? entry.sourceUs : null } : entry),
-    }])));
-  }, [screenClockKey]);
-  useEffect(() => {
     if (!activityKey) return;
     const controller = new AbortController();
     // Limit simultaneous track reads while keeping each track's independent clock.
@@ -224,7 +181,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
       const ids = activityKey.split(",").map((entry) => entry.split(":")[0]);
       for (let index = 0; index < ids.length && !controller.signal.aborted; index += 6) {
         const batch = await Promise.allSettled(ids.slice(index, index + 6).map((id) =>
-          api<TrackView>(`${base}/${id}`, { signal: controller.signal })));
+          api<{ activity: Activity }>(`${base}/${id}`, { signal: controller.signal })));
         if (controller.signal.aborted) return;
         setActivities((previous) => ({ ...previous, ...Object.fromEntries(batch.flatMap((result) =>
           result.status === "fulfilled" ? [[result.value.activity.id, result.value.activity]] : [])) }));
@@ -350,108 +307,6 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
     }
   }
 
-  function draftFor(blocks: TrackView["blocks"], previous = draft): Placement[] {
-    return blocks.map((entry) => ({
-      ...entry, sourceUs: null, evidence: null, reviewed: false,
-      ...previous?.placements.find(({ line }) => line === entry.line),
-    }));
-  }
-
-  const placements = view.data?.activity.id === transcriptId && view.data.activity.revision === transcriptRevision
-    ? draftFor(view.data.blocks) : [];
-
-  async function matchTranscript(track: DirectorTrack, prior: Placement[], ai: boolean) {
-    const fixed = prior.filter(({ reviewed, sourceUs }) => sourceUs != null && (reviewed || ai));
-    const result = await api<{ revision: number; placements: Placement[] }>(`${base}/${track.id}`, {
-      method: "POST", body: JSON.stringify({ ai, durationMs: Math.round(duration / 1000), revision: track.revision,
-        fixed: fixed.map(({ line, sourceUs }) => ({ line, sourceUs })) }),
-    });
-    if (result.revision !== track.revision) throw new Error("The source text changed. Reload the track before matching.");
-    return { trackId: track.id, revision: result.revision, placements: result.placements.map((entry) => {
-      const preserved = fixed.find(({ line }) => line === entry.line);
-      return preserved ? { ...entry, ...preserved } : entry;
-    }) };
-  }
-
-  async function suggest() {
-    if (!transcript || !duration || matching) return;
-    setFailure("");
-    setMessage("");
-    setMatching(true);
-    try {
-      const result = await matchTranscript(transcript, placements, true);
-      setDrafts((current) => ({ ...current, [transcript.id]: result }));
-      setMessage(`${result.placements.filter((entry) => entry.sourceUs != null).length} of ${result.placements.length} blocks placed. Review the suggested times before saving.`);
-    } catch (error) { setFailure(failureMessage(error)); }
-    finally { setMatching(false); }
-  }
-
-  function editPlacement(line: number, changes: Partial<Placement>) {
-    if (!transcript) return;
-    const updated = placements.map((entry) => entry.line === line ? { ...entry, ...changes } : entry);
-    setDrafts((current) => ({ ...current, [transcript.id]: { trackId: transcript.id, revision: transcript.revision, placements: updated } }));
-  }
-
-  async function saveTranscripts(updates: Transcript[]) {
-    if (!recordingId || !duration) throw new Error("Choose a master clock with a known duration.");
-    const transcriptsById = new Map(savedTranscripts
-      .filter(({ trackId, revision }) => transcriptTracks.some((track) => track.id === trackId && track.revision === revision))
-      .map((track) => [track.trackId, track]));
-    for (const track of updates) transcriptsById.set(track.trackId, track);
-    const transcripts = [...transcriptsById.values()];
-    if (transcripts.length > 30) throw new Error("The timeline supports placement of up to 30 transcript tracks.");
-    await onSave({ cleanup: { version: 1, recordingFileId: recordingId, durationUs: duration, transcripts: transcripts.map((track) => ({
-      ...track, placements: track.placements.map(({ line, endLine, sourceUs, evidence, reviewed }) =>
-        ({ line, endLine, sourceUs, evidence, reviewed })),
-    })) } }, "cleanup");
-    const updatedIds = new Set(updates.map(({ trackId }) => trackId));
-    setDrafts((current) => Object.fromEntries(Object.entries(current).filter(([, track]) =>
-      !updatedIds.has(track.trackId) || drafts[track.trackId] !== track)));
-  }
-
-  async function savePlacementEdits() {
-    const edits = drafts[transcriptId];
-    if (busy || matching || !edits || edits.revision !== transcript?.revision) return;
-    setFailure("");
-    setMessage("");
-    try {
-      await saveTranscripts([edits]);
-      setMessage("Placement edits saved.");
-    } catch (error) { setFailure(failureMessage(error)); }
-  }
-
-  async function placeSelectedTranscripts() {
-    if (!selectedTranscripts.length) return;
-    setMatching(true);
-    setFailure("");
-    setMessage("");
-    const matched: Transcript[] = [];
-    const failures: string[] = [];
-    try {
-      if (selectedTranscripts.length > 30) throw new Error("Select up to 30 transcripts to place.");
-      for (const track of selectedTranscripts) {
-        const prior = shownTranscripts[track.id];
-        try {
-          matched.push(await matchTranscript(track, prior?.revision === track.revision ? prior.placements : [], false));
-        } catch (error) { failures.push(`${track.label} · ${failureMessage(error)}`); }
-      }
-      if (matched.length) {
-        await saveTranscripts(matched);
-        setRepeatPlacements((current) => {
-          const remaining = { ...current };
-          for (const { trackId } of matched) delete remaining[trackId];
-          return remaining;
-        });
-        const placements = matched.flatMap((track) => track.placements);
-        setMessage(`${placements.filter(({ sourceUs }) => sourceUs != null).length} of ${placements.length} passages placed and saved.`);
-      }
-    } catch (error) { failures.push(failureMessage(error)); }
-    finally {
-      if (failures.length) setFailure(failures.join(" "));
-      setMatching(false);
-    }
-  }
-
   const lanesByKind = new Map<LaneKind, Lane[]>();
   const otherLanes: Lane[] = [];
   function addLane(kind: LaneKind | undefined, row: Omit<Lane, "method" | "present">, method = sourceMethod(kind)) {
@@ -521,13 +376,11 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
       downloadHref: `/api/director/harmony/${job.id}/download`,
       fileId: harmonyAudioFileId, ranges: [], coverage: [job.startMs * 1000, job.endMs * 1000] });
   }
-  const shownTranscripts: Record<number, Transcript> = { ...Object.fromEntries(savedTranscripts.map((track) => [track.trackId, track])), ...drafts };
   const speechTracks: { track: DirectorTrack; offsetMs: number }[] = [];
   for (const track of tracks) {
     if (track.kind === "screen_ocr" || track.kind === "audio_analysis") continue;
     const storedActivity = activities[track.id];
     const activity = storedActivity?.revision === track.revision ? storedActivity : undefined;
-    const placements = shownTranscripts[track.id];
     let offset: ((time: number) => number) | null = null;
     let ranges: Range[] = [];
     let coverage: Range | undefined;
@@ -548,11 +401,8 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
       ranges = activity.ranges.map(([start, end]) => [align(start), align(end)]);
       if (activity.startUs != null && activity.endUs != null) coverage = [align(activity.startUs), align(activity.endUs)];
     }
-    if (placements?.revision === track.revision) {
-      ranges = placements.placements.flatMap(({ sourceUs }) => sourceUs == null ? [] : [[sourceUs, sourceUs] as Range]);
-    }
     const importedTranscript = track.kind === "chat" || track.kind === "terminal";
-    const timing = track.kind === "music_marks" ? "" : track.kind === "text" ? "Untimed text" : importedTranscript ? "Awaiting placement" : "Awaiting alignment";
+    const timing = track.kind === "music_marks" ? "" : track.kind === "text" || importedTranscript ? "Untimed text" : "Awaiting alignment";
     const detail = [`#${track.id}`,
       !offset && ranges.length === 0 && timing].filter(Boolean).join(" · ");
     addLane(track.kind, { key: `track:${track.id}`, label: importedTranscript ? track.label || "Untitled transcript" : laneLabels[track.kind],
@@ -599,7 +449,6 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   const selectedTextTrack = textTracks.find(({ id }) => textSource === `track:${id}`);
   const selectedScreenText = screenTextSources.find(({ id }) => textSource === `ocr:${id}`);
   const selectedSpeech = speechTracks.find(({ track }) => track.id === selectedTextTrack?.id);
-  const selectedPlacements = selectedTextTrack ? shownTranscripts[selectedTextTrack.id] : undefined;
   const previewingText = Boolean(selectedTextTrack || selectedScreenText);
 
   return <>
@@ -633,7 +482,6 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
               player={video} seek={seek} onSaved={onTracksSaved} />}
             {selectedTextTrack && !selectedSpeech && <DirectorTrackTextPreview key={selectedTextTrack.id}
               contentId={contentId} track={selectedTextTrack} position={position} seek={seek}
-              placements={selectedPlacements?.revision === selectedTextTrack.revision ? selectedPlacements.placements : undefined}
               keyboardTime={currentAlignment?.trackId === selectedTextTrack.id ? savedClock?.at : undefined} />}
             {selectedScreenText && <DirectorScreenTextPreview key={selectedScreenText.id} id={selectedScreenText.id}
               pages={selectedScreenText.pages} savedOffsetMs={selectedScreenText.savedOffsetMs} offsetMs={selectedScreenText.offsetMs}
@@ -673,77 +521,16 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
       {gpu}
     </section>
     <section className="director-workflow-stage" aria-labelledby="director-analysis-stage">
-      <h2 id="director-analysis-stage">4. CPU analysis and transcript placement</h2>
+      <h2 id="director-analysis-stage">4. CPU analysis</h2>
       {recordingId && duration > 0 && <DirectorRow title="Audio analyses">
           <DirectorShort key={recordingId} contentId={contentId} recordingId={recordingId} duration={duration} position={position}
             range={shortRange} setRange={setShortRange} seek={seek} onSaved={onTracksSaved}
             analysisList={analysisList} harmonyList={harmonyList} runHost={analysisRunHost} controlsHost={shortHost} renderHost={renderHost}
             videoType={videoType} setVideoType={setVideoType} orientation={orientation} outputFileIds={outputFileIds} settingsBusy={settingsBusy}
-            gpuRunning={gpuRunning} hasSelectedTranscripts={selectedTranscripts.length > 0}
-            onPlaceTranscripts={placeSelectedTranscripts} placementBusy={matching || busy}
+            gpuRunning={gpuRunning}
             tracks={speechTracks.map(({ track }) => track).filter(({ id, revision }) =>
               activities[id]?.revision === revision && activities[id].recording?.fileId === recordingId)} />
       </DirectorRow>}
-    {transcriptTracks.length > 0 && <DirectorRow title="Transcript placement">
-      <p className="director-status-note">The CPU pass places and saves the checked transcripts.</p>
-      {transcriptTracks.map(({ id, revision, label }) => {
-        const placed = savedPlacementRevisions.get(id) === revision;
-        return <div key={id} className="director-actions">
-          <label className="object-editor-check">
-            <input type="checkbox" checked={placed ? repeatPlacements[id] === revision : !excludedTranscripts.has(id)} disabled={matching || busy}
-              onChange={(event) => {
-                const checked = event.target.checked;
-                if (placed) {
-                  setRepeatPlacements((current) => ({ ...current, [id]: checked ? revision : undefined }));
-                  return;
-                }
-                setExcludedTranscripts((current) => {
-                  const next = new Set(current);
-                  if (checked) next.delete(id);
-                  else next.add(id);
-                  return next;
-                });
-              }} />
-            {placed ? `Place ${label} again` : label}
-          </label>
-          {placed && <span className="director-job-status" data-status="complete">Placement saved</span>}
-          <button type="button" className="button button--quiet" aria-label={`Review ${label}`}
-            aria-expanded={transcriptId === id} onClick={() => setTranscriptId(transcriptId === id ? 0 : id)}>Review</button>
-        </div>;
-      })}
-      {matching && <p role="status">Finding transcript placements…</p>}
-      {message && <p role="status">{message}</p>}
-      {failure && <p className="inline-error" role="alert">{failure} <button className="button button--quiet" type="button"
-        onClick={() => { onReload(); setFailure(""); }}>Reload saved placements</button></p>}
-      {transcript && <fieldset key={transcript.id} disabled={matching || busy}>
-        <legend>Review {transcript.label}</legend>
-        <div className="director-actions">
-          <button type="button" className="button button--quiet" disabled={!duration || matching} onClick={() => void suggest()}>Ask AI about unmatched passages</button>
-          {drafts[transcript.id]?.revision === transcript.revision && <button type="button" className="button" disabled={!duration}
-            onClick={() => void savePlacementEdits()}>Save placement edits</button>}
-        </div>
-        {view.loading && <p role="status">Loading transcript passages…</p>}
-        {view.error != null && <p className="inline-error" role="alert">{String(view.error)}</p>}
-        {placements.map((entry) => <div key={entry.line} className="director-placement">
-          <pre>{entry.excerpt}</pre>
-          <div className="director-actions">
-            <label>Recording time
-              <DirectorTimeInput milliseconds={entry.sourceUs == null ? null : entry.sourceUs / 1000} maximum={duration / 1000}
-                onChange={(value) => editPlacement(entry.line, { sourceUs: value == null ? null : value * 1000,
-                  reviewed: false, evidence: null })} />
-            </label>
-            <button type="button" className="button button--quiet" onClick={() =>
-              editPlacement(entry.line, { sourceUs: Math.round(position), reviewed: true, evidence: null })}>Use playhead</button>
-            {entry.sourceUs != null && <button type="button" className="button button--quiet" onClick={() => seekForReview(entry.sourceUs!)}>Seek</button>}
-            <label className="object-editor-check"><input type="checkbox" checked={entry.reviewed} disabled={entry.sourceUs == null}
-              onChange={(event) => editPlacement(entry.line, { reviewed: event.target.checked })} />Reviewed</label>
-          </div>
-          <small>{entry.sourceUs == null ? "Awaiting placement" : entry.evidence
-            ? `Approximate · ${entry.evidence.method} from ${entry.evidence.kind} in track #${entry.evidence.trackId}`
-            : "Manually placed"}</small>
-        </div>)}
-      </fieldset>}
-    </DirectorRow>}
     {(scans.length > 0 || (speechTracks.length > 0 && !selectedSpeech) || activityFailure
       || (speechTracks.length === 0 && tracks.some(({ id, kind }) => kind === "speech" && activities[id]))) &&
     <DirectorRow title="Recording review">

@@ -4278,10 +4278,9 @@ export class OrganizerStore {
       const previous = row.director_json === null ? { version: 1 } : JSON.parse(row.director_json);
       const priorStudio = previous.studio ?? { orientation: "landscape", opening: "", credits: "", hook: "", trackIds: [] };
       const scope = input?.scope;
-      const replacesMedia = scope !== "cleanup" && scope !== "keyboard" && Object.hasOwn(input?.studio ?? {}, "outputFileIds");
-      const studio = validateDirectorStudio(scope === "cleanup"
-        ? { ...priorStudio, cleanup: input.studio?.cleanup }
-        : scope === "keyboard" ? { ...priorStudio, keyboard: input.studio?.keyboard }
+      if (scope != null && scope !== "keyboard") throw new OrganizerInputError("Invalid Director settings scope.");
+      const replacesMedia = scope !== "keyboard" && Object.hasOwn(input?.studio ?? {}, "outputFileIds");
+      const studio = validateDirectorStudio(scope === "keyboard" ? { ...priorStudio, keyboard: input.studio?.keyboard }
           : { ...input?.studio, outputFileIds: replacesMedia ? input.studio.outputFileIds : priorStudio.outputFileIds,
             keyboard: input?.studio?.keyboard ?? priorStudio.keyboard, cleanup: priorStudio.cleanup });
       if (studio.outputFileIds?.length) {
@@ -4323,38 +4322,13 @@ export class OrganizerStore {
           throw new OrganizerInputError("Choose a keyboard track and an attached recording to align.");
         }
       }
-      if (input?.scope === "cleanup" && studio.cleanup) {
-        if (studio.cleanup.recordingFileId !== Number(row.primary_file_id)) {
-          throw new OrganizerInputError("The recording changed. Reload before saving cleanup.", 409);
-        }
-        const source = this.database.prepare("SELECT duration_ms FROM files WHERE file_id = ?").get(row.primary_file_id);
-        if (source?.duration_ms != null && Math.abs(Number(source.duration_ms) * 1000 - studio.cleanup.durationUs) > 1_000_000) {
-          throw new OrganizerInputError("The recording duration changed. Reload before saving cleanup.", 409);
-        }
-        const needsScreenClock = studio.cleanup.transcripts.some(({ placements }) =>
-          placements.some(({ evidence }) => evidence?.kind === "screen"));
-        const clock = needsScreenClock ? directorMediaClocks(this.database, id, Number(row.primary_file_id), previous) : null;
-        for (const track of studio.cleanup.transcripts) {
-          const current = tracks.get(track.trackId);
-          if (!["chat", "terminal"].includes(current?.track_kind) || Number(current.revision) !== track.revision
-            || track.placements.some(({ evidence }) => {
-              if (!evidence) return false;
-              const sourceTrack = tracks.get(evidence.trackId);
-              return !sourceTrack || (evidence.trackRevision != null && Number(sourceTrack.revision) !== evidence.trackRevision)
-                || (evidence.kind === "screen" && (sourceTrack.track_kind !== "screen_ocr"
-                  || clock?.sourceOffsets.get(Number(sourceTrack.file_id)) !== evidence.screenOffsetMs));
-            })) {
-            throw new OrganizerInputError("A transcript or its evidence changed. Refresh its placements before saving.", 409);
-          }
-        }
-      }
       const text = JSON.stringify({ ...previous, studio });
       if (Buffer.byteLength(text) > 250_000) throw new OrganizerInputError("Director plan exceeds the saved size limit.");
       if (row.director_json !== text) {
         this.database.prepare("UPDATE content_items SET director_json = ?, updated_at_utc = ? WHERE content_id = ?")
           .run(text, new Date().toISOString(), id);
         this.#activity({
-          eventType: "content.director.saved", status: "complete", name: scope === "keyboard" ? "Keyboard alignment saved" : scope === "cleanup" ? "Director cleanup saved" : "Director setup saved",
+          eventType: "content.director.saved", status: "complete", name: scope === "keyboard" ? "Keyboard alignment saved" : "Director setup saved",
           subjectType: "content_item", subjectId: id, contentText: null,
           payload: { trackIds: studio.trackIds, outputFileIds: studio.outputFileIds },
         });

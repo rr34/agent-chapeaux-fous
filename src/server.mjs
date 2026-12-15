@@ -10,7 +10,7 @@ import { reviewSpeechData } from "./director-speech.mjs";
 import { punctuateDirectorBatch, punctuateSpeech } from "./director-punctuation.mjs";
 import { LibraryPassageSearch, reviewLibraryPassages } from "./library-passage-search.mjs";
 import { downloadableKeyboardTrack } from "./director-keyboard-privacy.mjs";
-import { directorActivity, inferDirectorPlacements, matchKeyboardScreenText, splitDirectorTranscript, suggestDirectorPlacements } from "./director-cleanup.mjs";
+import { directorActivity, matchKeyboardScreenText } from "./director-cleanup.mjs";
 import { loadConfig } from "./config.mjs";
 import { createStaticHandler } from "./static-files.mjs";
 import { createGoogleMessagesExtensionArchive } from "./extension-archive.mjs";
@@ -2188,56 +2188,22 @@ const server = http.createServer(async (request, response) => {
       return;
     }
     const directorCleanup = /^\/api\/content-items\/(\d+)\/director-cleanup\/(\d+)$/u.exec(url.pathname);
-    if (directorCleanup && ["GET", "POST"].includes(request.method)) {
+    if (directorCleanup && request.method === "GET") {
       if (request.timev3Auth?.person.experience !== "full") {
         throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
       }
       const { id, primaryFileId } = organizer.directorContent(directorCleanup[1]);
       const track = directorTracks.read(id, Number(directorCleanup[2]));
-      const transcript = ["chat", "terminal"].includes(track.kind);
-      if (request.method === "GET") {
-        if (url.searchParams.has("screenAnchors")) {
-          const durationMs = Number(url.searchParams.get("durationMs"));
-          if (track.kind !== "keyboard" || !primaryFileId || !Number.isSafeInteger(durationMs) || durationMs < 1 || durationMs > 86_400_000) {
-            throw Object.assign(new Error("Choose a keyboard capture and a master clock with a known duration."), { statusCode: 400 });
-          }
-          const evidence = directorExtractions?.screenAlignmentEvidence(id, organizer.directorFiles(id), durationMs) ?? [];
-          sendJson(response, 200, { matches: matchKeyboardScreenText(track, evidence) });
-          return;
+      if (url.searchParams.has("screenAnchors")) {
+        const durationMs = Number(url.searchParams.get("durationMs"));
+        if (track.kind !== "keyboard" || !primaryFileId || !Number.isSafeInteger(durationMs) || durationMs < 1 || durationMs > 86_400_000) {
+          throw Object.assign(new Error("Choose a keyboard capture and a master clock with a known duration."), { statusCode: 400 });
         }
-        sendJson(response, 200, { activity: directorActivity(track), blocks: transcript ? splitDirectorTranscript(track) : [] });
+        const evidence = directorExtractions?.screenAlignmentEvidence(id, organizer.directorFiles(id), durationMs) ?? [];
+        sendJson(response, 200, { matches: matchKeyboardScreenText(track, evidence) });
         return;
       }
-      requireRequestOrigin(request, new URL(config.publicUrl).origin);
-      const { durationMs: observedDuration, ai, fixed, revision } = (await readJson(request, 32 * 1024)) ?? {};
-      if (revision != null && revision !== track.revision) {
-        throw Object.assign(new Error("The source text changed. Reload the track before matching."), { statusCode: 409 });
-      }
-      const file = primaryFileId && ledger.file(primaryFileId);
-      const durationMs = file?.duration_ms == null ? observedDuration : Number(file.duration_ms);
-      if (!transcript || !file || !Number.isSafeInteger(durationMs) || durationMs <= 0 || durationMs > 86_400_000) {
-        throw Object.assign(new Error("Choose a transcript and a recording with a known duration."), { statusCode: 400 });
-      }
-      if (ai) {
-        const rate = identityStore.rateLimit({
-          action: "director_transcript_alignment", subject: String(currentPersonId()), maximum: 12, windowSeconds: 3600,
-        });
-        if (!rate.allowed) throw Object.assign(new Error("Too many AI placement requests. Try again later."), { statusCode: 429 });
-      }
-      const studio = organizer.getDirectorPlan(id).plan?.studio;
-      const files = organizer.directorFiles(id);
-      const alignedAudio = new Map(files.filter(({ mediaKind, sourceOffsetMs }) =>
-        mediaKind === "audio" && sourceOffsetMs != null).map(({ fileId, sourceOffsetMs }) => [fileId, sourceOffsetMs]));
-      const sources = directorTracks.list(id).tracks.filter(({ kind, id: trackId, fileId }) =>
-        (kind === "speech" && alignedAudio.has(fileId)) || (kind === "keyboard" && trackId === studio?.keyboard?.trackId));
-      const infer = ai ? (items) => inferDirectorPlacements({
-        transport: modelTransport, model: config.model, items, ledger, contentId: id, trackId: track.id,
-      }) : null;
-      const placements = await suggestDirectorPlacements({
-        track, sources: sources.map(({ id: trackId }) => directorTracks.read(id, trackId)), recordingId: primaryFileId,
-        durationMs, studio, infer, fixed, audioOffsets: alignedAudio, screenEvidence: directorExtractions?.screenAlignmentEvidence(id, files, durationMs),
-      });
-      sendJson(response, 200, { revision: track.revision, placements });
+      sendJson(response, 200, { activity: directorActivity(track) });
       return;
     }
     const storyRoute = /^\/api\/content-items\/(\d+)\/story(?:\/(cast|recorded-draft|editing-prompt|preview|registry|marks\/(\d+)))?$/u.exec(url.pathname);

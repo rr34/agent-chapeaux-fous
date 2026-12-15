@@ -1665,13 +1665,15 @@ was authored, observed, inferred, or hypothetical and can link to an attached
 source file's own clock. Source timestamps and music timestamps retain their
 original clocks independently of story cuts.
 
-**Download Verbose Chronology Script JSON** writes a single portable document.
+Under **Use in video**, **Generate and download chronology** builds a portable
+JSON document from the current sources. **Regenerate and download chronology**
+runs the same export again, including source edits made since the last run.
 The timestamped sources in the selected recording range form the backbone.
-Director keeps every chat message in its source order and uses related
-backbone entries to merge the chats into that sequence. A message without
+Director keeps each chat and terminal transcript in its source order and uses
+related backbone entries to merge the transcripts into that sequence. A message without
 a direct match can follow its chat's order into the gap before its next
 matched message. Material without a following match stays available at
-the end. Chat messages retain their original track and line references.
+the end. Imported transcript passages retain their original track and line references.
 Their recording timestamps stay blank. The script timestamps describe
 playback order and duration.
 
@@ -1754,7 +1756,7 @@ primary key and loads its current group and sequence from the Library.
 The page opens with the recording and its parallel timeline lanes. The
 processing controls follow in order. Gather sources, extract crops and WAV
 and match keyboard taps on the CPU, run Whisper and screen OCR on the GPU,
-then run CPU analyses and match imported transcripts. Director uses one
+then run CPU audio analyses. Director uses one
 keyboard capture and saves its alignment automatically when the two marked
 tap sequences match unambiguously. Each stage has its own
 controls and reuses the available sources. Short renders are under **Use in
@@ -1792,7 +1794,7 @@ transcript has a lane labeled with its title. **Add transcript** accepts a file
 or pasted text and lets you choose the chat or terminal type. Transcripts show
 the track number and a **Delete transcript** action.
 Select a track's title or pencil in the timeline to rename it. Renaming
-preserves the source text, timing, and saved placements.
+preserves the source text and timing.
 
 The Director plan is application-validated JSON text in
 `content_items.director_json`. It stores selected tracks, keyboard
@@ -1823,10 +1825,8 @@ Director uses the following timing units:
 - The `sourceUs` side of sync anchors is on the master recording's clock.
   Tap matching converts audio peak timestamps from milliseconds. Keyboard
   alignment maps capture times onto this clock and can produce negative times.
-  Saved transcript placements and their evidence also use `sourceUs`.
   Keyboard evidence comes from the alignment. Speech and screen OCR evidence
-  are converted from milliseconds. The saved placement payload expresses the
-  recording duration as `durationUs`.
+  use milliseconds on their media clocks.
 - Media durations and offsets, timed speech, and screen OCR use milliseconds
   in their own payloads. The browser converts these values for the shared
   microsecond timeline and converts to seconds for media playback. Frame
@@ -1904,7 +1904,7 @@ Completed analysis is reusable for the same recording. For older jobs,
 **Move analysis files to metadata** verifies and imports their existing
 JSON before retiring those Files entries and removing the R2 copies.
 
-**Analyze short harmony** under **4. CPU analysis and transcript placement**
+**Analyze short harmony** under **4. CPU analysis**
 is optional and starts unchecked. It analyzes the full main recording when
 it is at least one second and under eight minutes. The worker reads the
 main recording's audio and measures
@@ -1996,28 +1996,9 @@ files are available, or the embedded audio if there is no aligned file.
 The Agent server checks the returned matches and saves the recording-clock
 alignment from the usable marked matches. If it finds no confident match,
 Director keeps the capture available and reports that it could not save an
-automatic alignment. Successful alignment feeds transcript placement and OCR
-focus hints.
+automatic alignment. Successful alignment feeds the chronology backbone and
+OCR focus hints.
 
-**Transcript placement** matches chat prompts and terminal commands to
-reconstructed typing, paste content, and likely submits on the master clock.
-Chat replies use matching screen text or speech and can stay untimed.
-A terminal command's block can be placed at its submit time while the
-output lines remain part of that block.
-The CPU analysis pass matches and saves the checked transcripts together.
-New or revised transcripts are checked by default. Saved placements are
-marked on each transcript. Check **Place again** to repeat placement.
-Matching uses a local text
-index over the recording evidence and leaves passages without a clear match
-untimed. Original transcript text remains in the track. Placements, source
-revisions, and review status are saved in the item's Director plan under
-`studio.cleanup`.
-**Ask AI about unmatched
-passages** preserves existing timestamps and uses the configured model
-for a bounded set of unresolved blocks and
-their evidence excerpts. Each transcript retains its own order. Review
-suggestions or set their position with the original recording’s playhead.
-**Save placement edits** appears in transcript review after changes are made.
 The timeline shows media
 coverage and track activity, with short extensions outside the recording
 for aligned activity. Click a lane to seek, or drag across a lane to zoom
@@ -2034,11 +2015,11 @@ seconds or plain seconds. For example, `70:00` becomes `70:00.000` and
 **Go to Out point** seek to the marked times. **Show range** fits the
 timeline to the marked segment. **Full recording** restores the full view.
 Select **Text beside video** to review a source next to the
-recording. Placed transcript passages, synchronized typing, and aligned
-screen text follow the playhead and offer timestamp links. Plain text and
-unplaced passages can be read without timestamps. The speech viewer also
+recording. Synchronized typing and aligned screen text follow the playhead
+and offer timestamp links. Imported transcripts and plain text can be read
+alongside playback. The speech viewer also
 supports timed word review beside the video.
-Under **CPU analysis and transcript placement**, **Speech transcript** follows
+Under **CPU analysis**, **Speech transcript** follows
 the original recording and highlights the timed word during playback. Review
 passages follow the working sentence punctuation across Whisper segments.
 **Find in transcript** highlights whole-word matches in the corrected speech.
@@ -2054,7 +2035,7 @@ under **Gather sources** to find **Delete transcript**. It removes the track
 and its saved edits from every item using it. Its source audio stays in the
 Library.
 
-**Punctuate transcript** under **CPU analysis and transcript placement**
+**Punctuate transcript** under **CPU analysis**
 uses the configured AI model to punctuate the selected speech transcript.
 It runs separately from the CPU and GPU passes and can continue while you
 leave Director. Set **In** and **Out** and choose **Punctuate In/Out range**

@@ -16,7 +16,6 @@ type Studio = {
 type OutputOption = { id: number; label: string; kind: "Video" | "Audio" | "Metadata"; field: "outputFileIds" | "trackIds" };
 type Plan = { plan: { clips?: ClipDraft[]; studio?: Studio } | null; version: string; promotedClip?: boolean };
 const empty: Studio = { orientation: "landscape", opening: "", credits: "", hook: "", trackIds: [] };
-const noDetachedTracks: number[] = [];
 
 export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files, exportFiles, keyboardSyncJobs, screenOcrJobs, videoActivity, syncTrackId, sources, extraction, gpu, onTracksSaved, deletedTrackId, detachedSource, sourceRevision, initialPositionMs }: {
   gpuRunning: boolean; contentId: number; recordingId: number | null; tracks: DirectorTrack[]; files: TimelineFile[];
@@ -83,17 +82,6 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
     }));
   }, [detachedSource]);
 
-  async function saveCleanup(values: CleanupState, scope: "keyboard" | "cleanup") {
-    if (!data || busy) throw new Error("Director setup is still loading or saving.");
-    setBusy(true);
-    try {
-      const result = await api<Plan>(`${path}/studio`, {
-        method: "PUT", body: JSON.stringify({ version: data.version, scope, studio: values }),
-      });
-      setData(result);
-    } finally { setBusy(false); }
-  }
-
   async function save() {
     if (!data || busy) return;
     setFailure("");
@@ -133,8 +121,7 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
       orientation={studio.orientation} outputFileIds={outputFileIds} settingsBusy={!loaded || busy}
       sources={sources} extraction={extraction} gpu={gpu}
       keyboardId={syncTrackId} saved={data.plan?.studio}
-      busy={busy} onSave={saveCleanup} onTracksSaved={onTracksSaved}
-      deletedTrackId={deletedTrackId} detachedTrackIds={detachedSource?.trackIds ?? noDetachedTracks} onReload={() => void reload()} />}
+      onTracksSaved={onTracksSaved} onReload={() => void reload()} />}
     <section className="director-stage director-row-body" aria-labelledby="director-use">
       <h2 id="director-use">Use in video</h2>
       <DirectorStory key={contentId} contentId={contentId} files={files} recordingId={recordingId} />

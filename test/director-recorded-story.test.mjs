@@ -13,10 +13,7 @@ const cast = {
 test("a story draft keeps source time separate from interaction and caption cuts", () => {
   const track = { id: 9, revision: 2, kind: "chat", data: {},
     originalText: "You said:\nCheck the output.\n\nCodex said:\nThe build passed.\n\nChatGPT said:\nA separate conversation." };
-  const placements = [{ line: 1, endLine: 3, sourceUs: 1800000, reviewed: true },
-    { line: 4, endLine: 6, sourceUs: 4100000, reviewed: true },
-    { line: 7, endLine: 8, sourceUs: 5100000, reviewed: true }];
-  const events = importedStoryBlocks(track, placements, 5);
+  const events = importedStoryBlocks(track, 5);
   const packet = { cast, events, notices: [] };
   const { draft } = draftRecordedStory(packet);
   assert.deepEqual(draft.lines.map(({ X, Y, caption }) => [X, Y, caption]),
@@ -24,7 +21,7 @@ test("a story draft keeps source time separate from interaction and caption cuts
   assert.equal(draft.alternating, true);
   assert.equal(draft.narrationHighlightColor, "#72ff8f");
   assert.equal(draft.evidence[0].timestamp, 0);
-  assert.equal(draft.evidence[0].source.ms, 1800);
+  assert.equal(draft.evidence[0].source.ms, null);
   assert.equal(hasInteractionCard(draft.alternating, draft.lines[0].caption), true);
   assert.equal(hasInteractionCard(draft.alternating, "opening"), false);
   const editingPrompt = storyEditorPrompt(packet);
@@ -36,13 +33,12 @@ test("a story draft keeps source time separate from interaction and caption cuts
 test("Git patch additions are distinct from illustrative code in a reply", () => {
   const patch = ['diff --git a/example.ts b/example.ts', '--- a/example.ts', '+++ b/example.ts',
     '@@ -1 +1 @@', '-let count = 0;', '+let count = 1;'].join("\n");
-  const event = importedStoryBlocks({ id: 1, revision: 1, kind: "terminal", data: { text: `$ git log -p\n${patch}` } },
-    [{ line: 1, endLine: 7, sourceUs: 3000000, reviewed: true }], 5).find(({ kind }) => kind === "code");
+  const event = importedStoryBlocks({ id: 1, revision: 1, kind: "terminal", data: { text: `$ git log -p\n${patch}` } }, 5).find(({ kind }) => kind === "code");
   assert.equal(event.language, "TypeScript");
   assert.equal(event.text, "let count = 1;");
   assert.equal(event.inferred, true);
   const example = importedStoryBlocks({ id: 2, revision: 1, kind: "chat",
-    data: { text: "Codex:\n\x60\x60\x60javascript\nlet code = 1;\n\x60\x60\x60" } }, [], 5);
+    data: { text: "Codex:\n\x60\x60\x60javascript\nlet code = 1;\n\x60\x60\x60" } }, 5);
   assert.deepEqual(example.map(({ kind }) => kind), ["code-example"]);
 });
 
@@ -59,7 +55,7 @@ test("a named Codex transcript gives an otherwise generic assistant label a stab
   const characters = [...cast.characters, member("second", "Codex 2")];
   const track = { id: 9, revision: 2, label: "Codex 2 transcript", kind: "chat", data: {},
     originalText: "Assistant:\nI updated the UI." };
-  const events = importedStoryBlocks(track, [{ line: 1, endLine: 2, sourceUs: 9000, reviewed: true }], 5, characters);
+  const events = importedStoryBlocks(track, 5, characters);
   assert.equal(events[0].authorId, "second");
   assert.equal(draftRecordedStory({ cast: { ...cast, characters }, events, notices: [] }).draft.lines[0].X, "second");
 });
@@ -76,8 +72,7 @@ test("Codex Markdown identifies prompts and replies without reading tool activit
     "Harmony analysis now runs on demand.", "",
     "The build passed.",
   ].join("\n") };
-  const placements = [{ line: 14, endLine: 15, sourceUs: 1280000, reviewed: true }];
-  const events = importedStoryBlocks(track, placements, 602, cast.characters);
+  const events = importedStoryBlocks(track, 602, cast.characters);
   assert.deepEqual(events.map(({ kind, authorId, source, text }) => [kind, authorId, source.line, text]), [
     ["prompt", "nate", 3, "Check the output."],
     ["reply", "agent", 7, "I’ll check."],
@@ -85,8 +80,7 @@ test("Codex Markdown identifies prompts and replies without reading tool activit
     ["reply", "agent", 16, "Harmony analysis now runs on demand."],
     ["reply", "agent", 18, "The build passed."],
   ]);
-  assert.equal(events[2].recordingMs, 1280);
-  assert.equal(events[3].recordingMs, null);
+  assert.ok(events.every(({ recordingMs }) => recordingMs == null));
   const { draft } = draftRecordedStory({ cast, events, notices: [] });
   assert.deepEqual(draft.lines.slice(-2).map(({ X, Y, C }) => [X, Y, C]), [["agent", "nate", "chat"], ["agent", "nate", "chat"]]);
 });
@@ -94,7 +88,7 @@ test("Codex Markdown identifies prompts and replies without reading tool activit
 test("livestream chat resolves handles through the cast and reports unmatched handles", () => {
   const characters = [...cast.characters, member("guest", "Guest", ["@viewer_one"])];
   const imported = importedStoryBlocks({ id: 7, revision: 1, label: "YouTube Livestream Chat", kind: "chat", data: {},
-    originalText: "@viewer_one\n\u200b\n\n#1\n\u200bHi!\n\n@other_viewer\nHello there." }, [], 5, characters);
+    originalText: "@viewer_one\n\u200b\n\n#1\n\u200bHi!\n\n@other_viewer\nHello there." }, 5, characters);
   const { draft, notices } = draftRecordedStory({ cast: { ...cast, characters }, events: imported, notices: [] });
   assert.deepEqual(draft.lines.map(({ X, M, Y }) => [X, M, Y]),
     [["guest", "Hi!", "viewer"], ["unidentified", "Hello there.", "viewer"]]);
@@ -148,7 +142,7 @@ test("a conflicting chat match cannot reorder messages or the backbone", () => {
   assert.equal(result.matched, 1);
 });
 
-test("the selected range bounds the backbone and chat keeps its original order without recording times", () => {
+test("the selected range bounds the backbone and imported transcripts ignore legacy placements", () => {
   const tracks = [
     { id: 8, fileId: 6, revision: 1, kind: "speech", data: { recording: { fileId: 5, audioStartMs: 0 }, segments: [
       { startMs: 100, endMs: 1800, text: "Speech before the selected range.", words: [] },
@@ -156,12 +150,14 @@ test("the selected range bounds the backbone and chat keeps its original order w
     ] } },
     { id: 9, revision: 1, label: "Codex", kind: "chat", data: {},
       originalText: "You:\nInspect the checkout preview layout\nAssistant:\nThe preview layout is ready." },
+    { id: 10, revision: 1, label: "Terminal", kind: "terminal", data: {}, originalText: "$ npm test\nTests passed." },
   ];
   const packet = recordedStoryPacket({ id: 1, primaryFileId: 5 }, {
     organizer: {
       directorFiles: () => [{ fileId: 6 }],
       getDirectorPlan: () => ({ plan: { studio: { cleanup: { recordingFileId: 5, transcripts: [
         { trackId: 9, revision: 1, placements: [{ line: 1, endLine: 2, sourceUs: 300000, reviewed: true }] },
+        { trackId: 10, revision: 1, placements: [{ line: 1, endLine: 2, sourceUs: 300000, reviewed: true }] },
       ] } } } }),
     },
     tracks: { recordingStoryTracks: () => tracks, read: (_, id) => tracks.find((track) => track.id === id) },
@@ -169,9 +165,9 @@ test("the selected range bounds the backbone and chat keeps its original order w
   }, { fromMs: 2000, toMs: 4500 });
   const { draft } = draftRecordedStory(packet);
   assert.deepEqual(draft.lines.map(({ M }) => M), [
-    "Inspect the checkout preview layout", "Inspect the checkout preview layout", "The preview layout is ready.",
+    "Inspect the checkout preview layout", "Inspect the checkout preview layout", "The preview layout is ready.", "$ npm test\nTests passed.",
   ]);
-  assert.deepEqual(draft.evidence.map(({ source }) => [source.trackId, source.ms]), [[8, 2500], [9, null], [9, null]]);
+  assert.deepEqual(draft.evidence.map(({ source }) => [source.trackId, source.ms]), [[8, 2500], [9, null], [9, null], [10, null]]);
 });
 
 test("verbose drafts export one script without message, line-count or runtime truncation", () => {

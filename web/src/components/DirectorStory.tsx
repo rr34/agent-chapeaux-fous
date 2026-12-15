@@ -55,6 +55,10 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
   const [rangeEnd, setRangeEnd] = useState("");
   const [recordingFrom, setRecordingFrom] = useState("0");
   const [recordingTo, setRecordingTo] = useState("");
+  const [chronologyRun, setChronologyRun] = useState<"recorded-draft" | "editing-prompt" | null>(null);
+  const [generatedChronology, setGeneratedChronology] = useState(false);
+  const [chronologyNotice, setChronologyNotice] = useState("");
+  const [chronologyError, setChronologyError] = useState("");
   const [editorJson, setEditorJson] = useState("");
   const [captionLine, setCaptionLine] = useState(0);
   const musicId = data.data?.script?.musicFileId;
@@ -173,17 +177,25 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  function recorded(action: "recorded-draft" | "editing-prompt") {
-    return act(async () => {
+  async function recorded(action: "recorded-draft" | "editing-prompt") {
+    setChronologyRun(action);
+    setChronologyError("");
+    setChronologyNotice("");
+    try {
       const result = await api<{ draft?: Script; prompt?: string; notices: string[] }>(`${path}/${action}`, {
         method: "POST", body: JSON.stringify({ fromMs: Number(recordingFrom), toMs: recordingTo ? Number(recordingTo) : null,
           orientation: settings.orientation, musicFileId: settings.musicFileId }),
       });
-      if (result.draft) downloadText(JSON.stringify(result.draft, null, 2),
-        `director-verbose-chronology-script-${contentId}.json`, "application/json");
-      if (result.prompt) downloadText(result.prompt, `director-editing-brief-${contentId}.txt`, "text/plain;charset=utf-8");
-      setNotice(result.notices.join(" "));
-    });
+      if (action === "recorded-draft" && result.draft) {
+        downloadText(JSON.stringify(result.draft, null, 2), `director-verbose-chronology-script-${contentId}.json`, "application/json");
+        setGeneratedChronology(true);
+        setChronologyNotice([`Generated ${result.draft.lines.length} script lines.`, ...result.notices].join(" "));
+      } else if (action === "editing-prompt" && result.prompt) {
+        downloadText(result.prompt, `director-editing-brief-${contentId}.txt`, "text/plain;charset=utf-8");
+        setChronologyNotice(["Generated editing prompt from the current sources.", ...result.notices].join(" "));
+      } else throw new Error("Director returned no chronology export.");
+    } catch (caught) { setChronologyError(caught instanceof Error ? caught.message : String(caught)); }
+    finally { setChronologyRun(null); }
   }
 
   function render(range: StoryRange | null) {
@@ -199,7 +211,32 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
     });
   }
 
-  return <details className="director-story" data-story-content={contentId}>
+  return <>
+    {recordingId != null && <section className="director-operation" aria-labelledby={`director-chronology-${contentId}`}>
+      <h3 id={`director-chronology-${contentId}`}>Verbose Chronology Script</h3>
+      <p className="director-status-note">Generate from the current sources. The recording range sets the backbone and each transcript keeps its source order.</p>
+      <div className="director-actions">
+        <label>Backbone start (ms)
+          <input type="number" min={0} value={recordingFrom} disabled={chronologyRun != null}
+            onChange={(event) => setRecordingFrom(event.target.value)} />
+        </label>
+        <label>Backbone end (ms)
+          <input type="number" min={0} value={recordingTo} placeholder="End of recording" disabled={chronologyRun != null}
+            onChange={(event) => setRecordingTo(event.target.value)} />
+        </label>
+      </div>
+      <div className="director-actions">
+        <button type="button" className="button" disabled={chronologyRun != null || data.loading}
+          onClick={() => void recorded("recorded-draft")}>{chronologyRun === "recorded-draft" ? "Generating chronology…"
+            : generatedChronology ? "Regenerate and download chronology" : "Generate and download chronology"}</button>
+        <button type="button" className="button button--quiet" disabled={chronologyRun != null || data.loading}
+          onClick={() => void recorded("editing-prompt")}>{chronologyRun === "editing-prompt" ? "Generating editing prompt…"
+            : "Download editing prompt with script"}</button>
+      </div>
+      {chronologyNotice && <p role="status">{chronologyNotice}</p>}
+      {chronologyError && <p role="alert" className="inline-error">{chronologyError}</p>}
+    </section>}
+    <details className="director-story" data-story-content={contentId}>
     <summary>Storytelling</summary>
     <div className="object-editor-grid">
       <label>Orientation <select value={settings.orientation} disabled={busy} onChange={(event) => {
@@ -222,20 +259,7 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
       </label>}
     </div>
     {recordingId != null && <details className="director-story-cast">
-      <summary>Verbose Chronology Script</summary>
-      <p className="director-status-note">The recording range sets the backbone. The export keeps every chat in its source order.</p>
-      <div className="director-actions">
-        <label>Backbone start (ms)
-          <input type="number" min={0} value={recordingFrom} onChange={(event) => setRecordingFrom(event.target.value)} />
-        </label>
-        <label>Backbone end (ms)
-          <input type="number" min={0} value={recordingTo} placeholder="End of recording" onChange={(event) => setRecordingTo(event.target.value)} />
-        </label>
-        <button type="button" className="button button--quiet" disabled={busy}
-          onClick={() => void recorded("recorded-draft")}>Download Verbose Chronology Script JSON</button>
-        <button type="button" className="button button--quiet" disabled={busy}
-          onClick={() => void recorded("editing-prompt")}>Download editing prompt with script</button>
-      </div>
+      <summary>Load editor’s script</summary>
       <label>Editor’s script JSON
         <textarea value={editorJson} rows={4} className="director-story-json" onChange={(event) => setEditorJson(event.target.value)} />
       </label>
@@ -395,7 +419,8 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
         {error && <span className="inline-error">{error}</span>}
       </li>)}
     </ul> : null}
-  </details>;
+    </details>
+  </>;
 }
 
 function StoryPreview({ preview, musicId, orientation }: {

@@ -9,26 +9,7 @@ import { screenSnapshotUrl, type Snapshots } from "./DirectorScreenOcr";
 
 type Entry = { text: string; sourceUs: number | null; context?: string };
 type Playback = { position: number; seek: (time: number) => void };
-type Placement = { line: number; endLine: number; sourceUs: number | null };
 const entriesPerPage = 24;
-
-function transcriptEntries(text: string, placements: readonly Placement[]) {
-  if (!placements.length) return text.trim() ? [{ text, sourceUs: null }] : [];
-  const lines = text.split(/\r?\n/u);
-  const entries: Entry[] = [];
-  let cursor = 0;
-  function include(start: number, end: number, sourceUs: number | null) {
-    const text = lines.slice(start, end).join("\n").trim();
-    if (text) entries.push({ text, sourceUs });
-  }
-  for (const { line, endLine, sourceUs } of placements) {
-    include(cursor, line - 1, null);
-    include(line - 1, endLine, sourceUs);
-    cursor = endLine;
-  }
-  include(cursor, lines.length, null);
-  return entries;
-}
 
 function indexed(entries: Entry[]) {
   return entries.flatMap(({ sourceUs }, index) => sourceUs == null ? [] : [{ time: sourceUs, index }])
@@ -75,8 +56,8 @@ function PageControls({ page, pages, follow, timed, changePage, setFollow }: {
   </div>;
 }
 
-export function DirectorTrackTextPreview({ contentId, track, placements, keyboardTime, position, seek }: Playback & {
-  contentId: number; track: DirectorTrack; placements?: Placement[]; keyboardTime?: (time: number) => number;
+export function DirectorTrackTextPreview({ contentId, track, keyboardTime, position, seek }: Playback & {
+  contentId: number; track: DirectorTrack; keyboardTime?: (time: number) => number;
 }) {
   const { data, loading, error, reload } = useApi<{ track: TrackDetails }>(
     `/api/content-items/${contentId}/metadata-tracks/${track.id}?revision=${track.revision}`,
@@ -93,8 +74,9 @@ export function DirectorTrackTextPreview({ contentId, track, placements, keyboar
       context: `Audio time ${formatDirectorTime(segment.startMs)}`,
       text: segment.words.length ? segment.words.map((_, index) => speechWordText(segment, index)).join("") : segment.text,
     }));
-    return transcriptEntries(details.data.text ?? details.originalText ?? "", placements ?? []);
-  }, [details, keyboardTime, placements]);
+    const text = details.data.text ?? details.originalText ?? "";
+    return text.trim() ? [{ text, sourceUs: null }] : [];
+  }, [details, keyboardTime]);
   const clock = useMemo(() => indexed(entries), [entries]);
   const active = playbackTextIndex(clock, position);
   const pages = Math.max(1, Math.ceil(entries.length / entriesPerPage));
@@ -111,9 +93,9 @@ export function DirectorTrackTextPreview({ contentId, track, placements, keyboar
   </p>;
 
   return <>
-    {!clock.length && track.kind !== "text" && <p className="director-status-note">
+    {!clock.length && (track.kind === "keyboard" || track.kind === "speech") && <p className="director-status-note">
       {track.kind === "keyboard" ? "Awaiting keyboard alignment."
-        : track.kind === "speech" ? "Awaiting audio alignment." : "Awaiting transcript placement."}
+        : "Awaiting audio alignment."}
     </p>}
     <PageControls page={page} pages={pages} follow={browse == null} timed={Boolean(clock.length)}
       changePage={setBrowse} setFollow={(follow) => setBrowse(follow ? null : page)} />

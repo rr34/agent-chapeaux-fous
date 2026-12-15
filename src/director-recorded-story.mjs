@@ -115,10 +115,9 @@ function sourceBlockMessages(exportLines, block) {
   return messages.map(({ line, speaker, lines }) => ({ line, speaker, text: lines.join("\n").trim() }));
 }
 
-export function importedStoryBlocks(track, placements, recordingId, characters = []) {
+export function importedStoryBlocks(track, recordingId, characters = []) {
   const speakerNames = characters.flatMap(({ name, aliases }) => [name, ...aliases]);
   const human = humanRole(characters);
-  const current = new Map(placements.filter(({ sourceUs }) => sourceUs != null).map((entry) => [entry.line, entry]));
   const raw = (track.data.text ?? track.originalText ?? "").split(/\r?\n/u);
   const namedParticipant = track.kind === "chat" ? chatParticipant(track, characters) : null;
   const codex = resolveStoryRole(characters, ["codex"]);
@@ -128,22 +127,19 @@ export function importedStoryBlocks(track, placements, recordingId, characters =
   const namedChatAgent = namedParticipant ?? (codexExport ? codex : null);
   const terminal = track.kind === "terminal" ? resolveStoryRole(characters, [track.label].filter(Boolean)) ?? "terminal" : null;
   const events = [];
-  for (const block of splitDirectorTranscript(track, { includeSpeakers: true, speakerNames, customBoundaries: !placements.length, maxBlocks: Infinity })) {
-    const placement = current.get(block.line);
+  for (const block of splitDirectorTranscript(track, { speakerNames })) {
     const body = raw.slice(block.line - 1, block.endLine).join("\n").trim();
     const messages = exportLines ? sourceBlockMessages(exportLines, block) : [{
       line: block.line, speaker: block.speaker,
       text: block.speaker ? body.replace(/^[^\n]*?(?::|\n|$)[ \t]*/u, "").trim() : body,
     }];
     for (const { line, speaker, text } of messages) {
-      const placed = messages.length === 1 && placement?.endLine === block.endLine;
-      const recordingMs = placed ? Math.round(placement.sourceUs / 1000) : null;
-      const source = { fileId: recordingId, ms: recordingMs, trackId: track.id, trackRevision: track.revision, line };
+      const source = { fileId: recordingId, ms: null, trackId: track.id, trackRevision: track.revision, line };
       const label = speaker?.replace(/ said$/iu, "") ?? null;
       const speakerId = label && resolveStoryRole(characters, [label]);
       const authorId = humanLabels.test(label ?? "") ? human
         : /^assistant$/iu.test(label ?? "") ? namedChatAgent ?? speakerId : speakerId;
-      const common = { recordingMs, source, line, label, authorId, interlocutorId: namedChatAgent, inferred: !placed || !placement.reviewed };
+      const common = { recordingMs: null, source, line, label, authorId, interlocutorId: namedChatAgent, inferred: true };
       if (terminal) events.push({ ...common, kind: "terminal", text, authorId: terminal });
       else {
         const kind = livestreamExport ? "livestream-chat" : authorId === human ? "prompt"
@@ -362,24 +358,16 @@ export function recordedStoryPacket(content, story, { fromMs = 0, toMs = null } 
           source: { fileId: content.primaryFileId, ms: recordingMs, trackId: id, trackRevision: track.revision, entryId: entry.id, textOffset } });
       }
     }
-    if (kind === "chat") {
-      chats.push(importedStoryBlocks(track, [], content.primaryFileId, cast.characters));
-    }
-    if (kind === "terminal") {
-      const placed = studio?.cleanup?.recordingFileId === content.primaryFileId
-        ? studio.cleanup.transcripts.find((entry) => entry.trackId === id && entry.revision === track.revision) : null;
-      try { events.push(...importedStoryBlocks(track, placed?.placements ?? [], content.primaryFileId, cast.characters)); }
-      catch (error) { notices.push(`Track #${id}: ${error.message}`); }
-    }
+    if (kind === "chat" || kind === "terminal") chats.push(importedStoryBlocks(track, content.primaryFileId, cast.characters));
   }
   const backbone = events.filter(({ recordingMs }) => recordingMs != null && recordingMs >= fromMs
     && (toMs == null || recordingMs < toMs)).sort((a, b) => a.recordingMs - b.recordingMs);
   const ordered = mergeStoryChats(backbone, chats);
   if (ordered.matched + ordered.bySequence + ordered.withoutMatch) {
-    notices.push(`Chat entries placed by a related backbone entry: ${ordered.matched}. Placed by chat order before a match: ${ordered.bySequence}. Kept after the backbone without a following match: ${ordered.withoutMatch}.`);
+    notices.push(`Transcript entries placed by a related backbone entry: ${ordered.matched}. Placed by transcript order before a match: ${ordered.bySequence}. Kept after the backbone without a following match: ${ordered.withoutMatch}.`);
   }
   const untimed = events.filter(({ recordingMs }) => recordingMs == null);
-  if (untimed.length) notices.push(`${untimed.length} untimed keyboard or terminal entries follow the chronology.`);
+  if (untimed.length) notices.push(`${untimed.length} untimed keyboard entries follow the chronology.`);
   return { version: 1, title: content.title, fromMs, toMs, notices, events: [...ordered.events, ...untimed], cast };
 }
 
