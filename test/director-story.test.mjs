@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { alignStoryCuts, captionFor, defaultMarkTypes, storyCaptionTiming, validateMusicMarks, validateStory } from "../src/director-story.mjs";
+
+test("cuts find the same marks on each pass through a beat-to-beat music loop", () => {
+  const lines = [0, 990, 3090, 5090, 6010].map((timestamp) => ({ timestamp }));
+  const marks = [{ ms: 430, type: "hard" }, { ms: 500, type: "hard" }, { ms: 1500, type: "beat" },
+    { ms: 2500, type: "hard" }, { ms: 2570, type: "beat" }];
+  const musicLoop = { startMs: 500, endMs: 2500 };
+  assert.deepEqual(alignStoryCuts(lines, marks, 7000, { musicLoop }), [0, 1000, 3000, 5000, 6000]);
+  assert.deepEqual(alignStoryCuts(lines, marks, 7000, { musicLoop, narrationMs: [1050] }), [0, 990, 3000, 5000, 6000]);
+});
 import { escapeStoryMarkup, parseStoryMarkup, storyMessagePresentation, timedCodeRows } from "../video/src/session-remotion/story-emphasis.mjs";
 
 const line = (timestamp, C) => ({ timestamp, X: "narrator", M: "Meet the cast", Y: "viewer", L: "english", C });

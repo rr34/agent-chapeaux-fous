@@ -32,7 +32,7 @@ export type TrackDetails = DirectorTrack & {
     text?: string; startUs?: number | null; endUs?: number | null; lastUs?: number; eventCount?: number;
     windows?: KeyboardWindow[]; privacy?: KeyboardPrivacy;
     textEntries?: { id: number; startUs: number; endUs: number; text: string; boundary: string;
-      issues: string[]; window: KeyboardWindow | null }[];
+      issues: string[]; window: KeyboardWindow | null; edited?: boolean }[];
     terminalHistory?: { id: number; enterUs: number | null }[];
     segments?: TimedSpeechSegment[];
   };
@@ -233,6 +233,7 @@ export function DirectorTrackRow({ endpoint, track, onSaved, onDeleted, keyboard
   const [busy, setBusy] = useState(false);
   const details = data?.track;
   const [deleting, setDeleting] = useState(false);
+  const [keyboardQuery, setKeyboardQuery] = useState("");
 
   async function save(correction: object) {
     if (!details || busy || deleting) return;
@@ -272,6 +273,7 @@ export function DirectorTrackRow({ endpoint, track, onSaved, onDeleted, keyboard
       ? <SpeechReview track={details} busy={busy || deleting} save={save} />
       : details.kind === "keyboard"
         ? <KeyboardReview key={details.revision} track={details} path={path} busy={busy || deleting} save={save}
+          query={keyboardQuery} setQuery={setKeyboardQuery}
           extract={async () => {
             await api(keyboardTextEndpoint, { method: "POST", body: JSON.stringify({ trackId: track.id }) });
             setData(await api<{ track: TrackDetails }>(path));
@@ -315,8 +317,9 @@ export function DirectorKeyboardFileExtraction({ endpoint, fileId, onSaved }: {
   </DirectorRow>;
 }
 
-function KeyboardReview({ track, path, busy, save, extract }: {
+function KeyboardReview({ track, path, busy, save, extract, query, setQuery }: {
   track: TrackDetails; path: string; busy: boolean; save: (data: object) => Promise<void>; extract: () => Promise<void>;
+  query: string; setQuery: (value: string) => void;
 }) {
   const [working, setWorking] = useState<string | null>(null);
   const [starting, setStarting] = useState("");
@@ -328,7 +331,10 @@ function KeyboardReview({ track, path, busy, save, extract }: {
   const [start, setStart] = useState("");
   const [end, setEnd] = useState("");
   const [page, setPage] = useState(0);
+  const [entryEdit, setEntryEdit] = useState<{ id: number; text: string } | null>(null);
   const entries = track.data.textEntries;
+  const matches = entries?.filter(({ id, text }) => id === entryEdit?.id || text.toLowerCase().includes(query.trim().toLowerCase())) ?? [];
+  const currentPage = Math.min(page, Math.max(0, Math.ceil(matches.length / 25) - 1));
   const windows = new Map((track.data.windows ?? entries?.flatMap(({ window }) => window ? [window] : []) ?? [])
     .filter(({ app, title }) => app || title).map((window) => [windowKey(window), window]));
   const selections = new Set(privacy.windows.map(windowKey));
@@ -376,6 +382,44 @@ function KeyboardReview({ track, path, busy, save, extract }: {
     </p>
     {track.data.windows === undefined && <div><button type="button" className="button button--quiet" disabled={pending || busy}
       onClick={() => void regenerate()}>{entries === undefined ? "Extract typed text" : "Load captured windows"}</button></div>}
+    {entries !== undefined && <>
+      <p className="object-editor-note">{entries.length.toLocaleString()} reconstructed text entries · US layout assumed</p>
+      <label>Find in keyboard text <input type="search" value={query} onChange={(event) => {
+        setPage(0);
+        setQuery(event.target.value);
+      }} /></label>
+      {query.trim() && !matches.length && <p role="status">No matching keyboard entries.</p>}
+      {matches.length > 0 && <ol className="director-keyboard-entries">{matches.slice(currentPage * 25, (currentPage + 1) * 25).map((entry) => <li key={entry.id}>
+        <small>{keyboardTime(entry.startUs)}–{keyboardTime(entry.endUs)}
+          {entry.window?.title && ` · ${entry.window.title}`}{entry.issues.length > 0 && " · Incomplete"}
+          {entry.edited && " · Edited"}</small>
+        {entryEdit?.id === entry.id ? <>
+          <label>Keyboard entry text<textarea rows={5} spellCheck={false} autoFocus value={entryEdit.text} disabled={busy}
+            onChange={(event) => setEntryEdit({ id: entry.id, text: event.target.value })} /></label>
+          <div className="director-actions">
+            <button type="button" className="button" disabled={pending || busy || entryEdit.text === entry.text}
+              onClick={() => void save({ keyboardText: { entryId: entry.id, text: entryEdit.text } })}>Save text</button>
+            <button type="button" className="button button--quiet" disabled={busy} onClick={() => setEntryEdit(null)}>Cancel</button>
+          </div>
+        </> : <>
+          {entry.text ? <pre>{entry.text}</pre> : entry.edited && <p className="director-status-note">No working text for this entry.</p>}
+          <div className="director-actions">
+            <button type="button" className="button button--quiet" disabled={pending || busy || entryEdit != null}
+              onClick={() => setEntryEdit({ id: entry.id, text: entry.text })}>Edit text</button>
+            <button type="button" className="button button--quiet" disabled={pending || busy || privacy.ranges.length >= 200}
+              onClick={() => void save({ privacy: { ...privacy, ranges: [...privacy.ranges,
+                { startUs: entry.startUs, endUs: entry.endUs }] } })}>Omit this entry</button>
+          </div>
+        </>}
+      </li>)}</ol>}
+      {matches.length > 25 && <div className="director-actions">
+        <button type="button" className="button button--quiet" disabled={!currentPage || busy || entryEdit != null}
+          onClick={() => setPage(currentPage - 1)}>Previous entries</button>
+        <span>{currentPage * 25 + 1}–{Math.min(matches.length, (currentPage + 1) * 25)} of {matches.length}</span>
+        <button type="button" className="button button--quiet" disabled={(currentPage + 1) * 25 >= matches.length || busy || entryEdit != null}
+          onClick={() => setPage(currentPage + 1)}>Next entries</button>
+      </div>}
+    </>}
     <fieldset disabled={pending || busy}>
       <legend>Keyboard transcript exclusions</legend>
       <label className="object-editor-check">
@@ -421,23 +465,6 @@ function KeyboardReview({ track, path, busy, save, extract }: {
         onClick={() => void save({ privacy })}>Save exclusions</button></div>
       <p className="object-editor-note">Exclusions apply to the keyboard transcript and its use in AI matching. The raw capture still contains the original events.</p>
     </fieldset>
-    {entries !== undefined && <>
-      <p className="object-editor-note">{entries.length.toLocaleString()} reconstructed text entries · US layout assumed</p>
-      {entries.length > 0 && <ol className="director-keyboard-entries">{entries.slice(page * 25, (page + 1) * 25).map((entry) => <li key={entry.id}>
-        <small>{keyboardTime(entry.startUs)}–{keyboardTime(entry.endUs)}
-          {entry.window?.title && ` · ${entry.window.title}`}{entry.issues.length > 0 && " · Incomplete"}</small>
-        {entry.text && <pre>{entry.text}</pre>}
-        <button type="button" className="button button--quiet" disabled={pending || busy || privacy.ranges.length >= 200}
-          onClick={() => void save({ privacy: { ...privacy, ranges: [...privacy.ranges,
-            { startUs: entry.startUs, endUs: entry.endUs }] } })}>Omit this entry</button>
-      </li>)}</ol>}
-      {entries.length > 25 && <div className="director-actions">
-        <button type="button" className="button button--quiet" disabled={!page || busy} onClick={() => setPage(page - 1)}>Previous entries</button>
-        <span>{page * 25 + 1}–{Math.min(entries.length, (page + 1) * 25)} of {entries.length}</span>
-        <button type="button" className="button button--quiet" disabled={(page + 1) * 25 >= entries.length || busy}
-          onClick={() => setPage(page + 1)}>Next entries</button>
-      </div>}
-    </>}
     {terminalSubmissions && terminalSubmissions.length > 0 && <p className="object-editor-note">
       {terminalSubmissions.length.toLocaleString()} terminal history submissions. Enter times are in the keyboard track JSON.
     </p>}

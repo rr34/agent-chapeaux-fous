@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { linkContentFile } from "./content-files.mjs";
 import { activityBins } from "./director-cleanup.mjs";
 import { filterKeyboardEvents, keyboardWindowOptions, validateKeyboardPrivacy } from "./director-keyboard-privacy.mjs";
-import { keyboardWindowEvents, reconstructKeyboardText } from "./director-keyboard-text.mjs";
+import { applyKeyboardTextEdits, keyboardEntryEdit, keyboardWindowEvents, reconstructKeyboardText } from "./director-keyboard-text.mjs";
 import { joinSpeechText, speechOriginalWords, speechSegmentText, speechWorkingWord } from "./director-speech.mjs";
 import { removeDirectorTrackReferences } from "./director-plan.mjs";
 
@@ -49,7 +49,7 @@ function publicTrack(row) {
   };
 }
 
-function keyboardCapture(events, { derive = false, edited = false, privacy, timingRevision } = {}) {
+function keyboardCapture(events, { derive = false, edited = false, privacy, timingRevision, keyboardTextEdits } = {}) {
   if (!Array.isArray(events)) throw invalid("The working keyboard capture needs a JSON array of events.");
   let startUs = null;
   let endUs = null;
@@ -70,9 +70,12 @@ function keyboardCapture(events, { derive = false, edited = false, privacy, timi
   const working = derive ? filterKeyboardEvents(events.map((event, index) => ({ ...event, line: index + 1 })), privacy) : [];
   const activityRanges = derive ? activityBins(working.flatMap(({ type, elapsedUs }) =>
     activityTypes.has(type) ? [[elapsedUs, elapsedUs]] : []), lastUs) : [];
+  const reconstructed = derive ? reconstructKeyboardText(working) : null;
   return {
     version: 1, timebase: "keyboard_elapsed_us", startUs, endUs, lastUs, eventCount,
-    ...(derive && { ...reconstructKeyboardText(working), activityRanges, windows: keyboardWindowOptions(events) }),
+    ...(reconstructed && { ...reconstructed, textEntries: applyKeyboardTextEdits(reconstructed.textEntries, keyboardTextEdits),
+      activityRanges, windows: keyboardWindowOptions(events) }),
+    ...(keyboardTextEdits?.length && { keyboardTextEdits }),
     ...(privacy && { privacy }),
     ...(timingRevision != null && { timingRevision }),
     ...(edited && { events }),
@@ -499,7 +502,7 @@ export class DirectorTracks {
       if (Array.isArray(track.data.terminalHistory) && track.data.text == null && Array.isArray(track.data.windows)) return track;
       const events = await this.keyboardWorkingEvents(track);
       const data = keyboardCapture(events, { derive: true, edited: track.data.events != null || track.data.text != null,
-        privacy: track.data.privacy, timingRevision: track.timingRevision ?? track.revision });
+        privacy: track.data.privacy, timingRevision: track.timingRevision ?? track.revision, keyboardTextEdits: track.data.keyboardTextEdits });
       return this.saveCorrection(contentId, trackId, track.revision, data, keyboardSearchText(data),
         "text_extracted", "Typed text extracted from keyboard capture");
     }
@@ -594,7 +597,7 @@ export class DirectorTracks {
       search = transcriptText(data);
     } else if (track.kind === "keyboard") {
       const events = input.events ?? readKeyboardLines(textValue(input.text));
-      data = keyboardCapture(events, { derive: true, edited: true, privacy: track.data.privacy });
+      data = keyboardCapture(events, { derive: true, edited: true, privacy: track.data.privacy, keyboardTextEdits: track.data.keyboardTextEdits });
       search = keyboardSearchText(data);
     } else {
       const text = textValue(input.text);
@@ -636,9 +639,29 @@ export class DirectorTracks {
     const { lastUs } = keyboardCapture(events);
     const privacy = validateKeyboardPrivacy(input.privacy, lastUs);
     const data = keyboardCapture(events, { derive: true, edited: track.data.events != null || track.data.text != null,
-      privacy, timingRevision: track.timingRevision ?? track.revision });
+      privacy, timingRevision: track.timingRevision ?? track.revision, keyboardTextEdits: track.data.keyboardTextEdits });
     return this.saveCorrection(contentId, trackId, track.revision, data, keyboardSearchText(data),
       "privacy_updated", "Keyboard transcript exclusions saved");
+  }
+
+  async setKeyboardText(contentId, trackId, input) {
+    const track = this.read(contentId, trackId);
+    if (track.kind !== "keyboard") throw invalid("Choose a keyboard capture.");
+    if (input.revision !== track.revision) throw invalid("The track changed. Reopen it before saving.", 409);
+    const { entryId, text } = input.keyboardText ?? {};
+    if (!Number.isSafeInteger(entryId) || typeof text !== "string" || !text.isWellFormed() || text.includes("\0")
+      || Buffer.byteLength(text) > maxDirectorTextBytes) throw invalid("Enter valid keyboard text.");
+    const events = await this.keyboardWorkingEvents(track);
+    const data = keyboardCapture(events, { derive: true, edited: track.data.events != null || track.data.text != null,
+      privacy: track.data.privacy, timingRevision: track.timingRevision ?? track.revision });
+    const entry = data.textEntries.find(({ id }) => id === entryId);
+    if (!entry) throw invalid("The keyboard text entry changed. Reopen it before saving.", 409);
+    const otherEdits = (track.data.keyboardTextEdits ?? []).filter(({ id, startUs, endUs }) =>
+      id !== entryId || startUs !== entry.startUs || endUs !== entry.endUs);
+    data.keyboardTextEdits = [...otherEdits, keyboardEntryEdit(entry, text)];
+    data.textEntries = applyKeyboardTextEdits(data.textEntries, data.keyboardTextEdits);
+    return this.saveCorrection(contentId, trackId, track.revision, data, keyboardSearchText(data),
+      "corrected", "Keyboard text corrected");
   }
 
   remove(contentId, trackId, revision) {

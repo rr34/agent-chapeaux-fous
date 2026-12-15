@@ -1,4 +1,4 @@
-import { draftRecordedStory, recordedStoryPacket, storyEditorPrompt } from "./director-recorded-story.mjs";
+import { draftRecordedStory, prepareStoryEdit, recordedStoryPacket, storyEditorPrompt } from "./director-recorded-story.mjs";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import fsp from "node:fs/promises";
 import http from "node:http";
@@ -2149,7 +2149,9 @@ const server = http.createServer(async (request, response) => {
       if (request.method === "PUT" && rawTrackId && !download) {
         const input = await readJson(request, maxDirectorTextBytes * 6 + 4096);
         const track = Object.hasOwn(input ?? {}, "privacy")
-          ? await directorTracks.setKeyboardPrivacy(contentId, trackId, input) : directorTracks.edit(contentId, trackId, input);
+          ? await directorTracks.setKeyboardPrivacy(contentId, trackId, input)
+          : Object.hasOwn(input ?? {}, "keyboardText") ? await directorTracks.setKeyboardText(contentId, trackId, input)
+            : directorTracks.edit(contentId, trackId, input);
         sendJson(response, 200, { track: review(track) });
         return;
       }
@@ -2206,7 +2208,7 @@ const server = http.createServer(async (request, response) => {
       sendJson(response, 200, { activity: directorActivity(track) });
       return;
     }
-    const storyRoute = /^\/api\/content-items\/(\d+)\/story(?:\/(cast|recorded-draft|editing-prompt|preview|registry|marks\/(\d+)))?$/u.exec(url.pathname);
+    const storyRoute = /^\/api\/content-items\/(\d+)\/story(?:\/(cast|recorded-draft|editing-prompt|prepare-edit|preview|registry|marks\/(\d+)))?$/u.exec(url.pathname);
     if (storyRoute && ["GET", "PUT", "POST"].includes(request.method)) {
       if (request.timev3Auth?.person.experience !== "full") throw storyError("Agent Director requires a full web account.", 403);
       const content = organizer.directorContent(storyRoute[1]);
@@ -2221,16 +2223,20 @@ const server = http.createServer(async (request, response) => {
         result = directorStory.updateRegistry(input?.kind, input?.entries);
       } else if (action === "cast" && request.method === "POST") {
         result = { draft: directorStory.castDraft(content, await readJson(request, 64 * 1024)) };
-      } else if (["recorded-draft", "editing-prompt"].includes(action) && request.method === "POST") {
+      } else if (action === "recorded-draft" && request.method === "POST") {
         const input = (await readJson(request, 8192)) ?? {};
-        const packet = recordedStoryPacket(content, directorStory, input);
-        result = action === "editing-prompt" ? { prompt: storyEditorPrompt(packet, input), notices: packet.notices }
-          : draftRecordedStory(packet, input);
+        result = draftRecordedStory(recordedStoryPacket(content, directorStory, input), input);
+      } else if (action === "editing-prompt" && request.method === "POST") {
+        await readJson(request, 8192);
+        result = { prompt: storyEditorPrompt(), notices: [] };
+      } else if (action === "prepare-edit" && request.method === "POST") {
+        result = { draft: prepareStoryEdit(content.id, directorTracks, await readJson(request, 2 * 1024 * 1024)) };
       } else if (action === "preview" && request.method === "GET") {
         const saved = directorStory.latest(content.id);
         result = { preview: saved && directorStory.preview(content.id, saved) };
       } else if (!action && request.method === "GET") {
-        result = { script: directorStory.latest(content.id), characters: directorStory.entries("characters") };
+        result = { script: directorStory.latest(content.id), characters: directorStory.entries("characters"),
+          editingPrompt: storyEditorPrompt() };
       } else if (!action && request.method === "PUT") {
         result = { script: directorStory.save(content, await readJson(request, 2 * 1024 * 1024)) };
       } else throw storyError("Unsupported storytelling action.", 405);

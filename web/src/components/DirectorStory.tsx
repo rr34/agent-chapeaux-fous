@@ -3,6 +3,7 @@ import { plannedStoryCaption, storyCaptionStyles } from "../../../video/src/sess
 import { defaultNarrationHighlight } from "../../../video/src/session-remotion/narration-settings.mjs";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
+import { copyText } from "../clipboard";
 import { useApi } from "../hooks";
 import { uploadDirectorSource } from "../r2-multipart";
 import { formatDirectorTime } from "../director-time";
@@ -14,28 +15,33 @@ type Character = {
 };
 type Line = { timestamp: number; X: string; M: string; Y: string; L: string; C: string; senderLabel?: string;
   caption?: string; highlight?: boolean; highlights?: StoryHighlight[]; audioRanges?: StoryAudioRange[] };
-type Settings = { durationMs: number; coverMs: number; orientation: "landscape" | "portrait"; musicFileId: number | null; narrationHighlightColor: string; alternating: boolean };
+type MusicLoop = { startMs: number; endMs: number };
+type Settings = { durationMs: number; coverMs: number; orientation: "landscape" | "portrait"; musicFileId: number | null;
+  musicLoop: MusicLoop | null; narrationHighlightColor: string; alternating: boolean };
 type Script = Settings & { lines: Line[]; revision: number; evidence?: unknown[] };
+type StoryDetails = { script: Script | null; characters: Character[]; editingPrompt: string };
 type Scene = {
   cardMs?: number; startMs: number; endMs: number; caption: string; line: Line;
   sender: Character; receiver: Character; language: { name: string }; channel: { name: string };
 };
-type Preview = { scenes: Scene[]; missing: Character[]; musicRevision: number | null };
+type Preview = { scenes: Scene[]; missing: Character[]; musicRevision: number | null; musicLoop: MusicLoop | null };
 type StoryRange = { startMs: number; endMs: number };
 type Job = { range: StoryRange | null; id: number; revision: number; status: string; error: string | null; outputFileId: number | null; coverFileId: number | null };
 
-const defaults: Settings = { durationMs: 10000, coverMs: 0, orientation: "landscape", musicFileId: null, narrationHighlightColor: defaultNarrationHighlight, alternating: false };
+const defaults: Settings = { durationMs: 10000, coverMs: 0, orientation: "landscape", musicFileId: null, musicLoop: null,
+  narrationHighlightColor: defaultNarrationHighlight, alternating: false };
 const captions = storyCaptionStyles;
 
 function storySettings(script: Script): Settings {
   return { orientation: script.orientation, durationMs: script.durationMs, coverMs: script.coverMs ?? 0,
-    musicFileId: script.musicFileId, alternating: Boolean(script.alternating), narrationHighlightColor: script.narrationHighlightColor ?? defaultNarrationHighlight };
+    musicFileId: script.musicFileId, musicLoop: script.musicLoop ?? null, alternating: Boolean(script.alternating),
+    narrationHighlightColor: script.narrationHighlightColor ?? defaultNarrationHighlight };
 }
 
 export function DirectorStory({ contentId, files, recordingId }: { contentId: number; files: TimelineFile[]; recordingId: number | null }) {
   const path = `/api/content-items/${contentId}/story`;
   const jobsPath = "/api/director/stories";
-  const data = useApi<{ script: Script | null; characters: Character[] }>(path);
+  const data = useApi<StoryDetails>(path);
   const jobs = useApi<{ configured: boolean; jobs: Job[] }>(`${jobsPath}?contentId=${contentId}`, 5000);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [reviewing, setReviewing] = useState(false);
@@ -56,12 +62,14 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
   const [rangeEnd, setRangeEnd] = useState("");
   const [recordingFrom, setRecordingFrom] = useState("0");
   const [recordingTo, setRecordingTo] = useState("");
-  const [chronologyRun, setChronologyRun] = useState<"recorded-draft" | "editing-prompt" | null>(null);
+  const [generatingChronology, setGeneratingChronology] = useState(false);
   const [generatedChronology, setGeneratedChronology] = useState(false);
   const [chronologyNotice, setChronologyNotice] = useState("");
   const [chronologyError, setChronologyError] = useState("");
+  const [promptCopyStatus, setPromptCopyStatus] = useState("");
   const [editorJson, setEditorJson] = useState("");
   const [captionLine, setCaptionLine] = useState(0);
+  const editingPrompt = data.data?.editingPrompt;
   const musicId = data.data?.script?.musicFileId;
   const audio = files.filter(({ mediaKind, role }) => mediaKind === "audio" && role !== "extracted_audio");
   const cast = data.data?.characters.filter(({ archived, system }) => !archived && !system) ?? [];
@@ -167,6 +175,15 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
     setRequest(null);
   }
 
+  async function prepareEdit(script: unknown) {
+    const { durationMs, coverMs, ...outputSettings } = settings;
+    const { draft } = await api<{ draft: Script }>(`${path}/prepare-edit`, {
+      method: "POST", body: JSON.stringify({ ...outputSettings, script }),
+    });
+    loadDraft(draft);
+    setNotice(`Director timed ${draft.lines.length} scenes for an estimated ${formatDirectorTime(draft.durationMs)}.`);
+  }
+
   function downloadText(text: string, name: string, type: string) {
     const url = URL.createObjectURL(new Blob([text], { type }));
     const link = document.createElement("a");
@@ -178,25 +195,20 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  async function recorded(action: "recorded-draft" | "editing-prompt") {
-    setChronologyRun(action);
+  async function generateChronology() {
+    setGeneratingChronology(true);
     setChronologyError("");
     setChronologyNotice("");
     try {
-      const result = await api<{ draft?: Script; prompt?: string; notices: string[] }>(`${path}/${action}`, {
+      const { draft, notices } = await api<{ draft: Script; notices: string[] }>(`${path}/recorded-draft`, {
         method: "POST", body: JSON.stringify({ fromMs: Number(recordingFrom), toMs: recordingTo ? Number(recordingTo) : null,
-          orientation: settings.orientation, musicFileId: settings.musicFileId }),
+          orientation: settings.orientation }),
       });
-      if (action === "recorded-draft" && result.draft) {
-        downloadText(JSON.stringify(result.draft, null, 2), `director-verbose-chronology-script-${contentId}.json`, "application/json");
-        setGeneratedChronology(true);
-        setChronologyNotice([`Generated ${result.draft.lines.length} script lines.`, ...result.notices].join(" "));
-      } else if (action === "editing-prompt" && result.prompt) {
-        downloadText(result.prompt, `director-editing-brief-${contentId}.txt`, "text/plain;charset=utf-8");
-        setChronologyNotice(["Generated editing prompt from the current sources.", ...result.notices].join(" "));
-      } else throw new Error("Director returned no chronology export.");
+      downloadText(JSON.stringify(draft, null, 2), `director-verbose-chronology-script-${contentId}.json`, "application/json");
+      setGeneratedChronology(true);
+      setChronologyNotice([`Generated ${draft.lines.length} script lines.`, ...notices].join(" "));
     } catch (caught) { setChronologyError(caught instanceof Error ? caught.message : String(caught)); }
-    finally { setChronologyRun(null); }
+    finally { setGeneratingChronology(false); }
   }
 
   function render(range: StoryRange | null) {
@@ -218,22 +230,35 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
       <p className="director-status-note">Generate from the current sources. The recording range sets the backbone and each transcript keeps its source order.</p>
       <div className="director-actions">
         <label>Backbone start (ms)
-          <input type="number" min={0} value={recordingFrom} disabled={chronologyRun != null}
+          <input type="number" min={0} value={recordingFrom} disabled={generatingChronology}
             onChange={(event) => setRecordingFrom(event.target.value)} />
         </label>
         <label>Backbone end (ms)
-          <input type="number" min={0} value={recordingTo} placeholder="End of recording" disabled={chronologyRun != null}
+          <input type="number" min={0} value={recordingTo} placeholder="End of recording" disabled={generatingChronology}
             onChange={(event) => setRecordingTo(event.target.value)} />
         </label>
       </div>
       <div className="director-actions">
-        <button type="button" className="button" disabled={chronologyRun != null || data.loading}
-          onClick={() => void recorded("recorded-draft")}>{chronologyRun === "recorded-draft" ? "Generating chronology…"
+        <button type="button" className="button" disabled={generatingChronology || data.loading}
+          onClick={() => void generateChronology()}>{generatingChronology ? "Generating chronology…"
             : generatedChronology ? "Regenerate and download chronology" : "Generate and download chronology"}</button>
-        <button type="button" className="button button--quiet" disabled={chronologyRun != null || data.loading}
-          onClick={() => void recorded("editing-prompt")}>{chronologyRun === "editing-prompt" ? "Generating editing prompt…"
-            : "Download editing prompt with script"}</button>
       </div>
+      {editingPrompt && <details>
+        <summary>Editing prompt</summary>
+        <label>Editing instructions
+          <textarea className="director-story-json" rows={7} readOnly value={editingPrompt}
+            onFocus={(event) => event.currentTarget.select()} />
+        </label>
+        <div className="director-actions">
+          <button type="button" className="button button--quiet" onClick={async () => {
+            try {
+              await copyText(editingPrompt);
+              setPromptCopyStatus("Editing prompt copied.");
+            } catch { setPromptCopyStatus("Select the editing instructions and copy them manually."); }
+          }}>Copy editing prompt</button>
+          {promptCopyStatus && <span role="status">{promptCopyStatus}</span>}
+        </div>
+      </details>}
       {chronologyNotice && <p role="status">{chronologyNotice}</p>}
       {chronologyError && <p role="alert" className="inline-error">{chronologyError}</p>}
     </section>}
@@ -244,12 +269,14 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
         change("orientation", event.target.value === "portrait" ? "portrait" : "landscape");
       }}><option value="landscape">Landscape (3:2)</option><option value="portrait">Portrait (2:3)</option></select></label>
       <label>Music track <select value={settings.musicFileId ?? ""} disabled={busy} onChange={(event) =>
-        change("musicFileId", event.target.value ? Number(event.target.value) : null)}>
+        { change("musicFileId", event.target.value ? Number(event.target.value) : null); change("musicLoop", null); }}>
         <option value="">No music</option>
         {settings.musicFileId && !audio.some(({ fileId }) => fileId === settings.musicFileId) &&
           <option value={settings.musicFileId}>Detached music file</option>}
         {audio.map(({ fileId, title, filename }) => <option key={fileId} value={fileId}>{title || filename || `Audio #${fileId}`}</option>)}
       </select></label>
+      {settings.musicFileId && <StoryMusicLoop key={settings.musicFileId} fileId={settings.musicFileId}
+        path={path} value={settings.musicLoop} onChange={(loop) => change("musicLoop", loop)} disabled={busy} />}
       <label>Runtime (ms) <input type="number" min={500} step={1} value={settings.durationMs} disabled={busy}
         onChange={(event) => change("durationMs", Number(event.target.value))} /></label>
       <label>Cover time in script (ms) <input type="number" min={0} max={Math.max(0, settings.durationMs - 34)} step={1}
@@ -266,13 +293,9 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
       </label>
       <button type="button" className="button button--quiet" disabled={busy || !editorJson.trim() || linesEdited}
         onClick={() => void act(async () => {
-          const script = JSON.parse(editorJson) as Partial<Script>;
-          if (!Array.isArray(script?.lines) || !Number.isSafeInteger(script.durationMs)) {
-            throw new Error("The edited script needs lines and durationMs.");
-          }
-          loadDraft({ ...settings, alternating: true, narrationHighlightColor: "#72ff8f", ...script } as Script);
+          await prepareEdit(JSON.parse(editorJson));
           setEditorJson("");
-        })}>Load editor’s script</button>
+        })}>Prepare edited script</button>
     </details>}
     <label><input type="checkbox" checked={settings.alternating} disabled={busy}
       onChange={(event) => change("alternating", event.target.checked)} /> Show an interaction card before each message</label>
@@ -356,7 +379,7 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
       }}>Discard draft edits</button>}
       {(data.error != null || failure) && <button type="button" className="button button--quiet" disabled={busy || dirty} onClick={() => {
         void act(async () => {
-          const refreshed = await api<{ script: Script | null; characters: Character[] }>(path);
+          const refreshed = await api<StoryDetails>(path);
           const script = refreshed.script;
           data.setData(refreshed);
           setRevision(script?.revision ?? 0);
@@ -433,6 +456,50 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
   </>;
 }
 
+function StoryMusicLoop({ path, fileId, value, disabled, onChange }: {
+  path: string; fileId: number; value: MusicLoop | null; disabled: boolean; onChange: (loop: MusicLoop | null) => void;
+}) {
+  const { data, error, loading, reload } = useApi<{
+    types: { id: string; name: string }[]; marks: { id: string; type: string; ms: number }[];
+  }>(`${path}/marks/${fileId}`);
+  useEffect(() => {
+    const refresh = (event: Event) => { if ((event as CustomEvent<number>).detail === fileId) void reload(); };
+    window.addEventListener("director-marks-saved", refresh);
+    window.addEventListener("director-marks-deleted", refresh);
+    return () => {
+      window.removeEventListener("director-marks-saved", refresh);
+      window.removeEventListener("director-marks-deleted", refresh);
+    };
+  }, [fileId, reload]);
+  const marks = data?.marks ?? [];
+  const first = marks[0]?.ms ?? 0;
+  const last = marks.at(-1)?.ms ?? 0;
+  const labels = new Map(data?.types.map(({ id, name }) => [id, name]));
+  function markOptions(current: number) {
+    return <>
+      {!marks.some(({ ms }) => ms === current) && <option value={current}>{formatDirectorTime(current)} · Saved loop point</option>}
+      {marks.map(({ id, type, ms }) => <option key={id} value={ms}>{formatDirectorTime(ms)} · {labels.get(type) ?? "Music mark"}</option>)}
+    </>;
+  }
+  return <fieldset disabled={disabled}>
+    <legend>Music loop</legend>
+    <label><input type="checkbox" checked={value != null} disabled={!value && last - first < 34}
+      onChange={(event) => onChange(event.target.checked ? { startMs: first, endMs: last } : null)} /> Repeat between marks</label>
+    {value && <div className="director-actions">
+      <label>Loop starts at <select value={value.startMs} onChange={(event) => onChange({ ...value, startMs: Number(event.target.value) })}>
+        {markOptions(value.startMs)}
+      </select></label>
+      <label>Loop ends at <select value={value.endMs} onChange={(event) => onChange({ ...value, endMs: Number(event.target.value) })}>
+        {markOptions(value.endMs)}
+      </select></label>
+    </div>}
+    {loading && <p role="status">Loading music marks…</p>}
+    {error != null ? <p className="inline-error" role="alert">{String(error)}</p>
+      : !loading && (value ? <p className="director-status-note">Choose matching beats at both ends of the loop.</p>
+        : last - first < 34 && <p className="director-status-note">Save two music marks to choose a loop.</p>)}
+  </fieldset>;
+}
+
 function StoryPreview({ preview, musicId, orientation }: {
   preview: Preview; musicId: number | null; orientation: Settings["orientation"];
 }) {
@@ -445,6 +512,9 @@ function StoryPreview({ preview, musicId, orientation }: {
   const presentations = useMemo(() => new Map(preview.scenes.map(({ line }) =>
     [line.timestamp, storyMessagePresentation(line)])), [preview.scenes]);
   const presentation = current && presentations.get(current.line.timestamp);
+  const loop = preview.musicLoop;
+  const audioPosition = (ms: number) => (loop
+    ? loop.startMs + ms % (loop.endMs - loop.startMs) : ms) / 1000;
 
   useEffect(() => {
     if (!playing) return;
@@ -467,10 +537,18 @@ function StoryPreview({ preview, musicId, orientation }: {
     }
   }, [time, duration, playing]);
 
+  useEffect(() => {
+    const player = audio.current;
+    if (!loop || !playing || !player || !Number.isFinite(player.duration)) return;
+    const position = (loop.startMs + time % (loop.endMs - loop.startMs)) / 1000;
+    if (Math.abs(player.currentTime - position) > .1 || player.currentTime < loop.startMs / 1000
+      || player.currentTime >= loop.endMs / 1000) player.currentTime = position;
+  }, [loop, time, playing]);
+
   function seek(ms: number) {
     setTime(ms);
     if (audio.current && Number.isFinite(audio.current.duration)) {
-      audio.current.currentTime = Math.min(ms / 1000, audio.current.duration);
+      audio.current.currentTime = Math.min(audioPosition(ms), audio.current.duration);
     }
   }
 
@@ -487,12 +565,13 @@ function StoryPreview({ preview, musicId, orientation }: {
           .map((part, index) => part.marked ? <mark key={index}>{part.text}</mark> : part.text)}</p>}
       </>}
     </div>
-    {musicId && <audio ref={audio} preload="metadata" src={`/api/files/${musicId}/preview`} />}
+    {musicId && <audio ref={audio} loop={Boolean(loop)} preload="metadata" src={`/api/files/${musicId}/preview`} />}
     <div className="director-actions">
       <button type="button" className="button button--quiet" onClick={() => {
         if (playing) audio.current?.pause();
         else {
           if (time >= duration) seek(0);
+          else seek(time);
           if (audio.current && !audio.current.ended) void audio.current.play().catch(() => {});
         }
         setPlaying(!playing);

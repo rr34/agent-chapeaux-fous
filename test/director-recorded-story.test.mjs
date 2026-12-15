@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { draftRecordedStory, importedStoryBlocks, mergeStoryChats, recordedStoryPacket, storyEditorPrompt, storyKeyboardEntries, storyKeyCues } from "../src/director-recorded-story.mjs";
+import { draftRecordedStory, importedStoryBlocks, mergeStoryChats, prepareStoryEdit, recordedStoryPacket, storyEditorPrompt, storyKeyboardEntries, storyKeyCues } from "../src/director-recorded-story.mjs";
 import { DirectorStory } from "../src/director-story.mjs";
 import { hasInteractionCard } from "../video/src/session-remotion/story-caption-spec.mjs";
 
@@ -25,10 +25,48 @@ test("a story draft keeps source time separate from interaction and caption cuts
   assert.equal(draft.evidence[0].source.ms, null);
   assert.equal(hasInteractionCard(draft.alternating, draft.lines[0].caption), true);
   assert.equal(hasInteractionCard(draft.alternating, "opening"), false);
-  const editingPrompt = storyEditorPrompt(packet);
-  assert.match(editingPrompt, /already in Director’s script format/u);
-  assert.match(editingPrompt, /⟦return total;⟧/u);
-  assert.ok(editingPrompt.endsWith(JSON.stringify(draft, null, 2)));
+});
+
+test("the reusable editing prompt instructs the editor to trim a separate file in place", () => {
+  const prompt = storyEditorPrompt();
+  assert.match(prompt, /separate Verbose Chronology Script JSON/u);
+  assert.match(prompt, /Trim it in place/u);
+  assert.match(prompt, /Keep original timestamp values/u);
+  assert.match(prompt, /Director sets the playback timing/u);
+  assert.match(prompt, /⟦return total;⟧/u);
+  assert.doesNotMatch(prompt, /"lines"|"registry"|"evidence":/u);
+});
+
+test("Director times and rekeys a trimmed selection using only the highlighted source speech", () => {
+  const track = { kind: "speech", fileId: 6, revision: 3, data: { segments: [{
+    startMs: 1000, endMs: 9000, text: "First important last", words: [
+      { word: "First", startMs: 1000, endMs: 3800 },
+      { word: " important", startMs: 4000, endMs: 5100 },
+      { word: " last", startMs: 5200, endMs: 9000 },
+    ],
+  }] } };
+  const line = { X: "nate", Y: "viewer", L: "english", C: "spoken_audio" };
+  const source = { trackId: 4, trackRevision: 3, fileId: 6, ms: 1000, endMs: 9000 };
+  const script = { durationMs: 9_000_000, coverMs: 1_000_000, musicFileId: 10, lines: [
+    { ...line, timestamp: 2_100_000, M: "First ⟦important⟧ last", caption: "guitar-string-v2" },
+    { ...line, timestamp: 8_755_000, M: "That was the result.", caption: "message", highlight: true },
+  ], evidence: [
+    { timestamp: 1800, kind: "authored", source: null },
+    { timestamp: 2_100_000, kind: "observed", source },
+  ] };
+  const draft = prepareStoryEdit(213, { read: (contentId, trackId) => {
+    assert.deepEqual([contentId, trackId], [213, 4]);
+    return track;
+  } }, { script, alternating: true, musicFileId: 12, musicLoop: { startMs: 500, endMs: 5500 } });
+  assert.deepEqual(draft.lines.map(({ timestamp, M }) => [timestamp, M]),
+    [[0, "First ⟦important⟧ last"], [3100, "That was the result."]]);
+  assert.deepEqual(draft.evidence, [{ timestamp: 0, kind: "observed", source }]);
+  assert.equal(draft.durationMs, 6200);
+  assert.equal(draft.coverMs, 0);
+  assert.equal(draft.musicFileId, 12);
+  assert.deepEqual(draft.musicLoop, { startMs: 500, endMs: 5500 });
+  assert.equal(draft.lines[1].highlight, true);
+  assert.throws(() => prepareStoryEdit(213, {}, { script: { ...script, evidence: [] } }), /timed speech evidence/);
 });
 
 test("Git patch additions are distinct from illustrative code in a reply", () => {

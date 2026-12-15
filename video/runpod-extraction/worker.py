@@ -15,6 +15,7 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 import time
+import wave
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -1023,6 +1024,58 @@ def render_short(spec):
         })
 
 
+def stage_story_music(staged, render):
+    source = staged / "music.audio"
+    output = staged / "music.wav"
+    duration = render.get("durationMs")
+    if type(duration) is not int or not 500 <= duration <= 480000:
+        raise ExtractionError("Invalid story music duration.")
+    command = [os.environ.get("FFMPEG", "ffmpeg"), "-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe"]
+
+    def decode(options):
+        subprocess.run([*command, *options], check=True, capture_output=True, timeout=180)
+
+    loop = render.get("musicLoop")
+    try:
+        if loop is None:
+            decode(["-i", str(source), "-t", str(duration / 1000), "-vn", "-ar", "48000", "-ac", "2", str(output)])
+        else:
+            if not isinstance(loop, dict):
+                raise ExtractionError("Invalid story music loop.")
+            start, end = loop.get("startMs"), loop.get("endMs")
+            if type(start) is not int or type(end) is not int or not 0 <= start <= end - 34 or end > 86400000:
+                raise ExtractionError("Invalid story music loop.")
+            _, audio, audio_duration, _ = media_probe(source)
+            if not audio or start >= audio_duration or end > audio_duration + 50:
+                raise ExtractionError("The story music loop is outside the audio track.")
+            period = end - start
+            segment = staged / "music-cycle.wav" if period < duration else output
+            samples = min(period, duration) * 48
+            decode(["-ss", str(start / 1000), "-i", str(source), "-vn",
+                    "-af", f"aresample=48000,apad,atrim=end_sample={samples}", "-ac", "2", "-c:a", "pcm_s16le", str(segment)])
+            if period < duration:
+                # Repeat the exact decoded PCM samples on the same millisecond
+                # period the server uses for the cut marks.
+                with wave.open(str(segment), "rb") as cycle, wave.open(str(output), "wb") as track:
+                    if cycle.getnframes() != samples:
+                        raise ExtractionError("The decoded music loop does not match its marked duration.")
+                    track.setparams(cycle.getparams())
+                    frame_bytes = cycle.getnchannels() * cycle.getsampwidth()
+                    for offset in range(0, duration * 48, samples):
+                        cycle.rewind()
+                        remaining = min(samples, duration * 48 - offset)
+                        while remaining:
+                            frames = min(remaining, 48000)
+                            pcm = cycle.readframes(frames)
+                            if len(pcm) != frames * frame_bytes:
+                                raise ExtractionError("The decoded music loop is incomplete.")
+                            track.writeframesraw(pcm)
+                            remaining -= frames
+    except (OSError, subprocess.SubprocessError, EOFError, wave.Error):
+        raise ExtractionError("The music could not be decoded.") from None
+    return {**render, "music": output.name}
+
+
 def render_story(spec):
     request_id = spec.get("requestId")
     render, assets, output = spec.get("render"), spec.get("assets"), spec.get("outputUrls")
@@ -1066,14 +1119,7 @@ def render_story(spec):
             except (OSError, subprocess.SubprocessError):
                 raise ExtractionError("Could not cut recorded speech for the story.") from None
         if render.get("music") == "music.audio":
-            try:
-                subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe",
-                                "-i", str(staged / "music.audio"), "-t", str(int(render["durationMs"]) / 1000),
-                                "-vn", "-ar", "48000", "-ac", "2", str(staged / "music.wav")],
-                               check=True, capture_output=True, timeout=180)
-            except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError):
-                raise ExtractionError("The music could not be decoded.") from None
-            render = {**render, "music": "music.wav"}
+            render = stage_story_music(staged, render)
         run_session_renderer(staged, rendered, {"version": 1, "task": "session.render-story", "render": render})
         export = rendered / "video.mp4"
         picture, sound, duration, _ = media_probe(export)

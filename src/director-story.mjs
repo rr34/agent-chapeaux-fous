@@ -124,6 +124,13 @@ export function validateStory(input) {
   const orientation = input.orientation ?? "landscape";
   if (!["landscape", "portrait"].includes(orientation)) throw storyError("Choose an output orientation.");
   const musicFileId = input.musicFileId == null ? null : integer(input.musicFileId, 1, Number.MAX_SAFE_INTEGER, "Music file ID");
+  let musicLoop;
+  if (input.musicLoop != null) {
+    if (!musicFileId) throw storyError("Choose a music track for the loop.");
+    const startMs = integer(input.musicLoop.startMs, 0, musicLimit - 34, "Music loop start");
+    const endMs = integer(input.musicLoop.endMs, startMs + 34, musicLimit, "Music loop end");
+    musicLoop = { startMs, endMs };
+  }
   const coverMs = integer(input.coverMs ?? 0, 0, durationMs - 34, "Cover time");
   const evidence = input.evidence ?? [];
   if (!Array.isArray(evidence) || evidence.length > lines.length) throw storyError("Attach at most one evidence entry per script line.");
@@ -169,26 +176,44 @@ export function validateStory(input) {
   }
   if (input.alternating != null && typeof input.alternating !== "boolean") throw storyError("Choose whether to show interaction cards.");
   return { version: 1, durationMs, orientation, musicFileId, coverMs, lines, evidence: provenance,
+    ...(musicLoop && { musicLoop }),
     ...(input.alternating && { alternating: true }),
     ...(narrationHighlightColor && { narrationHighlightColor }) };
 }
 
-export function alignStoryCuts(lines, marks, durationMs, { windowMs = 350, minimumMs = 450, narrationMs = [] } = {}) {
+export function alignStoryCuts(lines, marks, durationMs, { windowMs = 350, minimumMs = 450, narrationMs = [], musicLoop } = {}) {
   const cuts = [0];
-  let index = 0;
+  const period = musicLoop ? musicLoop.endMs - musicLoop.startMs : 0;
+  const musicMarks = musicLoop ? marks.filter(({ ms }) => ms >= musicLoop.startMs && ms < musicLoop.endMs)
+    .map((mark) => ({ ...mark, ms: mark.ms - musicLoop.startMs })) : marks;
+  function markFrom(time) {
+    let low = 0;
+    let high = musicMarks.length;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (musicMarks[middle].ms < time) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  }
   for (let i = 1; i < lines.length; i++) {
     const { timestamp } = lines[i];
     const next = lines[i + 1]?.timestamp ?? durationMs;
     const previous = cuts[i - 1];
     const earliest = Math.max(timestamp - windowMs, previous + Math.max(minimumMs, narrationMs[i - 1] ?? 0));
     const latest = Math.min(timestamp + windowMs, next - Math.max(minimumMs, narrationMs[i] ?? 0));
-    while (index < marks.length && marks[index].ms < earliest) index++;
     let chosen = null;
-    for (let j = index; j < marks.length && marks[j].ms <= latest; j++) {
-      const mark = marks[j];
-      const distance = Math.abs(mark.ms - timestamp);
-      if (!chosen || distance < chosen.distance || distance === chosen.distance && mark.type === "hard") {
-        chosen = { time: mark.ms, distance };
+    const first = period ? Math.floor(earliest / period) : 0;
+    const last = period ? Math.floor(latest / period) : 0;
+    for (let repeat = first; repeat <= last && musicMarks.length; repeat++) {
+      const offset = repeat * period;
+      for (let j = markFrom(earliest - offset); j < musicMarks.length && musicMarks[j].ms + offset <= latest; j++) {
+        const { ms, type } = musicMarks[j];
+        const time = ms + offset;
+        const distance = Math.abs(time - timestamp);
+        if (!chosen || distance < chosen.distance || distance === chosen.distance && type === "hard") {
+          chosen = { time, distance };
+        }
       }
     }
     cuts.push(chosen?.time ?? timestamp);
@@ -358,7 +383,12 @@ export class DirectorStory {
       if (input.revision !== revision) throw storyError("The script changed. Reload before saving.", 409);
       for (const kind of registryKinds) this.seed(kind);
       this.references(story.lines);
-      if (story.musicFileId) this.music(id, story.musicFileId);
+      if (story.musicFileId) {
+        const music = this.music(id, story.musicFileId);
+        if (story.musicLoop && music.duration_ms != null && story.musicLoop.endMs > Number(music.duration_ms) + 50) {
+          throw storyError("Keep the loop within the music track.");
+        }
+      }
       const evidenceSources = story.evidence.some(({ source }) => source)
         ? new Map(this.organizer.directorFiles(id).map((file) => [file.fileId, file])) : new Map();
       const evidenceTracks = new Map();
@@ -409,10 +439,10 @@ export class DirectorStory {
   preview(contentId, story) {
     const references = this.references(story.lines);
     const music = story.musicFileId ? this.marks(contentId, story.musicFileId) : null;
-    const cuts = alignStoryCuts(story.lines, music?.marks ?? [], story.durationMs);
+    const cuts = alignStoryCuts(story.lines, music?.marks ?? [], story.durationMs, { musicLoop: story.musicLoop });
     const missing = references.characters.filter(({ system, description, iconFileId }) => !system && (!description || !iconFileId));
     return {
-      cuts, missing, musicTrackId: music?.trackId ?? null, musicRevision: music?.revision || null,
+      cuts, missing, musicTrackId: music?.trackId ?? null, musicRevision: music?.revision || null, musicLoop: story.musicLoop ?? null,
       scenes: story.lines.map((line, index) => {
         const resolve = (kind, id) => references[kind].find((entry) => entry.id === id);
         const caption = story.alternating && captionFor(line) === "interaction" ? "message" : captionFor(line);

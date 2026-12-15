@@ -1,4 +1,52 @@
+import { createHash } from "node:crypto";
+
 export const keyboardWindowEvents = new Set(["window_initial", "window_change", "window_focus_change", "window_title_change"]);
+
+export function keyboardEntryEdit(entry, text) {
+  return { id: entry.id, startUs: entry.startUs, endUs: entry.endUs,
+    sourceHash: createHash("sha256").update(entry.text).digest("hex"), text };
+}
+
+function correctedKeyTimes(entry, text) {
+  const original = Array.from(entry.text);
+  const edited = Array.from(text);
+  let prefix = 0;
+  while (prefix < original.length && prefix < edited.length && original[prefix] === edited[prefix]) prefix++;
+  let suffix = 0;
+  while (prefix + suffix < original.length && prefix + suffix < edited.length
+    && original.at(-suffix - 1) === edited.at(-suffix - 1)) suffix++;
+  const times = entry.keyTimes.slice(0, prefix);
+  const changed = edited.length - prefix - suffix;
+  const start = entry.keyTimes[prefix] ?? times.at(-1) ?? entry.startUs;
+  const end = entry.keyTimes[original.length - suffix - 1] ?? start;
+  for (let index = 0; index < changed; index++) {
+    times.push(Math.round(start + Math.max(0, end - start) * index / Math.max(1, changed - 1)));
+  }
+  if (suffix) times.push(...entry.keyTimes.slice(-suffix));
+  return times;
+}
+
+function keyboardEntryKey({ id, startUs, endUs }) {
+  return `${id}:${startUs}:${endUs}`;
+}
+
+export function applyKeyboardTextEdits(entries, edits = []) {
+  if (!edits.length) return entries;
+  const byEntry = new Map(edits.map((edit) => [keyboardEntryKey(edit), edit]));
+  return entries.map((entry) => {
+    const edit = byEntry.get(keyboardEntryKey(entry));
+    if (edit && edit.sourceHash === keyboardEntryEdit(entry, "").sourceHash) {
+      return { ...entry, text: edit.text, edited: true,
+        ...(entry.keyTimes && { keyTimes: correctedKeyTimes(entry, edit.text) }) };
+    }
+    // Privacy and raw-event edits can split a corrected entry. Keep overlapping
+    // text out of exports until the new reconstruction has been reviewed.
+    if (edits.some(({ startUs, endUs }) => startUs === entry.startUs || startUs < entry.endUs && endUs > entry.startUs)) {
+      return { ...entry, text: "", edited: true, ...(entry.keyTimes && { keyTimes: [] }) };
+    }
+    return entry;
+  });
+}
 
 const shiftKeys = new Set([0x10, 0xa0, 0xa1]);
 const controlKeys = new Set([0x11, 0xa2, 0xa3]);

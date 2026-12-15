@@ -87,6 +87,6 @@ export function filterKeyboardEvents(events, privacy) {
 }
 
 export function downloadableKeyboardTrack(data) {
-  const { events, text, privacy, windows, ...cleaned } = data;
+  const { events, text, privacy, windows, keyboardTextEdits, ...cleaned } = data;
   return cleaned;
 }

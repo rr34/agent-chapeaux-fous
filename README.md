@@ -1684,10 +1684,16 @@ Their recording timestamps stay blank. The script timestamps describe
 playback order and duration.
 
 The export preserves long messages and a continuous story timeline.
-**Download editing prompt with script** embeds
-the same JSON and asks the editor to trim it in place. Load the returned
-script in **Editor’s script JSON**. The eight-minute limit applies when a
-render is submitted, independently of the amount of text shown in a cut.
+Open **Editing prompt** and select **Copy editing prompt** to copy the
+reusable instructions. Give the editor the instructions and the chronology
+JSON as separate inputs. The editor selects and highlights scenes in the
+JSON while retaining their original timestamp and evidence references.
+The prompt is versioned with the app. Paste the edited JSON and select
+**Prepare edited script**. Director assigns new playback times using the
+caption styles and the durations of the selected portions of original
+speech. Correct or redact source text before generating the chronology.
+Save and preview the script before rendering. The eight-minute limit applies to the final runtime, including
+adjustments for generated narration.
 
 The chronology uses speaker labels and the imported Codex Markdown turn
 structure to attribute chat. Collapsed tool activity stays in the imported
@@ -1736,7 +1742,10 @@ position and nearby badges stack to keep their labels readable.
 One file-scoped `music_marks` text metadata track holds all
 mark types for that audio file. It supports custom names and shortcuts,
 timestamp editing, JSON download, and up to 10,000 marks. Save the sheet before previewing
-the script. Story cuts use nearby marks within 350 ms where there is room.
+the script. **Repeat between marks** loops the music between the chosen
+start and end marks. Choose matching beats at the two boundaries for the
+transition. The renderer uses the same loop duration to repeat the decoded
+audio and the cut marks. Story cuts use nearby marks within 350 ms where there is room.
 Cuts preserve authored order and narration length. Unused music marks stay
 available for other cuts and scripts.
 
@@ -1861,6 +1870,10 @@ can run the same extraction from **CPU extraction and keyboard sync**. Each entr
 clock and includes its window, available pasted text, and any unresolved
 edits. Reconstruction assumes a US keyboard layout because the capture does
 not record layout or field contents. The original JSONL stays intact.
+Under **Gather sources → Keyboard capture → Review track**, search the
+reconstructed text, edit the entry in place, and choose **Save text**.
+Corrections appear in the next chronology, the working keyboard transcript
+download, and typing captions.
 Working event edits are stored as a JSON array in `track_json.events`,
 alongside the derived `textEntries`. RunPod is used for media processing.
 For recognized terminal windows, `terminalHistory` records Up and Down

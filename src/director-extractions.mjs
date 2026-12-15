@@ -1974,7 +1974,7 @@ export class DirectorExtractions {
     });
     const durationMs = Math.max(input.story.durationMs, earliest);
     if (durationMs > 480_000) throw inputError("The narrated story exceeds the eight-minute render limit.");
-    const cuts = alignStoryCuts(natural, input.marks, durationMs, { narrationMs });
+    const cuts = alignStoryCuts(natural, input.marks, durationMs, { narrationMs, musicLoop: musicAsset && input.story.musicLoop });
     for (const [i, scene] of scenes.entries()) {
       scene.startMs = cuts[i];
       scene.endMs = cuts[i + 1] ?? durationMs;
@@ -2000,7 +2000,9 @@ export class DirectorExtractions {
     const coverIndex = input.story.lines.findLastIndex(({ timestamp }) => timestamp <= input.story.coverMs);
     const coverOffset = input.story.coverMs - input.story.lines[coverIndex].timestamp;
     const coverMs = Math.min(scenes[coverIndex].endMs - 34, scenes[coverIndex].startMs + coverOffset);
-    const render = { durationMs, coverMs, range: input.range, scenes, highlightColor: input.story.narrationHighlightColor, music: musicAsset?.file ?? null, orientation: input.orientation };
+    const render = { durationMs, coverMs, range: input.range, scenes, highlightColor: input.story.narrationHighlightColor,
+      music: musicAsset?.file ?? null, ...(musicAsset && input.story.musicLoop && { musicLoop: input.story.musicLoop }),
+      orientation: input.orientation };
     input.render = render;
     this.database.prepare("UPDATE video_jobs SET input_json = ? WHERE video_job_id = ? AND status = 'preparing'").run(JSON.stringify(input), id);
     await this.submit(id, input, { version: 1, task: "session.render-story", requestId: input.requestId, render, assets, voiceCuts,

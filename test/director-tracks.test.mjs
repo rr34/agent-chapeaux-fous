@@ -5,6 +5,7 @@ import { validateDirectorStudio } from "../src/director-plan.mjs";
 import { keyboardClockMapping } from "../video/src/session-timeline.mjs";
 import { downloadableKeyboardTrack } from "../src/director-keyboard-privacy.mjs";
 import { reconstructKeyboardText } from "../src/director-keyboard-text.mjs";
+import { storyKeyboardEntries, storyKeyCues } from "../src/director-recorded-story.mjs";
 
 test("renaming a transcript preserves its content revision and rejects stale titles", () => {
   const row = { track_id: 5, content_id: 11, track_kind: "chat", label: "Codex Chat Markdown",
@@ -186,6 +187,33 @@ test("working keyboard corrections save structured JSON and regenerate timed tex
   assert.equal(saved.data.textEntries[0].startUs, 42);
   assert.equal(saved.search, "b");
   assert.equal(track.originalText, originalText);
+});
+
+test("keyboard source text corrections flow through exports and typing cues", async () => {
+  const events = [
+    { type: "session_start", elapsedUs: 0 },
+    ...[65, 88, 66, 13].map((vk, index) => ({ type: "key_down", elapsedUs: (index + 1) * 100_000, data: { vk } })),
+    { type: "session_end", elapsedUs: 500_000 },
+  ];
+  const track = { id: 9, kind: "keyboard", revision: 8, timingRevision: 7, data: { events } };
+  const service = new DirectorTracks({});
+  service.read = () => track;
+  service.keyboardWorkingEvents = async () => track.data.events;
+  service.saveCorrection = (_content, _track, _revision, data, search) => ({ data, search });
+  const entryId = reconstructKeyboardText(events.map((event, index) => ({ ...event, line: index + 1 }))).textEntries[0].id;
+  const saved = await service.setKeyboardText(213, 9, { revision: 8, keyboardText: { entryId, text: "ab" } });
+  assert.equal(saved.search, "ab");
+  assert.equal(saved.data.timingRevision, 7);
+  assert.deepEqual(saved.data.events, events);
+  const exported = downloadableKeyboardTrack(saved.data);
+  assert.equal(exported.textEntries[0].text, "ab");
+  assert.equal(exported.keyboardTextEdits, undefined);
+  assert.ok(!JSON.stringify(exported).includes("axb"));
+  const entries = await storyKeyboardEntries(service, { ...track, data: saved.data });
+  assert.deepEqual(storyKeyCues(entries, entryId, "ab"), [{ text: "a", startMs: 0 }, { text: "b", startMs: 200 }]);
+  events[2].data.vk = 90;
+  const changed = await storyKeyboardEntries(service, { ...track, data: saved.data });
+  assert.equal(changed[0].text, "");
 });
 
 test("keyboard replay moves by words and lets recorded window changes handle Alt+Tab", () => {

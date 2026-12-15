@@ -28,6 +28,27 @@ def frame_png(width, height):
 
 
 class ExtractionTest(unittest.TestCase):
+    @unittest.skipUnless(
+        shutil.which(os.environ.get("FFMPEG", "ffmpeg")) and shutil.which(os.environ.get("FFPROBE", "ffprobe")),
+        "FFmpeg and ffprobe are required to check decoded music loops.",
+    )
+    def test_story_music_repeats_the_selected_samples_at_the_same_phase(self):
+        with TemporaryDirectory() as directory:
+            staged = Path(directory)
+            with wave.open(str(staged / "music.audio"), "wb") as source:
+                source.setparams((2, 2, 48000, 0, "NONE", "not compressed"))
+                for value in (1000, 3000, 6000, 9000):
+                    source.writeframes(struct.pack("<hh", value, value) * 24000)
+            render = worker.stage_story_music(staged, {
+                "durationMs": 3200, "music": "music.audio", "musicLoop": {"startMs": 500, "endMs": 1500},
+            })
+            self.assertEqual(render["music"], "music.wav")
+            with wave.open(str(staged / "music.wav"), "rb") as music:
+                self.assertEqual(music.getnframes(), 3200 * 48)
+                for ms, expected in [(100, 3000), (650, 6000), (1100, 3000), (1650, 6000), (2100, 3000), (2650, 6000), (3100, 3000)]:
+                    music.setpos(ms * 48)
+                    self.assertEqual(struct.unpack("<hh", music.readframes(1)), (expected, expected))
+
     def test_single_marked_tap_searches_beyond_the_recording_edges(self):
         patterns = worker.validate_patterns({
             "first": [{"keyboardUs": 211_000_000, "offsetsMs": [0], "marked": True}],
