@@ -1417,15 +1417,65 @@ button.director-source-status:focus-visible { outline: 2px solid var(--accent); 
 }
 
 .director-story, .director-music-marks { display: grid; gap: 12px; margin-block: 12px; }
+.director-music-marks { justify-self: stretch; min-width: 0; }
 .director-story > summary, .director-music-marks > summary { cursor: pointer; font-weight: 650; }
 .director-story[open] > *, .director-music-marks[open] > * { margin-block: 10px; }
 .director-story-json { display: block; width: 100%; font-family: monospace; }
 .director-story-character { display: block; padding: 4px 0; }
 .director-story-character-editor { display: grid; gap: 6px; margin-block: 12px; }
 .director-story-character-editor textarea { display: block; width: 100%; }
-.director-music-pads { padding: 10px; border: 1px solid var(--line); border-radius: 8px; }
-.director-music-pads:focus-visible { outline: 2px solid var(--olive); outline-offset: 3px; }
-.director-music-pads kbd { font-weight: 700; }
+.director-music-pads {
+  display: grid; gap: 12px; min-width: 0; padding: 12px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--paper);
+}
+.director-music-pads[data-marking="true"] { border-color: #21745e; box-shadow: inset 0 0 0 1px #21745e; }
+.director-music-pads:focus-visible { outline: 2px solid #21745e; outline-offset: 3px; }
+.director-music-transport, .director-music-mark-mode { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
+.director-music-position { font-variant-numeric: tabular-nums; font-size: 13px; }
+.director-music-volume { display: flex; align-items: center; gap: 6px; margin-inline-start: auto; font-size: 12px; }
+.director-music-volume input { width: 5rem; accent-color: var(--olive-dark); }
+.director-music-playback { min-width: 0; margin-inline: 7px; }
+.director-music-seek {
+  display: block; box-sizing: border-box; appearance: none; padding: 0; border: 0;
+  width: calc(100% + 14px); height: 24px; margin: 0 -7px; cursor: pointer;
+  background: linear-gradient(to right, var(--olive-dark) var(--music-progress), var(--line) 0)
+    center / calc(100% - 14px) 5px no-repeat;
+}
+.director-music-seek::-webkit-slider-runnable-track { height: 14px; }
+.director-music-seek::-moz-range-track { height: 14px; }
+.director-music-seek::-webkit-slider-thumb {
+  appearance: none; width: 14px; height: 14px; border: 0; border-radius: 50%; background: var(--olive-dark);
+}
+.director-music-seek::-moz-range-thumb {
+  width: 14px; height: 14px; border: 0; border-radius: 50%; background: var(--olive-dark);
+}
+.director-music-mark-timeline { position: relative; }
+.director-music-mark-ticks { position: relative; height: 18px; background: var(--surface); border-block-end: 1px solid var(--line); }
+.director-music-mark-ticks::after {
+  content: ""; position: absolute; inset-block: 0; left: var(--music-progress);
+  width: 1px; border-inline-start: 1px dashed var(--olive-dark); pointer-events: none;
+}
+.director-music-mark-tick {
+  position: absolute; inset-block: 1px; width: 2px; transform: translateX(-50%);
+  border-radius: 2px; background: var(--mark-color, var(--olive-dark));
+}
+.director-music-mark-tick[data-latest="true"] { width: 3px; z-index: 1; }
+.director-music-badge-scroll { max-height: 10.5rem; overflow: auto; padding-top: 3px; }
+.director-music-badges { position: relative; }
+.director-music-mark-badge, .director-music-pads kbd {
+  display: inline-grid; place-items: center; min-width: 22px; height: 20px; border-radius: 4px;
+  background: var(--mark-color, var(--olive-dark)); color: white; font: 700 12px/1 ui-monospace, monospace;
+}
+.director-music-mark-badge { position: absolute; width: 22px; overflow: hidden; }
+.director-music-mark-badge[data-latest="true"] { box-shadow: inset 0 0 0 1px white, inset 0 0 0 2px var(--mark-color); }
+.director-music-pads [data-color="0"] { --mark-color: #59428c; }
+.director-music-pads [data-color="1"] { --mark-color: #a63e36; }
+.director-music-pads [data-color="2"] { --mark-color: #235f9a; }
+.director-music-pads [data-color="3"] { --mark-color: #1e6a53; }
+.director-music-pads [data-color="4"] { --mark-color: #865718; }
+.director-music-mark-mode p, .director-music-last { display: grid; gap: 2px; margin: 0; font-size: 13px; }
+.director-music-mark-mode strong { color: #19624e; }
+.director-music-last:empty { display: none; }
 .director-mark-list { max-height: 19rem; overflow: auto; padding-inline-start: 1.4rem; }
 .director-mark-list li { margin: 4px 0; }
 .director-mark-list li > * { margin-inline-end: 8px; }

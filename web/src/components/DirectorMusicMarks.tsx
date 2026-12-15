@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
 import { api } from "../api";
 import { useApi } from "../hooks";
 import { formatDirectorTime, parseDirectorTime } from "../director-time";
@@ -7,6 +7,57 @@ type Mark = { id: string; type: string; ms: number };
 type MarkType = { id: string; name: string; key: string };
 type MarkSheet = { trackId: number | null; revision: number; types: MarkType[]; marks: Mark[] };
 const pageSize = 30;
+
+const badgeWidth = 22;
+const badgeGap = 4;
+const badgeRowHeight = 24;
+
+const MusicMarkTimeline = memo(function MusicMarkTimeline({ marks, types, duration, lastId }: {
+  marks: Mark[]; types: MarkType[]; duration: number; lastId: string | null;
+}) {
+  const [width, setWidth] = useState(0);
+  const track = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!track.current) return;
+    const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
+    observer.observe(track.current);
+    return () => observer.disconnect();
+  }, []);
+
+  const { markers, rows } = useMemo(() => {
+    const typeById = new Map(types.map((type, index) => [type.id, { ...type, color: index % 5 }]));
+    const rightEdges: number[] = [];
+    const markers = width > 0 && duration > 0 ? marks.map((mark) => {
+      const fraction = Math.min(1, mark.ms / duration);
+      const left = Math.max(0, Math.min(width - badgeWidth, fraction * width - badgeWidth / 2));
+      const firstOpenRow = rightEdges.findIndex((right) => left >= right + badgeGap);
+      const row = firstOpenRow === -1 ? rightEdges.length : firstOpenRow;
+      rightEdges[row] = left + badgeWidth;
+      const type = typeById.get(mark.type);
+      return { id: mark.id, fraction, left, top: row * badgeRowHeight, color: type?.color,
+        letter: (type?.key || Array.from(type?.name.trim() || "•")[0]).toUpperCase(),
+        label: `${type?.name || "Mark"} at ${formatDirectorTime(mark.ms)}` };
+    }) : [];
+    return { markers, rows: rightEdges.length };
+  }, [duration, marks, types, width]);
+
+  return <div ref={track} className="director-music-mark-timeline" role="img"
+    aria-label={`Music marks timeline, ${marks.length} marks. Open Review marks to read each timestamp.`}>
+    <div className="director-music-mark-ticks">
+      {markers.map(({ id, fraction, color }) => <span key={id} data-color={color} data-latest={id === lastId}
+        className="director-music-mark-tick" style={{ left: `${fraction * 100}%` }} />)}
+    </div>
+    {rows > 0 && <div className="director-music-badge-scroll">
+      <div className="director-music-badges" style={{ height: rows * badgeRowHeight }}>
+        {markers.map(({ id, left, top, color, letter, label }) => <span key={id} data-color={color} data-latest={id === lastId}
+          className="director-music-mark-badge" style={{ left, top }} title={label}>{letter}</span>)}
+      </div>
+    </div>}
+  </div>;
+});
+
+const noMarks: Mark[] = [];
+const noTypes: MarkType[] = [];
 
 export function DirectorMusicMarks({ contentId, fileId, onSaved }: { contentId: number; fileId: number; onSaved: () => Promise<void> }) {
   const path = `/api/content-items/${contentId}/story/marks/${fileId}`;
@@ -18,10 +69,16 @@ export function DirectorMusicMarks({ contentId, fileId, onSaved }: { contentId: 
   const [notice, setNotice] = useState("");
   const [failure, setFailure] = useState("");
   const [page, setPage] = useState(0);
-  const [focused, setFocused] = useState(false);
+  const [marking, setMarking] = useState(false);
   const [lastId, setLastId] = useState<string | null>(null);
+  const [duration, setDuration] = useState(0);
+  const [position, setPosition] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [volume, setVolume] = useState(1);
+  const markModeStatus = useId();
   const player = useRef<HTMLAudioElement>(null);
   const pads = useRef<HTMLDivElement>(null);
+  const markModeButton = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!data || sheet) return;
@@ -58,7 +115,7 @@ export function DirectorMusicMarks({ contentId, fileId, onSaved }: { contentId: 
   }, [fileId, draftKey, reload, setData]);
 
   function drop(type: string) {
-    if (!player.current || !sheet || busy) return;
+    if (!player.current || !duration || !sheet || busy) return;
     if (sheet.marks.length >= 10_000) {
       setFailure("This track already has 10,000 marks.");
       return;
@@ -68,6 +125,17 @@ export function DirectorMusicMarks({ contentId, fileId, onSaved }: { contentId: 
     setSheet((current) => current && { ...current, marks: [...current.marks, marker] });
     setDirty(true);
     setNotice("");
+  }
+
+  function togglePlayback() {
+    const music = player.current;
+    if (!music) return;
+    if (music.paused) void music.play().catch((caught) => setFailure(String(caught)));
+    else music.pause();
+  }
+
+  function setMusicDuration(music: HTMLAudioElement) {
+    setDuration(Number.isFinite(music.duration) ? Math.round(music.duration * 1000) : 0);
   }
 
   async function save() {
@@ -87,42 +155,93 @@ export function DirectorMusicMarks({ contentId, fileId, onSaved }: { contentId: 
     finally { setBusy(false); }
   }
 
-  const marks = [...(sheet?.marks ?? [])].sort((a, b) => a.ms - b.ms);
+  const storedMarks = sheet?.marks ?? noMarks;
+  const marks = useMemo(() => [...storedMarks].sort((a, b) => a.ms - b.ms), [storedMarks]);
   const finalPage = Math.max(0, Math.ceil(marks.length / pageSize) - 1);
   const shownPage = Math.min(page, finalPage);
   const latest = sheet?.marks.find(({ id }) => id === lastId);
-  const typeNames = new Map(sheet?.types.map(({ id, name }) => [id, name]));
-  return <details className="director-music-marks">
+  const latestType = sheet?.types.find(({ id }) => id === latest?.type);
+  const progress = duration ? Math.min(position, duration) / duration * 100 : 0;
+  return <details className="director-music-marks" onToggle={(event) => { if (!event.currentTarget.open) setMarking(false); }}>
     <summary>Music marks{sheet ? ` · ${marks.length}` : ""}</summary>
-    <audio ref={player} controls preload="metadata" src={`/api/files/${fileId}/preview`} />
-    {sheet && <div className="director-music-pads" ref={pads} tabIndex={0}
-      onFocus={(event) => { if (event.currentTarget === event.target) setFocused(true); }}
-      onBlur={() => setFocused(false)}
+    <audio ref={player} preload="metadata" src={`/api/files/${fileId}/preview`}
+      onLoadedMetadata={(event) => setMusicDuration(event.currentTarget)}
+      onDurationChange={(event) => setMusicDuration(event.currentTarget)}
+      onTimeUpdate={(event) => setPosition(Math.round(event.currentTarget.currentTime * 1000))}
+      onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)}
+      onError={() => setFailure("Could not load the source audio.")} />
+    <div className="director-music-pads" data-marking={marking} ref={pads} tabIndex={-1}
+      role="group" aria-label="Music playback and marking" aria-describedby={marking ? markModeStatus : undefined}
+      onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setMarking(false); }}
       onKeyDown={(event) => {
-        if (event.target !== event.currentTarget || event.repeat || event.altKey || event.ctrlKey || event.metaKey || busy) return;
-        const music = player.current;
-        if (event.code === "Space" && music) {
+        if (!marking || !sheet || event.altKey || event.ctrlKey || event.metaKey) return;
+        if (event.key === "Escape") {
           event.preventDefault();
-          if (music.paused) void music.play().catch((caught) => setFailure(String(caught)));
-          else music.pause();
+          setMarking(false);
+          markModeButton.current?.focus();
+          return;
+        }
+        if (event.code === "Space" && (event.target === event.currentTarget || event.target instanceof HTMLInputElement)) {
+          event.preventDefault();
+          if (!event.repeat) togglePlayback();
           return;
         }
         const type = sheet.types.find(({ key }) => key && key === event.key.toLowerCase());
         if (type) {
           event.preventDefault();
-          drop(type.id);
+          if (!event.repeat) drop(type.id);
         }
       }}>
-      <div className="director-actions">
-        <button type="button" className="button button--quiet" onClick={() => pads.current?.focus()}>Focus mark keys</button>
-        {sheet.types.map(({ id, name, key }) => <button key={id} type="button" disabled={busy}
-          className="button button--quiet" onClick={() => { drop(id); pads.current?.focus(); }}>
-          {key && <kbd>{key.toUpperCase()}</kbd>} {name}
-        </button>)}
+      <div className="director-music-transport">
+        <button type="button" className="button button--quiet" onClick={() => {
+          togglePlayback();
+          if (marking) pads.current?.focus();
+        }}>{playing ? "Pause" : "Play"}</button>
+        <span className="director-music-position">{formatDirectorTime(position)} / {duration ? formatDirectorTime(duration) : "–:––"}</span>
+        <label className="director-music-volume">Volume
+          <input type="range" min={0} max={1} step={0.01} value={volume} onChange={(event) => {
+            const value = event.target.valueAsNumber;
+            if (player.current) player.current.volume = value;
+            setVolume(value);
+          }} />
+        </label>
       </div>
-      <p>{focused ? "Mark keys active. Space plays or pauses." : "Focus the mark keys to tap along while the music plays."}
-        {latest && ` Last mark: ${typeNames.get(latest.type)} at ${formatDirectorTime(latest.ms)}.`}</p>
-    </div>}
+      <div className="director-music-playback" style={{ "--music-progress": `${progress}%` } as CSSProperties}>
+        <input className="director-music-seek" aria-label="Music playback position"
+          aria-valuetext={`${formatDirectorTime(position)} of ${formatDirectorTime(duration)}`}
+          type="range" min={0} max={duration || 1} step={1} value={Math.min(position, duration)} disabled={!duration}
+          onChange={(event) => {
+            if (!player.current) return;
+            const ms = event.target.valueAsNumber;
+            player.current.currentTime = ms / 1000;
+            setPosition(ms);
+          }} />
+        <MusicMarkTimeline marks={marks} types={sheet?.types ?? noTypes} duration={duration} lastId={lastId} />
+      </div>
+      {sheet && <>
+        <div className="director-music-mark-mode">
+          <button type="button" ref={markModeButton} className={marking ? "button button--quiet" : "button"}
+            disabled={!duration || busy} onClick={() => {
+              setMarking(!marking);
+              if (!marking) pads.current?.focus();
+            }}>{marking ? "Stop marking" : "Start marking"}</button>
+          <p id={markModeStatus} role="status">
+            {marking ? <><strong>Marking active</strong><span>Use the keys below. Space plays or pauses. Esc stops marking.</span></>
+              : <span>{duration ? "Start marking to enable keyboard shortcuts." : "Waiting for the audio duration…"}</span>}
+          </p>
+        </div>
+        <div className="director-actions">
+          {sheet.types.map(({ id, name, key }, index) => <button key={id} type="button" disabled={!duration || busy}
+            className="button button--quiet" data-color={index % 5} onClick={() => {
+              drop(id);
+              if (marking) pads.current?.focus();
+            }}>
+            {key && <kbd>{key.toUpperCase()}</kbd>} {name}
+          </button>)}
+        </div>
+        <p className="director-music-last" role="status">{latest && `Last mark: ${latestType?.name || "Mark"} at ${formatDirectorTime(latest.ms)}.`}</p>
+      </>}
+    </div>
     {sheet && <details>
       <summary>Edit mark types</summary>
       {sheet.types.map((type) => <div className="director-actions" key={type.id}>

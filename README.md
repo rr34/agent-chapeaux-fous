@@ -1700,10 +1700,13 @@ capture, compresses long gaps into the scene duration, and plays a synthesized
 click when each word finishes. **Linux Terminal** stages the imported terminal
 text in white on black. **Livestream Chat** appears as a planned choice.
 
-Expand an uploaded **Source audio** lane to play and edit **Music marks**.
-Focus the mark keys and use Space for playback and the displayed key for each
-mark type. Each key press inserts a mark at the music file's elapsed
-milliseconds. One file-scoped `music_marks` text metadata track holds all
+Expand a **Source audio** lane to play and edit **Music marks**.
+Select **Start marking** to enable shortcuts. Use Space to play or pause and
+press the displayed key for each mark type. **Stop marking**, Escape, or
+moving focus out of the marking controls turns off the shortcuts. Each tap
+appears immediately on the timeline beneath playback. A tick shows the exact
+position and nearby badges stack to keep their labels readable.
+One file-scoped `music_marks` text metadata track holds all
 mark types for that audio file. It supports custom names and shortcuts,
 timestamp editing, JSON download, and up to 10,000 marks. Save the sheet before previewing
 the script. Story cuts use nearby marks within 350 ms where there is room.
