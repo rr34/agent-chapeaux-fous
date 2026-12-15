@@ -16,9 +16,10 @@ const entryKey = /^[a-z0-9][a-z0-9_-]{0,99}$/u;
 const markId = /^[a-z0-9-]{1,60}$/u;
 const musicLimit = 86_400_000;
 const builtIn = {
-  characters: { narrator: "Narrator", viewer: "Viewer", unidentified: "Unidentified participant" },
+  characters: { narrator: "Narrator", viewer: "Viewer", unidentified: "Unidentified participant", human: "Human", terminal: "Terminal" },
   languages: { english: "English", unspecified_language: "Unspecified language" },
-  channels: { title_card: "Title card", credits: "Credits", narration: "Narration", introduction: "Introduction", unspecified_channel: "Unspecified channel" },
+  channels: { title_card: "Title card", credits: "Credits", narration: "Narration", introduction: "Introduction",
+    unspecified_channel: "Unspecified channel", chat: "Chat", keyboard: "Keyboard", terminal: "Terminal" },
 };
 
 export function storyError(message, statusCode = 400) {

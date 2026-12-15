@@ -1665,13 +1665,30 @@ was authored, observed, inferred, or hypothetical and can link to an attached
 source file's own clock. Source timestamps and music timestamps retain their
 original clocks independently of story cuts.
 
-**Download Verbose Chronology Script JSON** writes a single portable document with the
-complete selected recording range, including unplaced material at the end.
-The export preserves long messages and a continuous story timeline without
-splitting it into render jobs. **Download editing prompt with script** embeds
+**Download Verbose Chronology Script JSON** writes a single portable document.
+The timestamped sources in the selected recording range form the backbone.
+Director keeps every chat message in its source order and uses related
+backbone entries to merge the chats into that sequence. A message without
+a direct match can follow its chat's order into the gap before its next
+matched message. Material without a following match stays available at
+the end. Chat messages retain their original track and line references.
+Their recording timestamps stay blank. The script timestamps describe
+playback order and duration.
+
+The export preserves long messages and a continuous story timeline.
+**Download editing prompt with script** embeds
 the same JSON and asks the editor to trim it in place. Load the returned
 script in **Editor’s script JSON**. The eight-minute limit applies when a
 render is submitted, independently of the amount of text shown in a cut.
+
+The chronology uses speaker labels and the imported Codex Markdown turn
+structure to attribute chat. Collapsed tool activity stays in the imported
+transcript. A chat track title can match a character name
+or alias to identify generic assistant replies. For copied YouTube live chat,
+map a sender by adding their handle as a character alias. Unmapped handles
+appear in the export notices for review. Keyboard scenes use reconstructed
+text chunks and match the active window against character names or aliases
+when possible. The script references the timed keyboard entry for animation.
 
 Put `⟦` and `⟧` around the important text directly inside the message
 (`M`). For example, `⟦return total;⟧` emphasizes a code line. **Code Rain**

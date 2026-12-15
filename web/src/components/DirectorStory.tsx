@@ -223,11 +223,12 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
     </div>
     {recordingId != null && <details className="director-story-cast">
       <summary>Verbose Chronology Script</summary>
+      <p className="director-status-note">The recording range sets the backbone. The export keeps every chat in its source order.</p>
       <div className="director-actions">
-        <label>Recording start (ms)
+        <label>Backbone start (ms)
           <input type="number" min={0} value={recordingFrom} onChange={(event) => setRecordingFrom(event.target.value)} />
         </label>
-        <label>Recording end (ms)
+        <label>Backbone end (ms)
           <input type="number" min={0} value={recordingTo} placeholder="End of recording" onChange={(event) => setRecordingTo(event.target.value)} />
         </label>
         <button type="button" className="button button--quiet" disabled={busy}

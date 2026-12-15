@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { draftRecordedStory, importedStoryBlocks, storyEditorPrompt, storyKeyboardEntries, storyKeyCues } from "../src/director-recorded-story.mjs";
+import { draftRecordedStory, importedStoryBlocks, mergeStoryChats, recordedStoryPacket, storyEditorPrompt, storyKeyboardEntries, storyKeyCues } from "../src/director-recorded-story.mjs";
 import { hasInteractionCard } from "../video/src/session-remotion/story-caption-spec.mjs";
 
 const member = (id, name = id, aliases = []) => ({ id, name, aliases });
@@ -62,6 +62,116 @@ test("a named Codex transcript gives an otherwise generic assistant label a stab
   const events = importedStoryBlocks(track, [{ line: 1, endLine: 2, sourceUs: 9000, reviewed: true }], 5, characters);
   assert.equal(events[0].authorId, "second");
   assert.equal(draftRecordedStory({ cast: { ...cast, characters }, events, notices: [] }).draft.lines[0].X, "second");
+});
+
+test("Codex Markdown identifies prompts and replies without reading tool activity as a chat turn", () => {
+  const track = { id: 232, revision: 1, label: "Codex Agent", kind: "chat", data: {}, originalText: [
+    "# Update Director", "",
+    "> Check the output.", "",
+    "<details><summary>2 previous messages</summary>", "",
+    "> I’ll check.", ">",
+    "> <details><summary>Ran a command</summary>", "> - Ran a command", "> </details>",
+    "</details>", "",
+    "Director now shows time as `m:ss.xxx`.", "",
+    "Harmony analysis now runs on demand.", "",
+    "The build passed.",
+  ].join("\n") };
+  const placements = [{ line: 14, endLine: 15, sourceUs: 1280000, reviewed: true }];
+  const events = importedStoryBlocks(track, placements, 602, cast.characters);
+  assert.deepEqual(events.map(({ kind, authorId, source, text }) => [kind, authorId, source.line, text]), [
+    ["prompt", "nate", 3, "Check the output."],
+    ["reply", "agent", 7, "I’ll check."],
+    ["reply", "agent", 14, "Director now shows time as `m:ss.xxx`."],
+    ["reply", "agent", 16, "Harmony analysis now runs on demand."],
+    ["reply", "agent", 18, "The build passed."],
+  ]);
+  assert.equal(events[2].recordingMs, 1280);
+  assert.equal(events[3].recordingMs, null);
+  const { draft } = draftRecordedStory({ cast, events, notices: [] });
+  assert.deepEqual(draft.lines.slice(-2).map(({ X, Y, C }) => [X, Y, C]), [["agent", "nate", "chat"], ["agent", "nate", "chat"]]);
+});
+
+test("livestream chat resolves handles through the cast and reports unmatched handles", () => {
+  const characters = [...cast.characters, member("guest", "Guest", ["@viewer_one"])];
+  const imported = importedStoryBlocks({ id: 7, revision: 1, label: "YouTube Livestream Chat", kind: "chat", data: {},
+    originalText: "@viewer_one\n\u200b\n\n#1\n\u200bHi!\n\n@other_viewer\nHello there." }, [], 5, characters);
+  const { draft, notices } = draftRecordedStory({ cast: { ...cast, characters }, events: imported, notices: [] });
+  assert.deepEqual(draft.lines.map(({ X, M, Y }) => [X, M, Y]),
+    [["guest", "Hi!", "viewer"], ["unidentified", "Hello there.", "viewer"]]);
+  assert.match(notices.join("\n"), /character aliases: @other_viewer/u);
+});
+
+test("keyboard text is grouped by reconstructed entry and uses the active window for the recipient", () => {
+  const characters = [...cast.characters, member("editor", "VS Code")];
+  const track = { id: 7, revision: 1, kind: "keyboard", data: { textEntries: [
+    { id: 4, text: "Typed text", startUs: 1800000, window: { app: "Code.exe", title: "project - Visual Studio Code" } },
+    { id: 5, text: "Other text", startUs: 2700000, window: { app: "Unknown" } },
+  ] } };
+  const packet = recordedStoryPacket({ id: 1, primaryFileId: 5 }, {
+    organizer: { directorFiles: () => [], getDirectorPlan: () => ({}) },
+    tracks: { recordingStoryTracks: () => [track], read: () => track },
+    entries: (kind) => ({ ...cast, characters })[kind],
+  });
+  const { draft } = draftRecordedStory(packet);
+  assert.deepEqual(draft.lines.map(({ X, M, Y }) => [X, M, Y]),
+    [["nate", "Typed text", "editor"], ["nate", "Other text", "unidentified"]]);
+  assert.deepEqual(draft.evidence.map(({ source }) => source.entryId), [4, 5]);
+});
+
+test("the backbone merge keeps both chat orders and leaves timeline gaps unclaimed without evidence", () => {
+  const first = { text: "Design the dashboard filter layout", kind: "speech" };
+  const second = { text: "Verify the calendar projection fixture", kind: "typing" };
+  const third = { text: "Record the final animation walkthrough", kind: "speech" };
+  const a = [
+    { text: "Design the dashboard filter layout", kind: "prompt" },
+    { text: "Yes, please proceed.", kind: "reply" },
+    { text: "Record the final animation walkthrough", kind: "reply" },
+    { text: "The stream is over.", kind: "reply" },
+  ];
+  const b = [
+    { text: "I opened a different discussion.", kind: "prompt" },
+    { text: "Verify the calendar projection fixture", kind: "reply" },
+  ];
+  const c = [{ text: "Greetings from Iceland!", kind: "livestream-chat" }];
+  const result = mergeStoryChats([first, second, third], [a, b, c]);
+  assert.deepEqual(result.events, [first, a[0], second, ...b, third, ...a.slice(1), ...c]);
+  assert.deepEqual([result.matched, result.bySequence, result.withoutMatch], [3, 2, 2]);
+});
+
+test("a conflicting chat match cannot reorder messages or the backbone", () => {
+  const early = { text: "Check the calendar overlay", kind: "speech" };
+  const late = { text: "Inspect the keyboard synchronization settings", kind: "speech" };
+  const chat = [late, early].map(({ text }) => ({ text, kind: "reply" }));
+  const result = mergeStoryChats([early, late], [chat]);
+  assert.deepEqual(result.events.filter((event) => event.kind === "speech"), [early, late]);
+  assert.deepEqual(result.events.filter((event) => event.kind === "reply"), chat);
+  assert.equal(result.matched, 1);
+});
+
+test("the selected range bounds the backbone and chat keeps its original order without recording times", () => {
+  const tracks = [
+    { id: 8, fileId: 6, revision: 1, kind: "speech", data: { recording: { fileId: 5, audioStartMs: 0 }, segments: [
+      { startMs: 100, endMs: 1800, text: "Speech before the selected range.", words: [] },
+      { startMs: 2500, endMs: 4100, text: "Inspect the checkout preview layout", words: [] },
+    ] } },
+    { id: 9, revision: 1, label: "Codex", kind: "chat", data: {},
+      originalText: "You:\nInspect the checkout preview layout\nAssistant:\nThe preview layout is ready." },
+  ];
+  const packet = recordedStoryPacket({ id: 1, primaryFileId: 5 }, {
+    organizer: {
+      directorFiles: () => [{ fileId: 6 }],
+      getDirectorPlan: () => ({ plan: { studio: { cleanup: { recordingFileId: 5, transcripts: [
+        { trackId: 9, revision: 1, placements: [{ line: 1, endLine: 2, sourceUs: 300000, reviewed: true }] },
+      ] } } } }),
+    },
+    tracks: { recordingStoryTracks: () => tracks, read: (_, id) => tracks.find((track) => track.id === id) },
+    entries: (kind) => cast[kind],
+  }, { fromMs: 2000, toMs: 4500 });
+  const { draft } = draftRecordedStory(packet);
+  assert.deepEqual(draft.lines.map(({ M }) => M), [
+    "Inspect the checkout preview layout", "Inspect the checkout preview layout", "The preview layout is ready.",
+  ]);
+  assert.deepEqual(draft.evidence.map(({ source }) => [source.trackId, source.ms]), [[8, 2500], [9, null], [9, null]]);
 });
 
 test("verbose drafts export one script without message, line-count or runtime truncation", () => {

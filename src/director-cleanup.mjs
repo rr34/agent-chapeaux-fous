@@ -40,6 +40,38 @@ export function splitDirectorTranscript(track, { includeSpeakers = false, speake
 const tokens = (text) => text.toLowerCase().match(/[\p{L}\p{N}_./-]{2,}/gu) ?? [];
 const pairs = (words) => new Set(words.slice(1).map((word, index) => words[index] + " " + word));
 
+export function indexDirectorText(evidence) {
+  const byPair = new Map();
+  const byWord = new Map();
+  for (const entry of evidence) {
+    const words = tokens(entry.text.slice(0, 1500));
+    for (const [index, keys] of [[byPair, pairs(words)], [byWord, new Set(words)]]) {
+      for (const key of keys) {
+        if (!index.has(key)) index.set(key, []);
+        index.get(key).push(entry);
+      }
+    }
+  }
+  return { byPair, byWord };
+}
+
+export function scoreDirectorText({ byPair, byWord }, text, { allowed = () => true, shortWords = false } = {}) {
+  const scores = new Map();
+  const words = tokens(text);
+  for (const phrase of pairs(words)) {
+    const matches = (byPair.get(phrase) ?? []).filter(allowed);
+    if (matches.length > 50) continue;
+    for (const match of matches) scores.set(match, (scores.get(match) ?? 0) + 2 / Math.sqrt(matches.length));
+  }
+  for (const word of new Set(words)) {
+    if (word.length < 3 && !shortWords) continue;
+    const matches = (byWord.get(word) ?? []).filter(allowed);
+    if (matches.length > 30) continue;
+    for (const match of matches) scores.set(match, (scores.get(match) ?? 0) + 0.3 / Math.sqrt(matches.length));
+  }
+  return scores;
+}
+
 function evidenceFor(tracks, recordingId, studio, audioOffsets) {
   const evidence = [];
   for (const track of tracks) {
@@ -116,34 +148,11 @@ export async function suggestDirectorPlacements({ track, sources, recordingId, d
   const evidence = [...evidenceFor(sources, recordingId, studio, audioOffsets), ...screenEvidence]
     .filter(({ sourceUs }) => sourceUs >= 0 && sourceUs <= durationMs * 1000)
     .sort((left, right) => left.sourceUs - right.sourceUs);
-  const byPair = new Map();
-  const byWord = new Map();
-  for (const entry of evidence) {
-    const words = tokens(entry.text.slice(0, 1500));
-    for (const [index, keys] of [[byPair, pairs(words)], [byWord, new Set(words)]]) {
-      for (const key of keys) {
-        if (!index.has(key)) index.set(key, []);
-        index.get(key).push(entry);
-      }
-    }
-  }
+  const textIndex = indexDirectorText(evidence);
   const terminalCues = track.kind === "terminal" ? evidence.filter(({ kind }) => kind === "command" || kind === "history") : [];
   const ranksFor = (reply) => reply ? (entry) => entry.kind === "screen" || entry.kind === "speech" : () => true;
   const ranked = blocks.map(({ excerpt, command, reply }) => {
-    const scores = new Map();
-    const allowed = ranksFor(reply);
-    const words = tokens(command ?? excerpt);
-    for (const phrase of pairs(words)) {
-      const matches = (byPair.get(phrase) ?? []).filter(allowed);
-      if (matches.length > 50) continue;
-      for (const match of matches) scores.set(match, (scores.get(match) ?? 0) + 2 / Math.sqrt(matches.length));
-    }
-    for (const word of new Set(words)) {
-      if (word.length < 3 && !command) continue;
-      const matches = (byWord.get(word) ?? []).filter(allowed);
-      if (matches.length > 30) continue;
-      for (const match of matches) scores.set(match, (scores.get(match) ?? 0) + 0.3 / Math.sqrt(matches.length));
-    }
+    const scores = scoreDirectorText(textIndex, command ?? excerpt, { allowed: ranksFor(reply), shortWords: Boolean(command) });
     for (const match of scores.keys()) {
       if (match.kind === "command" && track.kind === "terminal") {
         scores.set(match, scores.get(match) + (command?.trim() === match.text.trim() ? 4 : 1));
