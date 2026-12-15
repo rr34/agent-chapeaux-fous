@@ -1658,12 +1658,18 @@ Devicon SVGs when available and retain uploaded icon assets in Files.
 Every script scene uses `timestamp`, `X`, `M`, `Y`, `L`, and `C`. Timestamps
 are nonnegative integer milliseconds from story start. Sender and receiver
 keys come from the character registry, and language and channel keys come
-from their respective registries. The channel and participants determine the
+from their respective registries. An optional `senderLabel` controls the
+name displayed for a particular line, using the same character identity.
+The channel and participants determine the
 caption by default. Each line accepts a `caption` override. Opening and credits
 use the same line structure. An optional evidence list records whether a line
 was authored, observed, inferred, or hypothetical and can link to an attached
 source file's own clock. Source timestamps and music timestamps retain their
 original clocks independently of story cuts.
+
+The chronology labels transcribed speech from the recording with the
+**Spoken audio** channel (`C: "spoken_audio"`). Its caption can still use
+`guitar-string-v2` to play the original audio with timed words.
 
 Under **Use in video**, **Generate and download chronology** builds a portable
 JSON document from the current sources. **Regenerate and download chronology**
@@ -1686,9 +1692,11 @@ render is submitted, independently of the amount of text shown in a cut.
 The chronology uses speaker labels and the imported Codex Markdown turn
 structure to attribute chat. Collapsed tool activity stays in the imported
 transcript. A chat track title can match a character name
-or alias to identify generic assistant replies. For copied YouTube live chat,
-map a sender by adding their handle as a character alias. Unmapped handles
-appear in the export notices for review. Keyboard scenes use reconstructed
+or alias to identify generic assistant replies. Copied YouTube live chat
+uses an existing character alias when it recognizes the handle. Other
+handles share the **Livestream chatters** character and keep their handle
+as the sender label. Terminal output uses the transcript title as its sender
+label and as the terminal window title in the render. Keyboard scenes use reconstructed
 text chunks and match the active window against character names or aliases
 when possible. The script references the timed keyboard entry for animation.
 

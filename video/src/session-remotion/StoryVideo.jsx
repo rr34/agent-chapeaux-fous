@@ -8,14 +8,14 @@ const palette = { ink: "#101722", teal: "#7bebc2", paper: "#ffffff" };
 export const storyFrame = (ms, fps) => Math.round(ms * fps / 1000);
 
 function Identity({ entry, size = 180 }) {
-  return <div style={{ display: "grid", justifyItems: "center", gap: 18, textAlign: "center" }}>
+  return <div style={{ display: "grid", justifyItems: "center", gap: 18, textAlign: "center", minWidth: 0 }}>
     {entry.icon
       ? <Img src={staticFile(entry.icon)} style={{ width: size, height: size, objectFit: "contain" }} />
       : <div aria-hidden style={{ width: size, height: size, fontSize: size * .38, display: "grid",
         placeItems: "center", borderRadius: size * .22, background: "#21413e", color: palette.teal }}>
         {Array.from(entry.name)[0]?.toUpperCase()}
       </div>}
-    <div style={{ fontSize: size * .21, fontWeight: 700 }}>{entry.name}</div>
+    <div style={{ fontSize: size * .21, fontWeight: 700, overflowWrap: "anywhere" }}>{entry.name}</div>
   </div>;
 }
 
@@ -38,11 +38,11 @@ function InteractionCard({ scene }) {
 function StoryScene({ scene, generatedVoice, highlightColor, keyboardClick }) {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const { caption, message, sender, receiver, channel, language, introduction, voice, voiceClips, words, highlights } = scene;
+  const { caption, message, sender, receiver, channel, language, introduction, voice, voiceClips, words, highlights, senderLabel } = scene;
   const activity = {
     "code-rain": <CodeRain message={message} highlights={highlights} />,
     "rgb-typing": <HumanTyping message={message} keyCues={scene.keyCues} click={keyboardClick} highlights={highlights} />,
-    "terminal-output": <LinuxTerminal message={message} highlights={highlights} />,
+    "terminal-output": <LinuxTerminal message={message} highlights={highlights} title={senderLabel} />,
     "guitar-string-v2": scene.speech?.length
       ? <GuitarStringCaptionV2 input={{ captions: scene.speech, guitarString: { fontSizePercent: 100, spacing: voiceClips ? "time" : "fixed" } }} />
       : <div style={messageStyle(message)}><MarkedStoryText text={message} spans={highlights} /></div>,
@@ -67,6 +67,9 @@ function StoryScene({ scene, generatedVoice, highlightColor, keyboardClick }) {
     {["narration-1", "narration-2"].includes(caption) ? <StoryNarration message={message} words={words} elapsedMs={frame * 1000 / fps}
       dimensional={caption === "narration-2"} highlightColor={highlightColor} highlights={highlights} />
       : activity[caption] ?? <div style={messageStyle(message)}><MarkedStoryText text={message} spans={highlights} /></div>}
+    {senderLabel && !introduction && caption !== "terminal-output" && caption !== "interaction" &&
+      <div style={{ position: "absolute", top: "4%", left: "8%", right: "8%", fontSize: 28, fontWeight: 700,
+        color: palette.teal, overflowWrap: "anywhere" }}>{senderLabel}</div>}
     {generatedVoice && caption === "credits" && <div style={{ fontSize: 25 }}>Includes AI-generated narration</div>}
     {voice && scene.voiceGenerated !== false && <div style={{ position: "absolute", right: "5%", bottom: "5%", fontSize: 20 }}>AI-generated narration</div>}
   </AbsoluteFill>;

@@ -179,6 +179,7 @@ async function storyRenderInput(manifest, root) {
     }
     nextMs = millisecond(scene.endMs, "Scene end", nextMs + 34, durationMs);
     if (typeof scene.message !== "string" || !scene.message.trim()) throw new Error("Story message is empty.");
+    if (scene.senderLabel != null && !label(scene.senderLabel, "sender label", 150)) throw new Error("Missing sender label.");
     millisecond(scene.cardMs ?? 0, "Interaction card", 0, scene.endMs - scene.startMs - 34);
     await staged(scene.voice, /\.wav$/iu);
     const displayMs = scene.endMs - scene.startMs - (scene.cardMs ?? 0);

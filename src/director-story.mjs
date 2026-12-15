@@ -15,11 +15,14 @@ export const defaultMarkTypes = [
 const entryKey = /^[a-z0-9][a-z0-9_-]{0,99}$/u;
 const markId = /^[a-z0-9-]{1,60}$/u;
 const musicLimit = 86_400_000;
+export const spokenAudioChannel = { id: "spoken_audio", name: "Spoken audio" };
 const builtIn = {
-  characters: { narrator: "Narrator", viewer: "Viewer", unidentified: "Unidentified participant", human: "Human", terminal: "Terminal" },
+  characters: { narrator: "Narrator", viewer: "Viewer", unidentified: "Unidentified participant", human: "Human",
+    terminal: "Terminal", livestream_chatters: "Livestream chatters" },
   languages: { english: "English", unspecified_language: "Unspecified language" },
   channels: { title_card: "Title card", credits: "Credits", narration: "Narration", introduction: "Introduction",
-    unspecified_channel: "Unspecified channel", chat: "Chat", keyboard: "Keyboard", terminal: "Terminal" },
+    unspecified_channel: "Unspecified channel", chat: "Chat", keyboard: "Keyboard", terminal: "Terminal",
+    [spokenAudioChannel.id]: spokenAudioChannel.name },
 };
 
 export function storyError(message, statusCode = 400) {
@@ -101,7 +104,7 @@ export function validateStory(input) {
   const durationMs = integer(input.durationMs, 500, Number.MAX_SAFE_INTEGER, "Runtime");
   let prior = -34;
   const lines = input.lines.map((line) => {
-    if (!line || Object.keys(line).some((field) => !["timestamp", "X", "M", "Y", "L", "C", "caption", "highlight", "highlights", "audioRanges"].includes(field))
+    if (!line || Object.keys(line).some((field) => !["timestamp", "X", "M", "Y", "L", "C", "senderLabel", "caption", "highlight", "highlights", "audioRanges"].includes(field))
       || (line.caption != null && !captionTypes.includes(line.caption))) throw storyError("Use the six script fields and supported caption styles.");
     if (line.highlight != null && typeof line.highlight !== "boolean") throw storyError("Use a boolean highlight for a whole beat.");
     const timestamp = integer(line.timestamp, 0, durationMs - 250, "Script timestamp");
@@ -112,6 +115,7 @@ export function validateStory(input) {
       if (!storyMessagePresentation(line).message.trim()) throw new Error("Enter a message for each script line.");
     } catch (error) { throw storyError(error.message); }
     return { timestamp, X: key(line.X), M: line.M, Y: key(line.Y), L: key(line.L), C: key(line.C),
+      ...(line.senderLabel !== undefined && { senderLabel: label(line.senderLabel, "a sender label", 150) }),
       ...(line.caption && { caption: line.caption }), ...(line.highlight && { highlight: true }),
       ...(line.highlights?.length && { highlights: line.highlights }),
       ...(line.audioRanges !== undefined && { audioRanges: line.audioRanges }) };
@@ -414,9 +418,10 @@ export class DirectorStory {
         const caption = story.alternating && captionFor(line) === "interaction" ? "message" : captionFor(line);
         const startMs = cuts[index];
         const endMs = cuts[index + 1] ?? story.durationMs;
+        const sender = resolve("characters", line.X);
         return { line, caption, startMs, endMs, cardMs: hasInteractionCard(story.alternating, caption)
           ? Math.max(0, Math.min(storyCardMs, endMs - startMs - 250)) : 0,
-          sender: resolve("characters", line.X), receiver: resolve("characters", line.Y),
+          sender: line.senderLabel ? { ...sender, name: line.senderLabel } : sender, receiver: resolve("characters", line.Y),
           language: resolve("languages", line.L), channel: resolve("channels", line.C) };
       }),
     };

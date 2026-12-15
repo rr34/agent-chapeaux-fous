@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { draftRecordedStory, importedStoryBlocks, mergeStoryChats, recordedStoryPacket, storyEditorPrompt, storyKeyboardEntries, storyKeyCues } from "../src/director-recorded-story.mjs";
+import { DirectorStory } from "../src/director-story.mjs";
 import { hasInteractionCard } from "../video/src/session-remotion/story-caption-spec.mjs";
 
 const member = (id, name = id, aliases = []) => ({ id, name, aliases });
@@ -85,14 +86,40 @@ test("Codex Markdown identifies prompts and replies without reading tool activit
   assert.deepEqual(draft.lines.slice(-2).map(({ X, Y, C }) => [X, Y, C]), [["agent", "nate", "chat"], ["agent", "nate", "chat"]]);
 });
 
-test("livestream chat resolves handles through the cast and reports unmatched handles", () => {
-  const characters = [...cast.characters, member("guest", "Guest", ["@viewer_one"])];
+test("livestream chat recognizes the host and groups other handles under one character", () => {
+  const characters = [member("nate", "Nate", ["human", "@timev3tech"]), ...cast.characters.slice(1)];
   const imported = importedStoryBlocks({ id: 7, revision: 1, label: "YouTube Livestream Chat", kind: "chat", data: {},
-    originalText: "@viewer_one\n\u200b\n\n#1\n\u200bHi!\n\n@other_viewer\nHello there." }, 5, characters);
+    originalText: "@viewer_one\n\u200b\n\n#1\n\u200bHi!\n\n@timev3tech\nHello there.\n\n@another_viewer\nGood morning." }, 5, characters);
   const { draft, notices } = draftRecordedStory({ cast: { ...cast, characters }, events: imported, notices: [] });
-  assert.deepEqual(draft.lines.map(({ X, M, Y }) => [X, M, Y]),
-    [["guest", "Hi!", "viewer"], ["unidentified", "Hello there.", "viewer"]]);
-  assert.match(notices.join("\n"), /character aliases: @other_viewer/u);
+  assert.deepEqual(draft.lines.map(({ X, M, Y, senderLabel }) => [X, M, Y, senderLabel]),
+    [["livestream_chatters", "Hi!", "viewer", "@viewer_one"], ["nate", "Hello there.", "viewer", "@timev3tech"],
+      ["livestream_chatters", "Good morning.", "viewer", "@another_viewer"]]);
+  assert.doesNotMatch(notices.join("\n"), /character aliases|Unresolved registry/u);
+});
+
+test("named terminal transcripts share a character with separate names in preview and render staging", async () => {
+  const events = ["Hostwinds Server", "WSL Server"].flatMap((title, index) => importedStoryBlocks({
+    id: 230 + index, revision: 1, label: title, kind: "terminal", data: {}, originalText: "$ pwd\n/home/user",
+  }, 5, cast.characters));
+  const script = draftRecordedStory({ cast, events, notices: [] }).draft;
+  assert.deepEqual(script.lines.map(({ X, senderLabel }) => [X, senderLabel]),
+    [["terminal", "Hostwinds Server"], ["terminal", "WSL Server"]]);
+  const story = new DirectorStory(null, null, null, null);
+  story.entries = (kind) => kind === "characters"
+    ? [...cast.characters, { ...member("terminal", "Terminal"), system: true }] : cast[kind];
+  const { scenes } = story.preview(213, script);
+  assert.deepEqual(scenes.map(({ sender }) => [sender.id, sender.name]),
+    [["terminal", "Hostwinds Server"], ["terminal", "WSL Server"]]);
+  const { DirectorExtractions } = await import("../src/director-extractions.mjs");
+  let spec;
+  await DirectorExtractions.prototype.prepareStory.call({
+    database: { prepare: () => ({ run() {} }) },
+    r2: { signUpload: async (key) => ({ url: key }) },
+    async submit(_id, _input, manifest) { spec = manifest; },
+  }, { id: 1, input: { story: script, scenes, marks: [], requestId: "test", orientation: script.orientation,
+    keys: { video: "video", cover: "cover", receipt: "receipt" } }, icons: new Map() }, {});
+  assert.deepEqual(spec.render.scenes.map(({ sender, senderLabel }) => [sender.name, senderLabel]),
+    [["Hostwinds Server", "Hostwinds Server"], ["WSL Server", "WSL Server"]]);
 });
 
 test("keyboard text is grouped by reconstructed entry and uses the active window for the recipient", () => {
@@ -168,6 +195,9 @@ test("the selected range bounds the backbone and imported transcripts ignore leg
     "Inspect the checkout preview layout", "Inspect the checkout preview layout", "The preview layout is ready.", "$ npm test\nTests passed.",
   ]);
   assert.deepEqual(draft.evidence.map(({ source }) => [source.trackId, source.ms]), [[8, 2500], [9, null], [9, null], [10, null]]);
+  assert.equal(draft.lines[0].C, "spoken_audio");
+  assert.equal(draft.lines[0].caption, "guitar-string-v2");
+  assert.ok(packet.cast.channels.some(({ id, name }) => id === "spoken_audio" && name === "Spoken audio"));
 });
 
 test("verbose drafts export one script without message, line-count or runtime truncation", () => {

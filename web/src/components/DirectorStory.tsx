@@ -12,7 +12,8 @@ type Character = {
   id: string; name: string; description: string | null; aliases: string[];
   iconFileId: number | null; revision: number; archived: boolean; system: boolean;
 };
-type Line = { timestamp: number; X: string; M: string; Y: string; L: string; C: string; caption?: string; highlight?: boolean; highlights?: StoryHighlight[]; audioRanges?: StoryAudioRange[] };
+type Line = { timestamp: number; X: string; M: string; Y: string; L: string; C: string; senderLabel?: string;
+  caption?: string; highlight?: boolean; highlights?: StoryHighlight[]; audioRanges?: StoryAudioRange[] };
 type Settings = { durationMs: number; coverMs: number; orientation: "landscape" | "portrait"; musicFileId: number | null; narrationHighlightColor: string; alternating: boolean };
 type Script = Settings & { lines: Line[]; revision: number; evidence?: unknown[] };
 type Scene = {
@@ -302,6 +303,15 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
         onChange={(event) => setCaptionLine(Number(event.target.value))}>
         {editableLines.map((line, index) => <option key={index} value={index}>{line.M.slice(0, 70)}</option>)}
       </select></label>
+      <label>Sender label <input value={selection.senderLabel ?? ""} maxLength={150} disabled={busy}
+        placeholder="Use character name" onChange={(event) => {
+          const value = event.target.value;
+          const next = { ...selection };
+          if (value.trim()) next.senderLabel = value;
+          else delete next.senderLabel;
+          setLines(JSON.stringify(editableLines.map((line) => line === selection ? next : line), null, 2));
+          setDirty(true); setLinesEdited(true); setRequest(null);
+        }} /></label>
       <label>Caption style <select value={selection.caption ?? ""} disabled={busy} onChange={(event) => {
         const next = { ...selection };
         if (event.target.value) next.caption = event.target.value;
@@ -471,6 +481,8 @@ function StoryPreview({ preview, musicId, orientation }: {
         {(showCard || current.caption === "interaction" || current.line.C === "introduction") && <span>
           {current.line.C === "introduction" ? current.sender.name : `${current.sender.name} → ${current.receiver.name} · ${current.language.name} · ${current.channel.name}`}
         </span>}
+        {!showCard && current.caption !== "interaction" && current.line.C !== "introduction" && current.line.senderLabel &&
+          <span>{current.sender.name}</span>}
         {!showCard && presentation && <p>{markedTextPieces(presentation.message, presentation.highlights)
           .map((part, index) => part.marked ? <mark key={index}>{part.text}</mark> : part.text)}</p>}
       </>}

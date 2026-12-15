@@ -5,7 +5,7 @@ import { keyboardClock } from "./director-keyboard-clock.mjs";
 import { filterKeyboardEvents } from "./director-keyboard-privacy.mjs";
 import { reconstructKeyboardText } from "./director-keyboard-text.mjs";
 import { speechSegmentText, speechWordsInRange } from "./director-speech.mjs";
-import { storyError, validateStory } from "./director-story.mjs";
+import { spokenAudioChannel, storyError, validateStory } from "./director-story.mjs";
 
 const normalize = (name) => name.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 const agentLabels = /^(?:assistant|codex|chatgpt|claude)(?: said)?$/iu;
@@ -82,7 +82,7 @@ function codexExportLines(raw, namedCodex) {
 
 function livestreamChatLines(raw, label) {
   const handleLine = /^(@[\p{L}\p{N}_.-]+)\s*$/u;
-  if (!/youtube/iu.test(label ?? "") || !raw.some((line) => handleLine.test(line.trim()))) return null;
+  if (!/youtube|live\s*(?:stream|chat)/iu.test(label ?? "") || !raw.some((line) => handleLine.test(line.trim()))) return null;
   let role = null;
   return raw.map((line) => {
     const trimmed = line.replace(/\u200b/gu, "").trim();
@@ -139,8 +139,10 @@ export function importedStoryBlocks(track, recordingId, characters = []) {
       const speakerId = label && resolveStoryRole(characters, [label]);
       const authorId = humanLabels.test(label ?? "") ? human
         : /^assistant$/iu.test(label ?? "") ? namedChatAgent ?? speakerId : speakerId;
-      const common = { recordingMs: null, source, line, label, authorId, interlocutorId: namedChatAgent, inferred: true };
-      if (terminal) events.push({ ...common, kind: "terminal", text, authorId: terminal });
+      const senderLabel = terminal ? track.label : livestreamExport ? label : null;
+      const common = { recordingMs: null, source, line, label, senderLabel, authorId: terminal ?? authorId,
+        interlocutorId: namedChatAgent, inferred: true };
+      if (terminal) events.push({ ...common, kind: "terminal", text });
       else {
         const kind = livestreamExport ? "livestream-chat" : authorId === human ? "prompt"
           : agentLabels.test(label ?? "") || authorId ? "reply" : "unattributed-chat";
@@ -339,6 +341,9 @@ export function recordedStoryPacket(content, story, { fromMs = 0, toMs = null } 
   const notices = [];
   const cast = Object.fromEntries(["characters", "languages", "channels"].map((kind) =>
     [kind, story.entries(kind).filter(({ archived }) => !archived).map(({ id, name, aliases }) => ({ id, name, aliases }))]));
+  if (!cast.channels.some(({ id }) => id === spokenAudioChannel.id)) {
+    cast.channels.push({ ...spokenAudioChannel, aliases: [] });
+  }
   for (const { id, kind } of tracks.recordingStoryTracks(content.id)) {
     const track = tracks.read(content.id, id);
     if (kind === "speech") {
@@ -379,7 +384,6 @@ export function draftRecordedStory(packet, { orientation, musicFileId } = {}) {
   const terminal = resolveStoryRole(characters, ["terminal", "shell", "powershell", "bash"]) ?? "terminal";
   const english = resolveStoryRole(languages, ["english"]) ?? "english";
   const shell = resolveStoryRole(languages, ["shell", "bash", "powershell", "plain text"]);
-  const narration = resolveStoryRole(channels, ["narration", "spoken audio", "speech", "spoken communication"]) ?? "narration";
   const chat = resolveStoryRole(channels, ["chat", "codex chat", "chat interface"]) ?? "chat";
   const keys = resolveStoryRole(channels, ["keyboard", "typing"]) ?? "keyboard";
   const cli = resolveStoryRole(channels, ["terminal", "cli", "shell"]) ?? "terminal";
@@ -392,10 +396,10 @@ export function draftRecordedStory(packet, { orientation, musicFileId } = {}) {
   const { events } = packet;
   for (const event of events) {
     const shapes = {
-      speech: [human, viewer, english, narration, "guitar-string-v2"],
+      speech: [human, viewer, english, spokenAudioChannel.id, "guitar-string-v2"],
       reply: [event.authorId ?? resolveStoryRole(characters, [(event.label ?? "").replace(/ said$/iu, "")]) ?? (/^(?:assistant|codex)(?: said)?$/iu.test(event.label ?? "") ? codex : null), human, english, chat, "narration-2"],
       prompt: [human, event.interlocutorId ?? codex, english, chat, "message"],
-      "livestream-chat": [event.authorId, viewer, english, chat, "message"],
+      "livestream-chat": [event.authorId ?? "livestream_chatters", viewer, english, chat, "message"],
       typing: [human, event.interlocutorId, english, keys, "rgb-typing"],
       paste: [human, event.interlocutorId, english, keys, "message"],
       terminal: [event.authorId ?? terminal, human, shell, cli, "terminal-output"],
@@ -406,15 +410,16 @@ export function draftRecordedStory(packet, { orientation, musicFileId } = {}) {
     ];
     const unresolved = !sender || !receiver || !language || !channel;
     if (unresolved) needs.add(event.kind);
-    if (!sender && ["reply", "livestream-chat"].includes(event.kind) && event.label) unmappedChatSenders.add(event.label);
+    if (!sender && event.kind === "reply" && event.label) unmappedChatSenders.add(event.label);
     const text = event.text.toWellFormed();
     const caption = event.kind === "speech" && event.source.endMs == null ? "message" : style;
     const source = { ...event.source };
     const words = text.trim().split(/\s+/u).length;
     const duration = 800 + Math.max(1500, caption === "guitar-string-v2" ? source.endMs - source.ms + 230
       : caption === "narration-2" ? words * 460 + 600 : Math.min(5000, text.length * 40));
+    const senderLabel = event.senderLabel && clippedText(event.senderLabel, 150);
     lines.push({ timestamp, X: sender ?? "unidentified", M: escapeStoryMarkup(text), Y: receiver ?? "unidentified",
-      L: language ?? "unspecified_language", C: channel ?? "unspecified_channel", caption });
+      L: language ?? "unspecified_language", C: channel ?? "unspecified_channel", caption, ...(senderLabel && { senderLabel }) });
     evidence.push({ timestamp, kind: event.inferred || event.recordingMs == null || unresolved ? "inferred" : "observed", source });
     timestamp += duration;
   }
@@ -437,7 +442,7 @@ export function storyEditorPrompt(packet, options) {
   return [
     "Trim this Verbose Chronology Script into a coherent edit. The supplied JSON is already in Director’s script format. Keep that format.",
     "When reviewing chat placement, ask whether the next message in each chat directly relates to a backbone entry. Use spoken explanations, typed prompts, and terminal activity as evidence of the relationship.",
-    "Delete redundant beats, shorten the edit by choosing fewer source lines, and rebase story timestamps and their evidence entries in the same order. Preserve source file IDs and source times. Keep recorded speech and keyboard text exact so original audio and key timing still work.",
+    "Delete redundant beats, shorten the edit by choosing fewer source lines, and rebase story timestamps and their evidence entries in the same order. Preserve sender labels, source file IDs and source times. Keep recorded speech and keyboard text exact so original audio and key timing still work.",
     "Return one edited script starting at timestamp 0. The verbose source can be longer than a single render. Choose a runtime of up to eight minutes for this render.",
     "Put ⟦ and ⟧ directly around text inside M to highlight it. The same markers play only the marked words on recorded human speech lines and visually emphasize the marked code or text on other lines. Preserve all source words and whitespace, including outside the marks.",
     'For example, annotate a code statement as ⟦return total;⟧ or a recorded spoken phrase as ⟦this fixed the crash⟧. Preserve doubled brackets ⟦⟦ and ⟧⟧ when they are literal source text. Use "highlight": true to flag a whole beat for review.',

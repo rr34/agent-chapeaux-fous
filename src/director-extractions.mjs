@@ -1892,6 +1892,7 @@ export class DirectorExtractions {
         const recordedSpeech = caption === "guitar-string-v2" && track?.kind === "speech" && source.endMs != null;
         const { message, highlights, audioRanges: requestedAudio } = storyMessagePresentation(line, { recordedSpeech });
         const sceneInput = { caption, message, introduction: line.C === "introduction", highlights,
+          ...(line.senderLabel && { senderLabel: line.senderLabel }),
           sender: visual(sender), receiver: visual(receiver), channel: visual(channel), language: visual(language) };
         if (track && track.revision !== source.trackRevision) throw inputError("A story evidence track changed. Refresh the recording draft.", 409);
         if (caption === "rgb-typing" && track?.kind === "keyboard" && source.entryId != null) {

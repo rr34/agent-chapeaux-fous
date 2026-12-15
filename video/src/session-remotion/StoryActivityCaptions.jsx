@@ -86,7 +86,7 @@ export function HumanTyping({ message, keyCues, click, highlights }) {
   </AbsoluteFill>;
 }
 
-export function LinuxTerminal({ message, highlights = [] }) {
+export function LinuxTerminal({ message, highlights = [], title = "Terminal" }) {
   const { time, duration, width } = useClock();
   const columns = width > 1200 ? 70 : 55;
   const lines = useMemo(() => timedCodeRows(message, highlights, columns, duration * .82), [message, highlights, columns, duration]);
@@ -94,7 +94,7 @@ export function LinuxTerminal({ message, highlights = [] }) {
   return <AbsoluteFill style={{ background: "#080808", justifyContent: "center", alignItems: "center", padding: "8%" }}>
     <div style={{ width: "100%", height: "74%", border: "1px solid #444", display: "flex", flexDirection: "column",
       background: "#000", color: "#fff", fontFamily: mono, overflow: "hidden" }}>
-      <div style={{ padding: "10px 18px", background: "#242424", borderBottom: "1px solid #3a3a3a", fontSize: 20 }}>Terminal</div>
+      <div style={{ padding: "10px 18px", background: "#242424", borderBottom: "1px solid #3a3a3a", fontSize: 20 }}>{title}</div>
       <pre style={{ margin: 0, padding: 27, fontSize: width > 1200 ? 31 : 26, lineHeight: 1.45,
         whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{lines.slice(Math.max(0, count - 12), count).map(({ text, offset }) =>
           <React.Fragment key={offset}><MarkedStoryText text={text} offset={offset} spans={highlights} />{"\n"}</React.Fragment>)}
