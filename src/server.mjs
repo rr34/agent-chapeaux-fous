@@ -2407,9 +2407,15 @@ const server = http.createServer(async (request, response) => {
       return;
     }
     if (request.method === "GET" && url.pathname === "/api/files") {
+      const mediaKind = url.searchParams.get("mediaKind") || null;
+      if (mediaKind && !["audio", "video", "image", "document", "archive", "other"].includes(mediaKind)) {
+        sendJson(response, 400, { error: "File media kind is invalid" });
+        return;
+      }
       sendJson(response, 200, ledger.listFiles({
         query: url.searchParams.get("query"),
         limit: url.searchParams.get("limit") || 200,
+        mediaKind,
       }));
       return;
     }

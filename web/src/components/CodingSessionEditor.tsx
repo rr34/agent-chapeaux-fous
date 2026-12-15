@@ -127,21 +127,95 @@ function SourceFileDetails({ file, title, onRenamed, actions, children }: {
   </SourceDetails>;
 }
 
-function DirectorSourcePicker({ kind, replacing = false, onStart }: {
+function DirectorSourcePicker({ kind, replacing = false, onStart, existingAudio }: {
   kind: MediaKind;
   replacing?: boolean;
   onStart: (file: File) => void;
+  existingAudio?: { attached: DirectorFile[]; attach: (fileId: number) => Promise<void> };
 }) {
   const [file, setFile] = useState<File | null>(null);
+  const [choosingFromFiles, setChoosingFromFiles] = useState(false);
   const labels = sourceLabels[kind];
+  if (choosingFromFiles && existingAudio) return <DirectorExistingAudioPicker {...existingAudio}
+    onBack={() => setChoosingFromFiles(false)} />;
   return <div className="coding-session-source">
     <label>{labels.name}
       <input type="file" accept={labels.accept} onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
     </label>
     <p className="object-editor-note">When you start the upload, this window closes and progress appears on the Director page. Keep this page open while the upload runs.</p>
-    <div><button className="button button--quiet" type="button" disabled={!file} onClick={() => file && onStart(file)}>
-      {replacing ? "Replace main source video" : labels.button}
-    </button></div>
+    <div className="director-actions">
+      <button className="button button--quiet" type="button" disabled={!file} onClick={() => file && onStart(file)}>
+        {replacing ? "Replace main source video" : labels.button}
+      </button>
+      {existingAudio && <button className="button button--quiet" type="button" onClick={() => {
+        setFile(null);
+        setChoosingFromFiles(true);
+      }}>Choose from Files</button>}
+    </div>
+  </div>;
+}
+
+const audioPickerLimit = 100;
+
+function DirectorExistingAudioPicker({ attached, attach, onBack }: {
+  attached: DirectorFile[]; attach: (fileId: number) => Promise<void>; onBack: () => void;
+}) {
+  const [search, setSearch] = useState("");
+  const [query, setQuery] = useState("");
+  const [fileId, setFileId] = useState<number | null>(null);
+  const [attaching, setAttaching] = useState(false);
+  const [attachError, setAttachError] = useState("");
+  const params = new URLSearchParams({ mediaKind: "audio", limit: String(audioPickerLimit), query });
+  const { data, loading, error, reload } = useApi<{
+    query: string | null; files: { fileId: number; title: string; originalFilename: string | null }[];
+  }>(`/api/files?${params}`);
+  const results = data?.query === (query || null) ? data.files : [];
+  const files = results.filter((file) => !attached.some((source) => source.fileId === file.fileId));
+  const selected = files.find((file) => file.fileId === fileId);
+  const available = !loading && error == null;
+
+  return <div className="coding-session-source">
+    <form className="director-actions" onSubmit={(event) => {
+      event.preventDefault();
+      if (attaching) return;
+      setFileId(null);
+      setAttachError("");
+      const nextQuery = search.trim();
+      if (nextQuery === query) void reload();
+      else setQuery(nextQuery);
+    }}>
+      <label>Search audio files
+        <input autoFocus type="search" value={search} disabled={attaching} onChange={(event) => setSearch(event.target.value)} />
+      </label>
+      <button className="button button--quiet" disabled={attaching}>Search</button>
+    </form>
+    {loading && <p role="status">Loading audio files…</p>}
+    {error != null && <p className="inline-error" role="alert">{String(error)}</p>}
+    {available && files.length === 0 && <p role="status">No available audio files found.</p>}
+    {available && files.length > 0 && <label>Audio file from Files
+      <select value={selected?.fileId ?? ""} disabled={attaching} onChange={(event) => {
+        setFileId(event.target.value ? Number(event.target.value) : null);
+        setAttachError("");
+      }}>
+        <option value="">Choose audio</option>
+        {files.map((file) => <option key={file.fileId} value={file.fileId}>{file.title}
+          {file.originalFilename && file.originalFilename !== file.title ? ` · ${file.originalFilename}` : ` · #${file.fileId}`}
+        </option>)}
+      </select>
+    </label>}
+    {available && results.length === audioPickerLimit && <p className="object-editor-note">Showing the first {audioPickerLimit} matches. Search by title or filename to narrow the list.</p>}
+    {attachError && <p className="inline-error" role="alert">{attachError}</p>}
+    <div className="director-actions">
+      <button className="button button--quiet" type="button" disabled={attaching} onClick={onBack}>Upload a file</button>
+      <button className="button" type="button" disabled={!available || !selected || attaching} onClick={async () => {
+        if (!selected || attaching) return;
+        setAttaching(true);
+        setAttachError("");
+        try { await attach(selected.fileId); }
+        catch (caught) { setAttachError(caught instanceof Error ? caught.message : String(caught)); }
+        finally { setAttaching(false); }
+      }}>{attaching ? "Adding audio…" : "Add selected audio"}</button>
+    </div>
   </div>;
 }
 
@@ -306,6 +380,11 @@ export function CodingSessionEditor({ content, initialPositionMs }: { content: D
     setMediaUploads((current) => ({ ...current, [kind]: upload }));
   }
 
+  async function attachAudio(fileId: number) {
+    await api(`/api/content-items/${contentId}/director-audio`, { method: "PUT", body: JSON.stringify({ fileId }) });
+    await refreshAll();
+  }
+
   async function runMediaUpload(kind: MediaKind, file: File, previous?: UploadedMedia) {
     if (uploadControllers.current.has(kind)) return;
     const controller = new AbortController();
@@ -336,8 +415,7 @@ export function CodingSessionEditor({ content, initialPositionMs }: { content: D
         setRecording(file);
         setUploadedRecordingId(fileId);
       } else if (kind === "audio") {
-        await api(`/api/content-items/${contentId}/director-audio`, { method: "PUT", body: JSON.stringify({ fileId }) });
-        await refreshAll();
+        await attachAudio(fileId);
       } else {
         await changeVideoSource(fileId, kind, metadata);
       }
@@ -592,13 +670,18 @@ export function CodingSessionEditor({ content, initialPositionMs }: { content: D
     <dialog ref={uploadDialog} className="director-upload-dialog" data-kind={uploadKind ?? undefined} aria-labelledby="director-upload-title"
       onClose={(event) => { if (!event.currentTarget.open) setUploadKind(null); }}>
       <header className="director-actions">
-        <h2 id="director-upload-title">{mediaKind ? `Upload ${sourceLabels[mediaKind].name}`
+        <h2 id="director-upload-title">{mediaKind === "audio" ? "Add source audio"
+          : mediaKind ? `Upload ${sourceLabels[mediaKind].name}`
           : textKind === "transcript" ? "Add transcript"
           : textKind ? `Upload or paste ${trackKinds[textKind].toLowerCase()}` : "Upload source"}</h2>
         <button className="button button--quiet" type="button" onClick={() => uploadDialog.current?.close()}>Close</button>
       </header>
       {mediaKind && <DirectorSourcePicker key={mediaKind} kind={mediaKind} replacing={mediaKind === "recording" && attachedId != null}
-        onStart={(file) => startMediaUpload(mediaKind, file)} />}
+        onStart={(file) => startMediaUpload(mediaKind, file)}
+        existingAudio={mediaKind === "audio" ? { attached: audioSources, attach: async (fileId) => {
+          await attachAudio(fileId);
+          closeUpload("audio");
+        } } : undefined} />}
       {textKind && <DirectorTextImport key={textKind} endpoint={tracksUrl} sourceKind={textKind}
         onSaved={async () => { await refreshAll(); closeUpload(textKind); }} />}
     </dialog>

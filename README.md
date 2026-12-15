@@ -1742,7 +1742,9 @@ video**. The timeline lists supported
 streams even before sources are added and gives each available track its own
 lane. Disclosures start collapsed. Use **Expand all** or **Collapse all** to
 review media and its derived metadata together. Select the upload icon on a
-missing source to open its upload dialog. Text dialogs accept a file or
+missing source to open its upload dialog. **Source audio** also offers
+**Choose from Files** to attach an existing audio file and reuse its music
+marks. Text dialogs accept a file or
 pasted text, with the source type set by the chosen lane. Empty face and
 screen lanes allow upload or generation. The generate icon shows status,
 and generation uses the processing stages below.
