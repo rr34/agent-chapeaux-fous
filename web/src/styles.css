@@ -498,6 +498,10 @@ button.editable-object-content:focus-visible, button.todo-item-content:focus-vis
 .object-editor-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
 .object-editor-heading h2 { margin: 3px 0 0; font: 600 28px/1.05 "Newsreader", Georgia, serif; }
 .object-editor-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.library-tag-pairs { display: grid; justify-items: start; gap: 10px; min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: 9px; }
+.library-tag-pairs legend { padding: 0 5px; font-size: 12px; font-weight: 700; }
+.library-tag-pair { display: grid; justify-items: start; gap: 6px; width: 100%; }
+.library-tag-pair .object-editor-grid { width: 100%; }
 .object-editor-timing { grid-template-columns: minmax(0, 1fr) minmax(105px, .48fr) minmax(0, 1fr); }
 .object-editor-timing--point { grid-template-columns: minmax(0, 1fr); }
 .object-editor-timing--all-day { grid-template-columns: repeat(2, minmax(0, 1fr)); }

@@ -31,7 +31,7 @@ const toolDescriptions = Object.freeze({
   "video_content_list": { "summary": "Resolve an active Library group by name or ID and look up all requested sequence numbers in one read, returning exact item IDs and versions plus any missing numbers. Also supports browsing the sequence in pages." },
   "video_tag_find": { summary: "Look up exact Content Library tags and their structured briefs.",
     actionClasses: ["READ"], effectClassifications: ["READ-ONLY"] },
-  "video_tag_save": { summary: "Create or update structured Content Library tag briefs in one atomic batch.",
+  "video_tag_save": { summary: "Create, rename, or update Content Library tags in one atomic batch.",
     actionClasses: ["CREATE", "UPDATE"], effectClassifications: ["MUTATING"] },
   "video_transcript_search": {
     "protocol": "agent-slayer.tool-description",
@@ -530,15 +530,15 @@ export function registerVideoScriptTools(
     capabilityRegistry.register({
       name: "video_tag_save",
       title: "Save Content Library tags",
-      description: "Create or update up to 50 tag briefs atomically. Find existing tags first. Supply label and description to create. For an update supply the exact slug, the previously returned description (including null for an empty brief), and the fields to change in description. Omitted fields are preserved. Empty strings and lists clear individual fields; null clears the whole brief. Report saved entries from the tool result.",
+      description: "Create, rename, or update up to 50 tags atomically. Find existing tags first. Supply label and description to create. For an update use the exact slug. To rename, supply the new label and the previously returned label as previousLabel. To edit a brief, supply the current brief as previousDescription and the fields to change in description. Renaming preserves the slug and assignments. Omitted fields are preserved. Empty strings and lists clear individual brief fields; null clears the whole brief. Report saved entries from the tool result.",
       parameters: { type: "object", additionalProperties: false, required: ["entries"],
         properties: { entries: { type: "array", minItems: 1, maxItems: 50, items: {
           anyOf: [
             { type: "object", additionalProperties: false, required: ["label", "description"],
               properties: { label, description: libraryTagBriefSchema } },
-            { type: "object", additionalProperties: false, required: ["slug", "previousDescription", "description"],
-              properties: { slug: { ...label, maxLength: 255 }, previousDescription: libraryTagBriefSchema,
-                description: libraryTagBriefSchema } },
+            { type: "object", additionalProperties: false, required: ["slug"],
+              properties: { slug: { ...label, maxLength: 255 }, label, previousLabel: label,
+                previousDescription: libraryTagBriefSchema, description: libraryTagBriefSchema } },
           ],
         } } } },
       outputSchema: tagResult,

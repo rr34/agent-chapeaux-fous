@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { normalizeLibraryTagBrief, readLibraryTagBrief } from "../src/library-tag-brief.mjs";
 import { LibraryPassageSearch, matchedSpeechPassages, reviewLibraryPassages } from "../src/library-passage-search.mjs";
 
 const segments = [
@@ -99,4 +100,19 @@ test("a selected tag with only an old overview reports missing keywords before r
   });
   assert.throws(() => service.search({ query: "captions", matchTag: "captions" }),
     { message: "Add searchable keywords to the Library tag “Captions”.", statusCode: 400 });
+});
+
+
+test("Library tag briefs require both members of every hook and payoff pair", () => {
+  const hook_payoff_pairs = [
+    { hook: " Will this caption survive a resize? ", payoff: " Show it on both layouts. " },
+    { hook: "Where does the timing come from?", payoff: "Open the aligned transcript." },
+  ];
+  const brief = normalizeLibraryTagBrief({ hook_payoff_pairs });
+  assert.deepEqual(readLibraryTagBrief(JSON.stringify(brief)).hook_payoff_pairs, [
+    { hook: "Will this caption survive a resize?", payoff: "Show it on both layouts." },
+    hook_payoff_pairs[1],
+  ]);
+  assert.throws(() => normalizeLibraryTagBrief({ hook_payoff_pairs: [{ hook: "What changed?" }] }), { statusCode: 400 });
+  assert.throws(() => normalizeLibraryTagBrief({ hook_payoff_pairs: [{ hook: "What changed?", payoff: " " }] }), { statusCode: 400 });
 });

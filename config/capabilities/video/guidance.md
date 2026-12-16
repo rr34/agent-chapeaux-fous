@@ -3,7 +3,8 @@
 For clip discovery, use `video_transcript_search` with search words or a
 Library match tag. Its keywords retrieve candidates and its other fields
 help evaluate them. A source tag such as Livestream filters the recordings.
-Compare the excerpts and neighboring text against the brief. Present the
+Compare the excerpts and neighboring text against the brief. Evaluate each
+hook and payoff as a pair, checking that the payoff fulfills that hook. Present the
 returned `clipPath` as a Markdown link to preview the recording range. Choose
 `contextClipPath` when the neighboring excerpt supplies a needed setup or payoff.
 Use `directorPath` when only the start is verified. These links never save clips.

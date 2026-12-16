@@ -1742,11 +1742,11 @@ const server = http.createServer(async (request, response) => {
       sendJson(response, 201, { tag: organizer.createContentTag(await readJson(request, 512 * 1024)) });
       return;
     }
-    const contentTagDescription = /^\/api\/content-tags\/([^/]+)$/u.exec(url.pathname);
-    if (request.method === "PATCH" && contentTagDescription) {
+    const contentTagMatch = /^\/api\/content-tags\/([^/]+)$/u.exec(url.pathname);
+    if (request.method === "PATCH" && contentTagMatch) {
       requireRequestOrigin(request, new URL(config.publicUrl).origin);
-      const slug = decodeURIComponent(contentTagDescription[1]);
-      sendJson(response, 200, { tag: organizer.updateContentTagDescription(slug, await readJson(request, 512 * 1024)) });
+      const slug = decodeURIComponent(contentTagMatch[1]);
+      sendJson(response, 200, { tag: organizer.updateContentTag(slug, await readJson(request, 512 * 1024)) });
       return;
     }
     if (request.method === "POST" && url.pathname === "/api/content-transcript-search") {

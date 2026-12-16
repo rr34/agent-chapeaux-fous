@@ -2314,11 +2314,11 @@ function LibraryScreen({ selectedTag, openDirector }: { selectedTag: string; ope
         <div className="library-tag-actions">
           <button className="button button--quiet" type="button" onClick={() => setTagEditor("add")}>Add tag</button>
           <button className="button button--quiet" type="button" disabled={!tagOptions.length}
-            onClick={() => setTagEditor("edit")}>Edit tag descriptions</button>
+            onClick={() => setTagEditor("edit")}>Edit tag</button>
         </div>
       </div>} />
     {tagEditor && <LibraryTagEditor mode={tagEditor} tags={tagOptions} selectedTag={selectedTag}
-      onTagsChanged={reloadTags} onClose={() => setTagEditor(null)} />}
+      onTagsChanged={async () => { await Promise.all([reloadTags(), reload()]); }} onClose={() => setTagEditor(null)} />}
     <LibraryPassageSearch tags={tagOptions} groupId={selectedGroupId === "all" ? null : Number(selectedGroupId)}
       groupName={libraryGroupOptions.find(({ value }) => value === selectedGroupId)?.label} />
     <div className="director-actions">

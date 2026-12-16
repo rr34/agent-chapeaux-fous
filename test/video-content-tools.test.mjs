@@ -316,11 +316,13 @@ test("ordinary Library tag tools expose structured briefs and save pasted entrie
   const previousDescription = { description: "Legacy overview" };
   const entries = [
     { slug: "captions", previousDescription, description: { keywords: ["closed caption"], search_guidance: "Find a live demo." } },
-    { label: "Speech", description: { hooks: ["What makes this clear?"], payoffs: ["A concise example."] } },
+    { label: "Speech", description: { hook_payoff_pairs: [{ hook: "What makes this clear?", payoff: "A concise example." }] } },
+    { slug: "livestreams", label: "Full recordings", previousLabel: "Livestreams" },
   ];
   const tags = [
     { slug: "captions", label: "Captions", description: { ...previousDescription, ...entries[0].description } },
     { slug: "speech", label: "Speech", description: entries[1].description },
+    { slug: "livestreams", label: "Full recordings", description: null },
   ];
   const registry = registerNativeCapabilities(new ToolRegistry());
   registerVideoScriptTools(registry, {}, {

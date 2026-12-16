@@ -1637,11 +1637,12 @@ Video production uses `SLAYER_VIDEO_OUTPUT_ROOT`, `SLAYER_TTS_MODEL`,
 
 ### Content Library briefs, clips, and video review
 
-Library tags keep their existing slug and assignments. The description column
+Edit tag changes the display name and brief. Renaming preserves the slug and
+assignments, and the new name resolves to the same tag. The description column
 stores a validated JSON brief as LONGTEXT. The fields are `description`,
-`audience`, `hooks`, `payoffs`, `keywords`, and `search_guidance`. Existing
-plain text opens as an overview in the tag editor. The Agent and web editor use
-the same store and stale-write check. Agent updates preserve omitted fields and
+`audience`, `hook_payoff_pairs`, `keywords`, and `search_guidance`. Each pair
+contains a `hook` and the `payoff` that fulfills it. Existing plain text opens
+as an overview in the tag editor. The Agent and web editor use the same store and stale-write check. Agent updates preserve omitted fields and
 return the saved tags. All changes in an Agent tag batch commit together.
 
 In transcript discovery, a match tag supplies explicit keywords for lexical

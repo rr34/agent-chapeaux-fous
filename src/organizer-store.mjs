@@ -230,11 +230,28 @@ function contentClassification(input, before, defaultType = "other") {
   };
 }
 
-function contentTagChanges(before, input, changes) {
-  let tags = normalizedTags(input.tags);
-  const current = normalizedTags(before);
-  const add = normalizedTags(input.addTags);
-  const remove = normalizedTags(input.removeTags);
+function contentTagNames(rows) {
+  const names = new Map(rows.map((tag) => [tagSlug(tag.label), tag]));
+  for (const tag of rows) names.set(tag.slug, tag);
+  return names;
+}
+
+function resolveContentTags(tags, names) {
+  if (!tags) return null;
+  const resolved = new Map();
+  for (const tag of tags) {
+    const match = names.get(tag.slug) ?? tag;
+    resolved.set(match.slug, match);
+  }
+  return [...resolved.values()];
+}
+
+function contentTagChanges(before, input, changes, names) {
+  let tags = resolveContentTags(normalizedTags(input.tags), names);
+  const add = resolveContentTags(normalizedTags(input.addTags), names);
+  const remove = resolveContentTags(normalizedTags(input.removeTags), names);
+  if (!tags && !add && !remove) return null;
+  const current = resolveContentTags(normalizedTags(before), names);
   if (add || remove) {
     if (tags) throw new OrganizerInputError("Provide tags or specific tag additions and removals.");
     const bySlug = new Map(current.map((tag) => [tag.slug, tag]));
@@ -244,9 +261,10 @@ function contentTagChanges(before, input, changes) {
     }
     for (const slug of removals) bySlug.delete(slug);
     for (const tag of add ?? []) if (!bySlug.has(tag.slug)) bySlug.set(tag.slug, tag);
-    tags = normalizedTags([...bySlug.values()].map(({ label }) => label));
+    if (bySlug.size > 50) throw new OrganizerInputError("tags must contain at most 50 labels.");
+    tags = [...bySlug.values()];
   }
-  if (tags && tags.map(({ slug }) => slug).sort().join(",") !== current.map(({ slug }) => slug).sort().join(",")) {
+  if (tags.map(({ slug }) => slug).sort().join(",") !== current.map(({ slug }) => slug).sort().join(",")) {
     changes.tags = { before, after: tags.map(({ label }) => label) };
   }
   return tags;
@@ -3402,8 +3420,15 @@ export class OrganizerStore {
     }
   }
 
+  #contentTagNames(lock = false) {
+    const rows = this.database.prepare(`SELECT slug, label FROM content_tags ORDER BY slug ${lock ? "FOR UPDATE" : ""}`).all();
+    return contentTagNames(rows);
+  }
+
   listContentTags(labels) {
-    const slugs = labels?.map(tagSlug);
+    const names = labels ? this.#contentTagNames() : null;
+    const slugs = labels ? [...new Set(labels.map((label) => names.get(tagSlug(label))?.slug).filter(Boolean))] : null;
+    if (slugs?.length === 0) return [];
     const filter = slugs ? `WHERE slug IN (${slugs.map(() => "?").join(", ")})` : "";
     return this.database.prepare(`SELECT slug, label, description FROM content_tags ${filter} ORDER BY slug`)
       .all(...(slugs ?? [])).map((row) => ({ ...row, description: readLibraryTagBrief(row.description) }));
@@ -3413,11 +3438,9 @@ export class OrganizerStore {
     return this.saveContentTags([{ label: input?.label, description: input?.description ?? null }])[0];
   }
 
-  updateContentTagDescription(slug, input) {
-    if (!Object.hasOwn(input ?? {}, "previousDescription") || !Object.hasOwn(input, "description")) {
-      throw new OrganizerInputError("Provide the current and new tag descriptions.");
-    }
-    return this.saveContentTags([{ slug, previousDescription: input.previousDescription, description: input.description, replace: true }])[0];
+  updateContentTag(slug, input) {
+    const { label, previousLabel, description, previousDescription } = input ?? {};
+    return this.saveContentTags([{ slug, label, previousLabel, description, previousDescription, replace: true }])[0];
   }
 
   saveContentTags(entries) {
@@ -3426,13 +3449,23 @@ export class OrganizerStore {
     }
     const edits = entries.map((entry) => {
       const updating = Object.hasOwn(entry, "slug");
-      const label = updating ? null : requiredText(entry.label, "Tag name", 100);
-      const slug = updating ? entry.slug : tagSlug(label);
-      if (typeof slug !== "string" || !slug || [...slug].length > 255 || tagSlug(slug) !== slug) {
-        throw new OrganizerInputError("Choose a valid Library tag.");
+      const label = updating && entry.label === undefined ? undefined : requiredText(entry.label, "Tag name", 100);
+      const name = label === undefined ? undefined : tagSlug(label);
+      const slug = updating ? entry.slug : name;
+      if (typeof slug !== "string" || !slug || [...slug].length > 255 || tagSlug(slug) !== slug || name === "") {
+        throw new OrganizerInputError("Choose a valid Library tag name.");
       }
-      const previous = updating ? compactLibraryTagBrief(normalizeLibraryTagBrief(entry.previousDescription)) : null;
-      return { updating, slug, label, previous, description: normalizeLibraryTagBrief(entry.description), replace: entry.replace === true };
+      const editsDescription = entry.description !== undefined;
+      if (updating && label === undefined && !editsDescription) {
+        throw new OrganizerInputError("Provide a tag name or description to update.");
+      }
+      if (updating && label !== undefined && typeof entry.previousLabel !== "string") {
+        throw new OrganizerInputError("Provide the current tag name when renaming.");
+      }
+      const previousDescription = updating && editsDescription
+        ? compactLibraryTagBrief(normalizeLibraryTagBrief(entry.previousDescription)) : undefined;
+      const description = editsDescription ? normalizeLibraryTagBrief(entry.description) : undefined;
+      return { updating, slug, label, name, previousLabel: entry.previousLabel, previousDescription, description, replace: entry.replace === true };
     });
     if (new Set(edits.map(({ slug }) => slug)).size !== edits.length) {
       throw new OrganizerInputError("Each Library tag can appear only once in a batch.");
@@ -3440,40 +3473,63 @@ export class OrganizerStore {
     const database = this.database;
     database.exec("START TRANSACTION");
     try {
+      const names = edits.some(({ label }) => label !== undefined) ? this.#contentTagNames(true) : null;
       const lock = database.prepare("SELECT tag_id, slug, label, description FROM content_tags WHERE slug = ? FOR UPDATE");
       const insert = database.prepare("INSERT INTO content_tags (slug, label, description) VALUES (?, ?, ?)");
-      const update = database.prepare("UPDATE content_tags SET description = ? WHERE tag_id = ?");
+      const update = database.prepare("UPDATE content_tags SET label = ?, description = ? WHERE tag_id = ?");
       const results = new Map();
       for (const edit of edits.toSorted((left, right) => left.slug.localeCompare(right.slug))) {
-        const { slug, label, previous, updating } = edit;
+        const { slug, label, name, updating } = edit;
+        const occupied = names?.get(name);
+        if (occupied && (!updating || occupied.slug !== slug)) {
+          throw new OrganizerInputError("A Library tag with that name already exists.", 409);
+        }
         if (!updating) {
-          const description = compactLibraryTagBrief(edit.description);
+          const description = compactLibraryTagBrief(edit.description ?? null);
           const { lastInsertRowid } = insert.run(slug, label, description === null ? null : JSON.stringify(description));
           this.#activity({ eventType: "content.tag_created", status: "complete", name: "Library tag created",
             subjectType: "content_tag", subjectId: lastInsertRowid, contentText: label, payload: { slug } });
           results.set(slug, { slug, label, description });
+          names.set(slug, { slug, label });
           continue;
         }
         const tag = lock.get(slug);
         if (!tag) throw new OrganizerInputError(`Library tag ${slug} was not found.`, 404);
-        const current = compactLibraryTagBrief(normalizeLibraryTagBrief(readLibraryTagBrief(tag.description)));
-        const canonical = (brief) => JSON.stringify(brief);
-        if (canonical(previous) !== canonical(current)) {
-          throw new OrganizerInputError(`The description for ${tag.label} changed. Reload it before saving.`, 409);
+        if (label !== undefined && edit.previousLabel !== tag.label) {
+          throw new OrganizerInputError(`The name for ${tag.label} changed. Reload it before saving.`, 409);
         }
-        const next = edit.replace || edit.description === null
-          ? edit.description
-          : normalizeLibraryTagBrief({ ...current, ...edit.description });
-        const description = compactLibraryTagBrief(next);
-        const serialized = description === null ? null : canonical(description);
-        if (serialized !== tag.description) {
-          update.run(serialized, tag.tag_id);
+        let description = readLibraryTagBrief(tag.description);
+        let serialized = tag.description;
+        if (edit.description !== undefined) {
+          const current = compactLibraryTagBrief(normalizeLibraryTagBrief(description));
+          if (JSON.stringify(edit.previousDescription) !== JSON.stringify(current)) {
+            throw new OrganizerInputError(`The description for ${tag.label} changed. Reload it before saving.`, 409);
+          }
+          const next = edit.replace || edit.description === null
+            ? edit.description
+            : normalizeLibraryTagBrief({ ...current, ...edit.description });
+          description = compactLibraryTagBrief(next);
+          serialized = description === null ? null : JSON.stringify(description);
+        }
+        const nextLabel = label ?? tag.label;
+        const renamed = nextLabel !== tag.label;
+        if (renamed || serialized !== tag.description) {
+          update.run(nextLabel, serialized, tag.tag_id);
           this.#activity({
-            eventType: "content.tag_description_updated", status: "complete", name: "Library tag description saved",
-            subjectType: "content_tag", subjectId: tag.tag_id, contentText: tag.label, payload: { slug },
+            eventType: renamed ? "content.tag_renamed" : "content.tag_description_updated",
+            status: "complete", name: renamed ? "Library tag renamed" : "Library tag description saved",
+            subjectType: "content_tag", subjectId: tag.tag_id, contentText: nextLabel,
+            payload: renamed ? { slug, previousLabel: tag.label, label: nextLabel } : { slug },
           });
         }
-        results.set(slug, { slug, label: tag.label, description });
+        const saved = { slug, label: nextLabel, description };
+        if (renamed) {
+          const previousName = tagSlug(tag.label);
+          if (previousName !== slug) names.delete(previousName);
+          names.set(slug, saved);
+          names.set(name, saved);
+        }
+        results.set(slug, saved);
       }
       database.exec("COMMIT");
       return edits.map(({ slug }) => results.get(slug));
@@ -3490,6 +3546,7 @@ export class OrganizerStore {
       SELECT tag.tag_id, tag.slug FROM content_items_tags_join AS link JOIN content_tags AS tag USING (tag_id)
       WHERE link.content_id = ?
     `).all(contentId);
+    tags = tags.length ? resolveContentTags(tags, this.#contentTagNames(true)) : tags;
     const requested = new Set(tags.map(({ slug }) => slug));
     const linked = new Set(existing.map(({ slug }) => slug));
     const remove = this.database.prepare("DELETE FROM content_items_tags_join WHERE content_id = ? AND tag_id = ?");
@@ -3872,6 +3929,8 @@ export class OrganizerStore {
 
     this.database.exec("START TRANSACTION");
     try {
+      const tagNames = updates.some((update) => ["tags", "addTags", "removeTags"].some((field) => Object.hasOwn(update, field)))
+        ? this.#contentTagNames() : null;
       const records = updates.map((update, index) => {
         const before = this.getContent(update.contentId);
         if (!before) throw new OrganizerInputError(`Content item ${update.contentId} was not found.`, 404);
@@ -3907,7 +3966,7 @@ export class OrganizerStore {
             ? before.contentUrl : httpUrl(update.contentUrl, `updates[${index}].contentUrl`),
         };
         const changes = changedFields(before, after, editableFields);
-        const tags = contentTagChanges(before.tags, update, changes);
+        const tags = contentTagChanges(before.tags, update, changes, tagNames);
         return { before, after, changes, tags };
       });
 
@@ -4754,7 +4813,8 @@ export class OrganizerStore {
         "groupId", "sequence", "contentType", "title", "transcript", "description",
         "publishedAtUtc", "contentHost", "contentStatus", "contentUrl", "medium", "videoDurationOverrideMs",
       ]);
-      const tags = contentTagChanges(before.tags, input, changes);
+      const tagNames = ["tags", "addTags", "removeTags"].some((field) => Object.hasOwn(input, field)) ? this.#contentTagNames() : null;
+      const tags = contentTagChanges(before.tags, input, changes, tagNames);
       if (Object.keys(changes).length === 0) {
         this.database.exec("COMMIT");
         return before;

@@ -599,3 +599,28 @@ test("the Agent can read a bounded content sequence in ascending order", async (
     /without afterSequence or limit/,
   );
 });
+
+
+test("renaming a Library tag preserves its link, brief, and assignments", (context) => {
+  const temporary = temporaryDatabase();
+  context.after(() => temporary.cleanup());
+  const organizer = new OrganizerStore(temporary.target);
+  context.after(() => organizer.close());
+  const group = organizer.createContentGroup({ name: "Tag rename test" });
+  const original = organizer.createContentTag({ label: "Livestreams", description: { keywords: ["demo"] } });
+  const item = organizer.createContent({ groupId: group.id, title: "Original recording", tags: ["Livestreams"] });
+
+  const renamed = organizer.updateContentTag(original.slug, { label: "Full recordings", previousLabel: original.label });
+  assert.deepEqual(renamed, { ...original, label: "Full recordings" });
+  assert.deepEqual(organizer.listContent({ tag: original.slug }).map(({ id }) => id), [item.id]);
+  assert.deepEqual(organizer.listContentTags(["FULL RECORDINGS"]), [renamed]);
+  assert.deepEqual(organizer.getContent(item.id).tags, [renamed.label]);
+  assert.throws(() => organizer.updateContentTag(original.slug, { label: "Round two", previousLabel: original.label }), { statusCode: 409 });
+  assert.throws(() => organizer.createContentTag({ label: renamed.label }), { statusCode: 409 });
+
+  const second = organizer.createContent({ groupId: group.id, title: "Second recording", tags: [renamed.label] });
+  assert.deepEqual(organizer.listContentTags(), [renamed]);
+  assert.deepEqual(organizer.getContent(second.id).tags, [renamed.label]);
+  const removed = organizer.updateContent(second.id, { version: second.version, removeTags: [original.slug] });
+  assert.deepEqual(removed.tags, []);
+});

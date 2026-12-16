@@ -42,7 +42,7 @@ export function LibraryPassageSearch({ tags, groupId, groupName }: {
       `Search ${recordings} for ${objective} in ${group}.`,
       `Search words: ${query.trim() || "none specified"}.`,
       "",
-      "Use the Content Library transcript search. If a match tag is specified, use its keywords and brief to find and assess candidates. Try related search words when useful. Recommend up to three standalone passages with a short reason to watch. Link each candidate using the returned recording preview with In and Out points. Use the longer context preview if the nearby speech adds a setup or payoff. Use the jump link if only the start is verified. Mention any material search limits.",
+      "Use the Content Library transcript search. If a match tag is specified, use its keywords and brief to find and assess candidates. Evaluate each hook and payoff as one pair and check whether the payoff fulfills that hook. Try related search words when useful. Recommend up to three standalone passages with a short reason to watch. Link each candidate using the returned recording preview with In and Out points. Use the longer context preview if the nearby speech adds a setup or payoff. Use the jump link if only the start is verified. Mention any material search limits.",
     ].join("\n"));
     setCopyStatus("");
   }
@@ -87,7 +87,7 @@ export function LibraryPassageSearch({ tags, groupId, groupName }: {
       </div>
       {tag?.description?.description && <p>{tag.description.description}</p>}
       {missingKeywords && <p className="inline-error">
-        Add searchable keywords in Edit tag descriptions for {tag.label}.
+        Open Edit tag and add searchable keywords for {tag.label}.
       </p>}
       <div className="director-actions">
         <label className="object-editor-check"><input type="checkbox" checked={review} disabled={searching}
