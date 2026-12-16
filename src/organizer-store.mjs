@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { openApplicationDatabase } from "./database-connection.mjs";
+import { compactLibraryTagBrief, normalizeLibraryTagBrief, readLibraryTagBrief } from "./library-tag-brief.mjs";
 import { linkContentFile } from "./content-files.mjs";
 import { directorMediaClocks, directorVideoSettings } from "./director-video-sources.mjs";
 import { directorSourceMatches, removeDirectorTrackReferences, validateDirectorPlan, validateDirectorStudio } from "./director-plan.mjs";
@@ -3401,56 +3402,84 @@ export class OrganizerStore {
     }
   }
 
-  listContentTags() {
-    return this.database.prepare("SELECT slug, label, description FROM content_tags ORDER BY slug").all();
+  listContentTags(labels) {
+    const slugs = labels?.map(tagSlug);
+    const filter = slugs ? `WHERE slug IN (${slugs.map(() => "?").join(", ")})` : "";
+    return this.database.prepare(`SELECT slug, label, description FROM content_tags ${filter} ORDER BY slug`)
+      .all(...(slugs ?? [])).map((row) => ({ ...row, description: readLibraryTagBrief(row.description) }));
   }
 
   createContentTag(input) {
-    const label = requiredText(input?.label, "Tag name", 100);
-    const slug = tagSlug(label);
-    if (!slug) throw new OrganizerInputError("The tag name must contain a letter or number.");
-    if ([...slug].length > 255) throw new OrganizerInputError("Choose a shorter tag name.");
-    const description = optionalText(input?.description, "Tag description", 2000);
-    const database = this.database;
-    database.exec("START TRANSACTION");
-    try {
-      const { lastInsertRowid } = database.prepare(`
-        INSERT INTO content_tags (slug, label, description) VALUES (?, ?, ?)
-      `).run(slug, label, description);
-      this.#activity({ eventType: "content.tag_created", status: "complete", name: "Library tag created",
-        subjectType: "content_tag", subjectId: lastInsertRowid, contentText: label, payload: { slug } });
-      database.exec("COMMIT");
-      return { slug, label, description };
-    } catch (error) {
-      database.exec("ROLLBACK");
-      if (error?.code === "ER_DUP_ENTRY") throw new OrganizerInputError("A Library tag with that name already exists.", 409);
-      throw error;
-    }
+    return this.saveContentTags([{ label: input?.label, description: input?.description ?? null }])[0];
   }
 
   updateContentTagDescription(slug, input) {
     if (!Object.hasOwn(input ?? {}, "previousDescription") || !Object.hasOwn(input, "description")) {
       throw new OrganizerInputError("Provide the current and new tag descriptions.");
     }
-    const previous = optionalText(input.previousDescription, "previousDescription", 2000);
-    const description = optionalText(input.description, "description", 2000);
+    return this.saveContentTags([{ slug, previousDescription: input.previousDescription, description: input.description, replace: true }])[0];
+  }
+
+  saveContentTags(entries) {
+    if (!Array.isArray(entries) || entries.length < 1 || entries.length > 50) {
+      throw new OrganizerInputError("Provide between 1 and 50 Library tags.");
+    }
+    const edits = entries.map((entry) => {
+      const updating = Object.hasOwn(entry, "slug");
+      const label = updating ? null : requiredText(entry.label, "Tag name", 100);
+      const slug = updating ? entry.slug : tagSlug(label);
+      if (typeof slug !== "string" || !slug || [...slug].length > 255 || tagSlug(slug) !== slug) {
+        throw new OrganizerInputError("Choose a valid Library tag.");
+      }
+      const previous = updating ? compactLibraryTagBrief(normalizeLibraryTagBrief(entry.previousDescription)) : null;
+      return { updating, slug, label, previous, description: normalizeLibraryTagBrief(entry.description), replace: entry.replace === true };
+    });
+    if (new Set(edits.map(({ slug }) => slug)).size !== edits.length) {
+      throw new OrganizerInputError("Each Library tag can appear only once in a batch.");
+    }
     const database = this.database;
     database.exec("START TRANSACTION");
     try {
-      const tag = database.prepare("SELECT tag_id, slug, label, description FROM content_tags WHERE slug = ? FOR UPDATE").get(slug);
-      if (!tag) throw new OrganizerInputError("Library tag not found.", 404);
-      if (tag.description !== previous) throw new OrganizerInputError("The tag description changed. Reload it before saving.", 409);
-      if (description !== previous) {
-        database.prepare("UPDATE content_tags SET description = ? WHERE tag_id = ?").run(description, tag.tag_id);
-        this.#activity({
-          eventType: "content.tag_description_updated", status: "complete", name: "Library tag description saved",
-          subjectType: "content_tag", subjectId: tag.tag_id, contentText: tag.label, payload: { slug },
-        });
+      const lock = database.prepare("SELECT tag_id, slug, label, description FROM content_tags WHERE slug = ? FOR UPDATE");
+      const insert = database.prepare("INSERT INTO content_tags (slug, label, description) VALUES (?, ?, ?)");
+      const update = database.prepare("UPDATE content_tags SET description = ? WHERE tag_id = ?");
+      const results = new Map();
+      for (const edit of edits.toSorted((left, right) => left.slug.localeCompare(right.slug))) {
+        const { slug, label, previous, updating } = edit;
+        if (!updating) {
+          const description = compactLibraryTagBrief(edit.description);
+          const { lastInsertRowid } = insert.run(slug, label, description === null ? null : JSON.stringify(description));
+          this.#activity({ eventType: "content.tag_created", status: "complete", name: "Library tag created",
+            subjectType: "content_tag", subjectId: lastInsertRowid, contentText: label, payload: { slug } });
+          results.set(slug, { slug, label, description });
+          continue;
+        }
+        const tag = lock.get(slug);
+        if (!tag) throw new OrganizerInputError(`Library tag ${slug} was not found.`, 404);
+        const current = compactLibraryTagBrief(normalizeLibraryTagBrief(readLibraryTagBrief(tag.description)));
+        const canonical = (brief) => JSON.stringify(brief);
+        if (canonical(previous) !== canonical(current)) {
+          throw new OrganizerInputError(`The description for ${tag.label} changed. Reload it before saving.`, 409);
+        }
+        const next = edit.replace || edit.description === null
+          ? edit.description
+          : normalizeLibraryTagBrief({ ...current, ...edit.description });
+        const description = compactLibraryTagBrief(next);
+        const serialized = description === null ? null : canonical(description);
+        if (serialized !== tag.description) {
+          update.run(serialized, tag.tag_id);
+          this.#activity({
+            eventType: "content.tag_description_updated", status: "complete", name: "Library tag description saved",
+            subjectType: "content_tag", subjectId: tag.tag_id, contentText: tag.label, payload: { slug },
+          });
+        }
+        results.set(slug, { slug, label: tag.label, description });
       }
       database.exec("COMMIT");
-      return { slug: tag.slug, label: tag.label, description };
+      return edits.map(({ slug }) => results.get(slug));
     } catch (error) {
       database.exec("ROLLBACK");
+      if (error?.code === "ER_DUP_ENTRY") throw new OrganizerInputError("A Library tag with that name already exists.", 409);
       throw error;
     }
   }
@@ -4223,7 +4252,8 @@ export class OrganizerStore {
       throw new OrganizerInputError("Library video not found.", 404);
     }
     const { title, primaryFileId, groupName } = item;
-    return { id: Number(id), title, primaryFileId, groupName, sequence: item.sequence };
+    return { id: Number(id), title, primaryFileId, groupName, sequence: item.sequence,
+      hasTranscript: Boolean(item.transcript?.trim()) };
   }
 
   directorFiles(idValue) {

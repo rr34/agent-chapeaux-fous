@@ -17,12 +17,12 @@ type OutputOption = { id: number; label: string; kind: "Video" | "Audio" | "Meta
 type Plan = { plan: { clips?: ClipDraft[]; studio?: Studio } | null; version: string; promotedClip?: boolean };
 const empty: Studio = { orientation: "landscape", opening: "", credits: "", hook: "", trackIds: [] };
 
-export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files, exportFiles, keyboardSyncJobs, screenOcrJobs, videoActivity, syncTrackId, sources, extraction, gpu, onTracksSaved, deletedTrackId, detachedSource, sourceRevision, initialPositionMs }: {
+export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files, exportFiles, keyboardSyncJobs, screenOcrJobs, videoActivity, syncTrackId, sources, extraction, gpu, onTracksSaved, deletedTrackId, detachedSource, sourceRevision, initialPositionMs, initialEndMs }: {
   gpuRunning: boolean; contentId: number; recordingId: number | null; tracks: DirectorTrack[]; files: TimelineFile[];
   exportFiles: TimelineFile[]; keyboardSyncJobs: KeyboardSyncJobs;
   videoActivity: VideoActivity[];
   sourceRevision: number;
-  initialPositionMs?: number;
+  initialPositionMs?: number; initialEndMs?: number;
   detachedSource: { fileId: number; trackIds: number[] } | null;
   sources: TimelineSources; screenOcrJobs: ReturnType<typeof useDirectorScreenOcrJobs>;
   syncTrackId: number | null; extraction: (runHost: HTMLDivElement | null) => ReactNode; gpu: ReactNode;
@@ -115,7 +115,7 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
       <div ref={setTimelineHost} />
     </section>
     {data && <DirectorCleanup key={recordingId} gpuRunning={gpuRunning} contentId={contentId} recordingId={recordingId}
-      initialPositionMs={initialPositionMs}
+      initialPositionMs={initialPositionMs} initialEndMs={initialEndMs}
       files={files} tracks={tracks} jobList={keyboardSyncJobs} screenOcrJobs={screenOcrJobs} videoActivity={videoActivity} timelineHost={timelineHost}
       shortHost={shortHost} renderHost={renderHost} videoType={videoType} setVideoType={setVideoType}
       orientation={studio.orientation} outputFileIds={outputFileIds} settingsBusy={!loaded || busy}

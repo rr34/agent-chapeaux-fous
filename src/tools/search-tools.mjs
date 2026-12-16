@@ -42,7 +42,7 @@ export function registerSearchTools(registry, searchCoordinator) {
         ...(scopes.includes("transcripts") && { transcript_filters: {
           type: "object", additionalProperties: false,
           properties: {
-            match_tag: { type: "string", maxLength: 255, description: "Saved tag label or slug whose description supplies matching terms." },
+            match_tag: { type: "string", maxLength: 255, description: "Saved tag label or slug whose keywords supply matching terms." },
             source_tag: { type: "string", maxLength: 255, description: "Tag that recordings must carry, such as Livestream." },
             group_id: { type: "integer", minimum: 1, description: "Limit to one Library group." },
           },

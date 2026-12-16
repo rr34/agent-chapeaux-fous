@@ -109,7 +109,7 @@ const timelineTime = (value: number) => formatDirectorTime(value / 1000);
 const failureMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 type PlaybackFocus = Pick<HTMLAttributes<HTMLElement>, "onFocus" | "onBlur" | "onKeyDown">;
 
-export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tracks, saved, jobList, screenOcrJobs, videoActivity, timelineHost, shortHost, renderHost, videoType, setVideoType, orientation, outputFileIds, settingsBusy, sources, extraction, gpu, keyboardId, onReload, onTracksSaved, initialPositionMs }: {
+export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tracks, saved, jobList, screenOcrJobs, videoActivity, timelineHost, shortHost, renderHost, videoType, setVideoType, orientation, outputFileIds, settingsBusy, sources, extraction, gpu, keyboardId, onReload, onTracksSaved, initialPositionMs, initialEndMs }: {
   gpuRunning: boolean; contentId: number; recordingId: number | null; files: TimelineFile[]; tracks: DirectorTrack[]; saved?: CleanupState;
   jobList: KeyboardSyncJobs; keyboardId: number | null;
   videoActivity: VideoActivity[];
@@ -119,7 +119,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   outputFileIds: number[];
   sources: TimelineSources; extraction: (runHost: HTMLDivElement | null) => ReactNode;
   gpu: ReactNode; screenOcrJobs: ReturnType<typeof useDirectorScreenOcrJobs>;
-  initialPositionMs?: number;
+  initialPositionMs?: number; initialEndMs?: number;
   onReload: () => void; onTracksSaved: () => Promise<void>;
 }) {
   const alignment = saved?.keyboard?.recordingFileId === recordingId ? saved?.keyboard : undefined;
@@ -128,7 +128,11 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   const [detectedDuration, setDetectedDuration] = useState(0);
   const [position, setPosition] = useState(0);
   const [skipInterval, setSkipInterval] = useState("0:05.000");
-  const [shortRange, setShortRange] = useState<ShortRange>([null, null]);
+  const [shortRange, setShortRange] = useState<ShortRange>(() => initialPositionMs != null && initialEndMs != null
+    ? [initialPositionMs * 1000, initialEndMs * 1000] : [null, null]);
+  const previewEnd = useRef<number | null>(null);
+  const previewFrame = useRef(0);
+  useEffect(() => () => window.cancelAnimationFrame(previewFrame.current), []);
   const [minimumStillTime, setMinimumStillTime] = useState("1:00.000");
   const [stillLimit, setStillLimit] = useState(20);
   const [extractionRunHost, setExtractionRunHost] = useState<HTMLDivElement | null>(null);
@@ -217,9 +221,45 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [pendingId, updateJobs, onReload]);
 
+  function stopRangePreview() {
+    previewEnd.current = null;
+    window.cancelAnimationFrame(previewFrame.current);
+  }
+
+  function finishRangePreview(player: HTMLVideoElement) {
+    const end = previewEnd.current;
+    if (end == null || player.currentTime < end) return;
+    stopRangePreview();
+    player.pause();
+    player.currentTime = end;
+    setPosition(Math.round(end * usPerSecond));
+  }
+
+  function playRange() {
+    const player = video.current;
+    const [start, end] = shortRange;
+    if (!player || start == null || end == null || start >= end) return;
+    setPlaybackError("");
+    seek(start);
+    const stopAt = end / usPerSecond;
+    previewEnd.current = stopAt;
+    const check = () => {
+      if (previewEnd.current !== stopAt || video.current !== player) return;
+      finishRangePreview(player);
+      if (previewEnd.current !== null) previewFrame.current = window.requestAnimationFrame(check);
+    };
+    previewFrame.current = window.requestAnimationFrame(check);
+    void player.play().catch(() => {
+      if (previewEnd.current !== stopAt || video.current !== player) return;
+      stopRangePreview();
+      setPlaybackError("Could not play the marked range.");
+    });
+  }
+
   function seek(us: number, frameStep = false) {
     if (!video.current) return;
     if (!frameStep) {
+      stopRangePreview();
       seekVersion.current += 1;
       frameSteps.current = null;
     }
@@ -476,7 +516,13 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
                 pendingSeek.current = null;
                 initialSeek.current = null;
               }
-            }} onTimeUpdate={(event) => setPosition(Math.round(event.currentTarget.currentTime * usPerSecond))} />
+            }}
+            onPause={stopRangePreview}
+            onTimeUpdate={(event) => {
+              const player = event.currentTarget;
+              finishRangePreview(player);
+              setPosition(Math.round(player.currentTime * usPerSecond));
+            }} />
           {previewingText && <section className="director-player-text" aria-label="Text beside video">
             {selectedSpeech && <DirectorSpeechTranscript key={selectedSpeech.track.id} contentId={contentId} sources={[selectedSpeech]}
               player={video} seek={seek} onSaved={onTracksSaved} />}
@@ -493,6 +539,9 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
       <Timeline duration={duration} position={position} groups={laneGroups} sources={sources} seek={seek}
         playbackFocus={playbackFocus} shortcutsActive={shortcutsActive}
         shortRange={shortRange} setShortRange={setShortRange} setPoint={setPoint} seekControls={recordingId ? <>
+      <button className="button button--quiet" type="button"
+        disabled={shortRange[0] == null || shortRange[1] == null || shortRange[0] >= shortRange[1]
+          || (duration > 0 && shortRange[1] > duration)} onClick={playRange}>Play In to Out</button>
       <button className="button button--quiet" type="button" onClick={() => seek(0)}>Go to start</button>
       <button className="button button--quiet" type="button" disabled={!canSkip} onClick={() => skip(-1)}>
         Back{canSkip ? ` ${timelineTime(skipUs)}` : ""}

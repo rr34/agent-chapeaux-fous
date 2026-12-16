@@ -1,3 +1,5 @@
+import { libraryTagBriefSchema } from "../library-tag-brief.mjs";
+
 
 const toolDescriptions = Object.freeze({
   "video_content_add": {
@@ -27,6 +29,10 @@ const toolDescriptions = Object.freeze({
   },
   "video_content_create": { "summary": "Create up to 50 ordinary content-library items in one exact group, preserving explicit metadata and using the current UTC time when publication time is absent." },
   "video_content_list": { "summary": "Resolve an active Library group by name or ID and look up all requested sequence numbers in one read, returning exact item IDs and versions plus any missing numbers. Also supports browsing the sequence in pages." },
+  "video_tag_find": { summary: "Look up exact Content Library tags and their structured briefs.",
+    actionClasses: ["READ"], effectClassifications: ["READ-ONLY"] },
+  "video_tag_save": { summary: "Create or update structured Content Library tag briefs in one atomic batch.",
+    actionClasses: ["CREATE", "UPDATE"], effectClassifications: ["MUTATING"] },
   "video_transcript_search": {
     "protocol": "agent-slayer.tool-description",
     "version": 1,
@@ -229,23 +235,25 @@ const libraryClassificationSchema = {
   videoDurationMs: libraryDurationSchema,
   videoDurationOverrideMs: libraryDurationSchema,
 };
-const passageTagSchema = {
+const libraryTagSchema = {
   type: "object", additionalProperties: false,
-  properties: { slug: { type: "string" }, label: { type: "string" }, description: { type: ["string", "null"] } },
+  properties: { slug: { type: "string" }, label: { type: "string" }, description: libraryTagBriefSchema },
 };
 const passageSearchSchema = {
   type: "object", additionalProperties: false,
   properties: {
-    query: { type: "string" }, brief: { ...passageTagSchema, type: ["object", "null"] },
-    source: { ...passageTagSchema, type: ["object", "null"] },
+    query: { type: "string" }, brief: { ...libraryTagSchema, type: ["object", "null"] },
+    source: { ...libraryTagSchema, type: ["object", "null"] },
     terms: { type: "array", items: { type: "string" } },
     unavailableTracks: { type: "integer" }, truncated: { type: "boolean" },
     passages: { type: "array", items: { type: "object", additionalProperties: false, properties: {
       contentId: { type: "integer" }, contentRef: { type: "string" }, title: { type: "string" },
       groupName: { type: "string" }, sequence: { type: ["integer", "null"] }, publishedAtUtc: { type: "string" },
-      videoDurationMs: { type: ["integer", "null"] }, tags: { type: "array", items: passageTagSchema },
+      videoDurationMs: { type: ["integer", "null"] }, tags: { type: "array", items: libraryTagSchema },
       recordingId: { type: "integer" }, trackId: { type: "integer" }, trackRevision: { type: "integer" },
-      startMs: { type: "integer" }, directorPath: { type: "string" },
+      startMs: { type: "integer" }, endMs: { type: ["integer", "null"] },
+      directorPath: { type: "string" }, clipPath: { type: ["string", "null"] },
+      contextClipPath: { type: ["string", "null"], description: "An optional longer playable range including nearby transcript context." },
       excerpt: { type: "string" }, before: { type: "string" }, after: { type: "string" },
       matchedTerms: { type: "array", items: { type: "string" } },
       content_id: { type: "integer" }, content_ref: { type: "string" }, content_title: { type: "string" },
@@ -495,21 +503,58 @@ const nativeToolContracts = Object.freeze({
 
 export function registerVideoScriptTools(
   registry, videoScripts, {
-    videoContent = null, videoContentReconciler = null, libraryPassageSearch = null, onRenderQueued = () => {},
+    videoContent = null, videoContentReconciler = null, libraryPassageSearch = null, organizer = null, onRenderQueued = () => {},
   } = {},
 ) {
   const capabilityRegistry = registry.withCapability?.(
     "video", toolDescriptions, nativeToolContracts,
   ) ?? registry;
+  if (organizer) {
+    const label = { type: "string", minLength: 1, maxLength: 100 };
+    const tagResult = {
+      type: "object", additionalProperties: false, required: ["tags"],
+      properties: { tags: { type: "array", items: libraryTagSchema } },
+    };
+    capabilityRegistry.register({
+      name: "video_tag_find",
+      title: "Find Content Library tags",
+      description: "Find existing Library tags by exact normalized label or slug. Returns each current brief or null for an empty brief. A requested label with no result has no matching tag.",
+      parameters: { type: "object", additionalProperties: false, required: ["labels"],
+        properties: { labels: { type: "array", minItems: 1, maxItems: 50,
+          items: { ...label, maxLength: 255 } } } },
+      outputSchema: tagResult,
+      readResultCollectionPaths: ["/tags"],
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      execute({ labels }) { return { tags: organizer.listContentTags(labels) }; },
+    });
+    capabilityRegistry.register({
+      name: "video_tag_save",
+      title: "Save Content Library tags",
+      description: "Create or update up to 50 tag briefs atomically. Find existing tags first. Supply label and description to create. For an update supply the exact slug, the previously returned description (including null for an empty brief), and the fields to change in description. Omitted fields are preserved. Empty strings and lists clear individual fields; null clears the whole brief. Report saved entries from the tool result.",
+      parameters: { type: "object", additionalProperties: false, required: ["entries"],
+        properties: { entries: { type: "array", minItems: 1, maxItems: 50, items: {
+          anyOf: [
+            { type: "object", additionalProperties: false, required: ["label", "description"],
+              properties: { label, description: libraryTagBriefSchema } },
+            { type: "object", additionalProperties: false, required: ["slug", "previousDescription", "description"],
+              properties: { slug: { ...label, maxLength: 255 }, previousDescription: libraryTagBriefSchema,
+                description: libraryTagBriefSchema } },
+          ],
+        } } } },
+      outputSchema: tagResult,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      execute({ entries }) { return { tags: organizer.saveContentTags(entries) }; },
+    });
+  }
   capabilityRegistry.register({
     name: "video_transcript_search",
     title: "Find timed speech in Library recordings",
-    description: "Search the working text of timed speech tracks across original Library recordings. Supply a query, a match tag, or both. A match tag uses its saved description as a brief and does not require the sources to have that tag. An optional source tag and group ID filter the Library. Returns at most 12 lexical candidates with neighboring excerpts, tag descriptions, group, publication time, and a verified recording-clock start in milliseconds. Compare candidates to the user's intent using their excerpts. A result is a jump point, not a confirmed cut.",
+    description: "Search the working text of timed speech tracks across original Library recordings. Supply a query, a match tag, or both. A match tag uses its saved keywords for retrieval and other fields as evaluation guidance and does not require the sources to have that tag. An optional source tag and group ID filter the Library. Returns at most 12 lexical candidates with neighboring excerpts, tag descriptions, group, publication time, and a verified recording-clock start and end when available. Compare candidates to the user's intent using their excerpts. Present clipPath as the editable preview link. Choose contextClipPath when the neighboring speech adds a needed setup or payoff. Use directorPath when only the start is available.",
     parameters: {
       type: "object", additionalProperties: false,
       properties: {
         query: { type: "string", maxLength: 500 },
-        matchTag: { type: "string", maxLength: 255, description: "Existing tag label or slug whose description defines the desired moment." },
+        matchTag: { type: "string", maxLength: 255, description: "Existing tag label or slug whose keywords drive retrieval and brief describes the desired moment." },
         sourceTag: { type: "string", maxLength: 255, description: "Existing source tag label or slug, for example Livestream." },
         groupId: { type: "integer", minimum: 1 },
       },

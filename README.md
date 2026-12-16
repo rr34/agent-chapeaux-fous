@@ -1635,6 +1635,28 @@ Video production uses `SLAYER_VIDEO_OUTPUT_ROOT`, `SLAYER_TTS_MODEL`,
 `REMOTION_BROWSER_EXECUTABLE` may select an installed Chromium executable.
 `OPENAI_API_KEY` is required when a queued production reaches narration.
 
+### Content Library briefs, clips, and video review
+
+Library tags keep their existing slug and assignments. The description column
+stores a validated JSON brief as LONGTEXT. The fields are `description`,
+`audience`, `hooks`, `payoffs`, `keywords`, and `search_guidance`. Existing
+plain text opens as an overview in the tag editor. The Agent and web editor use
+the same store and stale-write check. Agent updates preserve omitted fields and
+return the saved tags. All changes in an Agent tag batch commit together.
+
+In transcript discovery, a match tag supplies explicit keywords for lexical
+retrieval and a brief for evaluation. A source tag restricts recordings. A
+selected match tag with no searchable keywords reports that condition. Passage
+ranges use aligned recording-clock milliseconds. A preview link carries the
+content ID, recording file ID, and range and opens Director with unsaved In and
+Out marks. **Play In to Out** pauses at Out. A start-only jump remains available
+for evidence without an end.
+
+**Suggest improvements** reviews only the video transcript. The user can
+generate coaching in Director or copy a prompt with the transcript, including
+any generated draft, for another AI. Review suggestions and preview marks
+require no changes to the Library item's saved metadata.
+
 ### Agent Director storytelling
 
 Open a numbered video item in **Manage content**, then choose **Storytelling**

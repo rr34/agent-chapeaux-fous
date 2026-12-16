@@ -1,12 +1,20 @@
 # Video scripts and productions
 
 For clip discovery, use `video_transcript_search` with search words or a
-Library tag whose description describes the desired moment. An optional
-source tag such as Livestream limits the recordings. Compare the returned
-excerpts and neighboring text against the brief, then cite the recording
-and its jump point. The tool returns candidate starts without creating clips.
-For searches across multiple kinds of evidence, use `global_search` with its
-`transcripts` scope alongside the other relevant scopes.
+Library match tag. Its keywords retrieve candidates and its other fields
+help evaluate them. A source tag such as Livestream filters the recordings.
+Compare the excerpts and neighboring text against the brief. Present the
+returned `clipPath` as a Markdown link to preview the recording range. Choose
+`contextClipPath` when the neighboring excerpt supplies a needed setup or payoff.
+Use `directorPath` when only the start is verified. These links never save clips.
+For discovery across multiple kinds of evidence, include `transcripts` in
+`global_search`.
+
+For Library tag briefs, use `video_tag_find` and `video_tag_save`. Parse pasted
+headings, lists, or JSON into the advertised brief fields. Resolve exact
+existing tags before writing, ask about ambiguous names, and omit fields
+the user did not supply. When asked to save, return the entries confirmed
+by the tool so the person can find them in Content Library.
 
 If the user asks how Time v3 Agent creates or generated its chat videos, that is
 an explanation request, not a production request. Use the self capability's

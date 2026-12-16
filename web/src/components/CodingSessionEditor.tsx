@@ -1,3 +1,4 @@
+import { DirectorVideoReview } from "./DirectorVideoReview";
 import { formatDirectorTime, normalizeDirectorTime, parseDirectorTime } from "../director-time";
 import { useCallback, useId, useMemo, useEffect, useRef, useState, type ReactNode } from "react";
 import { uploadDirectorSource } from "../r2-multipart";
@@ -16,7 +17,7 @@ type DirectorFile = {
   byteSize: number | null; durationMs: number | null; sourceOffsetMs: number | null; screenCrop?: boolean; uploadedVideo?: boolean;
   sourceVideoFileId?: number;
 };
-export type DirectorContent = { id: number; title: string; groupName: string; sequence: number | null; primaryFileId: number | null };
+export type DirectorContent = { id: number; title: string; groupName: string; sequence: number | null; primaryFileId: number | null; hasTranscript: boolean };
 const sourceLabels = {
   recording: { name: "Video file (MP4)", button: "Upload video", accept: ".mp4,video/mp4" },
   face: { name: "Face video (MP4)", button: "Upload face video", accept: ".mp4,video/mp4" },
@@ -244,7 +245,7 @@ function DirectorFileDelete({ label, master, onDelete }: { label: string; master
   </section>;
 }
 
-export function CodingSessionEditor({ content, initialPositionMs }: { content: DirectorContent; initialPositionMs?: number }) {
+export function CodingSessionEditor({ content, initialPositionMs, initialEndMs }: { content: DirectorContent; initialPositionMs?: number; initialEndMs?: number }) {
   const [uploadKind, setUploadKind] = useState<SourceUploadKind | null>(null);
   const uploadDialog = useRef<HTMLDialogElement>(null);
   const [mediaUploads, setMediaUploads] = useState<Partial<Record<MediaKind, MediaUpload>>>({});
@@ -617,8 +618,10 @@ export function CodingSessionEditor({ content, initialPositionMs }: { content: D
         </div>;
       })}
     </section>}
+    {(content.hasTranscript || tracks.some(({ kind }) => kind === "speech")) && <DirectorVideoReview contentId={contentId} />}
     <DirectorPlan gpuRunning={gpuRunning} contentId={contentId} recordingId={attachedId} tracks={tracks} files={attachedFiles} exportFiles={exportFiles}
       initialPositionMs={attachedId === content.primaryFileId ? initialPositionMs : undefined}
+      initialEndMs={attachedId === content.primaryFileId ? initialEndMs : undefined}
       keyboardSyncJobs={keyboardSyncJobs} screenOcrJobs={screenOcrJobs} videoActivity={videoActivity}
       sources={{ controls: sourceControls, onUpload: openUpload, actions: sourceActions, search: matches,
         title: (track) => <DirectorTrackTitle endpoint={tracksUrl} track={track}

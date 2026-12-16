@@ -16,7 +16,7 @@ test("passage matching uses current words and maps their starts to the recording
     terms: ["captions", "captionz"], preferredTerms: ["captions"], offsetMs: 5000, durationMs: 20_000,
   });
   assert.deepEqual(passage, {
-    startMs: 5720, matchedTerms: ["captions"], score: 3, excerpt: "captions, preview.",
+    startMs: 5720, endMs: 6500, contextStartMs: 5100, contextEndMs: 6900, matchedTerms: ["captions"], score: 3, excerpt: "captions, preview.",
     before: "The setup.", after: "This is the result.",
   });
   assert.deepEqual(matchedSpeechPassages(segments, {
@@ -35,7 +35,7 @@ test("passage matching searches a repaired sentence across its original timed fr
   assert.equal(match.startMs, 700);
 });
 
-test("Library search returns the chosen tag brief and exact playable starts with the recording identity", () => {
+test("Library search returns the chosen tag brief and exact playable ranges with the recording identity", () => {
   const database = { prepare(sql) {
     if (sql.includes("MATCH(track.original_text")) return { all(query, pattern, groupId, slug, limit) {
       assert.match(query, /captions/u);
@@ -49,7 +49,7 @@ test("Library search returns the chosen tag brief and exact playable starts with
         published_at_utc: "2026-09-01T00:00:00.000Z",
       }];
     } };
-    const brief = { slug: "show-the-result", label: "Show the result", description: "Find captions on the preview" };
+    const brief = { slug: "show-the-result", label: "Show the result", description: JSON.stringify({ description: "Find captions on the preview", keywords: ["captions"], search_guidance: "Look for a demo of typography." }) };
     if (sql.includes("WHERE slug = ? OR label = ?")) return { get(label) {
       return label === "livestream" ? { slug: "livestream", label: "Livestream", description: null } : brief;
     } };
@@ -60,7 +60,11 @@ test("Library search returns the chosen tag brief and exact playable starts with
     organizer: {},
   });
   const result = service.search({ matchTag: "show-the-result", sourceTag: "livestream", groupId: 9, query: "AI captions" });
-  assert.equal(result.brief.description, "Find captions on the preview");
+  assert.equal(result.brief.description.description, "Find captions on the preview");
+  assert.deepEqual(result.brief.description.keywords, ["captions"]);
+  assert.ok(!result.terms.includes("typography"));
+  assert.equal(result.passages[0].clipPath, "#director/75?at=5720&out=6500&source=12");
+  assert.equal(result.passages[0].contextClipPath, "#director/75?at=5100&out=6900&source=12");
   assert.equal(result.passages[0].directorPath, "#director/75?at=5720&source=12");
   assert.equal(result.passages[0].trackRevision, 4);
   assert.deepEqual(result.passages[0].tags, [result.brief]);
@@ -82,4 +86,17 @@ test("AI passage review can select only a supplied recording and timestamp", asy
   });
   assert.equal(unavailable.reviewed, false);
   assert.deepEqual(unavailable.passages, passages);
+});
+
+
+test("a selected tag with only an old overview reports missing keywords before retrieval", () => {
+  const service = new LibraryPassageSearch({
+    directorTracks: { database: { prepare(sql) {
+      assert.match(sql, /FROM content_tags/u);
+      return { get: () => ({ slug: "captions", label: "Captions", description: "Old overview" }) };
+    } } },
+    organizer: {},
+  });
+  assert.throws(() => service.search({ query: "captions", matchTag: "captions" }),
+    { message: "Add searchable keywords to the Library tag “Captions”.", statusCode: 400 });
 });

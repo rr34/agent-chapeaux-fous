@@ -1,7 +1,7 @@
 import { openApplicationDatabase } from "./database-connection.mjs";
 import { legacyPersonDataTablePrefix, personDataTablePrefix } from "./person-isolation.mjs";
 
-export const requiredDatabaseSchemaVersion = 85;
+export const requiredDatabaseSchemaVersion = 86;
 
 export const requiredDatabaseShape = {
   database_meta: ["singleton", "schema_version"],

@@ -80,7 +80,7 @@ const capabilitySummaries = new Map([
   ["database-write", "Write supported native application data; read-only database access is already callable."],
   ["history", "Search prior Agent Slayer conversations."],
   ["email", "Read, draft, send, organize, and clean up email."],
-  ["video", "Create, read, update, and rename content-library groups and items, create source-grounded video scripts and Agent-interface MP4 productions, or add a completed generated video to a sequence."],
+  ["video", "Manage Content Library groups, items, and tag briefs, find timed transcript passages, and create source-grounded video scripts and Agent-interface MP4 productions."],
   ["search", "Search across native data, including Library items and timed speech transcripts, with compact normalized results."],
 ]);
 

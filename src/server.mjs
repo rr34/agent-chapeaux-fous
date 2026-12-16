@@ -8,6 +8,7 @@ import path from "node:path";
 import { directorClipMarkers } from "./director-clip-markers.mjs";
 import { reviewSpeechData } from "./director-speech.mjs";
 import { punctuateDirectorBatch, punctuateSpeech } from "./director-punctuation.mjs";
+import { reviewDirectorVideo, videoReviewTranscript } from "./director-video-review.mjs";
 import { LibraryPassageSearch, reviewLibraryPassages } from "./library-passage-search.mjs";
 import { downloadableKeyboardTrack } from "./director-keyboard-privacy.mjs";
 import { directorActivity, matchKeyboardScreenText } from "./director-cleanup.mjs";
@@ -255,6 +256,7 @@ if (store.status.ready) {
     videoContent,
     videoContentReconciler,
     libraryPassageSearch,
+    organizer,
     onRenderQueued: () => videoRenderWorker?.notify(),
   });
   registerThingsTools(registry, physicalItems);
@@ -1737,14 +1739,14 @@ const server = http.createServer(async (request, response) => {
     }
     if (request.method === "POST" && url.pathname === "/api/content-tags") {
       requireRequestOrigin(request, new URL(config.publicUrl).origin);
-      sendJson(response, 201, { tag: organizer.createContentTag(await readJson(request, 16_384)) });
+      sendJson(response, 201, { tag: organizer.createContentTag(await readJson(request, 512 * 1024)) });
       return;
     }
     const contentTagDescription = /^\/api\/content-tags\/([^/]+)$/u.exec(url.pathname);
     if (request.method === "PATCH" && contentTagDescription) {
       requireRequestOrigin(request, new URL(config.publicUrl).origin);
       const slug = decodeURIComponent(contentTagDescription[1]);
-      sendJson(response, 200, { tag: organizer.updateContentTagDescription(slug, await readJson(request, 16_384)) });
+      sendJson(response, 200, { tag: organizer.updateContentTagDescription(slug, await readJson(request, 512 * 1024)) });
       return;
     }
     if (request.method === "POST" && url.pathname === "/api/content-transcript-search") {
@@ -1904,6 +1906,31 @@ const server = http.createServer(async (request, response) => {
       return;
     }
     const contentMatch = /^\/api\/content-items\/(\d+)$/.exec(url.pathname);
+    const directorReviewMatch = /^\/api\/director\/content\/(\d+)\/review$/u.exec(url.pathname);
+    if (directorReviewMatch && (request.method === "GET" || request.method === "POST")) {
+      if (request.timev3Auth?.person.experience !== "full") {
+        throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
+      }
+      if (request.method === "POST") requireRequestOrigin(request, new URL(config.publicUrl).origin);
+      const content = organizer.directorContent(directorReviewMatch[1]);
+      const transcript = videoReviewTranscript(content, organizer, directorTracks);
+      if (request.method === "GET") {
+        sendJson(response, 200, { transcript });
+        return;
+      }
+      if (!modelTransport.health().ready) {
+        throw Object.assign(new Error("The configured AI model is unavailable. You can still copy the prompt."), { statusCode: 503 });
+      }
+      const rate = identityStore.rateLimit({
+        action: "director_video_review", subject: String(currentPersonId()), maximum: 30, windowSeconds: 3600,
+      });
+      if (!rate.allowed) throw Object.assign(new Error("Video review limit reached."), { statusCode: 429 });
+      const suggestions = await reviewDirectorVideo({
+        contentId: content.id, transcript, transport: modelTransport, model: config.model, ledger,
+      });
+      sendJson(response, 200, { transcript, suggestions });
+      return;
+    }
     const directorContentMatch = /^\/api\/director\/content\/(\d+)$/u.exec(url.pathname);
     if (request.method === "GET" && directorContentMatch) {
       if (request.timev3Auth?.person.experience !== "full") {

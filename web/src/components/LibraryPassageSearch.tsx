@@ -1,10 +1,11 @@
 import { useState, type FormEvent } from "react";
+import { copyText } from "../clipboard";
 import { api } from "../api";
 import { formatDirectorTime } from "../director-time";
 import type { LibraryTag } from "./LibraryTagEditor";
 
 type Passage = {
-  contentId: number; trackId: number; startMs: number; directorPath: string;
+  contentId: number; trackId: number; startMs: number; endMs: number | null; directorPath: string; clipPath: string | null;
   title: string; groupName: string; excerpt: string; reason?: string;
 };
 type SearchResult = {
@@ -16,8 +17,8 @@ type SearchResult = {
   unavailableTracks: number;
 };
 
-export function LibraryPassageSearch({ tags, groupId }: {
-  tags: LibraryTag[]; groupId: number | null;
+export function LibraryPassageSearch({ tags, groupId, groupName }: {
+  tags: LibraryTag[]; groupId: number | null; groupName?: string;
 }) {
   const [query, setQuery] = useState("");
   const [matchTag, setMatchTag] = useState("");
@@ -26,8 +27,35 @@ export function LibraryPassageSearch({ tags, groupId }: {
   const [result, setResult] = useState<SearchResult | null>(null);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState("");
+  const [prompt, setPrompt] = useState<string | null>(null);
+  const [copyStatus, setCopyStatus] = useState("");
   const tag = tags.find(({ slug }) => slug === matchTag);
+  const missingKeywords = tag != null && !tag.description?.keywords?.length;
   const passages = result?.reviewed ? result.matches ?? [] : result?.passages ?? [];
+
+  function makePrompt() {
+    const source = tags.find(({ slug }) => slug === sourceTag);
+    const recordings = source ? `recordings tagged “${source.label}”` : "recordings with any source tag";
+    const objective = tag ? `matches to the tag “${tag.label}”` : "matches to the search words below";
+    const group = groupName ? `the “${groupName}” Library group` : "all Library groups";
+    setPrompt([
+      `Search ${recordings} for ${objective} in ${group}.`,
+      `Search words: ${query.trim() || "none specified"}.`,
+      "",
+      "Use the Content Library transcript search. If a match tag is specified, use its keywords and brief to find and assess candidates. Try related search words when useful. Recommend up to three standalone passages with a short reason to watch. Link each candidate using the returned recording preview with In and Out points. Use the longer context preview if the nearby speech adds a setup or payoff. Use the jump link if only the start is verified. Mention any material search limits.",
+    ].join("\n"));
+    setCopyStatus("");
+  }
+
+  async function copyPrompt() {
+    if (prompt == null) return;
+    try {
+      await copyText(prompt);
+      setCopyStatus("Prompt copied.");
+    } catch {
+      setCopyStatus("Could not copy the prompt. Select and copy the text above.");
+    }
+  }
 
   async function search(event: FormEvent) {
     event.preventDefault();
@@ -57,15 +85,29 @@ export function LibraryPassageSearch({ tags, groupId }: {
         </select></label>
         <label>Search words<input value={query} maxLength={500} disabled={searching} onChange={(event) => setQuery(event.target.value)} /></label>
       </div>
-      {tag?.description && <p>{tag.description}</p>}
+      {tag?.description?.description && <p>{tag.description.description}</p>}
+      {missingKeywords && <p className="inline-error">
+        Add searchable keywords in Edit tag descriptions for {tag.label}.
+      </p>}
       <div className="director-actions">
         <label className="object-editor-check"><input type="checkbox" checked={review} disabled={searching}
           onChange={(event) => setReview(event.target.checked)} />Check matches with AI</label>
-        <button className="button" type="submit" disabled={searching || (!tag && !query.trim())}>
+        <button className="button" type="submit" disabled={searching || missingKeywords || (!tag && !query.trim())}>
           {searching ? "Finding passages…" : "Find passages"}
         </button>
+        {prompt === null && <button className="button button--quiet" type="button" onClick={makePrompt}>AI search prompt</button>}
       </div>
     </form>
+    {prompt !== null && <div className="director-operation">
+      <label className="director-prompt">Edit AI search prompt
+        <textarea rows={7} value={prompt} onChange={(event) => { setPrompt(event.target.value); setCopyStatus(""); }} />
+      </label>
+      <div className="director-actions">
+        <button className="button button--quiet" type="button" disabled={!prompt.trim()} onClick={() => void copyPrompt()}>Copy prompt</button>
+        <button className="button button--quiet" type="button" onClick={() => { setPrompt(null); setCopyStatus(""); }}>Close prompt</button>
+      </div>
+      {copyStatus && <p role="status">{copyStatus}</p>}
+    </div>}
     {searchError && <p className="inline-error" role="alert">{searchError}</p>}
     {result?.reviewError && <p role="status">{result.reviewError}</p>}
     {result?.truncated && <p className="director-status-note">Showing a bounded set of the strongest word matches.</p>}
@@ -75,7 +117,8 @@ export function LibraryPassageSearch({ tags, groupId }: {
     {result && passages.length === 0 && <p role="status">{result.reviewed ? "AI found no strong match." : "No timed passages matched."}</p>}
     {passages.length > 0 && <ol>
       {passages.map((passage) => <li key={`${passage.contentId}:${passage.trackId}:${passage.startMs}`}>
-        <a href={passage.directorPath}>{passage.title} · {formatDirectorTime(passage.startMs)}</a> <small>{passage.groupName}</small>
+        <a href={passage.clipPath ?? passage.directorPath}>{passage.title} · {formatDirectorTime(passage.startMs)}
+          {passage.endMs != null && `–${formatDirectorTime(passage.endMs)}`}</a> <small>{passage.groupName}</small>
         <p>{passage.excerpt}</p>
         {passage.reason && <p>{passage.reason}</p>}
       </li>)}
@@ -83,7 +126,8 @@ export function LibraryPassageSearch({ tags, groupId }: {
     {result?.reviewed && result.passages.length > 0 && <details>
       <summary>Word matches</summary>
       <ul>{result.passages.map((passage) => <li key={`${passage.contentId}:${passage.trackId}:${passage.startMs}`}>
-        <a href={passage.directorPath}>{passage.title} · {formatDirectorTime(passage.startMs)}</a>
+        <a href={passage.clipPath ?? passage.directorPath}>{passage.title} · {formatDirectorTime(passage.startMs)}
+          {passage.endMs != null && `–${formatDirectorTime(passage.endMs)}`}</a>
         <p>{passage.excerpt}</p>
       </li>)}</ul>
     </details>}

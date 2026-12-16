@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { joinSpeechText, speechOriginalWords, speechSegmentText, speechWorkingWord } from "./director-speech.mjs";
 import { groupSpeechPositions } from "./director-speech-passages.mjs";
+import { readLibraryTagBrief } from "./library-tag-brief.mjs";
 import { requestMatchTerms } from "./search/request-matching.mjs";
 
 const trackLimit = 24;
 const passageLimit = 12;
 const perTrackLimit = 4;
 const maxExcerpt = 900;
+const maxContextGapMs = 5000;
 
 function invalid(message, statusCode = 400) {
   return Object.assign(new Error(message), { statusCode });
@@ -22,27 +24,41 @@ export function matchedSpeechPassages(segments, { terms, preferredTerms, offsetM
   });
   const passages = groupSpeechPositions(segments, (segment, word) => working[segment][word]).map(({ positions }) => {
     let startMs = null;
+    let endMs = null;
     const parts = new Map();
     for (const { segment, word } of positions) {
       const source = segments[segment];
       const text = word == null ? speechSegmentText(source) : working[segment][word];
-      if (word != null && source.words[word].endMs + offsetMs <= 0) continue;
-      if (text.trim()) startMs ??= Math.max(0, (word == null ? source.startMs : source.words[word].startMs) + offsetMs);
+      const timing = word == null ? source : source.words[word];
+      const start = timing.startMs + offsetMs;
+      const end = Number.isSafeInteger(timing.endMs) ? timing.endMs + offsetMs : null;
+      if (!Number.isSafeInteger(start) || (end != null && end <= 0)
+        || (durationMs != null && start >= durationMs)) continue;
+      if (text.trim()) {
+        startMs ??= Math.max(0, start);
+        if (Number.isSafeInteger(end)) endMs = Math.max(endMs ?? 0, Math.min(end, durationMs ?? end));
+      }
       parts.set(segment, (parts.get(segment) ?? "") + text);
     }
     if (startMs == null || (durationMs != null && startMs >= durationMs)) return null;
-    return { text: joinSpeechText(parts.values()), startMs };
+    return { text: joinSpeechText(parts.values()), startMs, endMs: endMs > startMs ? endMs : null };
   }).filter(Boolean);
-  const ranked = passages.flatMap(({ text, startMs }, index) => {
+  const ranked = passages.flatMap(({ text, startMs, endMs }, index) => {
     const tokens = new Set(words(text));
     const matchedTerms = terms.filter((term) => tokens.has(term));
     if (!matchedTerms.length) return [];
     const score = matchedTerms.reduce((sum, term) => sum + (preferred.has(term) ? 3 : 1), 0);
+    const previous = passages[index - 1];
+    const next = passages[index + 1];
+    const contextStartMs = previous?.endMs != null && startMs - previous.endMs <= maxContextGapMs
+      ? Math.min(previous.startMs, startMs) : startMs;
+    const contextEndMs = endMs != null && next?.endMs != null && next.startMs - endMs <= maxContextGapMs
+      ? Math.max(next.endMs, endMs) : endMs;
     return [{
-      index, startMs, matchedTerms, score,
+      index, startMs, endMs, contextStartMs, contextEndMs, matchedTerms, score,
       excerpt: text.slice(0, maxExcerpt),
-      before: passages[index - 1]?.text.slice(-250) ?? "",
-      after: passages[index + 1]?.text.slice(0, 250) ?? "",
+      before: previous?.text.slice(-250) ?? "",
+      after: next?.text.slice(0, 250) ?? "",
     }];
   }).sort((left, right) => right.score - left.score || left.startMs - right.startMs);
   const selected = [];
@@ -67,12 +83,14 @@ export class LibraryPassageSearch {
     if (groupId != null && (!Number.isSafeInteger(groupId) || groupId <= 0)) throw invalid("Choose a valid Library group.");
     const database = this.directorTracks.database;
     const findTag = database.prepare("SELECT label, slug, description FROM content_tags WHERE slug = ? OR label = ? ORDER BY slug = ? DESC LIMIT 1");
-    const brief = matchTag.trim() ? findTag.get(matchTag.trim(), matchTag.trim(), matchTag.trim()) : null;
-    const source = sourceTag.trim() ? findTag.get(sourceTag.trim(), sourceTag.trim(), sourceTag.trim()) : null;
+    const readTag = (row) => row ? { ...row, description: readLibraryTagBrief(row.description) } : null;
+    const brief = matchTag.trim() ? readTag(findTag.get(matchTag.trim(), matchTag.trim(), matchTag.trim())) : null;
+    const source = sourceTag.trim() ? readTag(findTag.get(sourceTag.trim(), sourceTag.trim(), sourceTag.trim())) : null;
     if ((matchTag.trim() && !brief) || (sourceTag.trim() && !source)) throw invalid("A selected Library tag was not found.", 404);
     const preferredTerms = requestMatchTerms(query);
-    const terms = [...new Set([...preferredTerms, ...requestMatchTerms(brief?.label), ...requestMatchTerms(brief?.description)])]
-      .filter((term) => term.length >= 2);
+    const keywords = (brief?.description?.keywords ?? []).flatMap(words).filter((term) => term.length >= 2);
+    if (brief && !keywords.length) throw invalid(`Add searchable keywords to the Library tag “${brief.label}”.`);
+    const terms = [...new Set([...preferredTerms, ...keywords])].filter((term) => term.length >= 2);
     if (!terms.length) throw invalid("Choose a match tag or enter search words.");
     const filters = [];
     const values = [];
@@ -152,12 +170,16 @@ export class LibraryPassageSearch {
       seen.add(key);
       return true;
     });
-    for (const { score, ...passage } of distinct.slice(0, passageLimit)) {
-      if (!tagsByContent.has(passage.contentId)) tagsByContent.set(passage.contentId, readTags.all(passage.contentId));
+    for (const { score, contextStartMs, contextEndMs, ...passage } of distinct.slice(0, passageLimit)) {
+      const path = (start, end) => `#director/${passage.contentId}?at=${start}${end == null ? "" : `&out=${end}`}&source=${passage.recordingId}`;
+      const hasContext = contextEndMs != null && (contextStartMs < passage.startMs || contextEndMs > passage.endMs);
+      if (!tagsByContent.has(passage.contentId)) tagsByContent.set(passage.contentId, readTags.all(passage.contentId).map(readTag));
       passages.push({
         ...passage, tags: tagsByContent.get(passage.contentId),
         contentRef: `agent-slayer://content-items/${passage.contentId}`,
-        directorPath: `#director/${passage.contentId}?at=${passage.startMs}&source=${passage.recordingId}`,
+        directorPath: path(passage.startMs, null),
+        clipPath: passage.endMs == null ? null : path(passage.startMs, passage.endMs),
+        contextClipPath: hasContext ? path(contextStartMs, contextEndMs) : null,
       });
     }
     return { query: query.trim(), brief: brief ?? null, source: source ?? null, terms, passages,

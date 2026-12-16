@@ -16,6 +16,21 @@
 --   <schema and data SQL>
 --   -- end migration 0032
 
+-- migration 0086: structured-library-tag-briefs
+-- writer downtime: required while widening the Library tag description column.
+-- locking: the table alteration can rebuild the tag table and takes a metadata lock.
+-- recovery: rerun this replayable alteration with writers stopped.
+
+ALTER TABLE p_content_tags
+  MODIFY COLUMN description LONGTEXT NULL
+    COMMENT 'Library tag brief stored as JSON text with description, audience, hooks, payoffs, keywords and search_guidance. Older plain text is read as an overview.';
+
+CREATE OR REPLACE ALGORITHM=MERGE SQL SECURITY INVOKER VIEW content_tags AS
+SELECT tag_id, slug, label, created_at_utc, description FROM p_content_tags
+WHERE person_id = timev3_current_person_id() WITH CASCADED CHECK OPTION;
+
+-- end migration 0086
+
 -- migration 0085: director-storytelling
 -- writer downtime: not required. Creates isolated tables, scoped views and insert triggers.
 -- locking: creation takes brief metadata locks on referenced media and Library tables.

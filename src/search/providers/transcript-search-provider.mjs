@@ -28,7 +28,9 @@ export class TranscriptSearchProvider {
           track_id: passage.trackId,
           track_revision: passage.trackRevision,
           passage_start_ms: passage.startMs,
+          passage_end_ms: passage.endMs,
           director_path: passage.directorPath,
+          clip_path: passage.clipPath,
         },
       };
     });

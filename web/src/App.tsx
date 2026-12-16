@@ -2319,7 +2319,8 @@ function LibraryScreen({ selectedTag, openDirector }: { selectedTag: string; ope
       </div>} />
     {tagEditor && <LibraryTagEditor mode={tagEditor} tags={tagOptions} selectedTag={selectedTag}
       onTagsChanged={reloadTags} onClose={() => setTagEditor(null)} />}
-    <LibraryPassageSearch tags={tagOptions} groupId={selectedGroupId === "all" ? null : Number(selectedGroupId)} />
+    <LibraryPassageSearch tags={tagOptions} groupId={selectedGroupId === "all" ? null : Number(selectedGroupId)}
+      groupName={libraryGroupOptions.find(({ value }) => value === selectedGroupId)?.label} />
     <div className="director-actions">
       <label>Video length<select aria-label="Video length" value={videoLength} onChange={(event) => setVideoLength(event.target.value as LibraryVideoLength)}>
         <option value="all">All lengths</option>
@@ -2852,7 +2853,15 @@ function DailyPaperRoute() {
 }
 
 function directorRoute(view: string) {
-  return /^director(?:\/([1-9]\d*)(?:\?at=(\d+)&source=([1-9]\d*))?)?$/u.exec(view);
+  const route = /^director(?:\/(?<contentId>[1-9]\d*)(?:\?at=(?<start>\d+)(?:&out=(?<end>\d+))?&source=(?<source>[1-9]\d*))?)?$/u.exec(view);
+  if (!route?.groups) return null;
+  const { contentId, start, end, source } = route.groups;
+  const startMs = start == null ? undefined : Number(start);
+  const endMs = end == null ? undefined : Number(end);
+  const sourceId = source == null ? undefined : Number(source);
+  if ([startMs, endMs, sourceId].some((value) => value != null && !Number.isSafeInteger(value))
+    || (endMs != null && (startMs == null || endMs <= startMs))) return null;
+  return { contentId, startMs, endMs, sourceId };
 }
 
 function libraryRoute(view: string) {
@@ -2866,7 +2875,7 @@ function workspaceView() {
   return directorRoute(view) || libraryRoute(view) !== null || navigation.some(([id]) => id === view) ? view : "agent";
 }
 
-function DirectorScreen({ contentId, startMs, sourceId }: { contentId?: string; startMs?: number; sourceId?: number }) {
+function DirectorScreen({ contentId, startMs, endMs, sourceId }: { contentId?: string; startMs?: number; endMs?: number; sourceId?: number }) {
   const { data, error, loading, reload } = useApi<{ content: DirectorContent }>(
     contentId ? `/api/director/content/${contentId}` : null,
   );
@@ -2883,7 +2892,8 @@ function DirectorScreen({ contentId, startMs, sourceId }: { contentId?: string; 
     {content && sourceId != null && sourceId !== content.primaryFileId &&
       <p className="inline-error" role="alert">The source recording changed. Search again for the passage.</p>}
     {content && <CodingSessionEditor key={content.id} content={content}
-      initialPositionMs={sourceId === content.primaryFileId && Number.isSafeInteger(startMs) ? startMs : undefined} />}
+      initialPositionMs={sourceId === content.primaryFileId ? startMs : undefined}
+      initialEndMs={sourceId === content.primaryFileId ? endMs : undefined} />}
     {!contentId && library.data && <section className="coding-session-list">
       <h2>Choose a video</h2>
       {libraryVideos.length ? <ul>{libraryVideos.map((item) => <li key={item.id}>
@@ -3038,8 +3048,7 @@ function Workspace() {
   else if (view === "journal") screen = <JournalScreen />;
   else if (view === "account") screen = <AccountScreen usage={<UsageScreen />} />;
   else if (libraryTag !== null) screen = <LibraryScreen selectedTag={libraryTag} openDirector={(id) => go(id === undefined ? "director" : `director/${id}`)} />;
-  else if (director) screen = <DirectorScreen key={view} contentId={director[1]}
-    startMs={director[2] == null ? undefined : Number(director[2])} sourceId={director[3] == null ? undefined : Number(director[3])} />;
+  else if (director) screen = <DirectorScreen key={view} {...director} />;
   else if (view === "files") screen = <FilesScreen />;
   else if (view === "music") screen = <MusicScreen player={musicPlayer} />;
   else if (view === "correspondence") screen = <CorrespondenceScreen />;

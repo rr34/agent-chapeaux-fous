@@ -4,7 +4,7 @@
   "version": 1,
   "id": "video",
   "title": "Video scripts and productions",
-  "summary": "Owns the content Library, including lookup by named group and exact sequence numbers, tag changes, other item and group edits, and grounded video scripts and Agent-interface MP4 productions.",
+  "summary": "Owns the content Library, including lookup by named group and exact sequence numbers, tag assignments and briefs, timed transcript discovery, other item and group edits, and grounded video scripts and Agent-interface MP4 productions.",
   "aliases": [
     "video",
     "video script",
@@ -13,6 +13,11 @@
     "content sequence",
     "video sequence numbers",
     "tag library items",
+    "library tags",
+    "tag brief",
+    "tag briefs",
+    "tag description",
+    "tag descriptions",
     "content library",
     "video series",
     "external videos",
@@ -35,6 +40,7 @@
     "video_script_get",
     "video_content_list",
     "video_transcript_search",
+    "video_tag_find",
     "show_registry_find"
   ],
   "resources": [

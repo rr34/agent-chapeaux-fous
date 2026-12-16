@@ -311,3 +311,31 @@ test("content creation tools publish compact identified mutation results", async
     "arguments.updates[0].contentUrl must be string",
   );
 });
+
+test("ordinary Library tag tools expose structured briefs and save pasted entries as one batch", async () => {
+  const previousDescription = { description: "Legacy overview" };
+  const entries = [
+    { slug: "captions", previousDescription, description: { keywords: ["closed caption"], search_guidance: "Find a live demo." } },
+    { label: "Speech", description: { hooks: ["What makes this clear?"], payoffs: ["A concise example."] } },
+  ];
+  const tags = [
+    { slug: "captions", label: "Captions", description: { ...previousDescription, ...entries[0].description } },
+    { slug: "speech", label: "Speech", description: entries[1].description },
+  ];
+  const registry = registerNativeCapabilities(new ToolRegistry());
+  registerVideoScriptTools(registry, {}, {
+    organizer: {
+      listContentTags(labels) {
+        assert.deepEqual(labels, ["Captions", "Speech"]);
+        return [{ ...tags[0], description: previousDescription }];
+      },
+      saveContentTags(input) {
+        assert.deepEqual(input, entries);
+        return tags;
+      },
+    },
+  });
+  assert.deepEqual((await registry.execute("video_tag_find", { labels: ["Captions", "Speech"] })).tags,
+    [{ ...tags[0], description: previousDescription }]);
+  assert.deepEqual((await registry.execute("video_tag_save", { entries })).tags, tags);
+});
