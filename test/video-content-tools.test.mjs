@@ -341,3 +341,27 @@ test("ordinary Library tag tools expose structured briefs and save pasted entrie
     [{ ...tags[0], description: previousDescription }]);
   assert.deepEqual((await registry.execute("video_tag_save", { entries })).tags, tags);
 });
+
+test("transcript search can refine a prior hit using the bound Library item ID and recording time", async () => {
+  const input = { query: "both layouts", content_id: 75, after_ms: 720_000 };
+  const registry = registerNativeCapabilities(new ToolRegistry());
+  registerVideoScriptTools(registry, {}, {
+    libraryPassageSearch: { search(args) {
+      assert.equal(args.query, input.query);
+      assert.equal(args.content_id, input.content_id);
+      assert.equal(args.after_ms, input.after_ms);
+      return {
+        passages: [{
+          contentId: 75, contentRef: "agent-slayer://content-items/75", title: "Captions", recordingId: 12, startMs: 2_820_000,
+          clipPath: "#director/75?at=2820000&out=2823000&source=12",
+        }],
+      };
+    } },
+  });
+  const definition = registry.toolDefinitions().find(({ name }) => name === "video_transcript_search");
+  assert.ok(definition.metadata["agent-slayer/object-input-bindings"].bindings.some(({ path, objectType }) =>
+    path === "/content_id" && objectType === "video.content_item"));
+  const result = await registry.execute("video_transcript_search", input);
+  assert.equal(result.passages[0].content_id, 75);
+  assert.equal(result.passages[0].clipPath, "#director/75?at=2820000&out=2823000&source=12");
+});

@@ -3,11 +3,26 @@
 For clip discovery, use `video_transcript_search` with search words or a
 Library match tag. Its keywords retrieve candidates and its other fields
 help evaluate them. A source tag such as Livestream filters the recordings.
-Compare the excerpts and neighboring text against the brief. Evaluate each
-hook and payoff as a pair, checking that the payoff fulfills that hook. Present the
-returned `clipPath` as a Markdown link to preview the recording range. Choose
-`contextClipPath` when the neighboring excerpt supplies a needed setup or payoff.
-Use `directorPath` when only the start is verified. These links never save clips.
+Compare the excerpts and neighboring text against the brief. A payoff must
+fulfill the promise or answer the question in its hook. If a strong hook's
+payoff is missing nearby, run a bounded follow-up search with the hit's
+`content_id` and `after_ms` set to the hook's `startMs`. Search for distinctive
+terms from the expected answer or demonstration. Keep the requested source
+scope, and compare the returned `recordingId` before pairing two passages.
+A later mention of the topic alone is insufficient evidence of a payoff.
+
+Return one suggestion for a verified pair. Use one returned `clipPath` or
+`contextClipPath` when it covers both parts. When the parts are separated,
+give each its own Markdown preview link, labeled Hook and Payoff with its
+timestamp. Use `directorPath` when only a start is verified. Say when the
+payoff remains unverified.
+
+A passage may match several Library tag briefs. Read named comparison briefs
+with `video_tag_find` and consider relevant briefs returned with the passage.
+If asked to discover passages for several distinct tags, search each as its
+own match tag and combine duplicate suggestions. Attached tags describe the
+whole recording. For each proposed match, cite evidence from the passage or
+pair itself. Return suggested matches and preview links as read-only results.
 For discovery across multiple kinds of evidence, include `transcripts` in
 `global_search`.
 

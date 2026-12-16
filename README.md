@@ -1651,7 +1651,11 @@ selected match tag with no searchable keywords reports that condition. Passage
 ranges use aligned recording-clock milliseconds. A preview link carries the
 content ID, recording file ID, and range and opens Director with unsaved In and
 Out marks. **Play In to Out** pauses at Out. A start-only jump remains available
-for evidence without an end.
+for evidence without an end. The Agent can narrow a follow-up search to the
+same content ID and look after the hook's recording time. A verified hook and
+payoff can share one preview or carry separate links when they are far apart.
+One suggestion can cite multiple matching tag briefs. These matches are
+descriptive and previewing them leaves the recording's assignments intact.
 
 **Suggest improvements** reviews only the video transcript. The user can
 generate coaching in Director or copy a prompt with the transcript, including

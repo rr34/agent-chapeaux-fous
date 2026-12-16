@@ -21,8 +21,8 @@ terms from a saved tag’s keywords and `source_tag` or `group_id` to limit
 the recordings. Evaluate the excerpts against the objective and present
 `actionRef.clip_path` as the preview when available, or
 `actionRef.director_path` to jump to the start of a match. Use
-`video_transcript_search` for a tag-only search or for neighboring excerpts
-and full tag descriptions.
+`video_transcript_search` for a tag-only search, neighboring excerpts, full
+tag briefs, or a follow-up inside one exact recording.
 
 Global results are compact discovery references. After identifying a result,
 use the domain-specific capability for rich filters, complete native fields, or

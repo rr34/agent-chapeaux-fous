@@ -36,7 +36,7 @@ const toolDescriptions = Object.freeze({
   "video_transcript_search": {
     "protocol": "agent-slayer.tool-description",
     "version": 1,
-    "summary": "Find bounded timestamped speech passages across Library recordings using search words and a saved tag description.",
+    "summary": "Find timed speech across Library recordings or refine a search within one exact recording.",
     "actionClasses": ["READ"],
     "effectClassifications": ["READ-ONLY"]
   },
@@ -549,7 +549,7 @@ export function registerVideoScriptTools(
   capabilityRegistry.register({
     name: "video_transcript_search",
     title: "Find timed speech in Library recordings",
-    description: "Search the working text of timed speech tracks across original Library recordings. Supply a query, a match tag, or both. A match tag uses its saved keywords for retrieval and other fields as evaluation guidance and does not require the sources to have that tag. An optional source tag and group ID filter the Library. Returns at most 12 lexical candidates with neighboring excerpts, tag descriptions, group, publication time, and a verified recording-clock start and end when available. Compare candidates to the user's intent using their excerpts. Present clipPath as the editable preview link. Choose contextClipPath when the neighboring speech adds a needed setup or payoff. Use directorPath when only the start is available.",
+    description: "Search the working text of timed speech tracks across original Library recordings. Supply a query, a match tag, or both. A match tag uses its saved keywords for retrieval and other fields as evaluation guidance and does not require the sources to have that tag. An optional source tag and group ID filter the Library. To look for a later payoff, search again by content_id from the hook result and use after_ms with its recording-clock start. Confirm the recordingId matches before pairing results. Returns at most 12 lexical candidates with neighboring excerpts, tag descriptions, group, publication time, and a verified recording-clock start and end when available. Compare candidates to the user's intent using their excerpts. Present clipPath as the editable preview link. Choose contextClipPath when the neighboring speech adds a needed setup or payoff. Use directorPath when only the start is available.",
     parameters: {
       type: "object", additionalProperties: false,
       properties: {
@@ -557,6 +557,10 @@ export function registerVideoScriptTools(
         matchTag: { type: "string", maxLength: 255, description: "Existing tag label or slug whose keywords drive retrieval and brief describes the desired moment." },
         sourceTag: { type: "string", maxLength: 255, description: "Existing source tag label or slug, for example Livestream." },
         groupId: { type: "integer", minimum: 1 },
+        content_id: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER,
+          description: "Exact Library content item ID from a prior result. Limits this search to that recording." },
+        after_ms: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER,
+          description: "With content_id, return passages starting strictly after this recording-clock millisecond." },
       },
     },
     outputSchema: passageSearchSchema,

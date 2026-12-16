@@ -16,7 +16,7 @@ function invalid(message, statusCode = 400) {
 
 const words = (text) => text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 
-export function matchedSpeechPassages(segments, { terms, preferredTerms, offsetMs, durationMs, limit = perTrackLimit }) {
+export function matchedSpeechPassages(segments, { terms, preferredTerms, offsetMs, durationMs, afterMs = null, limit = perTrackLimit }) {
   const preferred = new Set(preferredTerms);
   const working = segments.map((segment) => {
     const originals = speechOriginalWords(segment);
@@ -44,6 +44,7 @@ export function matchedSpeechPassages(segments, { terms, preferredTerms, offsetM
     return { text: joinSpeechText(parts.values()), startMs, endMs: endMs > startMs ? endMs : null };
   }).filter(Boolean);
   const ranked = passages.flatMap(({ text, startMs, endMs }, index) => {
+    if (afterMs != null && startMs <= afterMs) return [];
     const tokens = new Set(words(text));
     const matchedTerms = terms.filter((term) => tokens.has(term));
     if (!matchedTerms.length) return [];
@@ -76,11 +77,17 @@ export class LibraryPassageSearch {
     this.organizer = organizer;
   }
 
-  search({ query = "", matchTag = "", sourceTag = "", groupId = null } = {}) {
+  search({ query = "", matchTag = "", sourceTag = "", groupId = null, content_id: contentId = null, after_ms: afterMs = null } = {}) {
     for (const [value, maximum] of [[query, 500], [matchTag, 255], [sourceTag, 255]]) {
       if (typeof value !== "string" || value.length > maximum) throw invalid("Enter valid tags and up to 500 characters of search terms.");
     }
     if (groupId != null && (!Number.isSafeInteger(groupId) || groupId <= 0)) throw invalid("Choose a valid Library group.");
+    if (contentId != null && (!Number.isSafeInteger(contentId) || contentId <= 0)) {
+      throw invalid("Choose a valid Library recording ID.");
+    }
+    if (afterMs != null && (contentId == null || !Number.isSafeInteger(afterMs) || afterMs < 0)) {
+      throw invalid("A starting time requires one exact Library recording and a nonnegative millisecond offset.");
+    }
     const database = this.directorTracks.database;
     const findTag = database.prepare("SELECT label, slug, description FROM content_tags WHERE slug = ? OR label = ? ORDER BY slug = ? DESC LIMIT 1");
     const readTag = (row) => row ? { ...row, description: readLibraryTagBrief(row.description) } : null;
@@ -94,6 +101,10 @@ export class LibraryPassageSearch {
     if (!terms.length) throw invalid("Choose a match tag or enter search words.");
     const filters = [];
     const values = [];
+    if (contentId != null) {
+      filters.push("AND item.content_id = ?");
+      values.push(contentId);
+    }
     if (groupId != null) {
       filters.push("AND item.content_group_id = ?");
       values.push(groupId);
@@ -146,7 +157,7 @@ export class LibraryPassageSearch {
         continue;
       }
       const matches = matchedSpeechPassages(track.data.segments, {
-        terms, preferredTerms, offsetMs, durationMs, limit: perTrackLimit + 1,
+        terms, preferredTerms, offsetMs, durationMs, afterMs, limit: perTrackLimit + 1,
       });
       truncated ||= matches.length > perTrackLimit;
       for (const passage of matches.slice(0, perTrackLimit)) results.push({

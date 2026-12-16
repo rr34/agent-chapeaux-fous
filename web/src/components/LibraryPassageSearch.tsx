@@ -41,8 +41,11 @@ export function LibraryPassageSearch({ tags, groupId, groupName }: {
     setPrompt([
       `Search ${recordings} for ${objective} in ${group}.`,
       `Search words: ${query.trim() || "none specified"}.`,
+      "Also consider these match tags: none specified.",
       "",
-      "Use the Content Library transcript search. If a match tag is specified, use its keywords and brief to find and assess candidates. Evaluate each hook and payoff as one pair and check whether the payoff fulfills that hook. Try related search words when useful. Recommend up to three standalone passages with a short reason to watch. Link each candidate using the returned recording preview with In and Out points. Use the longer context preview if the nearby speech adds a setup or payoff. Use the jump link if only the start is verified. Mention any material search limits.",
+      "Use Content Library transcript search. Use each match tag’s keywords for retrieval and its brief to judge the evidence. Try related search words when useful.",
+      "A payoff must fulfill its hook. If the answer or demonstration is missing nearby, look for it later in the same recording. Give a separated hook and payoff one suggestion with two labeled preview links. Say when a payoff could not be verified.",
+      "Recommend up to three suggestions with a short reason to watch. Use the returned preview links with In and Out points, or a jump link when only the start is verified. If one suggestion fits several tag briefs, list it once and briefly explain each fit. Mention any material search limits.",
     ].join("\n"));
     setCopyStatus("");
   }

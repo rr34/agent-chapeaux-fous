@@ -71,6 +71,44 @@ test("Library search returns the chosen tag brief and exact playable ranges with
   assert.deepEqual(result.passages[0].tags, [result.brief]);
 });
 
+test("a follow-up searches the exact Library recording after the hook before ranking candidates", () => {
+  const minute = 60_000;
+  const timed = (startMs, text) => ({ startMs, endMs: startMs + 3000, text, words: [] });
+  const transcript = [
+    ...Array.from({ length: 5 }, (_, index) => [
+      timed((1 + 2 * index) * minute, "Caption resize appears again."),
+      timed((2 + 2 * index) * minute, "Keep going."),
+    ]).flat(),
+    timed(12 * minute, "Why does the caption resize?"),
+    timed(47 * minute, "The caption now fits both layouts."),
+  ];
+  const database = { prepare(sql) {
+    if (sql.includes("MATCH(track.original_text")) return { all(query, contentId, limit) {
+      assert.match(sql, /AND item\.content_id = \?/u);
+      assert.equal(query, "caption resize");
+      assert.equal(contentId, 75);
+      assert.equal(limit, 25);
+      return [{
+        content_id: 75, recording_id: 12, track_id: 52, title: "Caption walkthrough",
+        recording_duration_ms: 60 * minute, group_name: "Time v3",
+      }];
+    } };
+    return { all() { return []; } };
+  } };
+  const service = new LibraryPassageSearch({
+    directorTracks: { database, read: (contentId, trackId) => {
+      assert.deepEqual([contentId, trackId], [75, 52]);
+      return { revision: 4, data: { recording: { fileId: 12, audioStartMs: 0 }, segments: transcript } };
+    } },
+    organizer: {},
+  });
+  const result = service.search({ content_id: 75, after_ms: 12 * minute, query: "caption resize" });
+  assert.deepEqual(result.passages.map(({ clipPath }) => clipPath), ["#director/75?at=2820000&out=2823000&source=12"]);
+  assert.equal(result.truncated, false);
+  assert.throws(() => service.search({ after_ms: 0, query: "caption" }), { statusCode: 400 });
+  assert.throws(() => service.search({ content_id: "75", query: "caption" }), { statusCode: 400 });
+});
+
 test("AI passage review can select only a supplied recording and timestamp", async () => {
   const passages = [{ startMs: 2000, excerpt: "First", before: "", after: "" },
     { startMs: 8000, excerpt: "Second", before: "", after: "" }];
