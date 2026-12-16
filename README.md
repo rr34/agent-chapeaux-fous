@@ -1641,9 +1641,11 @@ Edit tag changes the display name and brief. Renaming preserves the slug and
 assignments, and the new name resolves to the same tag. The description column
 stores a validated JSON brief as LONGTEXT. The fields are `description`,
 `audience`, `hook_payoff_pairs`, `keywords`, and `search_guidance`. Each pair
-contains a `hook` and the `payoff` that fulfills it. Existing plain text opens
+contains a `hook` and a `payoff` intended to fulfill it. Existing plain text opens
 as an overview in the tag editor. The Agent and web editor use the same store and stale-write check. Agent updates preserve omitted fields and
 return the saved tags. All changes in an Agent tag batch commit together.
+Library tags can be selected from the Agent’s `@` picker by label or numeric
+ID. A transcript prompt can reference an exact tag with `@ID` or `[@ID]`.
 
 In transcript discovery, a match tag supplies explicit keywords for lexical
 retrieval and a brief for evaluation. A source tag restricts recordings. A
@@ -1652,8 +1654,9 @@ ranges use aligned recording-clock milliseconds. A preview link carries the
 content ID, recording file ID, and range and opens Director with unsaved In and
 Out marks. **Play In to Out** pauses at Out. A start-only jump remains available
 for evidence without an end. The Agent can narrow a follow-up search to the
-same content ID and look after the hook's recording time. A verified hook and
-payoff can share one preview or carry separate links when they are far apart.
+same content ID and look after the hook's recording time. Coaching can cite a
+full payoff, a partial payoff, or a useful hook with no payoff found. A
+grounded pair can share one preview or carry separate links when far apart.
 One suggestion can cite multiple matching tag briefs. These matches are
 descriptive and previewing them leaves the recording's assignments intact.
 

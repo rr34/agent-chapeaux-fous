@@ -45,6 +45,7 @@ function nativeRegistry() {
     selectedInteractionContext: () => ({ data: { sources: [] }, text: "" }),
   }, {
     videoContent: { list: () => null, add: () => null, listGroups: () => [] },
+    organizer: {},
   });
   registerThingsTools(registry, {
     listGroups: () => [], list: () => [], createGroup: () => null,

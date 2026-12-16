@@ -14,6 +14,7 @@ const objectTypeNames: Record<string, { singular: string; plural: string }> = {
   "todos.personal_task": { singular: "to-do", plural: "to-dos" },
   "todos.todo_group": { singular: "to-do group", plural: "to-do groups" },
   "video.content_group": { singular: "library group", plural: "library groups" },
+  "video.content_tag": { singular: "library tag", plural: "library tags" },
   "video.content_item": { singular: "library item", plural: "library items" },
   "video.script": { singular: "video script", plural: "video scripts" },
 };

@@ -237,7 +237,10 @@ const libraryClassificationSchema = {
 };
 const libraryTagSchema = {
   type: "object", additionalProperties: false,
-  properties: { slug: { type: "string" }, label: { type: "string" }, description: libraryTagBriefSchema },
+  properties: {
+    tag_id: { type: "integer" }, tag_ref: { type: "string" },
+    slug: { type: "string" }, label: { type: "string" }, description: libraryTagBriefSchema,
+  },
 };
 const passageSearchSchema = {
   type: "object", additionalProperties: false,
@@ -498,7 +501,11 @@ const nativeToolContracts = Object.freeze({
     objectTypes: ["video.content_group", "video.content_item"],
     allowUnboundInputs: true,
   },
-  video_transcript_search: { objectTypes: ["video.content_item"], allowUnboundInputs: true },
+  video_tag_find: { objectTypes: ["video.content_tag"], allowUnboundInputs: true },
+  video_transcript_search: {
+    objectTypes: ["video.content_item", "video.content_tag"], allowUnboundInputs: true,
+    inputRoles: { "/match_tag_id": "match_tag", "/source_tag_id": "source_tag" },
+  },
 });
 
 export function registerVideoScriptTools(
@@ -518,14 +525,18 @@ export function registerVideoScriptTools(
     capabilityRegistry.register({
       name: "video_tag_find",
       title: "Find Content Library tags",
-      description: "Find existing Library tags by exact normalized label or slug. Returns each current brief or null for an empty brief. A requested label with no result has no matching tag.",
-      parameters: { type: "object", additionalProperties: false, required: ["labels"],
-        properties: { labels: { type: "array", minItems: 1, maxItems: 50,
-          items: { ...label, maxLength: 255 } } } },
+      description: "Find existing Library tags by exact ID, normalized label, or slug. Supply tag_ids for selected tags or literal @ID references. Returns each current brief or null for an empty brief.",
+      parameters: { type: "object", additionalProperties: false,
+        anyOf: [{ required: ["labels"] }, { required: ["tag_ids"] }],
+        properties: {
+          labels: { type: "array", minItems: 1, maxItems: 50, items: { ...label, maxLength: 255 } },
+          tag_ids: { type: "array", minItems: 1, maxItems: 50,
+            items: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER } },
+        } },
       outputSchema: tagResult,
       readResultCollectionPaths: ["/tags"],
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      execute({ labels }) { return { tags: organizer.listContentTags(labels) }; },
+      execute({ labels, tag_ids }) { return { tags: organizer.listContentTags(labels, tag_ids) }; },
     });
     capabilityRegistry.register({
       name: "video_tag_save",
@@ -554,8 +565,12 @@ export function registerVideoScriptTools(
       type: "object", additionalProperties: false,
       properties: {
         query: { type: "string", maxLength: 500 },
-        matchTag: { type: "string", maxLength: 255, description: "Existing tag label or slug whose keywords drive retrieval and brief describes the desired moment." },
-        sourceTag: { type: "string", maxLength: 255, description: "Existing source tag label or slug, for example Livestream." },
+        matchTag: { type: "string", maxLength: 255, description: "Match tag label, slug, or @ID. For a bound tag, use match_tag_id instead." },
+        sourceTag: { type: "string", maxLength: 255, description: "Source tag label, slug, or @ID. For a bound tag, use source_tag_id instead." },
+        match_tag_id: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER,
+          description: "Exact ID of the tag whose keywords and brief describe the desired moment." },
+        source_tag_id: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER,
+          description: "Exact ID of the tag that recordings must carry." },
         groupId: { type: "integer", minimum: 1 },
         content_id: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER,
           description: "Exact Library content item ID from a prior result. Limits this search to that recording." },

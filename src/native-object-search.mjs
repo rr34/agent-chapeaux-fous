@@ -56,6 +56,7 @@ const exactCandidateReads = Object.freeze({
   profile_fact: { display: "fact_text", where: "1 = 1", fields: ["fact_type", "fact_status", "updated_at_utc"] },
   correspondence: { display: "COALESCE(subject, CONCAT(medium, ' ', direction))", where: "1 = 1", fields: ["medium", "direction", "occurred_at_utc"] },
   video_script: { display: "title", where: "1 = 1", fields: ["status", "version", "updated_at_utc"] },
+  content_tag: { display: "label", where: "1 = 1", fields: ["slug"] },
   content_group: { display: "name", where: "1 = 1", fields: ["sort_position", "uses_sequence", "updated_at_utc"] },
   content_item: { display: "title", where: "1 = 1", fields: ["content_group_id", "sequence", "content_status", "updated_at_utc", "created_at_utc"] },
 });
@@ -181,6 +182,12 @@ function selectedSearchTypes(domainTypes) {
   return selected;
 }
 
+function exactContentTagId(query) {
+  const text = String(query ?? "").trim();
+  const id = Number(text);
+  return /^[1-9]\d*$/u.test(text) && Number.isSafeInteger(id) ? id : null;
+}
+
 function mentionedPositiveIntegers(query, maximum = 20) {
   const values = String(query ?? "").match(/\b[1-9]\d*\b/gu) ?? [];
   return [...new Set(values.map(Number).filter(Number.isSafeInteger))].slice(0, maximum);
@@ -218,7 +225,7 @@ function readCandidates(database, tokens, selectedTypes = null, query = "", tole
   const candidates = [];
   const fragments = tolerateNameTypos ? nameFragments(tokens) : [];
   const read = (type, select, from, baseWhere, fields, extras = [], order = "id DESC") => {
-    if (selectedTypes && !selectedTypes.has(type)) return;
+    if (!tokens.length || (selectedTypes && !selectedTypes.has(type))) return;
     const match = matchWhere(tokens, fields, extras);
     const nameField = typoSearchFields[type];
     const fuzzy = nameField && fragments.length ? matchWhere(fragments, [nameField]) : null;
@@ -259,7 +266,7 @@ function readCandidates(database, tokens, selectedTypes = null, query = "", tole
   read("todo_group", "g.todo_group_id AS id, g.name AS title",
     "todo_groups AS g", "g.archived_at_utc IS NULL", ["g.name"], [], "g.name, g.todo_group_id");
   const mentionedSequences = mentionedPositiveIntegers(query);
-  if ((!selectedTypes || selectedTypes.has("todo")) && mentionedSequences.length) {
+  if (tokens.length && (!selectedTypes || selectedTypes.has("todo")) && mentionedSequences.length) {
     const rows = database.prepare(`SELECT task.personal_task_id AS id, task.text AS title, task.status,
       task.sequence, task.todo_group_id AS parent_id, todo_group.name AS parent_title,
       task.related_contact_id AS contact_id, contact.display_name AS contact_title,
@@ -341,6 +348,15 @@ function readCandidates(database, tokens, selectedTypes = null, query = "", tole
   read("content_group", "content_group.content_group_id AS id, content_group.name AS title",
     "content_groups AS content_group", "content_group.archived_at_utc IS NULL", ["content_group.name"], [],
     "content_group.sort_position, content_group.content_group_id");
+  const exactTagId = exactContentTagId(query);
+  if (exactTagId == null) {
+    read("content_tag", "tag.tag_id AS id, tag.label AS title, tag.slug",
+      "content_tags AS tag", "1 = 1", ["tag.label", "tag.slug"], [], "tag.label, tag.tag_id");
+  } else if (!selectedTypes || selectedTypes.has("content_tag")) {
+    const rows = database.prepare("SELECT tag_id AS id, label AS title, slug, 1 AS exact_tag_id FROM content_tags WHERE tag_id = ?")
+      .all(exactTagId);
+    for (const row of rows) candidates.push({ type: "content_tag", row });
+  }
   const contentTagLabels = `(SELECT GROUP_CONCAT(tag.label ORDER BY tag.slug SEPARATOR ', ')
     FROM content_items_tags_join AS link JOIN content_tags AS tag USING (tag_id)
     WHERE link.content_id = content.content_id)`;
@@ -361,6 +377,7 @@ function scoreCandidate({ type, row }, tokens, tolerateNameTypos, requestQuery) 
     ["title", row.title, 6],
     ["description", row.description, 2],
     ["tags", row.tag_labels, 3],
+    ["slug", row.slug, 5],
     ["name", [row.given_name, row.family_name, row.organization_name].filter(Boolean).join(" "), 3],
     ["unit", row.unit, 2],
     ["parent", row.parent_title, 2],
@@ -393,6 +410,10 @@ function scoreCandidate({ type, row }, tokens, tolerateNameTypos, requestQuery) 
     }
     score += strongestMatch;
   }
+  if (row.exact_tag_id) {
+    score += 50;
+    matchedOn.add("tag ID");
+  }
   if (!score && !(requestRank && row.exact_group_sequence)) return null;
   const normalizedTitle = String(row.title ?? "").toLocaleLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, " ").trim();
@@ -412,7 +433,8 @@ function scoreCandidate({ type, row }, tokens, tolerateNameTypos, requestQuery) 
               : type === "file" ? [row.media_kind, row.original_filename].filter(Boolean).join(" · ")
                 : type === "profile_fact" ? row.fact_type
                   : type === "correspondence" ? [row.medium, row.direction, row.occurred_at_utc].filter(Boolean).join(" · ")
-                    : type === "content_item" ? [row.parent_title, row.medium, row.content_status, row.tag_labels].filter(Boolean).join(" · ")
+                    : type === "content_tag" ? `#${id} · ${row.slug}`
+                      : type === "content_item" ? [row.parent_title, row.medium, row.content_status, row.tag_labels].filter(Boolean).join(" · ")
                       : type === "physical_item" ? [row.parent_title, row.item_condition, row.status, row.location_text].filter(Boolean).join(" · ")
                       : row.status ?? "";
   const routingFields = {
@@ -431,6 +453,7 @@ function scoreCandidate({ type, row }, tokens, tolerateNameTypos, requestQuery) 
     profile_fact: { fact_type: row.fact_type, fact_status: row.fact_status },
     correspondence: { medium: row.medium, direction: row.direction, occurred_at_utc: row.occurred_at_utc },
     video_script: { status: row.status },
+    content_tag: { slug: row.slug },
     content_item: {
       content_group_id: row.parent_id, sequence: row.sequence,
       content_status: row.content_status, groupId: row.parent_id,
@@ -520,13 +543,14 @@ export function searchNativeObjects(database, {
 } = {}) {
   const selectedTypes = selectedSearchTypes(domainTypes);
   const tokens = requestLookup ? requestMatchTerms(query) : objectSearchTerms(query ?? "");
-  if (!tokens.length) return { query: String(query ?? ""), source: "native_mariadb_object_tables",
+  const hasExactTagId = exactContentTagId(query) != null && (!selectedTypes || selectedTypes.has("content_tag"));
+  if (!tokens.length && !hasExactTagId) return { query: String(query ?? ""), source: "native_mariadb_object_tables",
     capturedAtUtc: new Date().toISOString(), objects: [] };
   const boundedLimit = Number(limit);
   if (!Number.isSafeInteger(boundedLimit) || boundedLimit < 1 || boundedLimit > 48) {
     throw new TypeError("Object search limit must be from 1 to 48.");
   }
-  const ranked = readCandidates(database, tokens, selectedTypes, query, tolerateNameTypos)
+  const ranked = readCandidates(database, tokens, tokens.length ? selectedTypes : new Set(["content_tag"]), query, tolerateNameTypos)
     .map((candidate) => scoreCandidate(candidate, tokens, tolerateNameTypos, requestLookup ? query : null)).filter(Boolean)
     .sort((left, right) => right.score - left.score
       || (left.row?.exact_group_sequence && right.row?.exact_group_sequence

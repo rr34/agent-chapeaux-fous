@@ -12,12 +12,14 @@ export type LibraryTagBrief = {
   search_guidance?: string;
 };
 
-export type LibraryTag = { slug: string; label: string; description: LibraryTagBrief | null };
+export type LibraryTag = { tag_id: number; slug: string; label: string; description: LibraryTagBrief | null };
+
+const keywordLimit = 100;
 
 const fields = [
   { key: "description", label: "Description", hint: "Overview and core topics", maxLength: 4000 },
   { key: "audience", label: "Audience", hint: "Who this is for", maxLength: 2000 },
-  { key: "keywords", label: "Keywords", hint: "Up to 50 search words or phrases, one per line", maxLength: undefined },
+  { key: "keywords", label: "Keywords", hint: `Up to ${keywordLimit} search words or phrases, one per line`, maxLength: undefined },
   { key: "search_guidance", label: "Search guidance", hint: "Related concepts, selection criteria, and what to skip", maxLength: 4000 },
 ] as const;
 type Draft = Record<typeof fields[number]["key"], string> & { hook_payoff_pairs: HookPayoffPair[] };
@@ -66,8 +68,8 @@ export function LibraryTagEditor({ mode, tags, selectedTag, onTagsChanged, onClo
   async function save(event: FormEvent) {
     event.preventDefault();
     if (!canSave) return;
-    if (brief.keywords && (brief.keywords.length > 50 || brief.keywords.some((keyword) => keyword.length > 120))) {
-      setError("Enter up to 50 keywords or phrases, each at most 120 characters.");
+    if (brief.keywords && (brief.keywords.length > keywordLimit || brief.keywords.some((keyword) => keyword.length > 120))) {
+      setError(`Enter up to ${keywordLimit} keywords or phrases, each at most 120 characters.`);
       return;
     }
     if (brief.hook_payoff_pairs?.some(({ hook, payoff }) => !hook || !payoff)) {
@@ -125,13 +127,14 @@ export function LibraryTagEditor({ mode, tags, selectedTag, onTagsChanged, onClo
         </select></label>}
       {(adding || tag) && <label>Tag name<input autoFocus={adding} required maxLength={100} disabled={saving}
         value={label} onChange={(event) => setLabel(event.target.value)} /></label>}
+      {tag && <p className="object-editor-note">Tag reference <code>@{tag.tag_id}</code></p>}
       {(adding || tag) && fields.map(({ key, label, hint, maxLength }) => <label key={key}>{label}
         <textarea value={draft[key]} maxLength={maxLength} rows={key === "description" ? 4 : 2}
           disabled={saving} placeholder={hint}
           onChange={(event) => setDraft({ ...draft, [key]: event.target.value })} /></label>)}
       {(adding || tag) && <fieldset className="library-tag-pairs" disabled={saving}>
         <legend>Hook and payoff pairs</legend>
-        <p className="object-editor-note">Each payoff must fulfill its hook.</p>
+        <p className="object-editor-note">A payoff should fulfill its hook when possible.</p>
         {draft.hook_payoff_pairs.map((pair, index) => <div className="library-tag-pair" role="group" aria-label={`Pair ${index + 1}`} key={index}>
           <div className="object-editor-grid">
             <label>Hook<textarea rows={2} maxLength={500} value={pair.hook}

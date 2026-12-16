@@ -395,10 +395,13 @@ such as Running or Push-ups under Exercise;
 `journal3_entries` rows are the dated observations recorded under a tracker.
 These are three levels of one Journal object family. Personal to-dos likewise
 have named groups and individual tasks. A contact's tags may help match or
-describe that contact, but tags and tag assignments are not separate
-first-class objects in this surface. Video scripts and content groups are first-class because native tools
-consume their stable IDs and the group owns its explicit automatic-sequencing setting; numbered content items are first-class because users
-refer to the durable items returned by the owning sequence read.
+describe that contact, but contact tags and their assignments are not separate
+first-class objects in this surface. Library tags are first-class because users
+reference exact saved tag briefs as match tags or source tags in transcript
+search. Video scripts and content groups are first-class because native tools
+consume their stable IDs and the group owns its explicit automatic-sequencing
+setting. Numbered content items are first-class because users refer to the
+durable items returned by the owning sequence read.
 Things groups and physical items are likewise first-class: the group is the
 stable organizational parent, while each item is a durable possession that can
 be connected to exact to-dos, content, files, and contacts through constrained

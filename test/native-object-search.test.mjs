@@ -89,7 +89,7 @@ test("native object candidates come from selected authoritative tables and rank 
   assert.deepEqual(nativeObjectTypes.map(({ table }) => table), [
     "contacts", "contact_methods", "todo_groups", "todo_personal", "physical_item_groups", "physical_items", "journal1_groups", "journal2_trackers", "journal3_entries",
     "calendar_events", "calendar_routines", "files", "profile_facts",
-    "correspondence", "video_scripts", "content_groups", "content_items",
+    "correspondence", "video_scripts", "content_groups", "content_items", "content_tags",
   ]);
   assert.equal(contacts[0].domainType, "contacts.contact");
   assert.equal(contacts[0].source, "native:contacts");
@@ -505,4 +505,32 @@ test("content discovery includes every current lifecycle state", () => {
     source,
     /content\.content_status IN \('draft', 'unlisted', 'published'\)/u,
   );
+});
+
+
+test("the object picker finds a Library tag by exact ID and rereads its current label", () => {
+  const database = { prepare(sql) {
+    assert.match(sql, /FROM content_tags/u);
+    return {
+      all(id) {
+        assert.equal(id, 7);
+        return [{ id, title: "Coding Terminology", slug: "coding-terminology", exact_tag_id: 1 }];
+      },
+      get(id) {
+        assert.equal(id, 7);
+        return { tag_id: id, title: "Coding Vocabulary", slug: "coding-terminology" };
+      },
+    };
+  } };
+  const [tag] = searchNativeObjects(database, { query: "7", domainTypes: ["video.content_tag"] }).objects;
+  assert.equal(tag.domainType, "video.content_tag");
+  assert.deepEqual(tag.fields, {
+    tag_id: 7, tag_ref: "agent-slayer://content-tags/7", label: "Coding Terminology", slug: "coding-terminology",
+  });
+  const [selected] = resolveNativeObjectCandidates(database, [{
+    mention: "@Coding Terminology — Library tag #7", type: tag.domainType, source: tag.source,
+    display: tag.title, id: tag.id, ref: tag.ref,
+  }]);
+  assert.equal(selected.title, "Coding Vocabulary");
+  assert.equal(selected.fields.tag_id, 7);
 });

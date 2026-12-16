@@ -320,15 +320,17 @@ test("ordinary Library tag tools expose structured briefs and save pasted entrie
     { slug: "livestreams", label: "Full recordings", previousLabel: "Livestreams" },
   ];
   const tags = [
-    { slug: "captions", label: "Captions", description: { ...previousDescription, ...entries[0].description } },
+    { tag_id: 52, tag_ref: "agent-slayer://content-tags/52",
+      slug: "captions", label: "Captions", description: { ...previousDescription, ...entries[0].description } },
     { slug: "speech", label: "Speech", description: entries[1].description },
     { slug: "livestreams", label: "Full recordings", description: null },
   ];
   const registry = registerNativeCapabilities(new ToolRegistry());
   registerVideoScriptTools(registry, {}, {
     organizer: {
-      listContentTags(labels) {
-        assert.deepEqual(labels, ["Captions", "Speech"]);
+      listContentTags(labels, ids) {
+        if (ids) assert.deepEqual(ids, [52]);
+        else assert.deepEqual(labels, ["Captions", "Speech"]);
         return [{ ...tags[0], description: previousDescription }];
       },
       saveContentTags(input) {
@@ -338,6 +340,8 @@ test("ordinary Library tag tools expose structured briefs and save pasted entrie
     },
   });
   assert.deepEqual((await registry.execute("video_tag_find", { labels: ["Captions", "Speech"] })).tags,
+    [{ ...tags[0], description: previousDescription }]);
+  assert.deepEqual((await registry.execute("video_tag_find", { tag_ids: [52] })).tags,
     [{ ...tags[0], description: previousDescription }]);
   assert.deepEqual((await registry.execute("video_tag_save", { entries })).tags, tags);
 });

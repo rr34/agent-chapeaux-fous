@@ -12,7 +12,7 @@ export const nativeObjectSearchDomains = Object.freeze([
   ["todos", "Native to-do groups and personal tasks.", ["todos.todo_group", "todos.personal_task"]],
   ["things", "Native physical-item groups and possessions.", ["things.physical_item_group", "things.physical_item"]],
   ["journal", "Native journal groups, trackers, and entries.", ["journal.group", "journal.tracker", "journal.entry"]],
-  ["content", "Native content-library groups and items.", ["video.content_group", "video.content_item"]],
+  ["content", "Native content-library groups, items, and tags.", ["video.content_group", "video.content_item", "video.content_tag"]],
   ["video", "Native source-grounded video scripts.", ["video.script"]],
   ["profile", "Native durable profile facts and preferences.", ["profile.fact"]],
   ["correspondence", "Synchronized correspondence items.", ["correspondence.item"]],

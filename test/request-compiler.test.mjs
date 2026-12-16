@@ -434,7 +434,7 @@ test("every currently registered local tool belongs to an explicit capability", 
     listProviders() { return [{ id: "history" }]; },
     search() { return {}; },
   });
-  registerVideoScriptTools(registry, {}, { videoContent: {} });
+  registerVideoScriptTools(registry, {}, { videoContent: {}, organizer: {} });
   registerAgentSelfTools(registry, { hatCatalog });
   assertNativeToolDescriptions(registry.toolDefinitions());
   assertNativeCapabilityRegistrations(registry.toolDefinitions());

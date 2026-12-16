@@ -66,7 +66,7 @@ test("resource declarations exhaustively classify first-class objects and physic
     objectTypes: nativeFirstClassObjectTypes,
     relationshipTables,
   }));
-  assert.equal(nativeFirstClassObjectTypes.length, 23);
+  assert.equal(nativeFirstClassObjectTypes.length, 24);
   assert.equal(relationshipTables.length, 14);
 });
 

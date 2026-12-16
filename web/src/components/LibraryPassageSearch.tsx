@@ -35,16 +35,15 @@ export function LibraryPassageSearch({ tags, groupId, groupName }: {
 
   function makePrompt() {
     const source = tags.find(({ slug }) => slug === sourceTag);
-    const recordings = source ? `recordings tagged “${source.label}”` : "recordings with any source tag";
-    const objective = tag ? `matches to the tag “${tag.label}”` : "matches to the search words below";
-    const group = groupName ? `the “${groupName}” Library group` : "all Library groups";
+    const reference = (tag: LibraryTag | undefined, fallback: string) =>
+      tag ? `[@${tag.tag_id}] (${tag.label})` : `[${fallback}]`;
     setPrompt([
-      `Search ${recordings} for ${objective} in ${group}.`,
-      `Search words: ${query.trim() || "none specified"}.`,
-      "Also consider these match tags: none specified.",
+      `Search recordings with source tag ${reference(source, "any source tag")} for matches to ${reference(tag, "the search words below")} in [${groupName || "all Library groups"}].`,
+      `Search words: [${query.trim() || "none specified"}].`,
+      "Also consider these match tags: [none specified].",
       "",
-      "Use Content Library transcript search. Use each match tag’s keywords for retrieval and its brief to judge the evidence. Try related search words when useful.",
-      "A payoff must fulfill its hook. If the answer or demonstration is missing nearby, look for it later in the same recording. Give a separated hook and payoff one suggestion with two labeled preview links. Say when a payoff could not be verified.",
+      "Use Content Library transcript search. Brackets mark editable values. An @ followed by a tag ID refers to that exact Library tag. Use each match tag’s keywords for retrieval and its brief to judge the evidence. Try related search words when useful.",
+      "Look for the strongest available payoff to each hook. If the payoff is partial or missing nearby, look later in the same recording. Explain what the payoff delivered and what remained unresolved. Give separated moments one suggestion with two labeled preview links. A useful hook can stand on its own when no payoff is found.",
       "Recommend up to three suggestions with a short reason to watch. Use the returned preview links with In and Out points, or a jump link when only the start is verified. If one suggestion fits several tag briefs, list it once and briefly explain each fit. Mention any material search limits.",
     ].join("\n"));
     setCopyStatus("");

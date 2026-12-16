@@ -399,6 +399,21 @@ export const nativeFirstClassObjectTypes = Object.freeze([
     refFields: ["content_ref"], refPrefix: "agent-slayer://content-items/",
     inputFields: ["content_id"], searchFields: ["title", "description", "personal_notes"],
   },
+  {
+    ...integerIdentity,
+    capabilityId: "video", source: "native:video", readTool: "video_tag_find",
+    id: "video.content_tag", searchType: "content_tag", table: "content_tags", key: "tag_id",
+    title: "Library tag", summary: "A reusable Content Library label and transcript search brief.",
+    aliases: ["library tag", "content tag", "match tag", "source tag"],
+    identity: field("tag_id", "Stable native Content Library tag primary ID."),
+    reference: field("tag_ref", "Stable Agent Slayer Content Library tag reference."),
+    display: field("label", "Current human-facing label."),
+    qualifiers: [field("slug", "Stable normalized tag name used by Library tools and links.")],
+    relationships: [],
+    idFields: ["tag_id"], displayFields: ["label"],
+    refFields: ["tag_ref"], refPrefix: "agent-slayer://content-tags/",
+    inputFields: ["tag_ids", "match_tag_id", "source_tag_id"], searchFields: ["label", "slug"],
+  },
 ]);
 
 const publicType = (type) => ({

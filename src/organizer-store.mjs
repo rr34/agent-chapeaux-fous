@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { openApplicationDatabase } from "./database-connection.mjs";
-import { compactLibraryTagBrief, normalizeLibraryTagBrief, readLibraryTagBrief } from "./library-tag-brief.mjs";
+import { compactLibraryTagBrief, libraryTagMentionId, libraryTagReference, normalizeLibraryTagBrief, publicLibraryTag, readLibraryTagBrief } from "./library-tag-brief.mjs";
 import { linkContentFile } from "./content-files.mjs";
 import { directorMediaClocks, directorVideoSettings } from "./director-video-sources.mjs";
 import { directorSourceMatches, removeDirectorTrackReferences, validateDirectorPlan, validateDirectorStudio } from "./director-plan.mjs";
@@ -3425,13 +3425,31 @@ export class OrganizerStore {
     return contentTagNames(rows);
   }
 
-  listContentTags(labels) {
-    const names = labels ? this.#contentTagNames() : null;
-    const slugs = labels ? [...new Set(labels.map((label) => names.get(tagSlug(label))?.slug).filter(Boolean))] : null;
-    if (slugs?.length === 0) return [];
-    const filter = slugs ? `WHERE slug IN (${slugs.map(() => "?").join(", ")})` : "";
-    return this.database.prepare(`SELECT slug, label, description FROM content_tags ${filter} ORDER BY slug`)
-      .all(...(slugs ?? [])).map((row) => ({ ...row, description: readLibraryTagBrief(row.description) }));
+  listContentTags(labels, tagIds) {
+    const names = labels?.length ? this.#contentTagNames() : null;
+    const values = [];
+    const conditions = [];
+    const slugs = new Set();
+    const ids = new Set(tagIds ?? []);
+    for (const label of labels ?? []) {
+      const reference = libraryTagReference(label);
+      const id = libraryTagMentionId(reference);
+      if (id != null) ids.add(id);
+      else {
+        const exactSlug = reference.startsWith("@") ? reference.slice(1) : null;
+        const slug = names.get(exactSlug ?? tagSlug(reference))?.slug;
+        if (slug && (exactSlug == null || (slug === exactSlug && !/^\d+$/u.test(exactSlug)))) slugs.add(slug);
+      }
+    }
+    for (const [field, matches] of [["slug", slugs], ["tag_id", ids]]) {
+      if (!matches.size) continue;
+      conditions.push(`${field} IN (${Array(matches.size).fill("?").join(", ")})`);
+      values.push(...matches);
+    }
+    if (!conditions.length && (labels || tagIds)) return [];
+    const filter = conditions.length ? `WHERE ${conditions.join(" OR ")}` : "";
+    return this.database.prepare(`SELECT tag_id, slug, label, description FROM content_tags ${filter} ORDER BY slug`)
+      .all(...values).map(publicLibraryTag);
   }
 
   createContentTag(input) {
@@ -3486,10 +3504,11 @@ export class OrganizerStore {
         }
         if (!updating) {
           const description = compactLibraryTagBrief(edit.description ?? null);
-          const { lastInsertRowid } = insert.run(slug, label, description === null ? null : JSON.stringify(description));
+          const serialized = description === null ? null : JSON.stringify(description);
+          const { lastInsertRowid } = insert.run(slug, label, serialized);
           this.#activity({ eventType: "content.tag_created", status: "complete", name: "Library tag created",
             subjectType: "content_tag", subjectId: lastInsertRowid, contentText: label, payload: { slug } });
-          results.set(slug, { slug, label, description });
+          results.set(slug, publicLibraryTag({ tag_id: lastInsertRowid, slug, label, description: serialized }));
           names.set(slug, { slug, label });
           continue;
         }
@@ -3522,7 +3541,7 @@ export class OrganizerStore {
             payload: renamed ? { slug, previousLabel: tag.label, label: nextLabel } : { slug },
           });
         }
-        const saved = { slug, label: nextLabel, description };
+        const saved = publicLibraryTag({ tag_id: tag.tag_id, slug, label: nextLabel, description: serialized });
         if (renamed) {
           const previousName = tagSlug(tag.label);
           if (previousName !== slug) names.delete(previousName);

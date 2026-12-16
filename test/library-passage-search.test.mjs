@@ -50,9 +50,13 @@ test("Library search returns the chosen tag brief and exact playable ranges with
         published_at_utc: "2026-09-01T00:00:00.000Z",
       }];
     } };
-    const brief = { slug: "show-the-result", label: "Show the result", description: JSON.stringify({ description: "Find captions on the preview", keywords: ["captions"], search_guidance: "Look for a demo of typography." }) };
+    const brief = { tag_id: 52, slug: "show-the-result", label: "Show the result", description: JSON.stringify({ description: "Find captions on the preview", keywords: ["captions"], search_guidance: "Look for a demo of typography." }) };
+    if (sql.includes("WHERE tag_id = ?")) return { get(id) {
+      if (id === 52) return brief;
+      if (id === 12) return { tag_id: 12, slug: "livestream", label: "Livestream", description: null };
+    } };
     if (sql.includes("WHERE slug = ? OR label = ?")) return { get(label) {
-      return label === "livestream" ? { slug: "livestream", label: "Livestream", description: null } : brief;
+      return label === "livestream" ? { tag_id: 12, slug: "livestream", label: "Livestream", description: null } : brief;
     } };
     return { all() { return [brief]; } };
   } };
@@ -69,6 +73,11 @@ test("Library search returns the chosen tag brief and exact playable ranges with
   assert.equal(result.passages[0].directorPath, "#director/75?at=5720&source=12");
   assert.equal(result.passages[0].trackRevision, 4);
   assert.deepEqual(result.passages[0].tags, [result.brief]);
+  const exact = service.search({ matchTag: "[@52]", source_tag_id: 12, groupId: 9, query: "AI captions" });
+  assert.deepEqual(exact, result);
+  assert.deepEqual(service.search({ matchTag: "@52", sourceTag: "[@12]", groupId: 9, query: "AI captions" }), result);
+  assert.equal(result.brief.tag_ref, "agent-slayer://content-tags/52");
+  assert.throws(() => service.search({ matchTag: "@999", query: "captions" }), { statusCode: 404 });
 });
 
 test("a follow-up searches the exact Library recording after the hook before ranking candidates", () => {
@@ -156,8 +165,8 @@ test("Library tag briefs require both members of every hook and payoff pair", ()
 });
 
 
-test("Library tag briefs save all 50 keywords and reject a 51st", () => {
-  const keywords = Array.from({ length: 50 }, (_, index) => `technical term ${index + 1}`);
+test("Library tag briefs save all 100 keywords and reject a 101st", () => {
+  const keywords = Array.from({ length: 100 }, (_, index) => `technical term ${index + 1}`);
   const saved = normalizeLibraryTagBrief({ keywords });
   assert.deepEqual(readLibraryTagBrief(JSON.stringify(saved)).keywords, keywords);
   assert.throws(() => normalizeLibraryTagBrief({ keywords: [...keywords, "one more"] }), { statusCode: 400 });

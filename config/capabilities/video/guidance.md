@@ -3,19 +3,23 @@
 For clip discovery, use `video_transcript_search` with search words or a
 Library match tag. Its keywords retrieve candidates and its other fields
 help evaluate them. A source tag such as Livestream filters the recordings.
-Compare the excerpts and neighboring text against the brief. A payoff must
-fulfill the promise or answer the question in its hook. If a strong hook's
-payoff is missing nearby, run a bounded follow-up search with the hit's
-`content_id` and `after_ms` set to the hook's `startMs`. Search for distinctive
-terms from the expected answer or demonstration. Keep the requested source
-scope, and compare the returned `recordingId` before pairing two passages.
-A later mention of the topic alone is insufficient evidence of a payoff.
+For an exact Library tag selected in the composer or written as `@ID`, use
+its numeric ID in `match_tag_id`, `source_tag_id`, or `video_tag_find.tag_ids`
+according to its role. Brackets around a copied prompt value are optional.
+Compare the excerpts and neighboring text against the brief. Look for the
+strongest available payoff for a hook. If the nearby payoff is partial or
+missing, run a bounded follow-up search with the hit's `content_id` and
+`after_ms` set to the hook's `startMs`. Search for distinctive terms from the
+expected answer or demonstration. Keep the requested source scope and compare
+the returned `recordingId` before pairing two passages.
 
-Return one suggestion for a verified pair. Use one returned `clipPath` or
-`contextClipPath` when it covers both parts. When the parts are separated,
-give each its own Markdown preview link, labeled Hook and Payoff with its
-timestamp. Use `directorPath` when only a start is verified. Say when the
-payoff remains unverified.
+For coaching, explain whether the payoff fulfilled the hook, partly delivered,
+or could not be found. Describe what the speaker actually delivered and what
+remained unresolved. A strong hook can be useful on its own. Use one returned
+`clipPath` or `contextClipPath` when it covers the relevant moments. When the
+hook and payoff are separated, give each its own Markdown preview link,
+labeled Hook and Payoff with its timestamp. Use `directorPath` when only a
+start is verified.
 
 A passage may match several Library tag briefs. Read named comparison briefs
 with `video_tag_find` and consider relevant briefs returned with the passage.

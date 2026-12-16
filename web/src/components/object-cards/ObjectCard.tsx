@@ -7,6 +7,7 @@ import { JournalEntryCard } from "./JournalEntryCard";
 import { JournalGroupCard } from "./JournalGroupCard";
 import { JournalTrackerCard } from "./JournalTrackerCard";
 import { LibraryGroupCard } from "./LibraryGroupCard";
+import { LibraryTagCard } from "./LibraryTagCard";
 import { LibraryItemCard } from "./LibraryItemCard";
 import { ProfileFactCard } from "./ProfileFactCard";
 import { PhysicalItemCard } from "./PhysicalItemCard";
@@ -34,6 +35,7 @@ export function ObjectCard(props: ObjectCardProps) {
     case "things.physical_item_group": return <PhysicalItemGroupCard {...props} />;
     case "video.script": return <VideoScriptCard {...props} />;
     case "video.content_group": return <LibraryGroupCard {...props} />;
+    case "video.content_tag": return <LibraryTagCard {...props} />;
     case "video.content_item": return <LibraryItemCard {...props} />;
     default: return <SimpleObjectCard {...props} />;
   }

@@ -78,6 +78,17 @@
       }
     },
     {
+      "id": "video.content_tag",
+      "kind": "object",
+      "management": "user",
+      "operations": {
+        "create": { "tool": "video_tag_save", "batch": { "mode": "array", "input": "/entries" } },
+        "read": { "tool": "video_tag_find", "batch": { "mode": "collection" } },
+        "update": { "tool": "video_tag_save", "batch": { "mode": "array", "input": "/entries" } },
+        "delete": { "unavailable": "unsupported", "reason": "The Library retains reusable tag briefs and their assignments." }
+      }
+    },
+    {
       "id": "video.script_source",
       "kind": "relationship",
       "title": "Video script source",
