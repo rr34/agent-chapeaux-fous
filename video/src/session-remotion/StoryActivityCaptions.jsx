@@ -1,6 +1,7 @@
 import React, { useMemo } from "react";
 import { AbsoluteFill, Audio, Sequence, interpolate, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
 import { markedTextPieces, timedCodeRows } from "./story-emphasis.mjs";
+import { storyScrollTiming } from "./story-caption-spec.mjs";
 import { lastCueAt } from "../session-timeline.mjs";
 
 const mono = '"Liberation Mono", "Courier New", monospace';
@@ -20,12 +21,14 @@ export function MarkedStoryText({ text, spans, offset = 0, color }) {
     </span>);
 }
 
-export function CodeRain({ message, highlights = [] }) {
+export function CodeRain({ message, highlights = [], pacing, textPace }) {
   const { time, duration, width } = useClock();
   const fontSize = width > 1200 ? 27 : 23;
   const columns = Math.floor(width * .8 / (fontSize * .62));
-  const lines = useMemo(() => timedCodeRows(message, highlights, columns, Math.max(1, duration * .9)),
-    [message, highlights, columns, duration]);
+  const lines = useMemo(() => pacing
+    ? storyScrollTiming(message, highlights, "code-rain", width, pacing, textPace, duration - 34).rows
+    : timedCodeRows(message, highlights, columns, Math.max(1, duration * .9)),
+  [message, highlights, width, columns, duration, pacing, textPace]);
   const revealed = lastCueAt(lines, time) + 1;
   return <AbsoluteFill style={{ overflow: "hidden", background: "radial-gradient(at 50% 75%, #142337, #050913 80%)",
     color: "#bbffdf", fontFamily: mono, fontSize }}>
@@ -86,10 +89,13 @@ export function HumanTyping({ message, keyCues, click, highlights }) {
   </AbsoluteFill>;
 }
 
-export function LinuxTerminal({ message, highlights = [], title = "Terminal" }) {
+export function LinuxTerminal({ message, highlights = [], title = "Terminal", pacing, textPace }) {
   const { time, duration, width } = useClock();
   const columns = width > 1200 ? 70 : 55;
-  const lines = useMemo(() => timedCodeRows(message, highlights, columns, duration * .82), [message, highlights, columns, duration]);
+  const lines = useMemo(() => pacing
+    ? storyScrollTiming(message, highlights, "terminal-output", width, pacing, textPace, duration - 34).rows
+    : timedCodeRows(message, highlights, columns, duration * .82),
+  [message, highlights, width, columns, duration, pacing, textPace]);
   const count = lastCueAt(lines, time) + 1;
   return <AbsoluteFill style={{ background: "#080808", justifyContent: "center", alignItems: "center", padding: "8%" }}>
     <div style={{ width: "100%", height: "74%", border: "1px solid #444", display: "flex", flexDirection: "column",

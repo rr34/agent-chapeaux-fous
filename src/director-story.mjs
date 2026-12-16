@@ -1,5 +1,5 @@
 import { escapeStoryMarkup, storyMessagePresentation, validateStoryAudioRanges } from "../video/src/session-remotion/story-emphasis.mjs";
-import { hasInteractionCard, storyCaptionStyles, storyCardMs } from "../video/src/session-remotion/story-caption-spec.mjs";
+import { hasInteractionCard, isScrollingStoryCaption, storyCaptionStyles, storyCardMs, storyScrollTiming } from "../video/src/session-remotion/story-caption-spec.mjs";
 import { normalizeNarrationHighlight } from "../video/src/session-remotion/narration-settings.mjs";
 import { alignTimedWordsToDisplay } from "../video/src/word-timing.mjs";
 
@@ -99,13 +99,43 @@ export function captionFor(line) {
   return "interaction";
 }
 
+export function storyPlaybackCaption(story, line) {
+  const caption = captionFor(line);
+  return story.alternating && caption === "interaction" ? "message" : caption;
+}
+
+export function storySceneMinimumMs(story, line, caption = storyPlaybackCaption(story, line)) {
+  if (!story.pacing) return 0;
+  const { minimumCutMs, slowCps } = story.pacing;
+  const { message, highlights } = storyMessagePresentation(line);
+  const width = story.orientation === "portrait" ? 1080 : 1620;
+  const visualMs = isScrollingStoryCaption(caption)
+    ? storyScrollTiming(message, highlights, caption, width, story.pacing, line.textPace).minimumMs
+    : ["message", "interaction", "opening", "credits"].includes(caption)
+      ? Math.ceil(Array.from(message).length * 1000 / slowCps) : 0;
+  return Math.max(minimumCutMs, visualMs) + (hasInteractionCard(story.alternating, caption) ? storyCardMs : 0);
+}
+
+export function extendStoryTimeline(lines, durationMs, minimums) {
+  let earliest = 0;
+  const natural = lines.map((line, index) => {
+    const timestamp = Math.max(line.timestamp, earliest);
+    earliest = timestamp + minimums[index];
+    return { ...line, timestamp };
+  });
+  return { lines: natural, durationMs: Math.max(durationMs, earliest) };
+}
+
 export function validateStory(input) {
   if (!Array.isArray(input?.lines) || !input.lines.length) throw storyError("Enter at least one script line.");
   const durationMs = integer(input.durationMs, 500, Number.MAX_SAFE_INTEGER, "Runtime");
   let prior = -34;
   const lines = input.lines.map((line) => {
-    if (!line || Object.keys(line).some((field) => !["timestamp", "X", "M", "Y", "L", "C", "senderLabel", "caption", "highlight", "highlights", "audioRanges"].includes(field))
+    if (!line || Object.keys(line).some((field) => !["timestamp", "X", "M", "Y", "L", "C", "senderLabel", "caption", "highlight", "highlights", "audioRanges", "textPace"].includes(field))
       || (line.caption != null && !captionTypes.includes(line.caption))) throw storyError("Use the six script fields and supported caption styles.");
+    if (line.textPace != null && (line.textPace !== "slow" || !isScrollingStoryCaption(line.caption))) {
+      throw storyError("Slow text pace applies to Code Rain and Linux Terminal.");
+    }
     if (line.highlight != null && typeof line.highlight !== "boolean") throw storyError("Use a boolean highlight for a whole beat.");
     const timestamp = integer(line.timestamp, 0, durationMs - 250, "Script timestamp");
     if (timestamp - prior < 34) throw storyError("Script lines must be at least 34 ms apart.");
@@ -117,6 +147,7 @@ export function validateStory(input) {
     return { timestamp, X: key(line.X), M: line.M, Y: key(line.Y), L: key(line.L), C: key(line.C),
       ...(line.senderLabel !== undefined && { senderLabel: label(line.senderLabel, "a sender label", 150) }),
       ...(line.caption && { caption: line.caption }), ...(line.highlight && { highlight: true }),
+      ...(line.textPace && { textPace: line.textPace }),
       ...(line.highlights?.length && { highlights: line.highlights }),
       ...(line.audioRanges !== undefined && { audioRanges: line.audioRanges }) };
   });
@@ -175,13 +206,20 @@ export function validateStory(input) {
     catch (error) { throw storyError(error.message); }
   }
   if (input.alternating != null && typeof input.alternating !== "boolean") throw storyError("Choose whether to show interaction cards.");
+  const pacing = input.pacing == null ? null : {
+    minimumCutMs: integer(input.pacing.minimumCutMs, 500, 480_000, "Minimum cut time"),
+    slowCps: integer(input.pacing.slowCps, 1, 2000, "Slow visual text characters per second"),
+    fastCps: integer(input.pacing.fastCps, 1, 2000, "Fast visual text characters per second"),
+  };
+  if (pacing && pacing.fastCps < pacing.slowCps) throw storyError("Set the fast text rate at least as high as the slow rate.");
   return { version: 1, durationMs, orientation, musicFileId, coverMs, lines, evidence: provenance,
+    ...(pacing && { pacing }),
     ...(musicLoop && { musicLoop }),
     ...(input.alternating && { alternating: true }),
     ...(narrationHighlightColor && { narrationHighlightColor }) };
 }
 
-export function alignStoryCuts(lines, marks, durationMs, { windowMs = 350, minimumMs = 450, narrationMs = [], musicLoop } = {}) {
+export function alignStoryCuts(lines, marks, durationMs, { windowMs = 350, minimumMs = 450, narrationMs = [], musicLoop, sceneMinimums } = {}) {
   const cuts = [0];
   const period = musicLoop ? musicLoop.endMs - musicLoop.startMs : 0;
   const musicMarks = musicLoop ? marks.filter(({ ms }) => ms >= musicLoop.startMs && ms < musicLoop.endMs)
@@ -196,12 +234,21 @@ export function alignStoryCuts(lines, marks, durationMs, { windowMs = 350, minim
     }
     return low;
   }
+  // Reserve enough room for every later scene before moving a cut forward.
+  const latestCuts = [];
+  if (sceneMinimums) {
+    let latest = durationMs;
+    for (let i = lines.length - 1; i > 0; i--) {
+      latest = Math.min(lines[i].timestamp + windowMs, latest - sceneMinimums[i]);
+      latestCuts[i] = latest;
+    }
+  }
   for (let i = 1; i < lines.length; i++) {
     const { timestamp } = lines[i];
     const next = lines[i + 1]?.timestamp ?? durationMs;
     const previous = cuts[i - 1];
-    const earliest = Math.max(timestamp - windowMs, previous + Math.max(minimumMs, narrationMs[i - 1] ?? 0));
-    const latest = Math.min(timestamp + windowMs, next - Math.max(minimumMs, narrationMs[i] ?? 0));
+    const earliest = Math.max(timestamp - windowMs, previous + (sceneMinimums?.[i - 1] ?? Math.max(minimumMs, narrationMs[i - 1] ?? 0)));
+    const latest = latestCuts[i] ?? Math.min(timestamp + windowMs, next - Math.max(minimumMs, narrationMs[i] ?? 0));
     let chosen = null;
     const first = period ? Math.floor(earliest / period) : 0;
     const last = period ? Math.floor(latest / period) : 0;
@@ -216,7 +263,7 @@ export function alignStoryCuts(lines, marks, durationMs, { windowMs = 350, minim
         }
       }
     }
-    cuts.push(chosen?.time ?? timestamp);
+    cuts.push(chosen?.time ?? (sceneMinimums ? Math.max(timestamp, earliest) : timestamp));
   }
   return cuts;
 }
@@ -376,6 +423,14 @@ export class DirectorStory {
 
   save(content, input) {
     const story = validateStory(input);
+    if (story.pacing) {
+      const timed = extendStoryTimeline(story.lines, story.durationMs, story.lines.map((line) => storySceneMinimumMs(story, line)));
+      const timestamps = new Map(story.lines.map((line, index) => [line.timestamp, timed.lines[index].timestamp]));
+      const coverLine = story.lines.findLast(({ timestamp }) => timestamp <= story.coverMs);
+      story.coverMs += timestamps.get(coverLine.timestamp) - coverLine.timestamp;
+      story.evidence = story.evidence.map((entry) => ({ ...entry, timestamp: timestamps.get(entry.timestamp) }));
+      Object.assign(story, timed);
+    }
     return this.transaction(() => {
       const { id, title } = content;
       this.database.prepare("SELECT content_id FROM content_items WHERE content_id = ? FOR UPDATE").get(id);
@@ -439,13 +494,14 @@ export class DirectorStory {
   preview(contentId, story) {
     const references = this.references(story.lines);
     const music = story.musicFileId ? this.marks(contentId, story.musicFileId) : null;
-    const cuts = alignStoryCuts(story.lines, music?.marks ?? [], story.durationMs, { musicLoop: story.musicLoop });
+    const sceneMinimums = story.pacing && story.lines.map((line) => storySceneMinimumMs(story, line));
+    const cuts = alignStoryCuts(story.lines, music?.marks ?? [], story.durationMs, { musicLoop: story.musicLoop, sceneMinimums });
     const missing = references.characters.filter(({ system, description, iconFileId }) => !system && (!description || !iconFileId));
     return {
       cuts, missing, musicTrackId: music?.trackId ?? null, musicRevision: music?.revision || null, musicLoop: story.musicLoop ?? null,
       scenes: story.lines.map((line, index) => {
         const resolve = (kind, id) => references[kind].find((entry) => entry.id === id);
-        const caption = story.alternating && captionFor(line) === "interaction" ? "message" : captionFor(line);
+        const caption = storyPlaybackCaption(story, line);
         const startMs = cuts[index];
         const endMs = cuts[index + 1] ?? story.durationMs;
         const sender = resolve("characters", line.X);

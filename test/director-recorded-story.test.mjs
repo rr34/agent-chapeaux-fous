@@ -33,8 +33,26 @@ test("the reusable editing prompt instructs the editor to trim a separate file i
   assert.match(prompt, /Trim it in place/u);
   assert.match(prompt, /Keep original timestamp values/u);
   assert.match(prompt, /Director sets the playback timing/u);
+  assert.match(prompt, /Keep every Code Rain \(code-rain\) and Linux Terminal \(terminal-output\) line in full/u);
   assert.match(prompt, /⟦return total;⟧/u);
   assert.doesNotMatch(prompt, /"lines"|"registry"|"evidence":/u);
+});
+
+test("pacing preserves dense terminal output and reserves time for chat and interaction cards", () => {
+  const pacing = { minimumCutMs: 1200, fastCps: 100, slowCps: 20 };
+  const output = Array.from({ length: 10 }, () => "x".repeat(50)).join("\n");
+  const base = { X: "terminal", Y: "viewer", L: "english", C: "terminal" };
+  const script = { lines: [
+    { ...base, timestamp: 0, caption: "terminal-output", M: output },
+    { ...base, timestamp: 2000, caption: "message", M: "a".repeat(60) },
+    { ...base, timestamp: 3500, caption: "code-rain", M: "done" },
+  ], coverMs: 2100 };
+  const draft = prepareStoryEdit(1, {}, { script, pacing, alternating: true, keepCover: true });
+  assert.deepEqual(draft.lines.map(({ timestamp }) => timestamp), [0, 5834, 9634]);
+  assert.equal(draft.lines[0].M, output);
+  assert.equal(draft.durationMs, 11634);
+  assert.equal(draft.coverMs, 5934);
+  assert.deepEqual(draft.pacing, pacing);
 });
 
 test("Director times and rekeys a trimmed selection using only the highlighted source speech", () => {

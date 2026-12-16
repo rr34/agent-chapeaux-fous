@@ -1,6 +1,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { alignStoryCuts, captionFor, defaultMarkTypes, storyCaptionTiming, validateMusicMarks, validateStory } from "../src/director-story.mjs";
+import { storyScrollTiming } from "../video/src/session-remotion/story-caption-spec.mjs";
+
+test("paced beat cuts leave enough room for all following captions", () => {
+  const lines = [0, 1000, 2050].map((timestamp) => ({ timestamp }));
+  const marks = [1150, 2000, 2170].map((ms) => ({ ms, type: "beat" }));
+  assert.deepEqual(alignStoryCuts(lines, marks, 3150, { sceneMinimums: [900, 1050, 1050] }), [0, 1000, 2050]);
+  assert.deepEqual(alignStoryCuts(lines, marks, 3400, { sceneMinimums: [900, 1000, 1050] }), [0, 1150, 2170]);
+});
+
+test("scrolling text uses slow timing for marked rows and supports slowing the whole scene", () => {
+  const { message, highlights } = storyMessagePresentation({ M: "1234567890\n⟦abcdefghij⟧\nlast" });
+  const pacing = { fastCps: 100, slowCps: 20 };
+  const fast = storyScrollTiming(message, highlights, "terminal-output", 1620, pacing);
+  assert.equal(fast.minimumMs, 674);
+  assert.deepEqual(fast.rows.map(({ startMs }) => startMs), [0, 100, 600]);
+  const slow = storyScrollTiming(message, highlights, "terminal-output", 1620, pacing, "slow");
+  assert.equal(slow.minimumMs, 1234);
+  assert.deepEqual(slow.rows.map(({ startMs }) => startMs), [0, 500, 1000]);
+});
 
 test("cuts find the same marks on each pass through a beat-to-beat music loop", () => {
   const lines = [0, 990, 3090, 5090, 6010].map((timestamp) => ({ timestamp }));

@@ -167,8 +167,7 @@ export function storySpeechClock(sourceDurationMs, displayDurationMs, ranges) {
 }
 
 // Wrap for display without changing the offsets of the original message.
-// Marked rows receive a share of the scene to remain legible during fast scroll.
-export function timedCodeRows(message, spans, columns, durationMs) {
+export function storyCodeRows(message, spans, columns) {
   const rows = [];
   let offset = 0;
   for (const sourceLine of message.split("\n")) {
@@ -183,6 +182,11 @@ export function timedCodeRows(message, spans, columns, durationMs) {
     }
     offset += sourceLine.length + 1;
   }
+  return rows;
+}
+
+export function timedCodeRows(message, spans, columns, durationMs) {
+  const rows = storyCodeRows(message, spans, columns);
   const highlighted = rows.filter(({ marked }) => marked).length;
   const hold = highlighted ? Math.min(550, durationMs * .55 / highlighted) : 0;
   const pace = (durationMs - hold * highlighted) / rows.length;

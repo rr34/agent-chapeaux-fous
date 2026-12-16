@@ -35,14 +35,14 @@ function InteractionCard({ scene }) {
   </AbsoluteFill>;
 }
 
-function StoryScene({ scene, generatedVoice, highlightColor, keyboardClick }) {
+function StoryScene({ scene, generatedVoice, highlightColor, keyboardClick, pacing }) {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const { caption, message, sender, receiver, channel, language, introduction, voice, voiceClips, words, highlights, senderLabel } = scene;
   const activity = {
-    "code-rain": <CodeRain message={message} highlights={highlights} />,
+    "code-rain": <CodeRain message={message} highlights={highlights} pacing={pacing} textPace={scene.textPace} />,
     "rgb-typing": <HumanTyping message={message} keyCues={scene.keyCues} click={keyboardClick} highlights={highlights} />,
-    "terminal-output": <LinuxTerminal message={message} highlights={highlights} title={senderLabel} />,
+    "terminal-output": <LinuxTerminal message={message} highlights={highlights} title={senderLabel} pacing={pacing} textPace={scene.textPace} />,
     "guitar-string-v2": scene.speech?.length
       ? <GuitarStringCaptionV2 input={{ captions: scene.speech, guitarString: { fontSizePercent: 100, spacing: voiceClips ? "time" : "fixed" } }} />
       : <div style={messageStyle(message)}><MarkedStoryText text={message} spans={highlights} /></div>,
@@ -86,7 +86,8 @@ export function StoryVideo({ input, fps }) {
       return <Sequence key={index} from={from} durationInFrames={durationInFrames}>
         {cardFrames > 0 && <Sequence durationInFrames={cardFrames}><InteractionCard scene={scene} /></Sequence>}
         <Sequence from={cardFrames} durationInFrames={durationInFrames - cardFrames}>
-          <StoryScene scene={scene} generatedVoice={generatedVoice} highlightColor={input.highlightColor} keyboardClick={input.keyboardClick} />
+          <StoryScene scene={scene} generatedVoice={generatedVoice} highlightColor={input.highlightColor}
+            keyboardClick={input.keyboardClick} pacing={input.pacing} />
         </Sequence>
       </Sequence>;
     })}

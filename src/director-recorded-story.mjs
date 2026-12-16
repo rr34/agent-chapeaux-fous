@@ -6,7 +6,7 @@ import { keyboardClock } from "./director-keyboard-clock.mjs";
 import { filterKeyboardEvents } from "./director-keyboard-privacy.mjs";
 import { applyKeyboardTextEdits, reconstructKeyboardText } from "./director-keyboard-text.mjs";
 import { speechSegmentText, speechWordsInRange } from "./director-speech.mjs";
-import { captionFor, spokenAudioChannel, storyError, validateStory } from "./director-story.mjs";
+import { spokenAudioChannel, storyError, storyPlaybackCaption, storySceneMinimumMs, validateStory } from "./director-story.mjs";
 
 const normalize = (name) => name.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 const agentLabels = /^(?:assistant|codex|chatgpt|claude)(?: said)?$/iu;
@@ -411,6 +411,7 @@ export function draftRecordedStory(packet, { orientation, musicFileId } = {}) {
       paste: [human, event.interlocutorId, english, keys, "message"],
       terminal: [event.authorId ?? terminal, human, shell, cli, "terminal-output"],
       code: [event.authorId ?? terminal, human, resolveStoryRole(languages, [event.language, "code", "plain text", "text"].filter(Boolean)), git, "code-rain"],
+      "code-example": [event.authorId, human, resolveStoryRole(languages, [event.language, "code", "plain text", "text"].filter(Boolean)), chat, "code-rain"],
     };
     const [sender, receiver, language, channel, style = "message"] = shapes[event.kind] ?? [
       event.authorId, human ?? viewer, english, chat, "message",
@@ -442,7 +443,8 @@ export function draftRecordedStory(packet, { orientation, musicFileId } = {}) {
   return { draft, notices };
 }
 
-export function prepareStoryEdit(contentId, tracks, { script, orientation, musicFileId, musicLoop, alternating, narrationHighlightColor } = {}) {
+export function prepareStoryEdit(contentId, tracks, { script, orientation, musicFileId, musicLoop, alternating, narrationHighlightColor,
+  pacing, keepCover = false } = {}) {
   if (!Array.isArray(script?.lines) || !script.lines.length) throw storyError("Keep at least one line from the chronology.");
   if (script.evidence !== undefined && !Array.isArray(script.evidence)) throw storyError("Use the original chronology’s evidence list.");
 
@@ -463,13 +465,16 @@ export function prepareStoryEdit(contentId, tracks, { script, orientation, music
   const evidence = (script.evidence ?? []).filter((entry) => slots.has(entry?.timestamp))
     .map((entry) => ({ ...entry, timestamp: slots.get(entry.timestamp) }));
   const draft = validateStory({ lines, evidence, durationMs: lines.length * 1000, orientation, musicFileId, musicLoop,
-    alternating, narrationHighlightColor });
+    alternating, narrationHighlightColor, pacing });
   const sourceBySlot = new Map(draft.evidence.map(({ timestamp, source }) => [timestamp, source]));
   const speechTracks = new Map();
   let durationMs = 0;
+  let coverMs = 0;
+  const coverIndex = keepCover && Number.isSafeInteger(script.coverMs)
+    ? script.lines.findLastIndex(({ timestamp }) => timestamp <= script.coverMs) : -1;
   const finalTimes = new Map();
-  for (const line of draft.lines) {
-    const caption = captionFor(line);
+  for (const [index, line] of draft.lines.entries()) {
+    const caption = storyPlaybackCaption(draft, line);
     const source = sourceBySlot.get(line.timestamp);
     const recordedSpeech = caption === "guitar-string-v2";
     const { message, audioRanges } = storyMessagePresentation(line, { recordedSpeech });
@@ -490,17 +495,21 @@ export function prepareStoryEdit(contentId, tracks, { script, orientation, music
     }
     finalTimes.set(line.timestamp, durationMs);
     line.timestamp = durationMs;
-    const effectiveCaption = draft.alternating && caption === "interaction" ? "message" : caption;
-    durationMs += estimateSceneMs(message, effectiveCaption, speechMs)
-      + (hasInteractionCard(draft.alternating, effectiveCaption) ? storyCardMs : 0);
+    const cardMs = hasInteractionCard(draft.alternating, caption) ? storyCardMs : 0;
+    const spoken = recordedSpeech || ["narration-1", "narration-2"].includes(caption);
+    const estimatedMs = !draft.pacing || spoken ? estimateSceneMs(message, caption, speechMs) + cardMs : 0;
+    const sceneMs = Math.max(estimatedMs, storySceneMinimumMs(draft, line, caption));
+    if (index === coverIndex) coverMs = durationMs + Math.min(sceneMs - 34, script.coverMs - script.lines[index].timestamp);
+    durationMs += sceneMs;
   }
-  return { ...draft, durationMs, evidence: draft.evidence.map((entry) => ({ ...entry, timestamp: finalTimes.get(entry.timestamp) })) };
+  return { ...draft, durationMs, coverMs, evidence: draft.evidence.map((entry) => ({ ...entry, timestamp: finalTimes.get(entry.timestamp) })) };
 }
 
 export function storyEditorPrompt() {
   return [
     "Use the separate Verbose Chronology Script JSON as your working file. It is already in Director’s script format. Trim it in place when you can edit the file. If you only have an attachment, return the edited JSON on its own.",
-    "Choose a small set of interesting beats that make a coherent coding story. Keep useful context, decisions, changes and outcomes in chronology order. Remove repeated discussion, routine activity and lines that add little to the story.",
+    "Keep every Code Rain (code-rain) and Linux Terminal (terminal-output) line in full, including routine commands, logs, test output and code. Keep captured typing that shows code being written. Director will scroll dense output quickly. Highlight the important parts so viewers have time to read them.",
+    "Trim the surrounding discussion to the useful context, decisions, changes and outcomes that make a coherent story. Preserve chronology order across all retained material.",
     "Keep original timestamp values on retained lines and their evidence entries. Director uses them to reconnect each line to its source. Leave the duration, cover, music and other output settings as supplied. Director sets the playback timing, audio excerpts and music cuts after import.",
     "Put ⟦ and ⟧ directly around text inside M to highlight it. The same markers play only the marked words on recorded human speech lines and visually emphasize the marked code or text on other lines. Preserve all source words and whitespace, including outside the marks.",
     'For example, annotate a code statement as ⟦return total;⟧ or a recorded spoken phrase as ⟦this fixed the crash⟧. Preserve doubled brackets ⟦⟦ and ⟧⟧ when they are literal source text. Use "highlight": true to flag a whole beat for review.',

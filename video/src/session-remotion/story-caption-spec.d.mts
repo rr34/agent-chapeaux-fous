@@ -1,4 +1,13 @@
+import type { storyMessagePresentation } from "./story-emphasis.mjs";
+
 export const storyCaptionStyles: Readonly<Record<string, string>>;
 export const plannedStoryCaption: { id: string; label: string };
 export const storyCardMs: number;
+export const defaultStoryPacing: { minimumCutMs: number; fastCps: number; slowCps: number };
+export function isScrollingStoryCaption(caption: string | undefined): boolean;
+export function storyScrollTiming(message: string, highlights: ReturnType<typeof storyMessagePresentation>["highlights"], caption: string, width: number,
+  pacing: typeof defaultStoryPacing, textPace?: "slow", durationMs?: number): {
+  minimumMs: number;
+  rows: { text: string; offset: number; marked: boolean; startMs: number }[];
+};
 export function hasInteractionCard(alternating: boolean, caption: string): boolean;

@@ -1,7 +1,7 @@
 import { escapeStoryMarkup, markedTextPieces, storyMessagePresentation, type StoryAudioRange, type StoryHighlight } from "../../../video/src/session-remotion/story-emphasis.mjs";
-import { plannedStoryCaption, storyCaptionStyles } from "../../../video/src/session-remotion/story-caption-spec.mjs";
+import { defaultStoryPacing, isScrollingStoryCaption, plannedStoryCaption, storyCaptionStyles } from "../../../video/src/session-remotion/story-caption-spec.mjs";
 import { defaultNarrationHighlight } from "../../../video/src/session-remotion/narration-settings.mjs";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { copyText } from "../clipboard";
 import { useApi } from "../hooks";
@@ -14,10 +14,10 @@ type Character = {
   iconFileId: number | null; revision: number; archived: boolean; system: boolean;
 };
 type Line = { timestamp: number; X: string; M: string; Y: string; L: string; C: string; senderLabel?: string;
-  caption?: string; highlight?: boolean; highlights?: StoryHighlight[]; audioRanges?: StoryAudioRange[] };
+  caption?: string; textPace?: "slow"; highlight?: boolean; highlights?: StoryHighlight[]; audioRanges?: StoryAudioRange[] };
 type MusicLoop = { startMs: number; endMs: number };
 type Settings = { durationMs: number; coverMs: number; orientation: "landscape" | "portrait"; musicFileId: number | null;
-  musicLoop: MusicLoop | null; narrationHighlightColor: string; alternating: boolean };
+  musicLoop: MusicLoop | null; narrationHighlightColor: string; alternating: boolean; pacing: typeof defaultStoryPacing | null };
 type Script = Settings & { lines: Line[]; revision: number; evidence?: unknown[] };
 type StoryDetails = { script: Script | null; characters: Character[]; editingPrompt: string };
 type Scene = {
@@ -29,12 +29,19 @@ type StoryRange = { startMs: number; endMs: number };
 type Job = { range: StoryRange | null; id: number; revision: number; status: string; error: string | null; outputFileId: number | null; coverFileId: number | null };
 
 const defaults: Settings = { durationMs: 10000, coverMs: 0, orientation: "landscape", musicFileId: null, musicLoop: null,
-  narrationHighlightColor: defaultNarrationHighlight, alternating: false };
+  narrationHighlightColor: defaultNarrationHighlight, alternating: false, pacing: null };
 const captions = storyCaptionStyles;
+const promptStorageKey = "director-story-editing-prompt";
+const pacingFields = [
+  { key: "minimumCutMs", label: "Minimum cut time (ms)", min: 500, max: 480000 },
+  { key: "fastCps", label: "Fast visual text (characters per second)", min: 1, max: 2000 },
+  { key: "slowCps", label: "Slow visual text (characters per second)", min: 1, max: 2000 },
+] as const;
 
 function storySettings(script: Script): Settings {
   return { orientation: script.orientation, durationMs: script.durationMs, coverMs: script.coverMs ?? 0,
     musicFileId: script.musicFileId, musicLoop: script.musicLoop ?? null, alternating: Boolean(script.alternating),
+    pacing: script.pacing ?? null,
     narrationHighlightColor: script.narrationHighlightColor ?? defaultNarrationHighlight };
 }
 
@@ -67,9 +74,12 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
   const [chronologyNotice, setChronologyNotice] = useState("");
   const [chronologyError, setChronologyError] = useState("");
   const [promptCopyStatus, setPromptCopyStatus] = useState("");
+  const [customPrompt, setCustomPrompt] = useState(() => localStorage.getItem(promptStorageKey));
   const [editorJson, setEditorJson] = useState("");
   const [captionLine, setCaptionLine] = useState(0);
-  const editingPrompt = data.data?.editingPrompt;
+  const renderStatusId = useId();
+  const editingPrompt = customPrompt ?? data.data?.editingPrompt;
+  const pacing = settings.pacing ?? defaultStoryPacing;
   const musicId = data.data?.script?.musicFileId;
   const audio = files.filter(({ mediaKind, role }) => mediaKind === "audio" && role !== "extracted_audio");
   const cast = data.data?.characters.filter(({ archived, system }) => !archived && !system) ?? [];
@@ -77,6 +87,15 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
     ["queued", "preparing", "rendering"].includes(job.status) && (range
       ? job.range?.startMs === range.startMs && job.range?.endMs === range.endMs : !job.range));
   const range = { startMs: Number(rangeStart), endMs: Number(rangeEnd) };
+  const needsCastDetails = Boolean(preview?.missing.length && !allowPlaceholders);
+  const renderBlocker = settings.durationMs > 480000 ? "Trim the edited story to eight minutes for one render."
+    : jobs.error != null && !jobs.data ? "Could not check whether the render worker is available."
+    : !jobs.data ? "Checking render worker availability…"
+    : !jobs.data.configured ? "Story rendering requires the configured RunPod CPU worker."
+    : needsCastDetails ? "Complete the cast details above or choose Use placeholders for missing cast details."
+    : "";
+  const fullStoryPending = pending(null);
+  const renderStatus = renderBlocker || (fullStoryPending ? "A full-story render is already in progress." : "");
   let editableLines: Line[] = [];
   try {
     const parsed = JSON.parse(lines) as unknown;
@@ -141,6 +160,9 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
       });
       setRevision(script.revision);
       data.setData((current) => current && { ...current, script });
+      setSettings(storySettings(script));
+      setLines(JSON.stringify(script.lines, null, 2));
+      setEvidence(JSON.stringify(script.evidence ?? [], null, 2));
       setPreview(null);
       setReviewing(true);
       setDirty(false);
@@ -175,10 +197,9 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
     setRequest(null);
   }
 
-  async function prepareEdit(script: unknown) {
-    const { durationMs, coverMs, ...outputSettings } = settings;
+  async function prepareEdit(script: unknown, keepCover = false) {
     const { draft } = await api<{ draft: Script }>(`${path}/prepare-edit`, {
-      method: "POST", body: JSON.stringify({ ...outputSettings, script }),
+      method: "POST", body: JSON.stringify({ ...settings, pacing, script, keepCover }),
     });
     loadDraft(draft);
     setNotice(`Director timed ${draft.lines.length} scenes for an estimated ${formatDirectorTime(draft.durationMs)}.`);
@@ -243,19 +264,28 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
           onClick={() => void generateChronology()}>{generatingChronology ? "Generating chronology…"
             : generatedChronology ? "Regenerate and download chronology" : "Generate and download chronology"}</button>
       </div>
-      {editingPrompt && <details>
+      {editingPrompt != null && <details>
         <summary>Editing prompt</summary>
         <label>Editing instructions
-          <textarea className="director-story-json" rows={7} readOnly value={editingPrompt}
-            onFocus={(event) => event.currentTarget.select()} />
+          <textarea className="director-story-json" rows={9} value={editingPrompt} onChange={(event) => {
+            setCustomPrompt(event.target.value);
+            localStorage.setItem(promptStorageKey, event.target.value);
+            setPromptCopyStatus("");
+          }} />
         </label>
+        <p className="director-status-note">Changes to the prompt are saved in this browser.</p>
         <div className="director-actions">
-          <button type="button" className="button button--quiet" onClick={async () => {
+          <button type="button" className="button button--quiet" disabled={!editingPrompt.trim()} onClick={async () => {
             try {
               await copyText(editingPrompt);
               setPromptCopyStatus("Editing prompt copied.");
             } catch { setPromptCopyStatus("Select the editing instructions and copy them manually."); }
           }}>Copy editing prompt</button>
+          {customPrompt != null && <button type="button" className="button button--quiet" onClick={() => {
+            setCustomPrompt(null);
+            localStorage.removeItem(promptStorageKey);
+            setPromptCopyStatus("");
+          }}>Reset to default prompt</button>}
           {promptCopyStatus && <span role="status">{promptCopyStatus}</span>}
         </div>
       </details>}
@@ -286,6 +316,21 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
           onChange={(event) => change("narrationHighlightColor", event.target.value)} />
       </label>}
     </div>
+    <fieldset>
+      <legend>Cut pacing</legend>
+      <div className="object-editor-grid">
+        {pacingFields.map(({ key, label, min, max }) => <label key={key}>{label}
+          <input type="number" min={min} max={max} step={1} value={pacing[key] || ""} disabled={busy}
+            onChange={(event) => change("pacing", { ...pacing, [key]: Number(event.target.value) })} />
+        </label>)}
+      </div>
+      <p className="director-status-note">Code Rain and Linux Terminal scroll at the fast rate. Highlighted rows and chat messages get the slow rate.</p>
+      {!settings.pacing && editableLines.length > 0 && <p className="director-status-note">Recalculate cut times to apply these defaults to this script.</p>}
+      <button type="button" className="button button--quiet" disabled={busy || !editableLines.length}
+        onClick={() => void act(() => prepareEdit({ lines: JSON.parse(lines), evidence: JSON.parse(evidence), coverMs: settings.coverMs }, true))}>
+        Recalculate cut times
+      </button>
+    </fieldset>
     {recordingId != null && <details className="director-story-cast">
       <summary>Load editor’s script</summary>
       <label>Editor’s script JSON
@@ -339,6 +384,7 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
         const next = { ...selection };
         if (event.target.value) next.caption = event.target.value;
         else delete next.caption;
+        if (!isScrollingStoryCaption(next.caption)) delete next.textPace;
         setLines(JSON.stringify(editableLines.map((line) => line === selection ? next : line), null, 2));
         setDirty(true); setLinesEdited(true); setRequest(null);
       }}>
@@ -346,6 +392,18 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
         {Object.entries(captions).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
         <option value={plannedStoryCaption.id} disabled>{plannedStoryCaption.label}</option>
       </select></label>
+      {isScrollingStoryCaption(selection.caption) && <label>Scrolling pace
+        <select value={selection.textPace ?? "fast"} disabled={busy} onChange={(event) => {
+          const next = { ...selection };
+          if (event.target.value === "slow") next.textPace = "slow";
+          else delete next.textPace;
+          setLines(JSON.stringify(editableLines.map((line) => line === selection ? next : line), null, 2));
+          setDirty(true); setLinesEdited(true); setRequest(null);
+        }}>
+          <option value="fast">Fast with slow highlights</option>
+          <option value="slow">Slow throughout</option>
+        </select>
+      </label>}
       <label><input type="checkbox" checked={Boolean(selection.highlight)} disabled={busy} onChange={(event) => {
         const next = { ...selection };
         if (event.target.checked) next.highlight = true;
@@ -413,16 +471,19 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
             setAllowPlaceholders(false);
             void data.reload();
           }} />)}
-        <label><input type="checkbox" checked={allowPlaceholders} onChange={(event) => setAllowPlaceholders(event.target.checked)} />
-          Use placeholders for missing cast details</label>
     </fieldset>}
     {preview && !dirty && <>
+      {preview.missing.length > 0 && <label>
+        <input type="checkbox" checked={allowPlaceholders} onChange={(event) => setAllowPlaceholders(event.target.checked)} />
+        Use placeholders for missing cast details
+      </label>}
       <div className="director-actions">
         <label><input type="checkbox" checked={narration} onChange={(event) => { setNarration(event.target.checked); setRequest(null); }} />
           Generate spoken narration</label>
-        <button type="button" className="button button--quiet" disabled={busy || settings.durationMs > 480000 || Boolean(pending(null)) || !jobs.data?.configured
-          || Boolean(preview.missing.length && !allowPlaceholders)} onClick={() => void render(null)}>Render story MP4</button>
+        <button type="button" className="button button--quiet" disabled={busy || Boolean(renderStatus)}
+          aria-describedby={renderStatus ? renderStatusId : undefined} onClick={() => void render(null)}>Render story MP4</button>
       </div>
+      <p id={renderStatusId} role="status" className="director-status-note" hidden={!renderStatus}>{renderStatus}</p>
       <details>
         <summary>Render a time range</summary>
         <div className="director-actions">
@@ -430,13 +491,11 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
             onChange={(event) => setRangeStart(event.target.value)} /></label>
           <label>End (ms) <input type="number" min={500} max={settings.durationMs} value={rangeEnd}
             onChange={(event) => setRangeEnd(event.target.value)} /></label>
-          <button type="button" className="button button--quiet" disabled={busy || settings.durationMs > 480000 || pending(range) || !jobs.data?.configured
-            || range.startMs < 0 || range.endMs > settings.durationMs || range.endMs - range.startMs < 500
-            || Boolean(preview.missing.length && !allowPlaceholders)} onClick={() => void render(range)}>Render time range</button>
+          <button type="button" className="button button--quiet" disabled={busy || Boolean(renderBlocker) || pending(range)
+            || range.startMs < 0 || range.endMs > settings.durationMs || range.endMs - range.startMs < 500}
+            aria-describedby={renderBlocker ? renderStatusId : undefined} onClick={() => void render(range)}>Render time range</button>
         </div>
       </details>
-      {settings.durationMs > 480000 && <p>Trim the edited story to eight minutes for one render.</p>}
-      {jobs.data && !jobs.data.configured && <p>Story rendering requires the configured RunPod CPU worker.</p>}
     </>}
     {notice && <p role="status">{notice}</p>}
     {(failure || data.error != null || jobs.error != null) && <p role="alert" className="inline-error">{failure || String(data.error ?? jobs.error)}</p>}

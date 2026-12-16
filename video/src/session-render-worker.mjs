@@ -1,4 +1,4 @@
-import { storyCaptionStyles } from "./session-remotion/story-caption-spec.mjs";
+import { isScrollingStoryCaption, storyCaptionStyles } from "./session-remotion/story-caption-spec.mjs";
 import { captionOverlayScale, normalizeNarrationHighlight } from "./session-remotion/narration-settings.mjs";
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
@@ -160,6 +160,13 @@ async function storyRenderInput(manifest, root) {
   const { render } = manifest;
   const durationMs = millisecond(render?.durationMs, "Runtime", 500, 480_000);
   if (!["landscape", "portrait"].includes(render.orientation)) throw new Error("Invalid story orientation.");
+  if (render.pacing != null) {
+    const { minimumCutMs, slowCps, fastCps } = render.pacing;
+    millisecond(minimumCutMs, "Minimum cut time", 500, 480_000);
+    if (!Number.isSafeInteger(slowCps) || !Number.isSafeInteger(fastCps) || slowCps < 1 || fastCps < slowCps || fastCps > 2000) {
+      throw new Error("Invalid scrolling text rates.");
+    }
+  }
   millisecond(render.coverMs ?? 0, "Cover time", 0, durationMs - 34);
   if (render.range != null) {
     millisecond(render.range.startMs, "Preview start", 0, durationMs - 500);
@@ -179,6 +186,9 @@ async function storyRenderInput(manifest, root) {
     }
     nextMs = millisecond(scene.endMs, "Scene end", nextMs + 34, durationMs);
     if (typeof scene.message !== "string" || !scene.message.trim()) throw new Error("Story message is empty.");
+    if (scene.textPace != null && (scene.textPace !== "slow" || !isScrollingStoryCaption(scene.caption))) {
+      throw new Error("Invalid scrolling text pace.");
+    }
     if (scene.senderLabel != null && !label(scene.senderLabel, "sender label", 150)) throw new Error("Missing sender label.");
     millisecond(scene.cardMs ?? 0, "Interaction card", 0, scene.endMs - scene.startMs - 34);
     await staged(scene.voice, /\.wav$/iu);

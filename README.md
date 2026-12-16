@@ -1688,10 +1688,18 @@ Open **Editing prompt** and select **Copy editing prompt** to copy the
 reusable instructions. Give the editor the instructions and the chronology
 JSON as separate inputs. The editor selects and highlights scenes in the
 JSON while retaining their original timestamp and evidence references.
-The prompt is versioned with the app. Paste the edited JSON and select
+The default prompt keeps every Code Rain and Linux Terminal scene and asks
+the editor to trim the surrounding discussion and highlight significant rows.
+Prompt edits are reusable in the same browser. Paste the edited JSON and select
 **Prepare edited script**. Director assigns new playback times using the
-caption styles and the durations of the selected portions of original
-speech. Correct or redact source text before generating the chronology.
+caption styles, **Cut pacing** settings, and the durations of the selected
+portions of original speech. The minimum cut time gives each caption a
+baseline hold. Code Rain and Linux Terminal use the fast character rate for
+ordinary rows and the slow rate for highlighted rows. Chat messages and
+other static text use the slow rate. Choose **Slow throughout** on an
+individual scrolling scene to use the slow rate for all its rows.
+**Recalculate cut times** reapplies the settings to the current script.
+Correct or redact source text before generating the chronology.
 Save and preview the script before rendering. The eight-minute limit applies to the final runtime, including
 adjustments for generated narration.
 
@@ -1746,7 +1754,8 @@ the script. **Repeat between marks** loops the music between the chosen
 start and end marks. Choose matching beats at the two boundaries for the
 transition. The renderer uses the same loop duration to repeat the decoded
 audio and the cut marks. Story cuts use nearby marks within 350 ms where there is room.
-Cuts preserve authored order and narration length. Unused music marks stay
+Cuts preserve authored order, narration length, and the minimum reading and
+scrolling times. Unused music marks stay
 available for other cuts and scripts.
 
 **Narration 1** shows whole phrases with white text and highlights the active

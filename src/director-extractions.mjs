@@ -3,7 +3,7 @@ import { parseStoryMarkup, storyMessagePresentation, storySpeechClock } from "..
 import { resolveStoryAudioRanges, storyKeyboardEntries, storyKeyCues, storySpeechWords } from "./director-recorded-story.mjs";
 import { hasInteractionCard, storyCardMs } from "../video/src/session-remotion/story-caption-spec.mjs";
 import { captionOverlayScale, normalizeNarrationHighlight } from "../video/src/session-remotion/narration-settings.mjs";
-import { alignStoryCuts, storyCaptionTiming } from "./director-story.mjs";
+import { alignStoryCuts, extendStoryTimeline, storyCaptionTiming, storySceneMinimumMs } from "./director-story.mjs";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1892,6 +1892,7 @@ export class DirectorExtractions {
         const recordedSpeech = caption === "guitar-string-v2" && track?.kind === "speech" && source.endMs != null;
         const { message, highlights, audioRanges: requestedAudio } = storyMessagePresentation(line, { recordedSpeech });
         const sceneInput = { caption, message, introduction: line.C === "introduction", highlights,
+          ...(line.textPace && { textPace: line.textPace }),
           ...(line.senderLabel && { senderLabel: line.senderLabel }),
           sender: visual(sender), receiver: visual(receiver), channel: visual(channel), language: visual(language) };
         if (track && track.revision !== source.trackRevision) throw inputError("A story evidence track changed. Refresh the recording draft.", 409);
@@ -1966,15 +1967,13 @@ export class DirectorExtractions {
       await rm(directory, { recursive: true, force: true });
     }
     // Give any longer reads enough room before fitting cuts to nearby marks.
-    let earliest = 0;
-    const natural = input.story.lines.map((line, index) => {
-      const timestamp = Math.max(line.timestamp, earliest);
-      earliest = timestamp + Math.max(250, narrationMs[index] ? narrationMs[index] + 100 : 0);
-      return { ...line, timestamp };
-    });
-    const durationMs = Math.max(input.story.durationMs, earliest);
-    if (durationMs > 480_000) throw inputError("The narrated story exceeds the eight-minute render limit.");
-    const cuts = alignStoryCuts(natural, input.marks, durationMs, { narrationMs, musicLoop: musicAsset && input.story.musicLoop });
+    const minimums = input.story.lines.map((line, index) =>
+      Math.max(250, narrationMs[index] ? narrationMs[index] + 100 : 0, storySceneMinimumMs(input.story, line)));
+    const natural = extendStoryTimeline(input.story.lines, input.story.durationMs, minimums);
+    const { durationMs } = natural;
+    if (durationMs > 480_000) throw inputError("The paced story exceeds the eight-minute render limit.");
+    const cuts = alignStoryCuts(natural.lines, input.marks, durationMs, { narrationMs,
+      sceneMinimums: input.story.pacing ? minimums : undefined, musicLoop: musicAsset && input.story.musicLoop });
     for (const [i, scene] of scenes.entries()) {
       scene.startMs = cuts[i];
       scene.endMs = cuts[i + 1] ?? durationMs;
@@ -2001,6 +2000,7 @@ export class DirectorExtractions {
     const coverOffset = input.story.coverMs - input.story.lines[coverIndex].timestamp;
     const coverMs = Math.min(scenes[coverIndex].endMs - 34, scenes[coverIndex].startMs + coverOffset);
     const render = { durationMs, coverMs, range: input.range, scenes, highlightColor: input.story.narrationHighlightColor,
+      ...(input.story.pacing && { pacing: input.story.pacing }),
       music: musicAsset?.file ?? null, ...(musicAsset && input.story.musicLoop && { musicLoop: input.story.musicLoop }),
       orientation: input.orientation };
     input.render = render;
