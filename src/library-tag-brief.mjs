@@ -17,7 +17,7 @@ export const libraryTagBriefFields = {
       },
     },
   },
-  keywords: listField("Words and variants to retrieve from speech transcripts.", 120, 30),
+  keywords: listField("Words and variants to retrieve from speech transcripts.", 120, 50),
   search_guidance: textField("Related concepts, subjective selection criteria, and what to skip.", 4000),
 };
 

@@ -17,7 +17,7 @@ export type LibraryTag = { slug: string; label: string; description: LibraryTagB
 const fields = [
   { key: "description", label: "Description", hint: "Overview and core topics", maxLength: 4000 },
   { key: "audience", label: "Audience", hint: "Who this is for", maxLength: 2000 },
-  { key: "keywords", label: "Keywords", hint: "Search words or phrases, one per line", maxLength: 3630 },
+  { key: "keywords", label: "Keywords", hint: "Up to 50 search words or phrases, one per line", maxLength: undefined },
   { key: "search_guidance", label: "Search guidance", hint: "Related concepts, selection criteria, and what to skip", maxLength: 4000 },
 ] as const;
 type Draft = Record<typeof fields[number]["key"], string> & { hook_payoff_pairs: HookPayoffPair[] };
@@ -66,6 +66,10 @@ export function LibraryTagEditor({ mode, tags, selectedTag, onTagsChanged, onClo
   async function save(event: FormEvent) {
     event.preventDefault();
     if (!canSave) return;
+    if (brief.keywords && (brief.keywords.length > 50 || brief.keywords.some((keyword) => keyword.length > 120))) {
+      setError("Enter up to 50 keywords or phrases, each at most 120 characters.");
+      return;
+    }
     if (brief.hook_payoff_pairs?.some(({ hook, payoff }) => !hook || !payoff)) {
       setError("Complete both parts of each hook and payoff pair.");
       return;

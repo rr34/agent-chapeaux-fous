@@ -154,3 +154,11 @@ test("Library tag briefs require both members of every hook and payoff pair", ()
   assert.throws(() => normalizeLibraryTagBrief({ hook_payoff_pairs: [{ hook: "What changed?" }] }), { statusCode: 400 });
   assert.throws(() => normalizeLibraryTagBrief({ hook_payoff_pairs: [{ hook: "What changed?", payoff: " " }] }), { statusCode: 400 });
 });
+
+
+test("Library tag briefs save all 50 keywords and reject a 51st", () => {
+  const keywords = Array.from({ length: 50 }, (_, index) => `technical term ${index + 1}`);
+  const saved = normalizeLibraryTagBrief({ keywords });
+  assert.deepEqual(readLibraryTagBrief(JSON.stringify(saved)).keywords, keywords);
+  assert.throws(() => normalizeLibraryTagBrief({ keywords: [...keywords, "one more"] }), { statusCode: 400 });
+});
