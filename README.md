@@ -1696,7 +1696,8 @@ caption styles, **Cut pacing** settings, and the durations of the selected
 portions of original speech. The minimum cut time gives each caption a
 baseline hold. Code Rain and Linux Terminal use the fast character rate for
 ordinary rows and the slow rate for highlighted rows. Chat messages and
-other static text use the slow rate. Choose **Slow throughout** on an
+other message text use the slow rate. **Static reading** sets the words
+per minute for interaction cards, opening titles, and credits. Choose **Slow throughout** on an
 individual scrolling scene to use the slow rate for all its rows.
 **Recalculate cut times** reapplies the settings to the current script.
 Correct or redact source text before generating the chronology.
@@ -1709,7 +1710,12 @@ transcript. A chat track title can match a character name
 or alias to identify generic assistant replies. Copied YouTube live chat
 uses an existing character alias when it recognizes the handle. Other
 handles share the **Livestream chatters** character and keep their handle
-as the sender label. Terminal output uses the transcript title as its sender
+as the sender label. These scenes use the separate **Livestream chat** channel.
+Check that channel under **Concurrent channels** to show the comments over
+the main story. Director keeps comments in script order and distributes
+untimed trailing comments through the available playback. Existing scripts
+can use **Overlay existing livestream comments** to move recognized handles
+into that channel. Terminal output uses the transcript title as its sender
 label and as the terminal window title in the render. Keyboard scenes use reconstructed
 text chunks and match the active window against character names or aliases
 when possible. The script references the timed keyboard entry for animation.
@@ -1724,6 +1730,13 @@ before matching the transcript, synthesizing speech, or rendering.
 The Verbose Chronology Script export doubles literal brackets (`⟦⟦` and `⟧⟧`) to preserve
 them as source text.
 
+Director processes Markdown before timing, previewing, and rendering caption
+text. Captions show link labels, list contents, and code without their Markdown
+delimiters. Code Rain and Linux Terminal preserve literal code and command
+output, including punctuation and indentation inside Markdown fences. Highlight
+positions and word or key timing follow the visible text while source text and
+evidence remain available in the script.
+
 Previously saved `highlights` and explicit `audioRanges` remain valid.
 Explicit audio ranges override the default selection from inline marks.
 An empty audio range list makes the passage silent. Without inline marks
@@ -1733,13 +1746,16 @@ optional `"highlight": true` still flags an entire beat for review.
 With **Show an interaction card before each message**, the MP4 shows sender,
 receiver, language, and channel before cutting to the message. A recorded
 speech line can run the guitar string with the original audio and timed
-transcript words. The first pass uses green Narration 2 for Codex replies.
+transcript words. **Agent Response** reveals the full text in a rapid stream,
+then reads the highlighted passages aloud if narration is enabled. New
+chronologies use this caption for agent replies.
 **Code Rain** uses real additions from an imported Git patch, such as the
 output of `git log -p` for the recorded session. Colors are decorative.
 **Human Typing · RGB** uses printable keys from the privacy-filtered keyboard
 capture, compresses long gaps into the scene duration, and plays a synthesized
 click when each word finishes. **Linux Terminal** stages the imported terminal
-text in white on black. **Livestream Chat** appears as a planned choice.
+text in white on black. **Livestream Chat** sends comments from the right
+edge across the screen.
 
 Expand a **Source audio** lane to play and edit **Music marks**.
 Select **Start marking** to enable shortcuts. Use Space to play or pause and
@@ -1753,9 +1769,12 @@ timestamp editing, JSON download, and up to 10,000 marks. Save the sheet before 
 the script. **Repeat between marks** loops the music between the chosen
 start and end marks. Choose matching beats at the two boundaries for the
 transition. The renderer uses the same loop duration to repeat the decoded
-audio and the cut marks. Story cuts use nearby marks within 350 ms where there is room.
-Cuts preserve authored order, narration length, and the minimum reading and
-scrolling times. Unused music marks stay
+audio and the cut marks. Select and save the **Music track** in Storytelling
+to use it as a soundtrack. Director displays the selected track beside
+the render button and in render history. Cuts use the first mark up to 350 ms
+after the planned boundary when there is room in the runtime. Cuts preserve
+authored order, narration length, and the minimum reading and scrolling
+times. Unused music marks stay
 available for other cuts and scripts.
 
 **Narration 1** shows whole phrases with white text and highlights the active

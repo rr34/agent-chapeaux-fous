@@ -1,3 +1,5 @@
+import { captionMarkdown, captionSpans } from "./caption-markdown.mjs";
+
 // Text offsets use JavaScript UTF-16 indices. Line numbers are one-based and
 // inclusive. Both forms point into the existing message, including indentation.
 export function storyTextSpans(message, highlights) {
@@ -89,6 +91,12 @@ export function storyMessagePresentation(line, { recordedSpeech = false } = {}) 
   const audioRanges = line.audioRanges !== undefined ? line.audioRanges
     : recordedSpeech && spans.length ? markedWordRanges(message, spans) : undefined;
   return { message, highlights, audioRanges };
+}
+
+export function storyCaptionPresentation(line, caption = line.caption) {
+  const source = storyMessagePresentation(line);
+  const projection = captionMarkdown(source.message, { literal: caption === "code-rain" || caption === "terminal-output" });
+  return { ...projection, highlights: captionSpans(projection.offsets, source.highlights) };
 }
 
 export function markedTextPieces(text, spans, offset = 0) {

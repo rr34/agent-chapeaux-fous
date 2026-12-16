@@ -7,14 +7,23 @@ export const storyCaptionStyles = {
   credits: "Credits",
   "narration-1": "Narration 1",
   "narration-2": "Narration 2",
+  "agent-stream": "Agent Response",
+  "livestream-chat": "Livestream Chat",
   "guitar-string-v2": "Spinning Guitar String of Communication v2",
   "code-rain": "Code Rain",
   "rgb-typing": "Human Typing · RGB",
   "terminal-output": "Linux Terminal",
 };
-export const plannedStoryCaption = { id: "livestream-chat", label: "Livestream Chat · Planned" };
 export const storyCardMs = 800;
-export const defaultStoryPacing = { minimumCutMs: 1000, fastCps: 180, slowCps: 28 };
+export const defaultStoryPacing = { minimumCutMs: 1000, fastCps: 180, slowCps: 28, readingWpm: 200 };
+
+export function storyAgentRevealMs(message) {
+  return Math.max(350, Math.ceil((message.match(/\S+/gu)?.length ?? 0) * 1000 / 32));
+}
+
+export function storySpokenHighlights(message, highlights) {
+  return highlights.map(({ start, end }) => message.slice(start, end).trim()).filter(Boolean).join(" ");
+}
 
 export function isScrollingStoryCaption(caption) {
   return caption === "code-rain" || caption === "terminal-output";
@@ -40,5 +49,5 @@ export function storyScrollTiming(message, highlights, caption, width, pacing, t
 }
 
 export function hasInteractionCard(alternating, caption) {
-  return alternating && !["opening", "credits", "interaction"].includes(caption);
+  return alternating && !["opening", "credits", "interaction", "livestream-chat"].includes(caption);
 }

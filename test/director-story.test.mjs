@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { alignStoryCuts, captionFor, defaultMarkTypes, storyCaptionTiming, validateMusicMarks, validateStory } from "../src/director-story.mjs";
+import { captionFor, defaultMarkTypes, mainStoryTimeline, nextStoryBeatCuts, storyCaptionTiming, storyChatOverlays, storyInteractionCardMs, validateMusicMarks, validateStory } from "../src/director-story.mjs";
 import { storyScrollTiming } from "../video/src/session-remotion/story-caption-spec.mjs";
 
-test("paced beat cuts leave enough room for all following captions", () => {
+test("paced beat cuts leave enough room under the render limit", () => {
   const lines = [0, 1000, 2050].map((timestamp) => ({ timestamp }));
   const marks = [1150, 2000, 2170].map((ms) => ({ ms, type: "beat" }));
-  assert.deepEqual(alignStoryCuts(lines, marks, 3150, { sceneMinimums: [900, 1050, 1050] }), [0, 1000, 2050]);
-  assert.deepEqual(alignStoryCuts(lines, marks, 3400, { sceneMinimums: [900, 1000, 1050] }), [0, 1150, 2170]);
+  const minimums = [900, 1050, 1050];
+  assert.deepEqual(nextStoryBeatCuts(lines, marks, 479900, { minimums }), { cuts: [0, 1000, 2050], durationMs: 479900 });
 });
 
 test("scrolling text uses slow timing for marked rows and supports slowing the whole scene", () => {
@@ -22,16 +22,61 @@ test("scrolling text uses slow timing for marked rows and supports slowing the w
 });
 
 test("cuts find the same marks on each pass through a beat-to-beat music loop", () => {
-  const lines = [0, 990, 3090, 5090, 6010].map((timestamp) => ({ timestamp }));
+  const lines = [0, 950, 1950, 2950, 3950].map((timestamp) => ({ timestamp }));
   const marks = [{ ms: 430, type: "hard" }, { ms: 500, type: "hard" }, { ms: 1500, type: "beat" },
     { ms: 2500, type: "hard" }, { ms: 2570, type: "beat" }];
   const musicLoop = { startMs: 500, endMs: 2500 };
-  assert.deepEqual(alignStoryCuts(lines, marks, 7000, { musicLoop }), [0, 1000, 3000, 5000, 6000]);
-  assert.deepEqual(alignStoryCuts(lines, marks, 7000, { musicLoop, narrationMs: [1050] }), [0, 990, 3000, 5000, 6000]);
+  const minimums = [500, 500, 500, 500, 500];
+  assert.deepEqual(nextStoryBeatCuts(lines, marks, 4950, { musicLoop, minimums }).cuts, [0, 1000, 2000, 3000, 4000]);
+  minimums[0] = 1050;
+  assert.equal(nextStoryBeatCuts(lines, marks, 4950, { musicLoop, minimums }).cuts[1], 1050);
 });
-import { escapeStoryMarkup, parseStoryMarkup, storyMessagePresentation, timedCodeRows } from "../video/src/session-remotion/story-emphasis.mjs";
+import { escapeStoryMarkup, parseStoryMarkup, storyCaptionPresentation, storyMessagePresentation, timedCodeRows } from "../video/src/session-remotion/story-emphasis.mjs";
+import { captionCueText } from "../video/src/session-remotion/caption-markdown.mjs";
 
 const line = (timestamp, C) => ({ timestamp, X: "narrator", M: "Meet the cast", Y: "viewer", L: "english", C });
+
+test("caption Markdown keeps links, highlighted text, and captured key timing aligned", () => {
+  const input = { M: "### Build\n\n- Read the ⟦**[release notes](https://example.test)**⟧.\n- Run `make test` &amp; verify." };
+  const projected = storyCaptionPresentation(input);
+  assert.equal(projected.message, "Build\n\n• Read the release notes.\n• Run make test & verify.");
+  assert.deepEqual(projected.highlights.map(({ start, end }) => projected.message.slice(start, end)), ["release notes"]);
+  assert.equal(storyMessagePresentation(input).message, input.M.replace(/[⟦⟧]/gu, ""));
+
+  const raw = "**Hi** `there`";
+  const keys = Array.from(raw, (text, index) => ({ text, startMs: index * 100 }));
+  const visible = captionCueText(keys, "", storyCaptionPresentation({ M: raw }, "rgb-typing")).filter(({ text }) => text);
+  assert.equal(visible.map(({ text }) => text).join(""), "Hi there");
+  assert.equal(visible[0].startMs, 200);
+  assert.equal(visible.find(({ text }) => text === "t").startMs, 800);
+});
+
+test("code and terminal captions remove enclosing fences and preserve literal output", () => {
+  const code = '  # shell comment\n  echo "**raw**"\n  printf "<tag>"';
+  assert.equal(storyCaptionPresentation({ M: `~~~bash\n${code}\n~~~` }, "terminal-output").message, code);
+  assert.equal(storyCaptionPresentation({ M: code }, "code-rain").message, code);
+  assert.equal(storyCaptionPresentation({ M: "### Opening title" }).message, "Opening title");
+});
+
+test("the playback plan waits for the next nearby beat and removes concurrent comments from the main timeline", () => {
+  const story = validateStory({ durationMs: 6500, concurrentChannels: ["livestream_chat"], lines: [
+    line(0, "title_card"), { ...line(1800, "livestream_chat"), M: "Hello!", senderLabel: "@guest" },
+    line(3800, "credits"),
+  ] });
+  const main = mainStoryTimeline(story);
+  assert.deepEqual(main.lines.map(({ timestamp }) => timestamp), [0, 1800]);
+  const planned = nextStoryBeatCuts(main.lines, [1740, 1930, 2050, 4800].map((ms) => ({ ms })), main.durationMs,
+    { minimums: [1800, 1500] });
+  assert.deepEqual(planned, { cuts: [0, 1930], durationMs: 4800 });
+  const [comment] = storyChatOverlays(story, main.indexes, planned.cuts, planned.durationMs);
+  assert.deepEqual([comment.startMs, comment.endMs, comment.senderLabel], [0, 3600, "@guest"]);
+});
+
+test("interaction cards follow the configured static reading rate", () => {
+  const story = { alternating: true, pacing: { readingWpm: 120 } };
+  assert.equal(storyInteractionCardMs(story, "message", "Codex Nate English Spoken audio"), 2500);
+  assert.equal(storyInteractionCardMs(story, "livestream-chat", "A livestream viewer"), 0);
+});
 
 test("opening and credits are ordinary script lines and can infer or override their caption", () => {
   const story = validateStory({ durationMs: 8000, lines: [line(0, "title_card"), line(4000, "credits")] });
@@ -126,8 +171,8 @@ test("music marks attract nearby cuts and leave unrelated marks and speech intac
     { ms: 200, type: "soft" }, { ms: 1880, type: "soft" }, { ms: 2120, type: "hard" },
     { ms: 2355, type: "soft" }, { ms: 4070, type: "beat" }, { ms: 5550, type: "beat" },
   ];
-  assert.deepEqual(alignStoryCuts(lines, marks, 8000), [0, 2120, 4070, 6000]);
-  assert.deepEqual(alignStoryCuts(lines, marks, 8000, { narrationMs: [2190, 0, 0, 0] }), [0, 2000, 4070, 6000]);
+  assert.deepEqual(nextStoryBeatCuts(lines, marks, 8000, { minimums: [450, 450, 450, 450] }).cuts, [0, 2120, 4220, 6120]);
+  assert.deepEqual(nextStoryBeatCuts(lines, marks, 8000, { minimums: [2190, 450, 450, 450] }).cuts, [0, 2355, 4265, 6165]);
 });
 
 test("Narration 1 follows measured word timing while retaining the complete phrase", () => {

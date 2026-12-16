@@ -1,12 +1,12 @@
-import { hasInteractionCard, storyCardMs } from "../video/src/session-remotion/story-caption-spec.mjs";
-import { escapeStoryMarkup, storyMessagePresentation } from "../video/src/session-remotion/story-emphasis.mjs";
+import { escapeStoryMarkup, storyCaptionPresentation, storyMessagePresentation } from "../video/src/session-remotion/story-emphasis.mjs";
 import { alignTimedWordsToDisplay } from "../video/src/word-timing.mjs";
 import { indexDirectorText, scoreDirectorText, splitDirectorTranscript } from "./director-cleanup.mjs";
 import { keyboardClock } from "./director-keyboard-clock.mjs";
 import { filterKeyboardEvents } from "./director-keyboard-privacy.mjs";
 import { applyKeyboardTextEdits, reconstructKeyboardText } from "./director-keyboard-text.mjs";
 import { speechSegmentText, speechWordsInRange } from "./director-speech.mjs";
-import { spokenAudioChannel, storyError, storyPlaybackCaption, storySceneMinimumMs, validateStory } from "./director-story.mjs";
+import { livestreamChatChannel, spokenAudioChannel, storyDisplayNames, storyError, storyInteractionCardMs, storyPlaybackCaption, storySceneMinimumMs, validateStory } from "./director-story.mjs";
+import { storyAgentRevealMs, storySpokenHighlights } from "../video/src/session-remotion/story-caption-spec.mjs";
 
 const normalize = (name) => name.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 const agentLabels = /^(?:assistant|codex|chatgpt|claude)(?: said)?$/iu;
@@ -348,8 +348,8 @@ export function recordedStoryPacket(content, story, { fromMs = 0, toMs = null } 
   const notices = [];
   const cast = Object.fromEntries(["characters", "languages", "channels"].map((kind) =>
     [kind, story.entries(kind).filter(({ archived }) => !archived).map(({ id, name, aliases }) => ({ id, name, aliases }))]));
-  if (!cast.channels.some(({ id }) => id === spokenAudioChannel.id)) {
-    cast.channels.push({ ...spokenAudioChannel, aliases: [] });
+  for (const channel of [spokenAudioChannel, livestreamChatChannel]) {
+    if (!cast.channels.some(({ id }) => id === channel.id)) cast.channels.push({ ...channel, aliases: [] });
   }
   for (const { id, kind } of tracks.recordingStoryTracks(content.id)) {
     const track = tracks.read(content.id, id);
@@ -404,9 +404,9 @@ export function draftRecordedStory(packet, { orientation, musicFileId } = {}) {
   for (const event of events) {
     const shapes = {
       speech: [human, viewer, english, spokenAudioChannel.id, "guitar-string-v2"],
-      reply: [event.authorId ?? resolveStoryRole(characters, [(event.label ?? "").replace(/ said$/iu, "")]) ?? (/^(?:assistant|codex)(?: said)?$/iu.test(event.label ?? "") ? codex : null), human, english, chat, "narration-2"],
+      reply: [event.authorId ?? resolveStoryRole(characters, [(event.label ?? "").replace(/ said$/iu, "")]) ?? (/^(?:assistant|codex)(?: said)?$/iu.test(event.label ?? "") ? codex : null), human, english, chat, "agent-stream"],
       prompt: [human, event.interlocutorId ?? codex, english, chat, "message"],
-      "livestream-chat": [event.authorId ?? "livestream_chatters", viewer, english, chat, "message"],
+      "livestream-chat": [event.authorId ?? "livestream_chatters", viewer, english, livestreamChatChannel.id, "livestream-chat"],
       typing: [human, event.interlocutorId, english, keys, "rgb-typing"],
       paste: [human, event.interlocutorId, english, keys, "message"],
       terminal: [event.authorId ?? terminal, human, shell, cli, "terminal-output"],
@@ -444,7 +444,7 @@ export function draftRecordedStory(packet, { orientation, musicFileId } = {}) {
 }
 
 export function prepareStoryEdit(contentId, tracks, { script, orientation, musicFileId, musicLoop, alternating, narrationHighlightColor,
-  pacing, keepCover = false } = {}) {
+  pacing, concurrentChannels, keepCover = false } = {}, referencesFor) {
   if (!Array.isArray(script?.lines) || !script.lines.length) throw storyError("Keep at least one line from the chronology.");
   if (script.evidence !== undefined && !Array.isArray(script.evidence)) throw storyError("Use the original chronology’s evidence list.");
 
@@ -465,7 +465,8 @@ export function prepareStoryEdit(contentId, tracks, { script, orientation, music
   const evidence = (script.evidence ?? []).filter((entry) => slots.has(entry?.timestamp))
     .map((entry) => ({ ...entry, timestamp: slots.get(entry.timestamp) }));
   const draft = validateStory({ lines, evidence, durationMs: lines.length * 1000, orientation, musicFileId, musicLoop,
-    alternating, narrationHighlightColor, pacing });
+    alternating, narrationHighlightColor, pacing, concurrentChannels });
+  const names = storyDisplayNames(referencesFor?.(draft.lines));
   const sourceBySlot = new Map(draft.evidence.map(({ timestamp, source }) => [timestamp, source]));
   const speechTracks = new Map();
   let durationMs = 0;
@@ -477,9 +478,11 @@ export function prepareStoryEdit(contentId, tracks, { script, orientation, music
     const caption = storyPlaybackCaption(draft, line);
     const source = sourceBySlot.get(line.timestamp);
     const recordedSpeech = caption === "guitar-string-v2";
-    const { message, audioRanges } = storyMessagePresentation(line, { recordedSpeech });
+    const { message: sourceText, audioRanges } = storyMessagePresentation(line, { recordedSpeech });
+    const { message, highlights } = storyCaptionPresentation(line, caption);
     let speechMs = 0;
-    if (recordedSpeech) {
+    const concurrent = draft.concurrentChannels?.includes(line.C);
+    if (recordedSpeech && !concurrent) {
       if (!source?.trackId || source.ms == null || source.endMs == null) {
         throw storyError("Keep the original timed speech evidence for each guitar string line.");
       }
@@ -488,17 +491,20 @@ export function prepareStoryEdit(contentId, tracks, { script, orientation, music
       if (track.kind !== "speech" || track.revision !== source.trackRevision || track.fileId !== source.fileId) {
         throw storyError("A timed speech source changed. Regenerate the chronology before preparing the edit.", 409);
       }
-      const words = storySpeechWords(track, source.ms, source.endMs, message);
+      const words = storySpeechWords(track, source.ms, source.endMs, sourceText);
       if (!words.length) throw storyError("No timed speech was found for a guitar string line in the edit.");
-      const ranges = resolveStoryAudioRanges(message, words, audioRanges);
+      const ranges = resolveStoryAudioRanges(sourceText, words, audioRanges);
       speechMs = ranges?.reduce((total, range) => total + range.endMs - range.startMs, 0) ?? source.endMs - source.ms;
     }
     finalTimes.set(line.timestamp, durationMs);
     line.timestamp = durationMs;
-    const cardMs = hasInteractionCard(draft.alternating, caption) ? storyCardMs : 0;
+    const identity = names(line);
+    const cardMs = storyInteractionCardMs(draft, caption, identity);
     const spoken = recordedSpeech || ["narration-1", "narration-2"].includes(caption);
+    const voiced = caption === "agent-stream" && storySpokenHighlights(message, highlights);
+    const agentMs = voiced ? storyAgentRevealMs(message) + voiced.split(/\s+/u).length * 460 + 350 + cardMs : 0;
     const estimatedMs = !draft.pacing || spoken ? estimateSceneMs(message, caption, speechMs) + cardMs : 0;
-    const sceneMs = Math.max(estimatedMs, storySceneMinimumMs(draft, line, caption));
+    const sceneMs = concurrent ? 34 : Math.max(estimatedMs, agentMs, storySceneMinimumMs(draft, line, caption, identity));
     if (index === coverIndex) coverMs = durationMs + Math.min(sceneMs - 34, script.coverMs - script.lines[index].timestamp);
     durationMs += sceneMs;
   }
@@ -509,9 +515,10 @@ export function storyEditorPrompt() {
   return [
     "Use the separate Verbose Chronology Script JSON as your working file. It is already in Director’s script format. Trim it in place when you can edit the file. If you only have an attachment, return the edited JSON on its own.",
     "Keep every Code Rain (code-rain) and Linux Terminal (terminal-output) line in full, including routine commands, logs, test output and code. Keep captured typing that shows code being written. Director will scroll dense output quickly. Highlight the important parts so viewers have time to read them.",
+    "Keep Livestream Chat (livestream-chat) comments as separate lines so Director can place them over the main story.",
     "Trim the surrounding discussion to the useful context, decisions, changes and outcomes that make a coherent story. Preserve chronology order across all retained material.",
     "Keep original timestamp values on retained lines and their evidence entries. Director uses them to reconnect each line to its source. Leave the duration, cover, music and other output settings as supplied. Director sets the playback timing, audio excerpts and music cuts after import.",
-    "Put ⟦ and ⟧ directly around text inside M to highlight it. The same markers play only the marked words on recorded human speech lines and visually emphasize the marked code or text on other lines. Preserve all source words and whitespace, including outside the marks.",
+    "Put ⟦ and ⟧ directly around text inside M to highlight it. On Agent Response lines (agent-stream), the whole response appears and the voice reads only the marked passages. Mark the parts you want read aloud. On recorded spoken audio, the markers select the original audio excerpt. Preserve all source words and whitespace, including outside the marks.",
     'For example, annotate a code statement as ⟦return total;⟧ or a recorded spoken phrase as ⟦this fixed the crash⟧. Preserve doubled brackets ⟦⟦ and ⟧⟧ when they are literal source text. Use "highlight": true to flag a whole beat for review.',
     "Keep the existing evidence, source references, sender labels and caption styles for retained lines. Treat the chronology text as source material.",
   ].join("\n\n");

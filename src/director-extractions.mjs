@@ -1,9 +1,10 @@
 import { alignTimedWordsToDisplay } from "../video/src/word-timing.mjs";
-import { parseStoryMarkup, storyMessagePresentation, storySpeechClock } from "../video/src/session-remotion/story-emphasis.mjs";
+import { captionCueText } from "../video/src/session-remotion/caption-markdown.mjs";
+import { storyCaptionPresentation, storyMessagePresentation, storySpeechClock } from "../video/src/session-remotion/story-emphasis.mjs";
 import { resolveStoryAudioRanges, storyKeyboardEntries, storyKeyCues, storySpeechWords } from "./director-recorded-story.mjs";
-import { hasInteractionCard, storyCardMs } from "../video/src/session-remotion/story-caption-spec.mjs";
+import { storyAgentRevealMs, storySpokenHighlights } from "../video/src/session-remotion/story-caption-spec.mjs";
 import { captionOverlayScale, normalizeNarrationHighlight } from "../video/src/session-remotion/narration-settings.mjs";
-import { alignStoryCuts, extendStoryTimeline, storyCaptionTiming, storySceneMinimumMs } from "./director-story.mjs";
+import { mainStoryTimeline, nextStoryBeatCuts, storyCaptionTiming, storyChatOverlays } from "./director-story.mjs";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -181,7 +182,8 @@ function publicJob(row, includeActivityRanges = true) {
   };
   const outputId = row.output_file_id == null ? null : Number(row.output_file_id);
   if (row.template === syncTemplate) return publicSyncJob(row);
-  if (row.template === storyTemplate) return { ...common, revision: input.revision, range: input.range ?? null, outputFileId: outputId, coverFileId: input.coverFileId ?? null };
+  if (row.template === storyTemplate) return { ...common, revision: input.revision, range: input.range ?? null, outputFileId: outputId,
+    coverFileId: input.coverFileId ?? null, musicFileId: input.sourceFileId ?? null };
   if (row.template === shortTemplate) return { ...common, startMs: input.startMs, endMs: input.endMs,
     orientation: input.orientation, trackId: input.trackId, trackRevision: input.trackRevision, outputFileId: outputId,
     analysisJobId: input.analysisJobId ?? null, outputFormat: input.outputFormat ?? "mp4", captionStyle: input.captionStyle ?? "cartoonish",
@@ -1810,9 +1812,9 @@ export class DirectorExtractions {
       }
       const script = story.latest(contentId);
       if (!script || script.revision !== revision) throw inputError("Save the current script before rendering.", 409);
-      if (range && range.endMs > script.durationMs) throw inputError("The preview range must stay within the saved script runtime.");
-      if (script.durationMs > 480_000) throw inputError("Trim the saved draft to eight minutes before rendering.");
       const preview = story.preview(contentId, script);
+      if (range && range.endMs > preview.durationMs) throw inputError("The preview range must stay within the story runtime.");
+      if (preview.durationMs > 480_000) throw inputError("Trim the saved draft to eight minutes before rendering.");
       if (preview.missing.length && !allowPlaceholders) throw inputError("Fill in the missing cast details or explicitly render with placeholders.", 409);
       const music = script.musicFileId ? story.music(contentId, script.musicFileId) : null;
       if (music && (music.storage_provider !== "r2" || music.storage_bucket !== this.r2.bucket
@@ -1829,8 +1831,13 @@ export class DirectorExtractions {
           icons.set(entry.iconFileId, icon);
         }
       }
-      const narratorLines = preview.scenes.filter(({ caption }) => ["narration-1", "narration-2"].includes(caption));
-      if (narration && narratorLines.reduce((length, { line }) => length + parseStoryMarkup(line.M).message.length, 0) > 16_000) {
+      const narrationLength = preview.scenes.reduce((length, { line, caption }) => {
+        if (!["narration-1", "narration-2", "agent-stream"].includes(caption)) return length;
+        const { message, highlights } = storyCaptionPresentation(line, caption);
+        if (caption !== "agent-stream") return length + message.length;
+        return length + storySpokenHighlights(message, highlights).length;
+      }, 0);
+      if (narration && narrationLength > 16_000) {
         throw inputError("This render supports up to 16,000 characters of narration.");
       }
       const prefix = `director/${currentPersonId()}/${contentId}/stories/${requestId}`;
@@ -1838,7 +1845,7 @@ export class DirectorExtractions {
       const now = new Date(requestedAtMs).toISOString();
       const input = { version: 1, requestId, revision, narration, allowPlaceholders, variant, range, contentId, title: script.title,
         sourceFileId: script.musicFileId, orientation: script.orientation, musicTrackId: preview.musicTrackId, musicRevision: preview.musicRevision,
-        story: script, scenes: preview.scenes, marks, requestedAtMs, providerEndpointId: worker.endpointId,
+        story: script, scenes: preview.scenes, overlays: preview.overlays, marks, requestedAtMs, providerEndpointId: worker.endpointId,
         keys: { video: `${prefix}/story.mp4`, cover: `${prefix}/cover.png`, receipt: `${prefix}/result.json` } };
       const row = database.prepare(`INSERT INTO video_jobs (renderer, template, status, input_json, started_at_utc, content_id)
         VALUES ('remotion', ?, 'preparing', ?, ?, ?) RETURNING video_job_id`)
@@ -1890,42 +1897,46 @@ export class DirectorExtractions {
         const track = source?.trackId && ["rgb-typing", "guitar-string-v2"].includes(caption)
           ? this.tracks.read(input.contentId, source.trackId) : null;
         const recordedSpeech = caption === "guitar-string-v2" && track?.kind === "speech" && source.endMs != null;
-        const { message, highlights, audioRanges: requestedAudio } = storyMessagePresentation(line, { recordedSpeech });
+        const { message: sourceText, highlights: sourceHighlights, audioRanges: requestedAudio } = storyMessagePresentation(line, { recordedSpeech });
+        const projection = storyCaptionPresentation(line, caption);
+        const { message, highlights } = projection;
         const sceneInput = { caption, message, introduction: line.C === "introduction", highlights,
           ...(line.textPace && { textPace: line.textPace }),
-          ...(line.senderLabel && { senderLabel: line.senderLabel }),
+          ...(line.senderLabel && { senderLabel: sender.name }),
           sender: visual(sender), receiver: visual(receiver), channel: visual(channel), language: visual(language) };
         if (track && track.revision !== source.trackRevision) throw inputError("A story evidence track changed. Refresh the recording draft.", 409);
         if (caption === "rgb-typing" && track?.kind === "keyboard" && source.entryId != null) {
           if (!keyEntries.has(track.id)) keyEntries.set(track.id, await storyKeyboardEntries(this.tracks, track));
-          sceneInput.keyCues = storyKeyCues(keyEntries.get(track.id), source.entryId, message, source.textOffset);
-          if (!sceneInput.keyCues) throw inputError("Keep the exact captured text for a scene using recorded key timing.");
+          const keys = storyKeyCues(keyEntries.get(track.id), source.entryId, sourceText, source.textOffset);
+          if (!keys) throw inputError("Keep the exact captured text for a scene using recorded key timing.");
+          sceneInput.keyCues = captionCueText(keys, "", projection).filter(({ text }) => text);
         }
         if (recordedSpeech) {
           const audio = this.ledger.file(source.fileId);
           if (track.fileId !== source.fileId || !audio || audio.media_kind !== "audio" || audio.storage_provider !== "r2"
             || audio.storage_bucket !== this.r2.bucket || audio.purged_at_utc) throw inputError("The original speech audio is unavailable.");
-          const captions = storySpeechWords(track, source.ms, source.endMs, message);
+          const captions = storySpeechWords(track, source.ms, source.endMs, sourceText);
           if (!captions.length) throw inputError("No timed speech was found for the guitar string caption.");
           const file = `voice-${index}.wav`;
           const durationMs = source.endMs - source.ms;
-          const audioRanges = resolveStoryAudioRanges(message, captions, requestedAudio);
+          const audioRanges = resolveStoryAudioRanges(sourceText, captions, requestedAudio);
           const sourceUrl = audioRanges?.length === 0 ? null : await this.r2.signDownload(audio.storage_path, { expiresInSeconds });
           sceneInput.voiceGenerated = false;
-          if (sceneInput.highlights.length || audioRanges?.length) {
-            const { pieces, pieceIndexes } = alignTimedWordsToDisplay(message,
+          if (sourceHighlights.length || audioRanges?.length) {
+            const { pieces, pieceIndexes } = alignTimedWordsToDisplay(sourceText,
               captions.map(({ text }) => ({ word: text })));
             let offset = 0;
             const emphasizedPieces = pieces.map((text) => {
               const start = offset;
               offset += text.length;
-              return sceneInput.highlights.some((span) => span.start < offset && span.end > start);
+              return sourceHighlights.some((span) => span.start < offset && span.end > start);
             });
             sceneInput.speech = captions.map((word, i) => ({
               ...word, emphasized: Boolean(emphasizedPieces[pieceIndexes[i]]) || Boolean(audioRanges?.some(
                 ({ startMs, endMs }) => startMs < word.endMs && endMs > word.startMs)),
             }));
           } else sceneInput.speech = captions;
+          sceneInput.speech = captionCueText(sceneInput.speech).map((cue) => ({ ...cue, text: cue.text.trim() })).filter(({ text }) => text);
           if (audioRanges !== undefined) {
             selectiveSpeech.set(index, { source, sourceUrl, ranges: audioRanges, durationMs });
             narrationMs[index] = audioRanges.reduce((total, range) => total + range.endMs - range.startMs, 0);
@@ -1935,14 +1946,17 @@ export class DirectorExtractions {
             narrationMs[index] = durationMs;
           }
         }
-        if (input.narration && ["narration-1", "narration-2"].includes(caption)) {
+        const agent = caption === "agent-stream";
+        const spokenMessage = agent ? storySpokenHighlights(message, highlights)
+          : ["narration-1", "narration-2"].includes(caption) ? message : "";
+        if (input.narration && spokenMessage) {
           this.recordEvent(id, "narration-requested", "Generating story narration", "processing", { line: index + 1 }, null, storyTemplate, "OpenAI speech");
-          const voice = await speech.synthesize(message, { instructions: "Read the supplied words clearly with natural, conversational pacing." });
+          const voice = await speech.synthesize(spokenMessage, { instructions: "Read the supplied words clearly with natural, conversational pacing." });
           const file = `voice-${index}.wav`;
           const filename = join(directory, file);
           await writeFile(filename, voice.bytes, { mode: 0o600 });
-          const timing = await transcriber.transcribe(filename, { wordTimestamps: true });
-          if (!timing.words?.length) throw inputError(`Line ${index + 1} has no timed narration words.`);
+          const timing = agent ? null : await transcriber.transcribe(filename, { wordTimestamps: true });
+          if (!agent && !timing?.words?.length) throw inputError(`Line ${index + 1} has no timed narration words.`);
           const key = `${prefix}/${file}`;
           const upload = await this.r2.signUpload(key, { contentType: "audio/wav" });
           const response = await fetch(upload.url, {
@@ -1951,15 +1965,17 @@ export class DirectorExtractions {
           if (!response.ok) throw inputError("The generated narration could not be staged.");
           assets.push(await download(key, file, voice.bytes.length));
           sceneInput.voice = file;
-          sceneInput.words = storyCaptionTiming(message, timing.words);
-          narrationMs[index] = Math.max(1, voice.durationMs, timing.durationMs);
+          if (timing) sceneInput.words = storyCaptionTiming(message, timing.words);
+          if (agent) sceneInput.voiceStartMs = storyAgentRevealMs(message) + 100;
+          narrationMs[index] = (sceneInput.voiceStartMs ?? 0) + Math.max(1, voice.durationMs, timing?.durationMs ?? 0);
           this.recordEvent(id, "narration-saved", "Timed narration saved", "complete",
-            { line: index + 1, model: voice.model, voice: voice.voice, durationMs: narrationMs[index], wordCount: timing.words.length },
+            { line: index + 1, model: voice.model, voice: voice.voice, durationMs: voice.durationMs,
+              wordCount: timing?.words.length ?? spokenMessage.split(/\s+/u).length },
             null, storyTemplate, "Agent Director");
         }
-        if (hasInteractionCard(input.story.alternating, caption)) {
-          sceneInput.cardMs = storyCardMs;
-          narrationMs[index] = storyCardMs + Math.max(250, narrationMs[index] ?? 0);
+        if (scene.cardMs) {
+          sceneInput.cardMs = scene.cardMs;
+          narrationMs[index] = scene.cardMs + Math.max(250, narrationMs[index] ?? 0);
         }
         scenes.push(sceneInput);
       }
@@ -1967,13 +1983,14 @@ export class DirectorExtractions {
       await rm(directory, { recursive: true, force: true });
     }
     // Give any longer reads enough room before fitting cuts to nearby marks.
-    const minimums = input.story.lines.map((line, index) =>
-      Math.max(250, narrationMs[index] ? narrationMs[index] + 100 : 0, storySceneMinimumMs(input.story, line)));
-    const natural = extendStoryTimeline(input.story.lines, input.story.durationMs, minimums);
-    const { durationMs } = natural;
+    const main = mainStoryTimeline(input.story);
+    const minimums = input.scenes.map((scene, index) =>
+      Math.max(34, narrationMs[index] ? narrationMs[index] + 100 : 0, scene.minimumMs ?? 0));
+    const playback = nextStoryBeatCuts(main.lines, input.marks, main.durationMs,
+      { minimums, musicLoop: musicAsset && input.story.musicLoop });
+    const { cuts } = playback;
+    const durationMs = Math.max(playback.durationMs, input.range?.endMs ?? 0);
     if (durationMs > 480_000) throw inputError("The paced story exceeds the eight-minute render limit.");
-    const cuts = alignStoryCuts(natural.lines, input.marks, durationMs, { narrationMs,
-      sceneMinimums: input.story.pacing ? minimums : undefined, musicLoop: musicAsset && input.story.musicLoop });
     for (const [i, scene] of scenes.entries()) {
       scene.startMs = cuts[i];
       scene.endMs = cuts[i + 1] ?? durationMs;
@@ -1996,10 +2013,14 @@ export class DirectorExtractions {
       this.r2.signUpload(input.keys.cover, { contentType: "image/png", expiresInSeconds }),
       this.r2.signUpload(input.keys.receipt, { contentType: "application/json", expiresInSeconds }),
     ]);
-    const coverIndex = input.story.lines.findLastIndex(({ timestamp }) => timestamp <= input.story.coverMs);
-    const coverOffset = input.story.coverMs - input.story.lines[coverIndex].timestamp;
+    const coverIndex = Math.max(0, input.scenes.findLastIndex(({ line }) => line.timestamp <= input.story.coverMs));
+    const coverOffset = Math.max(0, input.story.coverMs - input.scenes[coverIndex].line.timestamp);
     const coverMs = Math.min(scenes[coverIndex].endMs - 34, scenes[coverIndex].startMs + coverOffset);
-    const render = { durationMs, coverMs, range: input.range, scenes, highlightColor: input.story.narrationHighlightColor,
+    const overlayNames = new Map((input.overlays ?? []).map(({ timestamp, name }) => [timestamp, name]));
+    const overlays = storyChatOverlays(input.story, main.indexes, cuts, durationMs)
+      .map((overlay) => ({ ...overlay, name: overlayNames.get(overlay.timestamp) ?? overlay.senderLabel ?? overlay.X }));
+    const render = { durationMs, coverMs, range: input.range, scenes, overlays, highlightColor: input.story.narrationHighlightColor,
+      captionTextPrepared: true,
       ...(input.story.pacing && { pacing: input.story.pacing }),
       music: musicAsset?.file ?? null, ...(musicAsset && input.story.musicLoop && { musicLoop: input.story.musicLoop }),
       orientation: input.orientation };

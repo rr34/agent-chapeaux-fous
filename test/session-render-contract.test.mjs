@@ -72,6 +72,19 @@ test("caption overlays start at zero and cover the selection without production 
   assert.throws(() => normalizeCaptionRender({ ...manifest, captionStyle: "future" }), /Unknown caption style/);
 });
 
+test("timed speech and reply captions show Markdown text without changing cue times", () => {
+  const input = normalizeSessionRender({
+    title: "### Coding session",
+    replies: [{ startMs: 700, endMs: 1000, text: "See [the report](https://example.test).", speaker: "**Codex**" }],
+    captions: [{ startMs: 0, endMs: 250, text: "**Build" }, { startMs: 250, endMs: 575, text: "passed**" }],
+  }, 1200);
+  assert.equal(input.title, "Coding session");
+  assert.deepEqual(input.captions.map(({ startMs, endMs, text }) => [startMs, endMs, text]),
+    [[0, 250, "Build"], [250, 575, "passed"]]);
+  assert.equal(input.replies[0].text, "See the report.");
+  assert.equal(input.replies[0].speaker, "Codex");
+});
+
 test("Narration 2 overlays validate the highlight and render at twice the base dimensions", () => {
   const manifest = { captionStyle: "narration-2", durationMs: 1000, orientation: "landscape",
     captions: [{ startMs: 0, endMs: 750, text: "Word" }] };

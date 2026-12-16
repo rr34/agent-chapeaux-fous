@@ -1,3 +1,4 @@
+import { captionCueText, captionMarkdown, captionSpans } from "./session-remotion/caption-markdown.mjs";
 import { isScrollingStoryCaption, storyCaptionStyles } from "./session-remotion/story-caption-spec.mjs";
 import { captionOverlayScale, normalizeNarrationHighlight } from "./session-remotion/narration-settings.mjs";
 import { execFile } from "node:child_process";
@@ -45,6 +46,19 @@ function cues(value, name, limit) {
   return list;
 }
 
+function visibleCaptionCues(cues) {
+  const projected = [];
+  let first = 0;
+  for (let i = 1; i <= cues.length; i++) {
+    if (i < cues.length && cues[i].speaker === cues[i - 1].speaker) continue;
+    for (const cue of captionCueText(cues.slice(first, i))) {
+      if (cue.text.trim()) projected.push({ ...cue, text: cue.text.trim() });
+    }
+    first = i;
+  }
+  return projected;
+}
+
 export async function inspectSessionMedia(filename, ffprobe = "ffprobe") {
   const { stdout } = await run(ffprobe, [
     "-v", "error", "-show_entries", "format=duration,start_time:stream=codec_type,start_time,width,height",
@@ -63,7 +77,7 @@ export async function inspectSessionMedia(filename, ffprobe = "ffprobe") {
 }
 
 export function normalizeSessionRender(manifest, durationMs) {
-  const title = label(manifest.title, "title", 200);
+  const title = captionMarkdown(label(manifest.title, "title", 200)).message;
   if (!title) throw new Error("A title is required.");
   const startMs = millisecond(manifest.startMs ?? 0, "Range start", 0, durationMs - 1);
   const endMs = millisecond(manifest.endMs ?? durationMs, "Range end", startMs + 1, durationMs);
@@ -79,7 +93,7 @@ export function normalizeSessionRender(manifest, durationMs) {
   const captionFields = (cue) => ({
     endMs: millisecond(cue.endMs, "Cue end", cue.startMs + 1, durationMs),
     text: label(cue.text, "cue text", 2000),
-    speaker: label(cue.speaker, "speaker", 100),
+    speaker: captionMarkdown(label(cue.speaker, "speaker", 100)).message,
   });
   let keys = manifest.keys;
   if (manifest.keyboardEvents != null) {
@@ -106,16 +120,19 @@ export function normalizeSessionRender(manifest, durationMs) {
   }
   return {
     source: manifest.source, coverImage: manifest.coverImage ?? null, title, startMs, endMs, orientation, style: manifest.style, audioFeatures,
-    hook: label(manifest.hook, "thumbnail hook", 200, title) || title,
-    opening: label(manifest.opening, "opening text", 300, title) || title,
-    credits: label(manifest.credits, "credits", 1200, "Thanks for watching"),
+    hook: captionMarkdown(label(manifest.hook, "thumbnail hook", 200)).message || title,
+    opening: captionMarkdown(label(manifest.opening, "opening text", 300)).message || title,
+    credits: captionMarkdown(label(manifest.credits, "credits", 1200, "Thanks for watching")).message,
     openingMs: millisecond(manifest.openingMs ?? 2500, "Opening", 0, 60_000),
     creditsMs: millisecond(manifest.creditsMs ?? 2500, "Credits", 0, 60_000),
     coverMs: millisecond(manifest.coverMs ?? startMs, "Cover time", startMs, endMs - 1),
     coverOnly: manifest.coverOnly === true,
     includeCoverFrame: manifest.includeCoverFrame === true,
-    captions: timed(manifest.captions, "captions", 30_000, captionFields),
-    replies: timed(manifest.replies, "replies", 2000, captionFields),
+    captions: visibleCaptionCues(timed(manifest.captions, "captions", 30_000, captionFields)),
+    replies: timed(manifest.replies, "replies", 2000, captionFields).flatMap((cue) => {
+      const { message } = captionMarkdown(cue.text);
+      return message.trim() ? [{ ...cue, text: message }] : [];
+    }),
     keys: timed(keys, "keys", 250_000, (cue) => ({ key: label(cue.key, "key", 40) })),
     voice: timed(manifest.voice, "voice", 2000, (cue) => ({
       endMs: millisecond(cue.endMs, "Voice end", cue.startMs + 1, durationMs),
@@ -166,6 +183,10 @@ async function storyRenderInput(manifest, root) {
     if (!Number.isSafeInteger(slowCps) || !Number.isSafeInteger(fastCps) || slowCps < 1 || fastCps < slowCps || fastCps > 2000) {
       throw new Error("Invalid scrolling text rates.");
     }
+    if (render.pacing.readingWpm != null
+      && (!Number.isSafeInteger(render.pacing.readingWpm) || render.pacing.readingWpm < 30 || render.pacing.readingWpm > 1200)) {
+      throw new Error("Invalid static reading rate.");
+    }
   }
   millisecond(render.coverMs ?? 0, "Cover time", 0, durationMs - 34);
   if (render.range != null) {
@@ -185,7 +206,7 @@ async function storyRenderInput(manifest, root) {
       throw new Error("Invalid story scene timeline.");
     }
     nextMs = millisecond(scene.endMs, "Scene end", nextMs + 34, durationMs);
-    if (typeof scene.message !== "string" || !scene.message.trim()) throw new Error("Story message is empty.");
+    if (typeof scene.message !== "string" || (!render.captionTextPrepared && !scene.message.trim())) throw new Error("Story message is empty.");
     if (scene.textPace != null && (scene.textPace !== "slow" || !isScrollingStoryCaption(scene.caption))) {
       throw new Error("Invalid scrolling text pace.");
     }
@@ -193,6 +214,7 @@ async function storyRenderInput(manifest, root) {
     millisecond(scene.cardMs ?? 0, "Interaction card", 0, scene.endMs - scene.startMs - 34);
     await staged(scene.voice, /\.wav$/iu);
     const displayMs = scene.endMs - scene.startMs - (scene.cardMs ?? 0);
+    if (scene.voiceStartMs != null) millisecond(scene.voiceStartMs, "Narration start", 0, displayMs - 34);
     for (const clip of scene.voiceClips ?? []) {
       millisecond(clip.atMs, "Speech playback start", 0, displayMs - 34);
       millisecond(clip.durationMs, "Speech playback duration", 34, displayMs - clip.atMs);
@@ -203,9 +225,40 @@ async function storyRenderInput(manifest, root) {
       await staged(entry.icon, /\.(svg|png|jpe?g|webp)$/iu);
     }
   }
+  if (render.overlays != null) {
+    if (!Array.isArray(render.overlays)) throw new Error("Invalid livestream chat overlays.");
+    for (const overlay of render.overlays) {
+      millisecond(overlay.startMs, "Chat start", 0, durationMs - 34);
+      millisecond(overlay.endMs, "Chat end", overlay.startMs + 34, durationMs);
+      if (typeof overlay.message !== "string" || !overlay.message.trim() || !label(overlay.name, "chat sender", 150)) {
+        throw new Error("Invalid livestream chat message.");
+      }
+    }
+  }
   if (nextMs !== durationMs) throw new Error("Story scenes must span the runtime.");
-  const input = scenes.some(({ caption }) => caption === "narration-2")
-    ? { ...render, highlightColor: normalizeNarrationHighlight(render.highlightColor) } : render;
+  const input = render.captionTextPrepared ? render : {
+    ...render,
+    scenes: scenes.map((scene) => {
+      const projection = captionMarkdown(scene.message, { literal: ["code-rain", "terminal-output"].includes(scene.caption) });
+      const { message, offsets } = projection;
+      return {
+        ...scene, message, highlights: captionSpans(offsets, scene.highlights ?? []),
+        ...Object.fromEntries(["sender", "receiver", "language", "channel"].map((kind) =>
+          [kind, { ...scene[kind], name: captionMarkdown(scene[kind].name).message || scene[kind].name }])),
+        ...(scene.senderLabel && { senderLabel: captionMarkdown(scene.senderLabel).message }),
+        ...(scene.keyCues && { keyCues: captionCueText(scene.keyCues, "", projection).filter(({ text }) => text) }),
+        ...(scene.speech && { speech: visibleCaptionCues(scene.speech) }),
+        ...(scene.words && { words: { ...scene.words,
+          pieces: captionCueText(scene.words.pieces.map((text) => ({ text })), "", projection).map(({ text }) => text) } }),
+      };
+    }),
+    ...(render.overlays && { overlays: render.overlays.map((overlay) => {
+      const { message, offsets } = captionMarkdown(overlay.message);
+      return { ...overlay, message, highlights: captionSpans(offsets, overlay.highlights ?? []),
+        name: captionMarkdown(overlay.name).message || overlay.name };
+    }) }),
+  };
+  if (scenes.some(({ caption }) => caption === "narration-2")) input.highlightColor = normalizeNarrationHighlight(render.highlightColor);
   return { input, assets };
 }
 

@@ -1,4 +1,4 @@
-import { plannedStoryCaption, storyCaptionStyles } from "../../../video/src/session-remotion/story-caption-spec.mjs";
+import { storyCaptionStyles } from "../../../video/src/session-remotion/story-caption-spec.mjs";
 import { defaultNarrationHighlight } from "../../../video/src/session-remotion/narration-settings.mjs";
 import { formatDirectorTime } from "../director-time";
 import { createPortal } from "react-dom";
@@ -297,7 +297,6 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
             {Object.entries(captionStyles).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             <optgroup label="Storytelling captions">
               {activityCaptions.map((id) => <option key={id} value={id}>{storyCaptionStyles[id]}</option>)}
-              <option value={plannedStoryCaption.id} disabled>{plannedStoryCaption.label}</option>
             </optgroup>
           </select></label>}
         </div>

@@ -1,5 +1,5 @@
-import { escapeStoryMarkup, markedTextPieces, storyMessagePresentation, type StoryAudioRange, type StoryHighlight } from "../../../video/src/session-remotion/story-emphasis.mjs";
-import { defaultStoryPacing, isScrollingStoryCaption, plannedStoryCaption, storyCaptionStyles } from "../../../video/src/session-remotion/story-caption-spec.mjs";
+import { escapeStoryMarkup, markedTextPieces, storyCaptionPresentation, type StoryAudioRange, type StoryHighlight } from "../../../video/src/session-remotion/story-emphasis.mjs";
+import { defaultStoryPacing, isScrollingStoryCaption, storyAgentRevealMs, storyCaptionStyles } from "../../../video/src/session-remotion/story-caption-spec.mjs";
 import { defaultNarrationHighlight } from "../../../video/src/session-remotion/narration-settings.mjs";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { api } from "../api";
@@ -17,31 +17,37 @@ type Line = { timestamp: number; X: string; M: string; Y: string; L: string; C: 
   caption?: string; textPace?: "slow"; highlight?: boolean; highlights?: StoryHighlight[]; audioRanges?: StoryAudioRange[] };
 type MusicLoop = { startMs: number; endMs: number };
 type Settings = { durationMs: number; coverMs: number; orientation: "landscape" | "portrait"; musicFileId: number | null;
-  musicLoop: MusicLoop | null; narrationHighlightColor: string; alternating: boolean; pacing: typeof defaultStoryPacing | null };
+  musicLoop: MusicLoop | null; narrationHighlightColor: string; alternating: boolean; pacing: typeof defaultStoryPacing | null;
+  concurrentChannels: string[] };
 type Script = Settings & { lines: Line[]; revision: number; evidence?: unknown[] };
-type StoryDetails = { script: Script | null; characters: Character[]; editingPrompt: string };
+type StoryDetails = { script: Script | null; characters: Character[]; channels?: Character[]; editingPrompt: string };
 type Scene = {
   cardMs?: number; startMs: number; endMs: number; caption: string; line: Line;
   sender: Character; receiver: Character; language: { name: string }; channel: { name: string };
 };
-type Preview = { scenes: Scene[]; missing: Character[]; musicRevision: number | null; musicLoop: MusicLoop | null };
+type ChatOverlay = { timestamp: number; message: string; name: string; lane: number; startMs: number; endMs: number };
+type Preview = { scenes: Scene[]; missing: Character[]; musicRevision: number | null; musicLoop: MusicLoop | null;
+  durationMs?: number; overlays?: ChatOverlay[] };
 type StoryRange = { startMs: number; endMs: number };
-type Job = { range: StoryRange | null; id: number; revision: number; status: string; error: string | null; outputFileId: number | null; coverFileId: number | null };
+type Job = { range: StoryRange | null; id: number; revision: number; status: string; error: string | null;
+  outputFileId: number | null; coverFileId: number | null; musicFileId?: number | null };
 
 const defaults: Settings = { durationMs: 10000, coverMs: 0, orientation: "landscape", musicFileId: null, musicLoop: null,
-  narrationHighlightColor: defaultNarrationHighlight, alternating: false, pacing: null };
+  narrationHighlightColor: defaultNarrationHighlight, alternating: false, pacing: null, concurrentChannels: [] };
 const captions = storyCaptionStyles;
 const promptStorageKey = "director-story-editing-prompt";
 const pacingFields = [
   { key: "minimumCutMs", label: "Minimum cut time (ms)", min: 500, max: 480000 },
   { key: "fastCps", label: "Fast visual text (characters per second)", min: 1, max: 2000 },
   { key: "slowCps", label: "Slow visual text (characters per second)", min: 1, max: 2000 },
+  { key: "readingWpm", label: "Static reading (words per minute)", min: 30, max: 1200 },
 ] as const;
 
 function storySettings(script: Script): Settings {
   return { orientation: script.orientation, durationMs: script.durationMs, coverMs: script.coverMs ?? 0,
     musicFileId: script.musicFileId, musicLoop: script.musicLoop ?? null, alternating: Boolean(script.alternating),
-    pacing: script.pacing ?? null,
+    pacing: script.pacing ? { ...defaultStoryPacing, ...script.pacing } : null,
+    concurrentChannels: script.concurrentChannels ?? [],
     narrationHighlightColor: script.narrationHighlightColor ?? defaultNarrationHighlight };
 }
 
@@ -82,13 +88,19 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
   const pacing = settings.pacing ?? defaultStoryPacing;
   const musicId = data.data?.script?.musicFileId;
   const audio = files.filter(({ mediaKind, role }) => mediaKind === "audio" && role !== "extracted_audio");
+  const musicLabel = (id?: number | null) => {
+    if (!id) return "No music";
+    const file = audio.find(({ fileId }) => fileId === id);
+    return file?.title || file?.filename || `File #${id}`;
+  };
   const cast = data.data?.characters.filter(({ archived, system }) => !archived && !system) ?? [];
   const pending = (range: StoryRange | null) => jobs.data?.jobs.some((job) =>
     ["queued", "preparing", "rendering"].includes(job.status) && (range
       ? job.range?.startMs === range.startMs && job.range?.endMs === range.endMs : !job.range));
   const range = { startMs: Number(rangeStart), endMs: Number(rangeEnd) };
+  const playbackMs = preview?.durationMs ?? settings.durationMs;
   const needsCastDetails = Boolean(preview?.missing.length && !allowPlaceholders);
-  const renderBlocker = settings.durationMs > 480000 ? "Trim the edited story to eight minutes for one render."
+  const renderBlocker = playbackMs > 480000 ? "Trim the edited story to eight minutes for one render."
     : jobs.error != null && !jobs.data ? "Could not check whether the render worker is available."
     : !jobs.data ? "Checking render worker availability…"
     : !jobs.data.configured ? "Story rendering requires the configured RunPod CPU worker."
@@ -102,6 +114,11 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
     if (Array.isArray(parsed) && parsed.every((line) => line && typeof line.M === "string")) editableLines = parsed;
   } catch { /* Keep the JSON editor available during incomplete edits. */ }
   const selection = editableLines[Math.min(captionLine, editableLines.length - 1)];
+  const channels = new Map((data.data?.channels ?? []).filter(({ archived }) => !archived).map(({ id, name }) => [id, name]));
+  if (!channels.has("livestream_chat")) channels.set("livestream_chat", "Livestream chat");
+  for (const line of editableLines) if (!channels.has(line.C)) channels.set(line.C, line.C);
+  const isLegacyLivestream = (line: Line) => line.C !== "livestream_chat" &&
+    (line.X === "livestream_chatters" || Boolean(line.caption === "message" && line.senderLabel?.startsWith("@")));
 
 
   useEffect(() => {
@@ -325,12 +342,28 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
         </label>)}
       </div>
       <p className="director-status-note">Code Rain and Linux Terminal scroll at the fast rate. Highlighted rows and chat messages get the slow rate.</p>
+      <p className="director-status-note">Static reading sets the time for interaction cards, opening titles, and credits. Cuts use the first music mark within 350 ms after the desired cut.</p>
       {!settings.pacing && editableLines.length > 0 && <p className="director-status-note">Recalculate cut times to apply these defaults to this script.</p>}
       <button type="button" className="button button--quiet" disabled={busy || !editableLines.length}
         onClick={() => void act(() => prepareEdit({ lines: JSON.parse(lines), evidence: JSON.parse(evidence), coverMs: settings.coverMs }, true))}>
         Recalculate cut times
       </button>
     </fieldset>
+    {editableLines.length > 0 && <details>
+      <summary>Concurrent channels</summary>
+      <p className="director-status-note">Checked channels scroll over the main video as comments.</p>
+      {[...new Set(editableLines.map(({ C }) => C))].map((id) => <label key={id} className="director-story-character">
+        <input type="checkbox" checked={settings.concurrentChannels.includes(id)} disabled={busy} onChange={(event) =>
+          change("concurrentChannels", event.target.checked ? [...settings.concurrentChannels, id]
+            : settings.concurrentChannels.filter((channel) => channel !== id))} /> {channels.get(id)}
+      </label>)}
+      {editableLines.some(isLegacyLivestream) && <button type="button" className="button button--quiet" disabled={busy} onClick={() => {
+        setLines(JSON.stringify(editableLines.map((line) => isLegacyLivestream(line)
+          ? { ...line, C: "livestream_chat", caption: "livestream-chat", textPace: undefined } : line), null, 2));
+        change("concurrentChannels", [...new Set([...settings.concurrentChannels, "livestream_chat"])]);
+        setLinesEdited(true);
+      }}>Overlay existing livestream comments</button>}
+    </details>}
     {recordingId != null && <details className="director-story-cast">
       <summary>Load editor’s script</summary>
       <label>Editor’s script JSON
@@ -380,6 +413,13 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
           setLines(JSON.stringify(editableLines.map((line) => line === selection ? next : line), null, 2));
           setDirty(true); setLinesEdited(true); setRequest(null);
         }} /></label>
+      <label>Channel <select value={selection.C} disabled={busy} onChange={(event) => {
+        const next = { ...selection, C: event.target.value };
+        setLines(JSON.stringify(editableLines.map((line) => line === selection ? next : line), null, 2));
+        setDirty(true); setLinesEdited(true); setRequest(null);
+      }}>
+        {[...channels].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+      </select></label>
       <label>Caption style <select value={selection.caption ?? ""} disabled={busy} onChange={(event) => {
         const next = { ...selection };
         if (event.target.value) next.caption = event.target.value;
@@ -390,7 +430,6 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
       }}>
         <option value="">Infer from script</option>
         {Object.entries(captions).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-        <option value={plannedStoryCaption.id} disabled>{plannedStoryCaption.label}</option>
       </select></label>
       {isScrollingStoryCaption(selection.caption) && <label>Scrolling pace
         <select value={selection.textPace ?? "fast"} disabled={busy} onChange={(event) => {
@@ -473,6 +512,7 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
           }} />)}
     </fieldset>}
     {preview && !dirty && <>
+      <p className="director-status-note">Soundtrack for this render · {musicLabel(musicId)}</p>
       {preview.missing.length > 0 && <label>
         <input type="checkbox" checked={allowPlaceholders} onChange={(event) => setAllowPlaceholders(event.target.checked)} />
         Use placeholders for missing cast details
@@ -487,12 +527,12 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
       <details>
         <summary>Render a time range</summary>
         <div className="director-actions">
-          <label>Start (ms) <input type="number" min={0} max={settings.durationMs - 500} value={rangeStart}
+          <label>Start (ms) <input type="number" min={0} max={playbackMs - 500} value={rangeStart}
             onChange={(event) => setRangeStart(event.target.value)} /></label>
-          <label>End (ms) <input type="number" min={500} max={settings.durationMs} value={rangeEnd}
+          <label>End (ms) <input type="number" min={500} max={playbackMs} value={rangeEnd}
             onChange={(event) => setRangeEnd(event.target.value)} /></label>
           <button type="button" className="button button--quiet" disabled={busy || Boolean(renderBlocker) || pending(range)
-            || range.startMs < 0 || range.endMs > settings.durationMs || range.endMs - range.startMs < 500}
+            || range.startMs < 0 || range.endMs > playbackMs || range.endMs - range.startMs < 500}
             aria-describedby={renderBlocker ? renderStatusId : undefined} onClick={() => void render(range)}>Render time range</button>
         </div>
       </details>
@@ -500,9 +540,10 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
     {notice && <p role="status">{notice}</p>}
     {(failure || data.error != null || jobs.error != null) && <p role="alert" className="inline-error">{failure || String(data.error ?? jobs.error)}</p>}
     {jobs.data?.jobs.length ? <ul className="director-analysis-options">
-      {jobs.data.jobs.map(({ id, revision: renderedRevision, status, error, outputFileId, coverFileId, range: renderedRange }) => <li key={id}>
+      {jobs.data.jobs.map(({ id, revision: renderedRevision, status, error, outputFileId, coverFileId, musicFileId, range: renderedRange }) => <li key={id}>
         <span>Script revision {renderedRevision} · {status}{renderedRange &&
           ` · ${formatDirectorTime(renderedRange.startMs)}–${formatDirectorTime(renderedRange.endMs)}`}</span>
+        {musicFileId !== undefined && <span>Soundtrack · {musicLabel(musicFileId)}</span>}
         {outputFileId && <>
           <a href={`/api/files/${outputFileId}/download`}>Download MP4</a>
           <details><summary>Play video</summary><video controls preload="none" src={`/api/files/${outputFileId}/preview`} /></details>
@@ -568,9 +609,15 @@ function StoryPreview({ preview, musicId, orientation }: {
   const duration = preview.scenes.at(-1)?.endMs ?? 0;
   const current = preview.scenes.findLast(({ startMs }) => startMs <= time) ?? preview.scenes[0];
   const showCard = current && time < current.startMs + (current.cardMs ?? 0);
-  const presentations = useMemo(() => new Map(preview.scenes.map(({ line }) =>
-    [line.timestamp, storyMessagePresentation(line)])), [preview.scenes]);
+  const presentations = useMemo(() => new Map(preview.scenes.map(({ line, caption }) =>
+    [line.timestamp, storyCaptionPresentation(line, caption)])), [preview.scenes]);
   const presentation = current && presentations.get(current.line.timestamp);
+  const elapsedMs = current ? time - current.startMs - (current.cardMs ?? 0) : 0;
+  const streamText = presentation && current?.caption === "agent-stream" ? (() => {
+    const chunks = presentation.message.match(/\s*\S+\s*/gu) ?? [];
+    return chunks.slice(0, Math.floor(chunks.length * Math.max(0, elapsedMs) / storyAgentRevealMs(presentation.message)) + 1).join("");
+  })() : presentation?.message;
+  const activeChat = (preview.overlays ?? []).filter(({ startMs, endMs }) => startMs <= time && time < endMs);
   const loop = preview.musicLoop;
   const audioPosition = (ms: number) => (loop
     ? loop.startMs + ms % (loop.endMs - loop.startMs) : ms) / 1000;
@@ -612,7 +659,8 @@ function StoryPreview({ preview, musicId, orientation }: {
   }
 
   return <section aria-label="Story preview">
-    <div className="director-story-preview" style={{ aspectRatio: orientation === "portrait" ? "2 / 3" : "3 / 2" }}>
+    <div className="director-story-preview" style={{ aspectRatio: orientation === "portrait" ? "2 / 3" : "3 / 2",
+      position: "relative", overflow: "hidden", containerType: "inline-size" }}>
       {current && <>
         <strong>{showCard ? "Interaction" : captions[current.caption]}</strong>
         {(showCard || current.caption === "interaction" || current.line.C === "introduction") && <span>
@@ -620,9 +668,20 @@ function StoryPreview({ preview, musicId, orientation }: {
         </span>}
         {!showCard && current.caption !== "interaction" && current.line.C !== "introduction" && current.line.senderLabel &&
           <span>{current.sender.name}</span>}
-        {!showCard && presentation && <p>{markedTextPieces(presentation.message, presentation.highlights)
+        {!showCard && presentation && current.caption !== "livestream-chat" && <p>{markedTextPieces(streamText ?? "", presentation.highlights)
           .map((part, index) => part.marked ? <mark key={index}>{part.text}</mark> : part.text)}</p>}
       </>}
+      {[...activeChat, ...(!showCard && current?.caption === "livestream-chat" && presentation ? [{
+        lane: 2, timestamp: current.line.timestamp, name: current.sender.name, message: presentation.message,
+        startMs: current.startMs + (current.cardMs ?? 0), endMs: current.endMs,
+      }] : [])].map(({ startMs, endMs, message, name, lane, timestamp }) => {
+        const fraction = Math.max(0, Math.min(1, (time - startMs) / (endMs - startMs)));
+        return <span key={timestamp} style={{ position: "absolute", top: `${8 + lane * 9}%`, left: "100%", width: "max-content",
+          maxWidth: "82%", overflowWrap: "anywhere", transform: `translateX(calc(${-100 * fraction}cqw - ${100 * fraction}%))`,
+          padding: "0.2em 0.45em", borderRadius: "0.4em", background: "#0b1223e6", color: "#fff", fontSize: "clamp(10px, 2.8cqw, 24px)" }}>
+          <strong style={{ color: "#82e6ff" }}>{name}</strong> {message}
+        </span>;
+      })}
     </div>
     {musicId && <audio ref={audio} loop={Boolean(loop)} preload="metadata" src={`/api/files/${musicId}/preview`} />}
     <div className="director-actions">
@@ -648,6 +707,13 @@ function StoryPreview({ preview, musicId, orientation }: {
         </li>)}
       </ol>
     </details>
+    {Boolean(preview.overlays?.length) && <details>
+      <summary>Concurrent comments · {preview.overlays?.length}</summary>
+      <ol className="director-mark-list">{preview.overlays?.map(({ timestamp, startMs, name, message }) => <li key={timestamp}>
+        <button type="button" className="button button--quiet" onClick={() => seek(startMs)}>{formatDirectorTime(startMs)}</button>
+        <span>{name} · {message.slice(0, 90)}</span>
+      </li>)}</ol>
+    </details>}
   </section>;
 }
 

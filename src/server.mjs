@@ -77,7 +77,7 @@ import { registerSearchTools } from "./tools/search-tools.mjs";
 import { registerTodoTools } from "./tools/todo-tools.mjs";
 import { registerWebPageTools } from "./tools/web-page-tools.mjs";
 import { registerAgentSelfTools } from "./tools/agent-self-tools.mjs";
-import { DirectorStory, storyError } from "./director-story.mjs";
+import { DirectorStory, registryKinds, storyError } from "./director-story.mjs";
 import { registerDirectorStoryTools } from "./tools/director-story-tools.mjs";
 import { registerVideoScriptTools } from "./tools/video-script-tools.mjs";
 import { registerObjectNetworkTools } from "./tools/object-network-tools.mjs";
@@ -2230,12 +2230,13 @@ const server = http.createServer(async (request, response) => {
         await readJson(request, 8192);
         result = { prompt: storyEditorPrompt(), notices: [] };
       } else if (action === "prepare-edit" && request.method === "POST") {
-        result = { draft: prepareStoryEdit(content.id, directorTracks, await readJson(request, 2 * 1024 * 1024)) };
+        result = { draft: prepareStoryEdit(content.id, directorTracks, await readJson(request, 2 * 1024 * 1024),
+          () => Object.fromEntries(registryKinds.map((kind) => [kind, directorStory.entries(kind)]))) };
       } else if (action === "preview" && request.method === "GET") {
         const saved = directorStory.latest(content.id);
         result = { preview: saved && directorStory.preview(content.id, saved) };
       } else if (!action && request.method === "GET") {
-        result = { script: directorStory.latest(content.id), characters: directorStory.entries("characters"),
+        result = { script: directorStory.latest(content.id), characters: directorStory.entries("characters"), channels: directorStory.entries("channels"),
           editingPrompt: storyEditorPrompt() };
       } else if (!action && request.method === "PUT") {
         result = { script: directorStory.save(content, await readJson(request, 2 * 1024 * 1024)) };

@@ -1,5 +1,6 @@
-import { escapeStoryMarkup, storyMessagePresentation, validateStoryAudioRanges } from "../video/src/session-remotion/story-emphasis.mjs";
-import { hasInteractionCard, isScrollingStoryCaption, storyCaptionStyles, storyCardMs, storyScrollTiming } from "../video/src/session-remotion/story-caption-spec.mjs";
+import { captionMarkdown } from "../video/src/session-remotion/caption-markdown.mjs";
+import { escapeStoryMarkup, storyCaptionPresentation, storyMessagePresentation, validateStoryAudioRanges } from "../video/src/session-remotion/story-emphasis.mjs";
+import { defaultStoryPacing, hasInteractionCard, isScrollingStoryCaption, storyAgentRevealMs, storyCaptionStyles, storyCardMs, storyScrollTiming } from "../video/src/session-remotion/story-caption-spec.mjs";
 import { normalizeNarrationHighlight } from "../video/src/session-remotion/narration-settings.mjs";
 import { alignTimedWordsToDisplay } from "../video/src/word-timing.mjs";
 
@@ -16,13 +17,14 @@ const entryKey = /^[a-z0-9][a-z0-9_-]{0,99}$/u;
 const markId = /^[a-z0-9-]{1,60}$/u;
 const musicLimit = 86_400_000;
 export const spokenAudioChannel = { id: "spoken_audio", name: "Spoken audio" };
+export const livestreamChatChannel = { id: "livestream_chat", name: "Livestream chat" };
 const builtIn = {
   characters: { narrator: "Narrator", viewer: "Viewer", unidentified: "Unidentified participant", human: "Human",
     terminal: "Terminal", livestream_chatters: "Livestream chatters" },
   languages: { english: "English", unspecified_language: "Unspecified language" },
   channels: { title_card: "Title card", credits: "Credits", narration: "Narration", introduction: "Introduction",
     unspecified_channel: "Unspecified channel", chat: "Chat", keyboard: "Keyboard", terminal: "Terminal",
-    [spokenAudioChannel.id]: spokenAudioChannel.name },
+    [spokenAudioChannel.id]: spokenAudioChannel.name, [livestreamChatChannel.id]: livestreamChatChannel.name },
 };
 
 export function storyError(message, statusCode = 400) {
@@ -104,16 +106,40 @@ export function storyPlaybackCaption(story, line) {
   return story.alternating && caption === "interaction" ? "message" : caption;
 }
 
-export function storySceneMinimumMs(story, line, caption = storyPlaybackCaption(story, line)) {
-  if (!story.pacing) return 0;
-  const { minimumCutMs, slowCps } = story.pacing;
-  const { message, highlights } = storyMessagePresentation(line);
+export function storyDisplayNames(references) {
+  const names = Object.fromEntries(registryKinds.map((kind) => [kind, new Map((references?.[kind] ?? []).map(({ id, name }) => [id, name]))]));
+  const resolve = (kind, id) => names[kind].get(id) ?? (Object.hasOwn(builtIn[kind], id) ? builtIn[kind][id] : id.replace(/[_-]+/gu, " "));
+  return (line) => [line.senderLabel ?? resolve("characters", line.X), resolve("characters", line.Y),
+    resolve("languages", line.L), resolve("channels", line.C)].map((name) => captionMarkdown(name).message).join(" ");
+}
+
+function staticReadingMs(text, rate) {
+  return Math.ceil((text.match(/\S+/gu)?.length ?? 0) * 60_000 / rate);
+}
+
+export function storyInteractionCardMs(story, caption, identityText) {
+  if (!hasInteractionCard(story.alternating, caption)) return 0;
+  return Math.max(storyCardMs, story.pacing?.readingWpm ? staticReadingMs(identityText, story.pacing.readingWpm) : 0);
+}
+
+export function storySceneMinimumMs(story, line, caption = storyPlaybackCaption(story, line), identityText = storyDisplayNames()(line)) {
+  if (!story.pacing && !["agent-stream", "livestream-chat"].includes(caption)) return 0;
+  const { minimumCutMs, slowCps, readingWpm } = story.pacing ?? defaultStoryPacing;
+  const { message, highlights } = storyCaptionPresentation(line, caption);
   const width = story.orientation === "portrait" ? 1080 : 1620;
   const visualMs = isScrollingStoryCaption(caption)
     ? storyScrollTiming(message, highlights, caption, width, story.pacing, line.textPace).minimumMs
+    : caption === "agent-stream" ? storyAgentRevealMs(message) + 350
+    : caption === "livestream-chat" ? chatTravelMs(message)
+    : readingWpm && ["interaction", "opening", "credits"].includes(caption)
+      ? staticReadingMs(caption === "interaction" ? identityText + " " + message : message, readingWpm)
     : ["message", "interaction", "opening", "credits"].includes(caption)
       ? Math.ceil(Array.from(message).length * 1000 / slowCps) : 0;
-  return Math.max(minimumCutMs, visualMs) + (hasInteractionCard(story.alternating, caption) ? storyCardMs : 0);
+  return Math.max(minimumCutMs, visualMs) + storyInteractionCardMs(story, caption, identityText);
+}
+
+function chatTravelMs(message) {
+  return Math.max(3600, Math.min(12000, message.length * 55));
 }
 
 export function extendStoryTimeline(lines, durationMs, minimums) {
@@ -124,6 +150,82 @@ export function extendStoryTimeline(lines, durationMs, minimums) {
     return { ...line, timestamp };
   });
   return { lines: natural, durationMs: Math.max(durationMs, earliest) };
+}
+
+export function mainStoryTimeline(story) {
+  const concurrent = new Set(story.concurrentChannels);
+  const lines = [];
+  const indexes = [];
+  let removedMs = 0;
+  for (const [index, line] of story.lines.entries()) {
+    if (concurrent.has(line.C)) {
+      removedMs += (story.lines[index + 1]?.timestamp ?? story.durationMs) - line.timestamp;
+    } else {
+      indexes.push(index);
+      lines.push({ ...line, timestamp: line.timestamp - removedMs });
+    }
+  }
+  return { lines, indexes, durationMs: Math.max(500, story.durationMs - removedMs) };
+}
+
+export function nextStoryBeatCuts(lines, marks, durationMs, { minimums, musicLoop } = {}) {
+  const natural = extendStoryTimeline(lines, durationMs, minimums);
+  const lengths = natural.lines.map(({ timestamp }, index) =>
+    (natural.lines[index + 1]?.timestamp ?? natural.durationMs) - timestamp);
+  const period = musicLoop ? musicLoop.endMs - musicLoop.startMs : 0;
+  const beats = (period ? marks.filter(({ ms }) => ms >= musicLoop.startMs && ms < musicLoop.endMs)
+    .map(({ ms }) => ms - musicLoop.startMs) : marks.map(({ ms }) => ms));
+  let remaining = lengths.reduce((sum, length) => sum + length, 0);
+  let end = 0;
+  const cuts = lengths.map((length) => {
+    const start = end;
+    const earliest = start + length;
+    remaining -= length;
+    if (beats.length) {
+      const cycle = period ? Math.floor(earliest / period) : 0;
+      const offset = cycle * period;
+      let low = 0;
+      let high = beats.length;
+      while (low < high) {
+        const middle = (low + high) >>> 1;
+        if (beats[middle] < earliest - offset) low = middle + 1;
+        else high = middle;
+      }
+      const next = beats[low];
+      const beat = next == null && period ? offset + period + beats[0] : offset + (next ?? Infinity);
+      end = beat <= Math.min(earliest + 350, 480_000 - remaining) ? beat : earliest;
+    } else end = earliest;
+    return start;
+  });
+  return { cuts, durationMs: end };
+}
+
+export function storyChatOverlays(story, mainIndexes, cuts, durationMs) {
+  const overlays = [];
+  const append = (fromIndex, toIndex, start, end) => {
+    const count = toIndex - fromIndex;
+    for (let index = fromIndex; index < toIndex; index++) {
+      const line = story.lines[index];
+      const { message, highlights } = storyCaptionPresentation(line, "livestream-chat");
+      if (!message.trim()) continue;
+      const target = start + (end - start) * ((index - fromIndex) / count);
+      const startMs = Math.min(Math.max(0, durationMs - 3600), Math.round(target));
+      const length = Math.min(durationMs - startMs, chatTravelMs(message));
+      overlays.push({ timestamp: line.timestamp, message, highlights, startMs, endMs: startMs + length, X: line.X, senderLabel: line.senderLabel });
+    }
+  };
+  let fromIndex = 0;
+  for (const [slot, index] of mainIndexes.entries()) {
+    append(fromIndex, index, cuts[slot - 1] ?? 0, cuts[slot]);
+    fromIndex = index + 1;
+  }
+  append(fromIndex, story.lines.length, overlays.at(-1)?.startMs ?? 0, durationMs);
+  const laneEnds = Array(6).fill(0);
+  return overlays.sort((a, b) => a.startMs - b.startMs).map((overlay) => {
+    const lane = laneEnds.indexOf(Math.min(...laneEnds));
+    laneEnds[lane] = overlay.endMs;
+    return { ...overlay, lane };
+  });
 }
 
 export function validateStory(input) {
@@ -210,62 +312,23 @@ export function validateStory(input) {
     minimumCutMs: integer(input.pacing.minimumCutMs, 500, 480_000, "Minimum cut time"),
     slowCps: integer(input.pacing.slowCps, 1, 2000, "Slow visual text characters per second"),
     fastCps: integer(input.pacing.fastCps, 1, 2000, "Fast visual text characters per second"),
+    ...(input.pacing.readingWpm != null && {
+      readingWpm: integer(input.pacing.readingWpm, 30, 1200, "Static reading words per minute"),
+    }),
   };
   if (pacing && pacing.fastCps < pacing.slowCps) throw storyError("Set the fast text rate at least as high as the slow rate.");
+  const channels = input.concurrentChannels ?? [];
+  if (!Array.isArray(channels) || channels.length > 100) throw storyError("Choose up to 100 concurrent channels.");
+  const concurrentChannels = [...new Set(channels.map(key))];
+  if (concurrentChannels.length && !lines.some(({ C }) => !concurrentChannels.includes(C))) {
+    throw storyError("Leave at least one channel on the main timeline.");
+  }
   return { version: 1, durationMs, orientation, musicFileId, coverMs, lines, evidence: provenance,
     ...(pacing && { pacing }),
+    ...(concurrentChannels.length && { concurrentChannels }),
     ...(musicLoop && { musicLoop }),
     ...(input.alternating && { alternating: true }),
     ...(narrationHighlightColor && { narrationHighlightColor }) };
-}
-
-export function alignStoryCuts(lines, marks, durationMs, { windowMs = 350, minimumMs = 450, narrationMs = [], musicLoop, sceneMinimums } = {}) {
-  const cuts = [0];
-  const period = musicLoop ? musicLoop.endMs - musicLoop.startMs : 0;
-  const musicMarks = musicLoop ? marks.filter(({ ms }) => ms >= musicLoop.startMs && ms < musicLoop.endMs)
-    .map((mark) => ({ ...mark, ms: mark.ms - musicLoop.startMs })) : marks;
-  function markFrom(time) {
-    let low = 0;
-    let high = musicMarks.length;
-    while (low < high) {
-      const middle = Math.floor((low + high) / 2);
-      if (musicMarks[middle].ms < time) low = middle + 1;
-      else high = middle;
-    }
-    return low;
-  }
-  // Reserve enough room for every later scene before moving a cut forward.
-  const latestCuts = [];
-  if (sceneMinimums) {
-    let latest = durationMs;
-    for (let i = lines.length - 1; i > 0; i--) {
-      latest = Math.min(lines[i].timestamp + windowMs, latest - sceneMinimums[i]);
-      latestCuts[i] = latest;
-    }
-  }
-  for (let i = 1; i < lines.length; i++) {
-    const { timestamp } = lines[i];
-    const next = lines[i + 1]?.timestamp ?? durationMs;
-    const previous = cuts[i - 1];
-    const earliest = Math.max(timestamp - windowMs, previous + (sceneMinimums?.[i - 1] ?? Math.max(minimumMs, narrationMs[i - 1] ?? 0)));
-    const latest = latestCuts[i] ?? Math.min(timestamp + windowMs, next - Math.max(minimumMs, narrationMs[i] ?? 0));
-    let chosen = null;
-    const first = period ? Math.floor(earliest / period) : 0;
-    const last = period ? Math.floor(latest / period) : 0;
-    for (let repeat = first; repeat <= last && musicMarks.length; repeat++) {
-      const offset = repeat * period;
-      for (let j = markFrom(earliest - offset); j < musicMarks.length && musicMarks[j].ms + offset <= latest; j++) {
-        const { ms, type } = musicMarks[j];
-        const time = ms + offset;
-        const distance = Math.abs(time - timestamp);
-        if (!chosen || distance < chosen.distance || distance === chosen.distance && type === "hard") {
-          chosen = { time, distance };
-        }
-      }
-    }
-    cuts.push(chosen?.time ?? (sceneMinimums ? Math.max(timestamp, earliest) : timestamp));
-  }
-  return cuts;
 }
 
 export function storyCaptionTiming(text, words) {
@@ -423,21 +486,23 @@ export class DirectorStory {
 
   save(content, input) {
     const story = validateStory(input);
-    if (story.pacing) {
-      const timed = extendStoryTimeline(story.lines, story.durationMs, story.lines.map((line) => storySceneMinimumMs(story, line)));
-      const timestamps = new Map(story.lines.map((line, index) => [line.timestamp, timed.lines[index].timestamp]));
-      const coverLine = story.lines.findLast(({ timestamp }) => timestamp <= story.coverMs);
-      story.coverMs += timestamps.get(coverLine.timestamp) - coverLine.timestamp;
-      story.evidence = story.evidence.map((entry) => ({ ...entry, timestamp: timestamps.get(entry.timestamp) }));
-      Object.assign(story, timed);
-    }
     return this.transaction(() => {
       const { id, title } = content;
       this.database.prepare("SELECT content_id FROM content_items WHERE content_id = ? FOR UPDATE").get(id);
       const revision = this.latest(id)?.revision ?? 0;
       if (input.revision !== revision) throw storyError("The script changed. Reload before saving.", 409);
       for (const kind of registryKinds) this.seed(kind);
-      this.references(story.lines);
+      const references = this.references(story.lines);
+      if (story.pacing) {
+        const names = storyDisplayNames(references);
+        const timed = extendStoryTimeline(story.lines, story.durationMs, story.lines.map((line) =>
+          story.concurrentChannels?.includes(line.C) ? 34 : storySceneMinimumMs(story, line, undefined, names(line))));
+        const timestamps = new Map(story.lines.map((line, index) => [line.timestamp, timed.lines[index].timestamp]));
+        const coverLine = story.lines.findLast(({ timestamp }) => timestamp <= story.coverMs);
+        story.coverMs += timestamps.get(coverLine.timestamp) - coverLine.timestamp;
+        story.evidence = story.evidence.map((entry) => ({ ...entry, timestamp: timestamps.get(entry.timestamp) }));
+        Object.assign(story, timed);
+      }
       if (story.musicFileId) {
         const music = this.music(id, story.musicFileId);
         if (story.musicLoop && music.duration_ms != null && story.musicLoop.endMs > Number(music.duration_ms) + 50) {
@@ -493,22 +558,35 @@ export class DirectorStory {
 
   preview(contentId, story) {
     const references = this.references(story.lines);
+    const names = storyDisplayNames(references);
     const music = story.musicFileId ? this.marks(contentId, story.musicFileId) : null;
-    const sceneMinimums = story.pacing && story.lines.map((line) => storySceneMinimumMs(story, line));
-    const cuts = alignStoryCuts(story.lines, music?.marks ?? [], story.durationMs, { musicLoop: story.musicLoop, sceneMinimums });
-    const missing = references.characters.filter(({ system, description, iconFileId }) => !system && (!description || !iconFileId));
+    const main = mainStoryTimeline(story);
+    const lines = main.indexes.map((index) => story.lines[index]);
+    const minimums = lines.map((line) => Math.max(34, storySceneMinimumMs(story, line, undefined, names(line))));
+    const { cuts, durationMs } = nextStoryBeatCuts(main.lines, music?.marks ?? [], main.durationMs,
+      { minimums, musicLoop: story.musicLoop });
+    const overlays = storyChatOverlays(story, main.indexes, cuts, durationMs);
+    const used = new Set(lines.flatMap(({ X, Y }) => [X, Y]));
+    const missing = references.characters.filter(({ id, system, description, iconFileId }) =>
+      used.has(id) && !system && (!description || !iconFileId));
+    const display = (entry, name = entry.name, literal = false) =>
+      ({ ...entry, name: captionMarkdown(name, { literal }).message || entry.id });
     return {
-      cuts, missing, musicTrackId: music?.trackId ?? null, musicRevision: music?.revision || null, musicLoop: story.musicLoop ?? null,
-      scenes: story.lines.map((line, index) => {
+      cuts, durationMs, overlays: overlays.map((overlay) => ({ ...overlay,
+        name: display(references.characters.find(({ id }) => id === overlay.X), overlay.senderLabel).name })),
+      missing, musicTrackId: music?.trackId ?? null, musicRevision: music?.revision || null, musicLoop: story.musicLoop ?? null,
+      scenes: lines.map((line, index) => {
         const resolve = (kind, id) => references[kind].find((entry) => entry.id === id);
         const caption = storyPlaybackCaption(story, line);
         const startMs = cuts[index];
-        const endMs = cuts[index + 1] ?? story.durationMs;
+        const endMs = cuts[index + 1] ?? durationMs;
         const sender = resolve("characters", line.X);
-        return { line, caption, startMs, endMs, cardMs: hasInteractionCard(story.alternating, caption)
-          ? Math.max(0, Math.min(storyCardMs, endMs - startMs - 250)) : 0,
-          sender: line.senderLabel ? { ...sender, name: line.senderLabel } : sender, receiver: resolve("characters", line.Y),
-          language: resolve("languages", line.L), channel: resolve("channels", line.C) };
+        const cardMs = storyInteractionCardMs(story, caption, names(line));
+        return { line, caption, startMs, endMs, minimumMs: minimums[index],
+          cardMs: Math.max(0, Math.min(cardMs, endMs - startMs - 34)),
+          sender: display(sender, line.senderLabel, caption === "terminal-output" && Boolean(line.senderLabel)),
+          receiver: display(resolve("characters", line.Y)), language: display(resolve("languages", line.L)),
+          channel: display(resolve("channels", line.C)) };
       }),
     };
   }

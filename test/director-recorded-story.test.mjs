@@ -18,9 +18,8 @@ test("a story draft keeps source time separate from interaction and caption cuts
   const packet = { cast, events, notices: [] };
   const { draft } = draftRecordedStory(packet);
   assert.deepEqual(draft.lines.map(({ X, Y, caption }) => [X, Y, caption]),
-    [["nate", "agent", "message"], ["agent", "nate", "narration-2"], ["unidentified", "nate", "narration-2"]]);
+    [["nate", "agent", "message"], ["agent", "nate", "agent-stream"], ["unidentified", "nate", "agent-stream"]]);
   assert.equal(draft.alternating, true);
-  assert.equal(draft.narrationHighlightColor, "#72ff8f");
   assert.equal(draft.evidence[0].timestamp, 0);
   assert.equal(draft.evidence[0].source.ms, null);
   assert.equal(hasInteractionCard(draft.alternating, draft.lines[0].caption), true);
@@ -36,6 +35,36 @@ test("the reusable editing prompt instructs the editor to trim a separate file i
   assert.match(prompt, /Keep every Code Rain \(code-rain\) and Linux Terminal \(terminal-output\) line in full/u);
   assert.match(prompt, /⟦return total;⟧/u);
   assert.doesNotMatch(prompt, /"lines"|"registry"|"evidence":/u);
+});
+
+test("an agent reply stages only marked text for speech and delays it until after the reveal", async () => {
+  const { DirectorExtractions } = await import("../src/director-extractions.mjs");
+  const line = { timestamp: 0, X: "agent", Y: "nate", L: "english", C: "chat", caption: "agent-stream",
+    M: "Here is the context. ⟦**The tests passed.**⟧ Those are the [results](https://example.test)." };
+  const script = prepareStoryEdit(213, {}, { script: { lines: [line] } });
+  const story = new DirectorStory(null, null, null, null);
+  story.entries = (kind) => cast[kind];
+  const { scenes } = story.preview(213, script);
+  let manifest;
+  const fetch = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: true });
+  try {
+    await DirectorExtractions.prototype.prepareStory.call({
+      database: { prepare: () => ({ run() {} }) }, recordEvent() {},
+      r2: { signUpload: async (key) => ({ url: key }), signDownload: async (key) => key },
+      async submit(_id, _input, spec) { manifest = spec; },
+    }, { id: 1, input: { story: script, scenes, marks: [], narration: true, requestId: "test", orientation: "landscape",
+      keys: { video: "video", cover: "cover", receipt: "receipt" } }, icons: new Map() }, { speech: {
+      async synthesize(text) {
+        assert.equal(text, "The tests passed.");
+        return { bytes: Buffer.alloc(16), durationMs: 2200 };
+      },
+    } });
+  } finally { globalThis.fetch = fetch; }
+  const [scene] = manifest.render.scenes;
+  assert.equal(scene.message, "Here is the context. The tests passed. Those are the results.");
+  assert.ok(scene.voiceStartMs > 350);
+  assert.ok(scene.endMs >= scene.voiceStartMs + 2200);
 });
 
 test("pacing preserves dense terminal output and reserves time for chat and interaction cards", () => {
@@ -151,6 +180,7 @@ test("livestream chat recognizes the host and groups other handles under one cha
     [["livestream_chatters", "Hi!", "viewer", "@viewer_one"], ["nate", "Hello there.", "viewer", "@timev3tech"],
       ["livestream_chatters", "Good morning.", "viewer", "@another_viewer"]]);
   assert.doesNotMatch(notices.join("\n"), /character aliases|Unresolved registry/u);
+  assert.ok(draft.lines.every(({ C, caption }) => C === "livestream_chat" && caption === "livestream-chat"));
 });
 
 test("named terminal transcripts share a character with separate names in preview and render staging", async () => {

@@ -9,3 +9,6 @@ export function storyMessagePresentation(
   line: { M: string; highlights?: StoryHighlight[]; audioRanges?: StoryAudioRange[] },
   options?: { recordedSpeech?: boolean },
 ): { message: string; highlights: TextSpan[]; audioRanges: StoryAudioRange[] | undefined };
+export function storyCaptionPresentation(
+  line: { M: string; caption?: string; highlights?: StoryHighlight[]; audioRanges?: StoryAudioRange[] }, caption?: string,
+): { message: string; highlights: TextSpan[]; offsets: number[] | null };
