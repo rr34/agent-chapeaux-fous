@@ -1,4 +1,4 @@
-import { escapeStoryMarkup, markedTextPieces, storyCaptionPresentation, type StoryAudioRange, type StoryHighlight } from "../../../video/src/session-remotion/story-emphasis.mjs";
+import { escapeStoryMarkup, markedTextPieces, parseStoryMarkup, storyCaptionPresentation, type StoryAudioRange, type StoryHighlight } from "../../../video/src/session-remotion/story-emphasis.mjs";
 import { defaultStoryPacing, isScrollingStoryCaption, storyAgentRevealMs, storyCaptionStyles } from "../../../video/src/session-remotion/story-caption-spec.mjs";
 import { defaultNarrationHighlight } from "../../../video/src/session-remotion/narration-settings.mjs";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -7,6 +7,7 @@ import { copyText } from "../clipboard";
 import { useApi } from "../hooks";
 import { uploadDirectorSource } from "../r2-multipart";
 import { formatDirectorTime } from "../director-time";
+import { DirectorTimeInput } from "./DirectorTimeInput";
 import type { TimelineFile } from "./DirectorCleanup";
 
 type Character = {
@@ -15,24 +16,29 @@ type Character = {
 };
 type Line = { timestamp: number; X: string; M: string; Y: string; L: string; C: string; senderLabel?: string;
   caption?: string; textPace?: "slow"; highlight?: boolean; highlights?: StoryHighlight[]; audioRanges?: StoryAudioRange[] };
-type MusicLoop = { startMs: number; endMs: number };
+type MusicRange = { startMs: number; endMs: number };
+type MusicLoop = MusicRange | "whole";
 type Settings = { durationMs: number; coverMs: number; orientation: "landscape" | "portrait"; musicFileId: number | null;
-  musicLoop: MusicLoop | null; narrationHighlightColor: string; alternating: boolean; pacing: typeof defaultStoryPacing | null;
+  musicLoop: MusicLoop | null; musicDurationMs: number | null; narrationHighlightColor: string; alternating: boolean; pacing: typeof defaultStoryPacing | null;
   concurrentChannels: string[] };
-type Script = Settings & { lines: Line[]; revision: number; evidence?: unknown[] };
-type StoryDetails = { script: Script | null; characters: Character[]; channels?: Character[]; editingPrompt: string };
+type StoryEvidence = { timestamp: number; source: { fileId: number; ms: number | null; endMs?: number; entryId?: number; line?: number } | null };
+type Script = Settings & { lines: Line[]; revision: number; evidence?: StoryEvidence[] };
+type ScriptContent = { lines: Line[]; evidence: StoryEvidence[] };
+type RegistryOption = { id: string; name: string; archived: boolean };
+type StoryDetails = { script: Script | null; characters: Character[]; channels?: RegistryOption[];
+  languages?: RegistryOption[]; editingPrompt: string };
 type Scene = {
   cardMs?: number; startMs: number; endMs: number; caption: string; line: Line;
   sender: Character; receiver: Character; language: { name: string }; channel: { name: string };
 };
 type ChatOverlay = { timestamp: number; message: string; name: string; lane: number; startMs: number; endMs: number };
-type Preview = { scenes: Scene[]; missing: Character[]; musicRevision: number | null; musicLoop: MusicLoop | null;
-  durationMs?: number; overlays?: ChatOverlay[] };
+type Preview = { scenes: Scene[]; missing: Character[]; musicRevision: number | null; musicLoop: MusicRange | null;
+  repeatWholeMusic?: boolean; durationMs?: number; overlays?: ChatOverlay[] };
 type StoryRange = { startMs: number; endMs: number };
 type Job = { range: StoryRange | null; id: number; revision: number; status: string; error: string | null;
   outputFileId: number | null; coverFileId: number | null; musicFileId?: number | null };
 
-const defaults: Settings = { durationMs: 10000, coverMs: 0, orientation: "landscape", musicFileId: null, musicLoop: null,
+const defaults: Settings = { durationMs: 10000, coverMs: 0, orientation: "landscape", musicFileId: null, musicLoop: null, musicDurationMs: null,
   narrationHighlightColor: defaultNarrationHighlight, alternating: false, pacing: null, concurrentChannels: [] };
 const captions = storyCaptionStyles;
 const promptStorageKey = "director-story-editing-prompt";
@@ -43,12 +49,32 @@ const pacingFields = [
   { key: "readingWpm", label: "Static reading (words per minute)", min: 30, max: 1200 },
 ] as const;
 
+function parseStoryPaste(text: string) {
+  const paste = text.trim();
+  const json = /^(`{3,}|~{3,})(?:json)?[ \t]*\r?\n([\s\S]+?)\r?\n\1[ \t]*$/iu.exec(paste)?.[2] ?? paste;
+  let parsed: unknown;
+  try { parsed = JSON.parse(json); }
+  catch { throw new Error("Paste the complete script JSON from the editor or the chronology export."); }
+  if (parsed == null || typeof parsed !== "object" || !("lines" in parsed) || !Array.isArray(parsed.lines)) {
+    throw new Error("Paste the complete script JSON, including its scenes and any source references.");
+  }
+  if (!parsed.lines.length) throw new Error("The script has no scenes.");
+  return parsed;
+}
+
 function storySettings(script: Script): Settings {
   return { orientation: script.orientation, durationMs: script.durationMs, coverMs: script.coverMs ?? 0,
-    musicFileId: script.musicFileId, musicLoop: script.musicLoop ?? null, alternating: Boolean(script.alternating),
+    musicFileId: script.musicFileId, musicLoop: script.musicLoop ?? null, musicDurationMs: script.musicDurationMs ?? null,
+    alternating: Boolean(script.alternating),
     pacing: script.pacing ? { ...defaultStoryPacing, ...script.pacing } : null,
     concurrentChannels: script.concurrentChannels ?? [],
     narrationHighlightColor: script.narrationHighlightColor ?? defaultNarrationHighlight };
+}
+
+function registryOptions(entries: RegistryOption[] | undefined, current: string) {
+  const choices = new Map(entries?.filter(({ id, archived }) => !archived || id === current).map(({ id, name }) => [id, name]));
+  if (!choices.has(current)) choices.set(current, current);
+  return [...choices].map(([id, name]) => <option key={id} value={id}>{name}</option>);
 }
 
 export function DirectorStory({ contentId, files, recordingId }: { contentId: number; files: TimelineFile[]; recordingId: number | null }) {
@@ -59,8 +85,9 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
   const [preview, setPreview] = useState<Preview | null>(null);
   const [reviewing, setReviewing] = useState(false);
   const [settings, setSettings] = useState(defaults);
-  const [lines, setLines] = useState("[]");
-  const [evidence, setEvidence] = useState("[]");
+  const [measuredMusic, setMeasuredMusic] = useState<{ fileId: number; durationMs: number } | null>(null);
+  const [draft, setDraft] = useState<ScriptContent>({ lines: [], evidence: [] });
+  const { lines, evidence } = draft;
   const [revision, setRevision] = useState<number | null>(null);
   const [excluded, setExcluded] = useState<string[]>([]);
   const [dirty, setDirty] = useState(false);
@@ -82,12 +109,18 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
   const [promptCopyStatus, setPromptCopyStatus] = useState("");
   const [customPrompt, setCustomPrompt] = useState(() => localStorage.getItem(promptStorageKey));
   const [editorJson, setEditorJson] = useState("");
+  const [importOpen, setImportOpen] = useState(false);
   const [captionLine, setCaptionLine] = useState(0);
+  const [highlightError, setHighlightError] = useState("");
+  const sceneText = useRef<HTMLTextAreaElement>(null);
   const renderStatusId = useId();
   const editingPrompt = customPrompt ?? data.data?.editingPrompt;
   const pacing = settings.pacing ?? defaultStoryPacing;
   const musicId = data.data?.script?.musicFileId;
   const audio = files.filter(({ mediaKind, role }) => mediaKind === "audio" && role !== "extracted_audio");
+  const selectedMusicFile = audio.find(({ fileId }) => fileId === settings.musicFileId);
+  const musicDurationMs = selectedMusicFile?.durationMs ?? (measuredMusic?.fileId === settings.musicFileId ? measuredMusic?.durationMs : null)
+    ?? settings.musicDurationMs;
   const musicLabel = (id?: number | null) => {
     if (!id) return "No music";
     const file = audio.find(({ fileId }) => fileId === id);
@@ -108,15 +141,13 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
     : "";
   const fullStoryPending = pending(null);
   const renderStatus = renderBlocker || (fullStoryPending ? "A full-story render is already in progress." : "");
-  let editableLines: Line[] = [];
-  try {
-    const parsed = JSON.parse(lines) as unknown;
-    if (Array.isArray(parsed) && parsed.every((line) => line && typeof line.M === "string")) editableLines = parsed;
-  } catch { /* Keep the JSON editor available during incomplete edits. */ }
-  const selection = editableLines[Math.min(captionLine, editableLines.length - 1)];
+  const selection = lines[Math.min(captionLine, lines.length - 1)];
+  const sceneSource = evidence.find(({ timestamp }) => timestamp === selection?.timestamp)?.source;
+  const sourceFile = files.find(({ fileId }) => fileId === sceneSource?.fileId);
+  const usesCapturedTiming = sceneSource?.endMs != null || sceneSource?.entryId != null;
   const channels = new Map((data.data?.channels ?? []).filter(({ archived }) => !archived).map(({ id, name }) => [id, name]));
   if (!channels.has("livestream_chat")) channels.set("livestream_chat", "Livestream chat");
-  for (const line of editableLines) if (!channels.has(line.C)) channels.set(line.C, line.C);
+  for (const line of lines) if (!channels.has(line.C)) channels.set(line.C, line.C);
   const isLegacyLivestream = (line: Line) => line.C !== "livestream_chat" &&
     (line.X === "livestream_chatters" || Boolean(line.caption === "message" && line.senderLabel?.startsWith("@")));
 
@@ -126,9 +157,8 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
     const script = data.data.script;
     setRevision(script?.revision ?? 0);
     if (script) {
-      setLines(JSON.stringify(script.lines, null, 2));
+      setDraft({ lines: script.lines, evidence: script.evidence ?? [] });
       setSettings(storySettings(script));
-      setEvidence(JSON.stringify(script.evidence ?? [], null, 2));
       setReviewing(true);
     }
   }, [data.data, revision]);
@@ -160,6 +190,46 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
     setRequest(null);
   }
 
+  function changeScenes(update: (line: Line) => Line) {
+    setDraft((current) => ({ ...current, lines: current.lines.map(update) }));
+    setDirty(true);
+    setLinesEdited(true);
+    setRequest(null);
+  }
+
+  function changeScene(next: Line) {
+    changeScenes((line) => line.timestamp === next.timestamp ? next : line);
+    setHighlightError("");
+  }
+
+  function highlightSelection(line: Line) {
+    const start = sceneText.current?.selectionStart ?? 0;
+    const end = sceneText.current?.selectionEnd ?? start;
+    if (!line.M.slice(start, end).trim()) {
+      setHighlightError("Select the passage you want to highlight.");
+      return;
+    }
+    const M = line.M.slice(0, start) + "⟦" + line.M.slice(start, end) + "⟧" + line.M.slice(end);
+    try {
+      const original = parseStoryMarkup(line.M);
+      const next = parseStoryMarkup(M);
+      if (original.message !== next.message || next.spans.length !== original.spans.length + 1) {
+        throw new Error("Choose a passage outside the existing highlights.");
+      }
+      changeScene({ ...line, M });
+    } catch {
+      setHighlightError("Choose a passage outside the existing highlights.");
+    }
+  }
+
+  function clearPassageHighlights(line: Line) {
+    try {
+      changeScene({ ...line, M: escapeStoryMarkup(parseStoryMarkup(line.M).message), highlights: undefined });
+    } catch {
+      setHighlightError("Close the inline highlight markers in the scene text first.");
+    }
+  }
+
   async function act(work: () => Promise<void>) {
     setBusy(true);
     setFailure("");
@@ -171,15 +241,13 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
 
   function save() {
     return act(async () => {
-      const parsed = JSON.parse(lines) as unknown;
       const { script } = await api<{ script: Script }>(path, {
-        method: "PUT", body: JSON.stringify({ ...settings, lines: parsed, evidence: JSON.parse(evidence), revision }),
+        method: "PUT", body: JSON.stringify({ ...settings, musicDurationMs, ...draft, revision }),
       });
       setRevision(script.revision);
       data.setData((current) => current && { ...current, script });
       setSettings(storySettings(script));
-      setLines(JSON.stringify(script.lines, null, 2));
-      setEvidence(JSON.stringify(script.evidence ?? [], null, 2));
+      setDraft({ lines: script.lines, evidence: script.evidence ?? [] });
       setPreview(null);
       setReviewing(true);
       setDirty(false);
@@ -195,9 +263,9 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
       const { draft } = await api<{ draft: Script }>(`${path}/cast`, {
         method: "POST", body: JSON.stringify({ excluded, musicFileId: settings.musicFileId, orientation: settings.orientation }),
       });
-      setLines(JSON.stringify(draft.lines, null, 2));
+      setDraft({ lines: draft.lines, evidence: draft.evidence ?? [] });
+      setCaptionLine(0);
       setSettings({ ...settings, durationMs: draft.durationMs, coverMs: draft.coverMs });
-      setEvidence("[]");
       setDirty(true);
       setLinesEdited(true);
       setRequest(null);
@@ -205,19 +273,24 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
   }
 
   function loadDraft(draft: Script) {
-    setLines(JSON.stringify(draft.lines, null, 2));
-    setEvidence(JSON.stringify(draft.evidence ?? [], null, 2));
+    setDraft({ lines: draft.lines, evidence: draft.evidence ?? [] });
     setSettings(storySettings(draft));
     setCaptionLine(0);
+    setHighlightError("");
     setDirty(true);
     setLinesEdited(true);
     setRequest(null);
   }
 
-  async function prepareEdit(script: unknown, keepCover = false) {
+  async function timeEdit(script: unknown, keepCover = false) {
     const { draft } = await api<{ draft: Script }>(`${path}/prepare-edit`, {
-      method: "POST", body: JSON.stringify({ ...settings, pacing, script, keepCover }),
+      method: "POST", body: JSON.stringify({ ...settings, musicDurationMs, pacing, script, keepCover }),
     });
+    return draft;
+  }
+
+  async function prepareEdit(script: unknown, keepCover = false) {
+    const draft = await timeEdit(script, keepCover);
     loadDraft(draft);
     setNotice(`Director timed ${draft.lines.length} scenes for an estimated ${formatDirectorTime(draft.durationMs)}.`);
   }
@@ -316,19 +389,22 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
         change("orientation", event.target.value === "portrait" ? "portrait" : "landscape");
       }}><option value="landscape">Landscape (3:2)</option><option value="portrait">Portrait (2:3)</option></select></label>
       <label>Music track <select value={settings.musicFileId ?? ""} disabled={busy} onChange={(event) =>
-        { change("musicFileId", event.target.value ? Number(event.target.value) : null); change("musicLoop", null); }}>
+        { change("musicFileId", event.target.value ? Number(event.target.value) : null);
+          change("musicLoop", event.target.value ? "whole" : null); change("musicDurationMs", null); }}>
         <option value="">No music</option>
         {settings.musicFileId && !audio.some(({ fileId }) => fileId === settings.musicFileId) &&
           <option value={settings.musicFileId}>Detached music file</option>}
         {audio.map(({ fileId, title, filename }) => <option key={fileId} value={fileId}>{title || filename || `Audio #${fileId}`}</option>)}
       </select></label>
       {settings.musicFileId && <StoryMusicLoop key={settings.musicFileId} fileId={settings.musicFileId}
-        path={path} value={settings.musicLoop} onChange={(loop) => change("musicLoop", loop)} disabled={busy} />}
-      <label>Runtime (ms) <input type="number" min={500} step={1} value={settings.durationMs} disabled={busy}
-        onChange={(event) => change("durationMs", Number(event.target.value))} /></label>
+        path={path} value={settings.musicLoop} onChange={(loop) => change("musicLoop", loop)} disabled={busy}
+        measureDuration={selectedMusicFile?.durationMs == null && settings.musicDurationMs == null}
+        onDuration={(fileId, durationMs) => setMeasuredMusic({ fileId, durationMs })} />}
+      <label>Runtime <DirectorTimeInput milliseconds={settings.durationMs} minimum={500} disabled={busy}
+        onChange={(value) => { if (value != null) change("durationMs", value); }} /></label>
       <label>Cover time in script (ms) <input type="number" min={0} max={Math.max(0, settings.durationMs - 34)} step={1}
         value={settings.coverMs} disabled={busy} onChange={(event) => change("coverMs", Number(event.target.value))} /></label>
-      {lines.includes('"narration-2"') && <label>Narration 2 word highlight color
+      {lines.some(({ caption }) => caption === "narration-2") && <label>Narration 2 word highlight color
         <input type="color" value={settings.narrationHighlightColor} disabled={busy}
           onChange={(event) => change("narrationHighlightColor", event.target.value)} />
       </label>}
@@ -343,38 +419,39 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
       </div>
       <p className="director-status-note">Code Rain and Linux Terminal scroll at the fast rate. Highlighted rows and chat messages get the slow rate.</p>
       <p className="director-status-note">Static reading sets the time for interaction cards, opening titles, and credits. Cuts use the first music mark within 350 ms after the desired cut.</p>
-      {!settings.pacing && editableLines.length > 0 && <p className="director-status-note">Recalculate cut times to apply these defaults to this script.</p>}
-      <button type="button" className="button button--quiet" disabled={busy || !editableLines.length}
-        onClick={() => void act(() => prepareEdit({ lines: JSON.parse(lines), evidence: JSON.parse(evidence), coverMs: settings.coverMs }, true))}>
+      {!settings.pacing && lines.length > 0 && <p className="director-status-note">Recalculate cut times to apply these defaults to this script.</p>}
+      <button type="button" className="button button--quiet" disabled={busy || !lines.length}
+        onClick={() => void act(() => prepareEdit({ ...draft, coverMs: settings.coverMs }, true))}>
         Recalculate cut times
       </button>
     </fieldset>
-    {editableLines.length > 0 && <details>
+    {lines.length > 0 && <details>
       <summary>Concurrent channels</summary>
       <p className="director-status-note">Checked channels scroll over the main video as comments.</p>
-      {[...new Set(editableLines.map(({ C }) => C))].map((id) => <label key={id} className="director-story-character">
+      {[...new Set(lines.map(({ C }) => C))].map((id) => <label key={id} className="director-story-character">
         <input type="checkbox" checked={settings.concurrentChannels.includes(id)} disabled={busy} onChange={(event) =>
           change("concurrentChannels", event.target.checked ? [...settings.concurrentChannels, id]
             : settings.concurrentChannels.filter((channel) => channel !== id))} /> {channels.get(id)}
       </label>)}
-      {editableLines.some(isLegacyLivestream) && <button type="button" className="button button--quiet" disabled={busy} onClick={() => {
-        setLines(JSON.stringify(editableLines.map((line) => isLegacyLivestream(line)
-          ? { ...line, C: "livestream_chat", caption: "livestream-chat", textPace: undefined } : line), null, 2));
+      {lines.some(isLegacyLivestream) && <button type="button" className="button button--quiet" disabled={busy} onClick={() => {
+        changeScenes((line) => isLegacyLivestream(line)
+          ? { ...line, C: "livestream_chat", caption: "livestream-chat", textPace: undefined } : line);
         change("concurrentChannels", [...new Set([...settings.concurrentChannels, "livestream_chat"])]);
-        setLinesEdited(true);
       }}>Overlay existing livestream comments</button>}
     </details>}
-    {recordingId != null && <details className="director-story-cast">
-      <summary>Load editor’s script</summary>
-      <label>Editor’s script JSON
-        <textarea value={editorJson} rows={4} className="director-story-json" onChange={(event) => setEditorJson(event.target.value)} />
+    <details className="director-story-cast" open={importOpen} onToggle={(event) => setImportOpen(event.currentTarget.open)}>
+      <summary>Import script</summary>
+      <label>Complete script JSON
+        <textarea value={editorJson} rows={4} disabled={busy} className="director-story-json" onChange={(event) => setEditorJson(event.target.value)} />
       </label>
       <button type="button" className="button button--quiet" disabled={busy || !editorJson.trim() || linesEdited}
         onClick={() => void act(async () => {
-          await prepareEdit(JSON.parse(editorJson));
+          await prepareEdit(parseStoryPaste(editorJson));
           setEditorJson("");
-        })}>Prepare edited script</button>
-    </details>}
+          setImportOpen(false);
+        })}>Prepare script</button>
+      {linesEdited && <p className="director-status-note">Save or discard scene edits before importing another script.</p>}
+    </details>
     <label><input type="checkbox" checked={settings.alternating} disabled={busy}
       onChange={(event) => change("alternating", event.target.checked)} /> Show an interaction card before each message</label>
     <details className="director-story-cast">
@@ -395,80 +472,73 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
           ? ["description"] : ["icon", "description"]).join(" and ")} needed</small>}
       </label>)}
     </details>
-    <label>Script lines (JSON)
-      <textarea className="director-story-json" spellCheck={false} rows={12} value={lines} disabled={busy || revision == null}
-        onChange={(event) => { setLines(event.target.value); setDirty(true); setLinesEdited(true); setRequest(null); }} />
-    </label>
-    {selection && <div className="director-actions">
-      <label>Script line <select value={Math.min(captionLine, editableLines.length - 1)} disabled={busy}
-        onChange={(event) => setCaptionLine(Number(event.target.value))}>
-        {editableLines.map((line, index) => <option key={index} value={index}>{line.M.slice(0, 70)}</option>)}
+    {selection && <fieldset disabled={busy || revision == null}>
+      <legend>Scene editor</legend>
+      <label>Scene <select value={Math.min(captionLine, lines.length - 1)}
+        onChange={(event) => { setCaptionLine(Number(event.target.value)); setHighlightError(""); }}>
+        {lines.map((line, index) => <option key={line.timestamp} value={index}>
+          {formatDirectorTime(line.timestamp)} · {line.M.replace(/\s+/gu, " ").slice(0, 90)}
+        </option>)}
       </select></label>
-      <label>Sender label <input value={selection.senderLabel ?? ""} maxLength={150} disabled={busy}
-        placeholder="Use character name" onChange={(event) => {
-          const value = event.target.value;
-          const next = { ...selection };
-          if (value.trim()) next.senderLabel = value;
-          else delete next.senderLabel;
-          setLines(JSON.stringify(editableLines.map((line) => line === selection ? next : line), null, 2));
-          setDirty(true); setLinesEdited(true); setRequest(null);
-        }} /></label>
-      <label>Channel <select value={selection.C} disabled={busy} onChange={(event) => {
-        const next = { ...selection, C: event.target.value };
-        setLines(JSON.stringify(editableLines.map((line) => line === selection ? next : line), null, 2));
-        setDirty(true); setLinesEdited(true); setRequest(null);
-      }}>
-        {[...channels].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-      </select></label>
-      <label>Caption style <select value={selection.caption ?? ""} disabled={busy} onChange={(event) => {
-        const next = { ...selection };
-        if (event.target.value) next.caption = event.target.value;
-        else delete next.caption;
-        if (!isScrollingStoryCaption(next.caption)) delete next.textPace;
-        setLines(JSON.stringify(editableLines.map((line) => line === selection ? next : line), null, 2));
-        setDirty(true); setLinesEdited(true); setRequest(null);
-      }}>
-        <option value="">Infer from script</option>
-        {Object.entries(captions).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-      </select></label>
-      {isScrollingStoryCaption(selection.caption) && <label>Scrolling pace
-        <select value={selection.textPace ?? "fast"} disabled={busy} onChange={(event) => {
-          const next = { ...selection };
-          if (event.target.value === "slow") next.textPace = "slow";
-          else delete next.textPace;
-          setLines(JSON.stringify(editableLines.map((line) => line === selection ? next : line), null, 2));
-          setDirty(true); setLinesEdited(true); setRequest(null);
+      <label>Scene text
+        <textarea key={selection.timestamp} ref={sceneText} className="director-story-text" rows={8} value={selection.M} readOnly={usesCapturedTiming}
+          onChange={(event) => changeScene({ ...selection, M: event.target.value })} />
+      </label>
+      {sceneSource && <p className="director-status-note">
+        Source · {sourceFile?.title || sourceFile?.filename || `File #${sceneSource.fileId}`}
+        {sceneSource.ms == null ? "" : ` · ${formatDirectorTime(sceneSource.ms)}`}
+        {sceneSource.line == null ? "" : ` · Transcript line ${sceneSource.line}`}
+      </p>}
+      {usesCapturedTiming && <p className="director-status-note">Edit captured words in the source transcript to preserve their timing.</p>}
+      <div className="director-actions">
+        <button type="button" className="button button--quiet" onClick={() => highlightSelection(selection)}>Highlight selected text</button>
+        {(selection.M.includes("⟦") || Boolean(selection.highlights?.length)) && <button type="button" className="button button--quiet"
+          onClick={() => clearPassageHighlights(selection)}>Clear passage highlights</button>}
+        <label><input type="checkbox" checked={Boolean(selection.highlight)} onChange={(event) =>
+          changeScene({ ...selection, highlight: event.target.checked || undefined })} /> Editorial highlight</label>
+      </div>
+      {highlightError && <p role="alert" className="inline-error">{highlightError}</p>}
+      <div className="director-actions">
+        <label>Sender <select value={selection.X} onChange={(event) => changeScene({ ...selection, X: event.target.value })}>
+          {registryOptions(data.data?.characters, selection.X)}
+        </select></label>
+        <label>Receiver <select value={selection.Y} onChange={(event) => changeScene({ ...selection, Y: event.target.value })}>
+          {registryOptions(data.data?.characters, selection.Y)}
+        </select></label>
+        <label>Language <select value={selection.L} onChange={(event) => changeScene({ ...selection, L: event.target.value })}>
+          {registryOptions(data.data?.languages, selection.L)}
+        </select></label>
+        <label>Sender label <input value={selection.senderLabel ?? ""} maxLength={150} placeholder="Use character name"
+          onChange={(event) => changeScene({ ...selection, senderLabel: event.target.value.trim() ? event.target.value : undefined })} /></label>
+        <label>Channel <select value={selection.C} onChange={(event) => changeScene({ ...selection, C: event.target.value })}>
+          {[...channels].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+        </select></label>
+        <label>Caption style <select value={selection.caption ?? ""} disabled={selection.audioRanges !== undefined} onChange={(event) => {
+          const caption = event.target.value || undefined;
+          changeScene({ ...selection, caption, textPace: isScrollingStoryCaption(caption) ? selection.textPace : undefined });
         }}>
-          <option value="fast">Fast with slow highlights</option>
-          <option value="slow">Slow throughout</option>
-        </select>
-      </label>}
-      <label><input type="checkbox" checked={Boolean(selection.highlight)} disabled={busy} onChange={(event) => {
-        const next = { ...selection };
-        if (event.target.checked) next.highlight = true;
-        else delete next.highlight;
-        setLines(JSON.stringify(editableLines.map((line) => line === selection ? next : line), null, 2));
-        setDirty(true); setLinesEdited(true); setRequest(null);
-      }} /> Editorial highlight</label>
-    </div>}
-    <p>Each line has an elapsed millisecond timestamp, sender (X), message (M), receiver (Y), language (L), and channel (C).
-      Put <code>⟦</code> and <code>⟧</code> around text inside <code>M</code>. Recorded speech plays the marked words.
-      Code and other captions visually emphasize the marked text.</p>
-    <details>
-      <summary>Script evidence</summary>
-      <p>For a recorded interaction, reference a script timestamp, a kind (observed, inferred, authored or hypothetical),
-        and an optional source with a file ID and elapsed milliseconds.</p>
-      <textarea aria-label="Script evidence JSON" className="director-story-json" spellCheck={false} rows={5} value={evidence}
-        disabled={busy} onChange={(event) => { setEvidence(event.target.value); setDirty(true); setLinesEdited(true); }} />
-    </details>
+          <option value="">Infer from script</option>
+          {Object.entries(captions).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+        </select></label>
+        {isScrollingStoryCaption(selection.caption) && <label>Scrolling pace
+          <select value={selection.textPace ?? "fast"} onChange={(event) =>
+            changeScene({ ...selection, textPace: event.target.value === "slow" ? "slow" : undefined })}>
+            <option value="fast">Fast with slow highlights</option>
+            <option value="slow">Slow throughout</option>
+          </select>
+        </label>}
+      </div>
+      {selection.audioRanges !== undefined && <p className="director-status-note">This scene uses explicit audio excerpts from the source recording.</p>}
+    </fieldset>}
     <div className="director-actions">
-      <button type="button" className="button button--quiet" disabled={busy || !dirty || revision == null} onClick={() => void save()}>
+      <button type="button" className="button button--quiet" disabled={busy || !dirty || !lines.length || revision == null} onClick={() => void save()}>
         Save and preview script
       </button>
       {dirty && <button type="button" className="button button--quiet" disabled={busy} onClick={() => {
         const script = data.data?.script;
-        setLines(JSON.stringify(script?.lines ?? [], null, 2));
-        setEvidence(JSON.stringify(script?.evidence ?? [], null, 2));
+        setDraft({ lines: script?.lines ?? [], evidence: script?.evidence ?? [] });
+        setCaptionLine(0);
+        setHighlightError("");
         setSettings(script ? storySettings(script) : defaults);
         setDirty(false);
         setLinesEdited(false);
@@ -480,8 +550,9 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
           const script = refreshed.script;
           data.setData(refreshed);
           setRevision(script?.revision ?? 0);
-          setLines(JSON.stringify(script?.lines ?? [], null, 2));
-          setEvidence(JSON.stringify(script?.evidence ?? [], null, 2));
+          setDraft({ lines: script?.lines ?? [], evidence: script?.evidence ?? [] });
+          setCaptionLine(0);
+          setHighlightError("");
           setSettings(script ? storySettings(script) : defaults);
           setPreview(null);
           setReviewing(Boolean(script));
@@ -497,16 +568,11 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
             const oldIntro = escapeStoryMarkup(previousIntro);
             const newIntro = escapeStoryMarkup(character.name + (description ? `. ${description.slice(0, 1800)}` : ""));
             setNotice("Character saved to the registry.");
-            try {
-              const draft = JSON.parse(lines) as Line[];
-              const matchesIntro = (line: Line) => line?.C === "introduction" && line.X === character.id && (line.M === oldIntro || line.M === previousIntro);
-              if (newIntro !== oldIntro && Array.isArray(draft) && draft.some(matchesIntro)) {
-                setLines(JSON.stringify(draft.map((line) => matchesIntro(line) ? { ...line, M: newIntro } : line), null, 2));
-                setDirty(true);
-                setLinesEdited(true);
-                setNotice("Character saved. Save the updated script to include this description in the narration.");
-              }
-            } catch { /* A partially edited script remains available to the author. */ }
+            const matchesIntro = (line: Line) => line.C === "introduction" && line.X === character.id && (line.M === oldIntro || line.M === previousIntro);
+            if (newIntro !== oldIntro && lines.some(matchesIntro)) {
+              changeScenes((line) => matchesIntro(line) ? { ...line, M: newIntro } : line);
+              setNotice("Character saved. Save the updated script to include this description in the narration.");
+            }
             setAllowPlaceholders(false);
             void data.reload();
           }} />)}
@@ -556,8 +622,9 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
   </>;
 }
 
-function StoryMusicLoop({ path, fileId, value, disabled, onChange }: {
+function StoryMusicLoop({ path, fileId, value, disabled, measureDuration, onChange, onDuration }: {
   path: string; fileId: number; value: MusicLoop | null; disabled: boolean; onChange: (loop: MusicLoop | null) => void;
+  measureDuration: boolean; onDuration: (fileId: number, durationMs: number) => void;
 }) {
   const { data, error, loading, reload } = useApi<{
     types: { id: string; name: string }[]; marks: { id: string; type: string; ms: number }[];
@@ -575,28 +642,42 @@ function StoryMusicLoop({ path, fileId, value, disabled, onChange }: {
   const first = marks[0]?.ms ?? 0;
   const last = marks.at(-1)?.ms ?? 0;
   const labels = new Map(data?.types.map(({ id, name }) => [id, name]));
+  const range = value && value !== "whole" ? value : null;
   function markOptions(current: number) {
-    return <>
-      {!marks.some(({ ms }) => ms === current) && <option value={current}>{formatDirectorTime(current)} · Saved loop point</option>}
-      {marks.map(({ id, type, ms }) => <option key={id} value={ms}>{formatDirectorTime(ms)} · {labels.get(type) ?? "Music mark"}</option>)}
-    </>;
+    const choices = marks.map(({ id, type, ms }) =>
+      <option key={id} value={ms}>{formatDirectorTime(ms)} · {labels.get(type) ?? "Music mark"}</option>);
+    if (!marks.some(({ ms }) => ms === current)) {
+      choices.unshift(<option key="saved-loop-point" value={current}>{formatDirectorTime(current)} · Saved loop point</option>);
+    }
+    return choices;
   }
   return <fieldset disabled={disabled}>
     <legend>Music loop</legend>
-    <label><input type="checkbox" checked={value != null} disabled={!value && last - first < 34}
-      onChange={(event) => onChange(event.target.checked ? { startMs: first, endMs: last } : null)} /> Repeat between marks</label>
-    {value && <div className="director-actions">
-      <label>Loop starts at <select value={value.startMs} onChange={(event) => onChange({ ...value, startMs: Number(event.target.value) })}>
-        {markOptions(value.startMs)}
+    <label>Music playback <select value={value === "whole" ? "whole" : range ? "range" : "once"} onChange={(event) => {
+      const mode = event.target.value;
+      onChange(mode === "range" ? { startMs: first, endMs: last } : mode === "whole" ? "whole" : null);
+    }}>
+      <option value="whole">Repeat whole track</option>
+      <option value="once">Play once</option>
+      <option value="range" disabled={!range && last - first < 34}>Loop a marked section</option>
+    </select></label>
+    {value === "whole" && <p className="director-status-note">Plays from the start of the song and repeats it as needed until the video ends.</p>}
+    {value === "whole" && measureDuration && <audio hidden preload="metadata" src={`/api/files/${fileId}/preview`}
+      onLoadedMetadata={(event) => {
+        const durationMs = Math.round(event.currentTarget.duration * 1000);
+        if (Number.isSafeInteger(durationMs) && durationMs >= 34 && durationMs <= 86_400_000) onDuration(fileId, durationMs);
+      }} />}
+    {range && <div className="director-actions">
+      <label>Loop starts at <select value={range.startMs} onChange={(event) => onChange({ ...range, startMs: Number(event.target.value) })}>
+        {markOptions(range.startMs)}
       </select></label>
-      <label>Loop ends at <select value={value.endMs} onChange={(event) => onChange({ ...value, endMs: Number(event.target.value) })}>
-        {markOptions(value.endMs)}
+      <label>Loop ends at <select value={range.endMs} onChange={(event) => onChange({ ...range, endMs: Number(event.target.value) })}>
+        {markOptions(range.endMs)}
       </select></label>
     </div>}
     {loading && <p role="status">Loading music marks…</p>}
     {error != null ? <p className="inline-error" role="alert">{String(error)}</p>
-      : !loading && (value ? <p className="director-status-note">Choose matching beats at both ends of the loop.</p>
-        : last - first < 34 && <p className="director-status-note">Save two music marks to choose a loop.</p>)}
+      : range && <p className="director-status-note">Only the section between these two marks plays and repeats.</p>}
   </fieldset>;
 }
 
@@ -619,8 +700,12 @@ function StoryPreview({ preview, musicId, orientation }: {
   })() : presentation?.message;
   const activeChat = (preview.overlays ?? []).filter(({ startMs, endMs }) => startMs <= time && time < endMs);
   const loop = preview.musicLoop;
-  const audioPosition = (ms: number) => (loop
-    ? loop.startMs + ms % (loop.endMs - loop.startMs) : ms) / 1000;
+  const audioPosition = (ms: number) => {
+    if (loop) return (loop.startMs + ms % (loop.endMs - loop.startMs)) / 1000;
+    const seconds = ms / 1000;
+    const trackDuration = audio.current?.duration;
+    return preview.repeatWholeMusic && trackDuration && Number.isFinite(trackDuration) ? seconds % trackDuration : seconds;
+  };
 
   useEffect(() => {
     if (!playing) return;
@@ -683,7 +768,7 @@ function StoryPreview({ preview, musicId, orientation }: {
         </span>;
       })}
     </div>
-    {musicId && <audio ref={audio} loop={Boolean(loop)} preload="metadata" src={`/api/files/${musicId}/preview`} />}
+    {musicId && <audio ref={audio} loop={Boolean(loop || preview.repeatWholeMusic)} preload="metadata" src={`/api/files/${musicId}/preview`} />}
     <div className="director-actions">
       <button type="button" className="button button--quiet" onClick={() => {
         if (playing) audio.current?.pause();

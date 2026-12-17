@@ -2002,7 +2002,7 @@ const server = http.createServer(async (request, response) => {
       if (request.timev3Auth?.person.experience !== "full") {
         throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
       }
-      sendJson(response, 200, { content: organizer.directorContent(directorContentMatch[1]) });
+      sendJson(response, 200, { content: organizer.directorContent(directorContentMatch[1], { includeOriginal: true }) });
       return;
     }
     if (request.method === "GET" && url.pathname === "/api/music") {
@@ -2330,6 +2330,7 @@ const server = http.createServer(async (request, response) => {
         result = { preview: saved && directorStory.preview(content.id, saved) };
       } else if (!action && request.method === "GET") {
         result = { script: directorStory.latest(content.id), characters: directorStory.entries("characters"), channels: directorStory.entries("channels"),
+          languages: directorStory.entries("languages"),
           editingPrompt: storyEditorPrompt() };
       } else if (!action && request.method === "PUT") {
         result = { script: directorStory.save(content, await readJson(request, 2 * 1024 * 1024)) };

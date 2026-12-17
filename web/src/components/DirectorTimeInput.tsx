@@ -1,11 +1,11 @@
 import { useState } from "react";
 import { formatDirectorTime, parseDirectorTime } from "../director-time";
 
-export function DirectorTimeInput({ milliseconds, minimum = 0, maximum = Infinity, onChange }: {
-  milliseconds: number | null; minimum?: number; maximum?: number; onChange: (value: number | null) => void;
+export function DirectorTimeInput({ milliseconds, minimum = 0, maximum = Infinity, disabled, onChange }: {
+  milliseconds: number | null; minimum?: number; maximum?: number; disabled?: boolean; onChange: (value: number | null) => void;
 }) {
   const [entry, setEntry] = useState<string | null>(null);
-  return <input type="text" placeholder="0:00.000" value={entry ?? (milliseconds == null ? "" : formatDirectorTime(milliseconds))}
+  return <input type="text" placeholder="0:00.000" disabled={disabled} value={entry ?? (milliseconds == null ? "" : formatDirectorTime(milliseconds))}
     onChange={(event) => {
       const value = event.currentTarget.value;
       const parsed = parseDirectorTime(value);

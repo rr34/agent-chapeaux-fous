@@ -1040,12 +1040,14 @@ def stage_story_music(staged, render):
         if loop is None:
             decode(["-i", str(source), "-t", str(duration / 1000), "-vn", "-ar", "48000", "-ac", "2", str(output)])
         else:
+            _, audio, audio_duration, _ = media_probe(source)
+            if loop == "whole":
+                loop = {"startMs": 0, "endMs": audio_duration}
             if not isinstance(loop, dict):
                 raise ExtractionError("Invalid story music loop.")
             start, end = loop.get("startMs"), loop.get("endMs")
             if type(start) is not int or type(end) is not int or not 0 <= start <= end - 34 or end > 86400000:
                 raise ExtractionError("Invalid story music loop.")
-            _, audio, audio_duration, _ = media_probe(source)
             if not audio or start >= audio_duration or end > audio_duration + 50:
                 raise ExtractionError("The story music loop is outside the audio track.")
             period = end - start

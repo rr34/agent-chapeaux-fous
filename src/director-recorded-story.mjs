@@ -443,9 +443,10 @@ export function draftRecordedStory(packet, { orientation, musicFileId } = {}) {
   return { draft, notices };
 }
 
-export function prepareStoryEdit(contentId, tracks, { script, orientation, musicFileId, musicLoop, alternating, narrationHighlightColor,
+export function prepareStoryEdit(contentId, tracks, { script, orientation, musicFileId, musicLoop, musicDurationMs, alternating, narrationHighlightColor,
   pacing, concurrentChannels, keepCover = false } = {}, referencesFor) {
-  if (!Array.isArray(script?.lines) || !script.lines.length) throw storyError("Keep at least one line from the chronology.");
+  if (!Array.isArray(script?.lines)) throw storyError("Paste the complete script JSON, including its scenes and any source references.");
+  if (!script.lines.length) throw storyError("The script has no scenes. Keep at least one scene from the chronology.");
   if (script.evidence !== undefined && !Array.isArray(script.evidence)) throw storyError("Use the original chronology’s evidence list.");
 
   // The editor leaves the original timestamps as line IDs so evidence can
@@ -464,7 +465,7 @@ export function prepareStoryEdit(contentId, tracks, { script, orientation, music
   });
   const evidence = (script.evidence ?? []).filter((entry) => slots.has(entry?.timestamp))
     .map((entry) => ({ ...entry, timestamp: slots.get(entry.timestamp) }));
-  const draft = validateStory({ lines, evidence, durationMs: lines.length * 1000, orientation, musicFileId, musicLoop,
+  const draft = validateStory({ lines, evidence, durationMs: lines.length * 1000, orientation, musicFileId, musicLoop, musicDurationMs,
     alternating, narrationHighlightColor, pacing, concurrentChannels });
   const names = storyDisplayNames(referencesFor?.(draft.lines));
   const sourceBySlot = new Map(draft.evidence.map(({ timestamp, source }) => [timestamp, source]));

@@ -3,7 +3,7 @@ import { openApplicationDatabase, openApplicationReadPool } from "./database-con
 import { compactLibraryTagBrief, libraryTagMentionId, libraryTagReference, normalizeLibraryTagBrief, publicLibraryTag, readLibraryTagBrief } from "./library-tag-brief.mjs";
 import { linkContentFile } from "./content-files.mjs";
 import { directorMediaClocks, directorVideoSettings } from "./director-video-sources.mjs";
-import { directorSourceMatches, removeDirectorTrackReferences, validateDirectorPlan, validateDirectorStudio } from "./director-plan.mjs";
+import { directorSourceMatches, removeDirectorTrackReferences, validateClipOrigin, validateDirectorPlan, validateDirectorStudio } from "./director-plan.mjs";
 import rrulePackage from "rrule";
 import { searchCalendarEventRows } from "./calendar-search.mjs";
 import { resolveNativeObjectCandidates, searchNativeObjects, searchNativeObjectTitles } from "./native-object-search.mjs";
@@ -4335,15 +4335,27 @@ export class OrganizerStore {
     }
   }
 
-  directorContent(idValue) {
+  directorContent(idValue, { includeOriginal = false } = {}) {
     const id = identifier(idValue, "content id");
     const item = this.getContent(id);
     if (!item || item.groupArchivedAtUtc || item.medium !== "video") {
       throw new OrganizerInputError("Library video not found.", 404);
     }
-    const { title, primaryFileId, groupName } = item;
+    const { title, primaryFileId, groupName, parentContentId } = item;
+    const parent = includeOriginal && parentContentId != null ? this.database.prepare(`
+      SELECT parent.title, parent.sequence, parent.medium, parent.primary_file_id, library_group.archived_at_utc, child.director_json
+      FROM content_items AS child JOIN content_items AS parent ON parent.content_id = child.parent_content_id
+      JOIN content_groups AS library_group ON library_group.content_group_id = parent.content_group_id
+      WHERE child.content_id = ?
+    `).get(id) : null;
+    const clipOrigin = parent && JSON.parse(parent.director_json ?? "null")?.clipOrigin;
     return { id: Number(id), title, primaryFileId, groupName, sequence: item.sequence,
-      hasTranscript: Boolean(item.transcript?.trim()) };
+      hasTranscript: Boolean(item.transcript?.trim()),
+      ...(parent && { original: { id: parentContentId, title: parent.title,
+        sequence: parent.sequence == null ? null : Number(parent.sequence),
+        available: parent.medium === "video" && !parent.archived_at_utc,
+        ...(clipOrigin && { ...clipOrigin, canPreview: Number(parent.primary_file_id) === clipOrigin.fileId }) } }),
+    };
   }
 
   directorFiles(idValue) {
@@ -4471,11 +4483,10 @@ export class OrganizerStore {
       const child = row.parent_content_id !== null;
       const saved = row.director_json == null ? null : JSON.parse(row.director_json);
       const text = validateDirectorPlan({ ...input.plan, ...(saved?.studio && { studio: saved.studio }),
-        videoSources: saved?.videoSources }, { child });
+        videoSources: saved?.videoSources, clipOrigin: saved?.clipOrigin }, { child });
       const source = input.plan.source;
-      if (child && row.director_json !== null) {
-        const before = JSON.parse(row.director_json);
-        if (before.id !== input.plan.id || !directorSourceMatches(before.source, source)) {
+      if (child && saved) {
+        if (saved.id !== input.plan.id || (saved.source && !directorSourceMatches(saved.source, source))) {
           throw new OrganizerInputError("Keep the promoted clip’s original source and range.");
         }
       }
@@ -4518,6 +4529,8 @@ export class OrganizerStore {
   promoteDirectorClip(idValue, input) {
     const id = identifier(idValue, "content id");
     const clipId = requiredText(input?.clipId, "clip ID", 80);
+    const selection = input?.selection == null ? null : validateClipOrigin(input.selection);
+    if (selection && !/^[a-f0-9-]{36}$/u.test(clipId)) throw new OrganizerInputError("Invalid clip request ID.");
     this.database.exec("START TRANSACTION");
     try {
       const parent = this.#directorPlanRow(id, true);
@@ -4531,11 +4544,16 @@ export class OrganizerStore {
         this.database.exec("COMMIT");
         return result;
       }
-      if (parent.version !== input?.version) throw new OrganizerInputError("The Library video changed. Reload the Director plan.", 409);
+      if (!selection && parent.version !== input?.version) throw new OrganizerInputError("The Library video changed. Reload the Director plan.", 409);
       const plan = parent.director_json == null ? null : JSON.parse(parent.director_json);
-      const clip = plan?.clips?.find(({ id: draftId }) => draftId === clipId);
-      if (!clip) throw new OrganizerInputError("Clip draft not found.", 404);
-      const clipText = validateDirectorPlan(clip, { child: true });
+      const draft = selection ? null : plan?.clips?.find(({ id: draftId }) => draftId === clipId);
+      if (!selection && !draft) throw new OrganizerInputError("Clip draft not found.", 404);
+      if (selection && selection.fileId !== Number(parent.primary_file_id)) {
+        throw new OrganizerInputError("The original recording changed. Reopen the clip preview.", 409);
+      }
+      const clipOrigin = selection ?? validateClipOrigin({ fileId: draft.source.fileId, ranges: [draft.source] });
+      const title = requiredText(selection ? input.title : draft.title, "Clip title", 200);
+      const clipText = JSON.stringify({ version: 1, id: clipId, clipOrigin });
       const group = this.database.prepare(`
         SELECT uses_sequence FROM content_groups WHERE content_group_id = ? AND archived_at_utc IS NULL FOR UPDATE
       `).get(parent.content_group_id);
@@ -4548,24 +4566,29 @@ export class OrganizerStore {
       }
       if (sequence === null) throw new OrganizerInputError("Choose a sequence number for this Library group.");
       const source = this.database.prepare(`
-        SELECT file_id FROM files WHERE file_id = ? AND purged_at_utc IS NULL FOR UPDATE
-      `).get(clip.source.fileId);
+        SELECT duration_ms FROM files WHERE file_id = ? AND media_kind = 'video' AND purged_at_utc IS NULL FOR UPDATE
+      `).get(clipOrigin.fileId);
       if (!source) throw new OrganizerInputError("The clip’s source recording is no longer available.", 409);
+      if (source.duration_ms != null && clipOrigin.ranges.some(({ endMs }) => endMs > Number(source.duration_ms))) {
+        throw new OrganizerInputError("The clip ranges must fit within the original recording.");
+      }
+      const durationMs = clipOrigin.ranges.reduce((total, { startMs, endMs }) => total + endMs - startMs, 0);
       const now = new Date().toISOString();
       const result = this.database.prepare(`
         INSERT INTO content_items (content_group_id, sequence, content_type, title, content_host, parent_content_id,
           director_json, created_at_utc, medium, video_duration_ms)
         VALUES (?, ?, ?, ?, 'none', ?, ?, ?, 'video', ?)
-      `).run(parent.content_group_id, sequence, parent.content_type, clip.title.trim(), id, clipText, now, clip.source.endMs - clip.source.startMs);
+      `).run(parent.content_group_id, sequence, parent.content_type, title, id, clipText, now, durationMs);
       const childId = Number(result.lastInsertRowid);
-      linkContentFile(this.database, childId, clip.source.fileId, "recording");
-      const remaining = { ...plan, clips: plan.clips.filter(({ id: draftId }) => draftId !== clipId) };
-      this.database.prepare("UPDATE content_items SET director_json = ?, updated_at_utc = ? WHERE content_id = ?")
-        .run(validateDirectorPlan(remaining), now, id);
+      if (draft) {
+        const remaining = { ...plan, clips: plan.clips.filter(({ id: draftId }) => draftId !== clipId) };
+        this.database.prepare("UPDATE content_items SET director_json = ?, updated_at_utc = ? WHERE content_id = ?")
+          .run(validateDirectorPlan(remaining), now, id);
+      }
       const eventId = this.#activity({
         eventType: "content.director.clip_promoted", status: "complete", name: "Clip promoted to Library",
-        subjectType: "content_item", subjectId: childId, contentText: clip.title,
-        payload: { parentContentId: id, clipId, source: clip.source, sequence },
+        subjectType: "content_item", subjectId: childId, contentText: title,
+        payload: { parentContentId: id, clipId, clipOrigin, sequence },
       });
       this.database.prepare("UPDATE content_items SET source_event_id = ? WHERE content_id = ?").run(eventId, childId);
       const child = this.getContent(childId);

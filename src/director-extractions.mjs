@@ -1864,7 +1864,8 @@ export class DirectorExtractions {
       const now = new Date(requestedAtMs).toISOString();
       const input = { version: 1, requestId, revision, narration, allowPlaceholders, variant, range, contentId, title: script.title,
         sourceFileId: script.musicFileId, orientation: script.orientation, musicTrackId: preview.musicTrackId, musicRevision: preview.musicRevision,
-        story: script, scenes: preview.scenes, overlays: preview.overlays, marks, requestedAtMs, providerEndpointId: worker.endpointId,
+        story: script, scenes: preview.scenes, overlays: preview.overlays, marks, musicLoop: preview.musicLoop,
+        requestedAtMs, providerEndpointId: worker.endpointId,
         keys: { video: `${prefix}/story.mp4`, cover: `${prefix}/cover.png`, receipt: `${prefix}/result.json` } };
       const row = database.prepare(`INSERT INTO video_jobs (renderer, template, status, input_json, started_at_utc, content_id)
         VALUES ('remotion', ?, 'preparing', ?, ?, ?) RETURNING video_job_id`)
@@ -2005,8 +2006,8 @@ export class DirectorExtractions {
     const main = mainStoryTimeline(input.story);
     const minimums = input.scenes.map((scene, index) =>
       Math.max(34, narrationMs[index] ? narrationMs[index] + 100 : 0, scene.minimumMs ?? 0));
-    const playback = nextStoryBeatCuts(main.lines, input.marks, main.durationMs,
-      { minimums, musicLoop: musicAsset && input.story.musicLoop });
+    const musicLoop = musicAsset && (input.musicLoop ?? (input.story.musicLoop !== "whole" ? input.story.musicLoop : null));
+    const playback = nextStoryBeatCuts(main.lines, input.marks, main.durationMs, { minimums, musicLoop });
     const { cuts } = playback;
     const durationMs = Math.max(playback.durationMs, input.range?.endMs ?? 0);
     if (durationMs > 480_000) throw inputError("The paced story exceeds the eight-minute render limit.");
@@ -2041,7 +2042,7 @@ export class DirectorExtractions {
     const render = { durationMs, coverMs, range: input.range, scenes, overlays, highlightColor: input.story.narrationHighlightColor,
       captionTextPrepared: true,
       ...(input.story.pacing && { pacing: input.story.pacing }),
-      music: musicAsset?.file ?? null, ...(musicAsset && input.story.musicLoop && { musicLoop: input.story.musicLoop }),
+      music: musicAsset?.file ?? null, ...(musicAsset && input.story.musicLoop && { musicLoop: musicLoop ?? "whole" }),
       orientation: input.orientation };
     input.render = render;
     this.database.prepare("UPDATE video_jobs SET input_json = ? WHERE video_job_id = ? AND status = 'preparing'").run(JSON.stringify(input), id);

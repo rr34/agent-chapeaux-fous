@@ -1,5 +1,6 @@
 import { DirectorVideoReview } from "./DirectorVideoReview";
 import { formatDirectorTime, normalizeDirectorTime, parseDirectorTime } from "../director-time";
+import type { ClipRange } from "./DirectorClipDrafts";
 import { useCallback, useId, useMemo, useEffect, useRef, useState, type ReactNode } from "react";
 import { uploadDirectorSource } from "../r2-multipart";
 import { DirectorExtraction, type VideoActivity } from "./DirectorExtraction";
@@ -17,7 +18,9 @@ type DirectorFile = {
   byteSize: number | null; durationMs: number | null; sourceOffsetMs: number | null; screenCrop?: boolean; uploadedVideo?: boolean;
   sourceVideoFileId?: number;
 };
-export type DirectorContent = { id: number; title: string; groupName: string; sequence: number | null; primaryFileId: number | null; hasTranscript: boolean };
+export type DirectorContent = { id: number; title: string; groupName: string; sequence: number | null; primaryFileId: number | null; hasTranscript: boolean;
+  original?: { id: number; title: string; sequence: number | null; available: boolean;
+    fileId?: number; ranges?: ClipRange[]; canPreview?: boolean } };
 const sourceLabels = {
   recording: { name: "Video file (MP4)", button: "Upload video", accept: ".mp4,video/mp4" },
   face: { name: "Face video (MP4)", button: "Upload face video", accept: ".mp4,video/mp4" },

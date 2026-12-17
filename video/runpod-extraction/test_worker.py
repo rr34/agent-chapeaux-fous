@@ -48,6 +48,15 @@ class ExtractionTest(unittest.TestCase):
                 for ms, expected in [(100, 3000), (650, 6000), (1100, 3000), (1650, 6000), (2100, 3000), (2650, 6000), (3100, 3000)]:
                     music.setpos(ms * 48)
                     self.assertEqual(struct.unpack("<hh", music.readframes(1)), (expected, expected))
+            (staged / "music.wav").unlink()
+            (staged / "music-cycle.wav").unlink()
+            render = worker.stage_story_music(staged, {"durationMs": 4500, "music": "music.audio", "musicLoop": "whole"})
+            self.assertEqual(render["music"], "music.wav")
+            with wave.open(str(staged / "music.wav"), "rb") as music:
+                self.assertEqual(music.getnframes(), 4500 * 48)
+                for ms, expected in [(100, 1000), (1750, 9000), (2100, 1000), (3750, 9000), (4100, 1000)]:
+                    music.setpos(ms * 48)
+                    self.assertEqual(struct.unpack("<hh", music.readframes(1)), (expected, expected))
 
     def test_single_marked_tap_searches_beyond_the_recording_edges(self):
         patterns = worker.validate_patterns({

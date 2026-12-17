@@ -229,7 +229,8 @@ export function storyChatOverlays(story, mainIndexes, cuts, durationMs) {
 }
 
 export function validateStory(input) {
-  if (!Array.isArray(input?.lines) || !input.lines.length) throw storyError("Enter at least one script line.");
+  if (!Array.isArray(input?.lines)) throw storyError("Expected a “lines” array of scenes in the script JSON.");
+  if (!input.lines.length) throw storyError("The script’s “lines” array is empty. Include at least one scene.");
   const durationMs = integer(input.durationMs, 500, Number.MAX_SAFE_INTEGER, "Runtime");
   let prior = -34;
   const lines = input.lines.map((line) => {
@@ -258,11 +259,17 @@ export function validateStory(input) {
   if (!["landscape", "portrait"].includes(orientation)) throw storyError("Choose an output orientation.");
   const musicFileId = input.musicFileId == null ? null : integer(input.musicFileId, 1, Number.MAX_SAFE_INTEGER, "Music file ID");
   let musicLoop;
+  let musicDurationMs;
   if (input.musicLoop != null) {
     if (!musicFileId) throw storyError("Choose a music track for the loop.");
-    const startMs = integer(input.musicLoop.startMs, 0, musicLimit - 34, "Music loop start");
-    const endMs = integer(input.musicLoop.endMs, startMs + 34, musicLimit, "Music loop end");
-    musicLoop = { startMs, endMs };
+    if (input.musicLoop === "whole") {
+      musicLoop = "whole";
+      if (input.musicDurationMs != null) musicDurationMs = integer(input.musicDurationMs, 34, musicLimit, "Music track duration");
+    } else {
+      const startMs = integer(input.musicLoop.startMs, 0, musicLimit - 34, "Music loop start");
+      const endMs = integer(input.musicLoop.endMs, startMs + 34, musicLimit, "Music loop end");
+      musicLoop = { startMs, endMs };
+    }
   }
   const coverMs = integer(input.coverMs ?? 0, 0, durationMs - 34, "Cover time");
   const evidence = input.evidence ?? [];
@@ -327,6 +334,7 @@ export function validateStory(input) {
     ...(pacing && { pacing }),
     ...(concurrentChannels.length && { concurrentChannels }),
     ...(musicLoop && { musicLoop }),
+    ...(musicDurationMs != null && { musicDurationMs }),
     ...(input.alternating && { alternating: true }),
     ...(narrationHighlightColor && { narrationHighlightColor }) };
 }
@@ -441,10 +449,11 @@ export class DirectorStory {
   }
 
   marks(contentId, fileId) {
-    this.music(contentId, fileId);
+    const file = this.music(contentId, fileId);
     const track = this.tracks.musicMarks(fileId);
-    return track ? { trackId: track.id, revision: track.revision, types: track.data.types, marks: track.data.marks }
-      : { trackId: null, revision: 0, types: defaultMarkTypes, marks: [] };
+    const durationMs = file.duration_ms == null ? null : Number(file.duration_ms);
+    return track ? { durationMs, trackId: track.id, revision: track.revision, types: track.data.types, marks: track.data.marks }
+      : { durationMs, trackId: null, revision: 0, types: defaultMarkTypes, marks: [] };
   }
 
   saveMarks(contentId, fileId, input) {
@@ -505,7 +514,7 @@ export class DirectorStory {
       }
       if (story.musicFileId) {
         const music = this.music(id, story.musicFileId);
-        if (story.musicLoop && music.duration_ms != null && story.musicLoop.endMs > Number(music.duration_ms) + 50) {
+        if (story.musicLoop && story.musicLoop !== "whole" && music.duration_ms != null && story.musicLoop.endMs > Number(music.duration_ms) + 50) {
           throw storyError("Keep the loop within the music track.");
         }
       }
@@ -560,11 +569,15 @@ export class DirectorStory {
     const references = this.references(story.lines);
     const names = storyDisplayNames(references);
     const music = story.musicFileId ? this.marks(contentId, story.musicFileId) : null;
+    const trackDurationMs = music?.durationMs ?? story.musicDurationMs;
+    const musicLoop = story.musicLoop === "whole"
+      ? (trackDurationMs >= 34 ? { startMs: 0, endMs: trackDurationMs } : null)
+      : story.musicLoop ?? null;
     const main = mainStoryTimeline(story);
     const lines = main.indexes.map((index) => story.lines[index]);
     const minimums = lines.map((line) => Math.max(34, storySceneMinimumMs(story, line, undefined, names(line))));
     const { cuts, durationMs } = nextStoryBeatCuts(main.lines, music?.marks ?? [], main.durationMs,
-      { minimums, musicLoop: story.musicLoop });
+      { minimums, musicLoop });
     const overlays = storyChatOverlays(story, main.indexes, cuts, durationMs);
     const used = new Set(lines.flatMap(({ X, Y }) => [X, Y]));
     const missing = references.characters.filter(({ id, system, description, iconFileId }) =>
@@ -574,7 +587,8 @@ export class DirectorStory {
     return {
       cuts, durationMs, overlays: overlays.map((overlay) => ({ ...overlay,
         name: display(references.characters.find(({ id }) => id === overlay.X), overlay.senderLabel).name })),
-      missing, musicTrackId: music?.trackId ?? null, musicRevision: music?.revision || null, musicLoop: story.musicLoop ?? null,
+      missing, musicTrackId: music?.trackId ?? null, musicRevision: music?.revision || null, musicLoop,
+      repeatWholeMusic: story.musicLoop === "whole",
       scenes: lines.map((line, index) => {
         const resolve = (kind, id) => references[kind].find((entry) => entry.id === id);
         const caption = storyPlaybackCaption(story, line);

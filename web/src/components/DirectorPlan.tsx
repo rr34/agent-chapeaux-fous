@@ -115,7 +115,7 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
       <div ref={setTimelineHost} />
     </section>
     {data && <DirectorCleanup key={recordingId} gpuRunning={gpuRunning} contentId={contentId} recordingId={recordingId}
-      initialPositionMs={initialPositionMs} initialEndMs={initialEndMs}
+      initialPositionMs={initialPositionMs} initialEndMs={initialEndMs} allowPromotion={!data.promotedClip}
       files={files} tracks={tracks} jobList={keyboardSyncJobs} screenOcrJobs={screenOcrJobs} videoActivity={videoActivity} timelineHost={timelineHost}
       shortHost={shortHost} renderHost={renderHost} videoType={videoType} setVideoType={setVideoType}
       orientation={studio.orientation} outputFileIds={outputFileIds} settingsBusy={!loaded || busy}

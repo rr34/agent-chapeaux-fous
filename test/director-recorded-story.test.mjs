@@ -37,6 +37,20 @@ test("the reusable editing prompt instructs the editor to trim a separate file i
   assert.doesNotMatch(prompt, /"lines"|"registry"|"evidence":/u);
 });
 
+test("preparing a complete script keeps evidence and rejects a detached list of scenes", () => {
+  const script = {
+    lines: [{ timestamp: 4000, X: "agent", Y: "nate", L: "english", C: "chat", M: "The build passed." }],
+    evidence: [{ timestamp: 4000, kind: "observed", source: { fileId: 602, ms: 6000 } }],
+  };
+  const draft = prepareStoryEdit(213, {}, { script, musicFileId: 631, musicLoop: "whole", musicDurationMs: 93_544 });
+  assert.equal(draft.musicLoop, "whole");
+  assert.equal(draft.musicDurationMs, 93_544);
+  assert.equal(draft.lines[0].timestamp, 0);
+  assert.deepEqual(draft.evidence, [{ ...script.evidence[0], timestamp: 0 }]);
+  assert.throws(() => prepareStoryEdit(213, {}, { script: script.lines }), /complete script/u);
+  assert.throws(() => prepareStoryEdit(213, {}, { script: { lines: [] } }), /no scenes/u);
+});
+
 test("an agent reply stages only marked text for speech and delays it until after the reveal", async () => {
   const { DirectorExtractions } = await import("../src/director-extractions.mjs");
   const line = { timestamp: 0, X: "agent", Y: "nate", L: "english", C: "chat", caption: "agent-stream",

@@ -13,6 +13,7 @@ import { DirectorPunctuation } from "./DirectorPunctuation";
 import { DirectorScreenTextPreview, DirectorTrackTextPreview } from "./DirectorTextPreview";
 import { analyzers, DirectorShort, useDirectorAudioAnalysisJobs, type DirectorVideoType, type SetSelectionPoint, type ShortRange } from "./DirectorShort";
 import { useDirectorHarmonyJobs } from "./DirectorHarmony";
+import { DirectorClipPromotion } from "./DirectorClipDrafts";
 import type { useDirectorScreenOcrJobs } from "./DirectorScreenOcr";
 
 type KeyboardAlignment = { trackId: number; recordingFileId: number; trackRevision?: number; first: Anchor; last?: Anchor; intermediate?: Anchor[] };
@@ -109,7 +110,7 @@ const timelineTime = (value: number) => formatDirectorTime(value / 1000);
 const failureMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 type PlaybackFocus = Pick<HTMLAttributes<HTMLElement>, "onFocus" | "onBlur" | "onKeyDown">;
 
-export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tracks, saved, jobList, screenOcrJobs, videoActivity, timelineHost, shortHost, renderHost, videoType, setVideoType, orientation, outputFileIds, settingsBusy, sources, extraction, gpu, keyboardId, onReload, onTracksSaved, initialPositionMs, initialEndMs }: {
+export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tracks, saved, jobList, screenOcrJobs, videoActivity, timelineHost, shortHost, renderHost, videoType, setVideoType, orientation, outputFileIds, settingsBusy, sources, extraction, gpu, keyboardId, onReload, onTracksSaved, initialPositionMs, initialEndMs, allowPromotion }: {
   gpuRunning: boolean; contentId: number; recordingId: number | null; files: TimelineFile[]; tracks: DirectorTrack[]; saved?: CleanupState;
   jobList: KeyboardSyncJobs; keyboardId: number | null;
   videoActivity: VideoActivity[];
@@ -120,6 +121,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   sources: TimelineSources; extraction: (runHost: HTMLDivElement | null) => ReactNode;
   gpu: ReactNode; screenOcrJobs: ReturnType<typeof useDirectorScreenOcrJobs>;
   initialPositionMs?: number; initialEndMs?: number;
+  allowPromotion: boolean;
   onReload: () => void; onTracksSaved: () => Promise<void>;
 }) {
   const alignment = saved?.keyboard?.recordingFileId === recordingId ? saved?.keyboard : undefined;
@@ -159,6 +161,10 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   const active = files.find((file) => file.fileId === recordingId);
 
   const duration = (active?.durationMs ?? (detectedDuration || latest?.sourceDurationMs || 0)) * 1000;
+  const startMs = shortRange[0] == null ? null : Math.round(shortRange[0] / 1000);
+  const endMs = shortRange[1] == null ? null : Math.round(shortRange[1] / 1000);
+  const clipRange = startMs != null && endMs != null && startMs >= 0 && endMs > startMs
+    && (duration === 0 || endMs * 1000 <= duration) ? { startMs, endMs } : null;
   const analysisList = useDirectorAudioAnalysisJobs(contentId, Boolean(recordingId));
   const harmonyList = useDirectorHarmonyJobs(contentId, Boolean(recordingId));
   const skipUs = parseDirectorTime(skipInterval) * 1000;
@@ -558,6 +564,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
           onBlur={() => setSkipInterval(normalizeDirectorTime(skipInterval))} />
       </label>
       </> : null} />
+      {allowPromotion && recordingId != null && <DirectorClipPromotion contentId={contentId} recordingId={recordingId} range={clipRange} />}
     </div>, timelineHost)}
     <section className="director-workflow-stage" aria-labelledby="director-extract-stage">
       <h2 id="director-extract-stage">2. CPU extraction and keyboard sync</h2>

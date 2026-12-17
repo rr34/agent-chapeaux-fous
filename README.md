@@ -1670,6 +1670,16 @@ grounded pair can share one preview or carry separate links when far apart.
 One suggestion can cite multiple matching tag briefs. These matches are
 descriptive and previewing them leaves the recording's assignments intact.
 
+In the original recording's timeline, **Promote clip to Library** creates a
+draft with its own title and sequence in the same Library group. It uses the
+current In and Out points. For a split hook and payoff, open the hook preview,
+select **Include a separate payoff**, and paste the payoff preview link from
+the same recording. Both ranges belong to one numbered item. Leave the
+sequence blank in an auto-numbered group or enter an available number.
+The new item opens with links to the original recording and selected ranges.
+Recording files, transcripts, and analysis stay on the original. **Open clip
+editing tools** can be used to attach an edited recording to the new item.
+
 **Suggest improvements** reviews only the video transcript. The user can
 generate coaching in Director or copy a prompt with the transcript, including
 any generated draft, for another AI. Review suggestions and preview marks
@@ -1730,8 +1740,11 @@ JSON as separate inputs. The editor selects and highlights scenes in the
 JSON while retaining their original timestamp and evidence references.
 The default prompt keeps every Code Rain and Linux Terminal scene and asks
 the editor to trim the surrounding discussion and highlight significant rows.
-Prompt edits are reusable in the same browser. Paste the edited JSON and select
-**Prepare edited script**. Director assigns new playback times using the
+Prompt edits are reusable in the same browser. Paste the complete edited
+document under **Import script** and select **Prepare script**. Edit messages,
+highlights, and caption settings in the **Scene editor**. Source references
+stay with their scenes. Captured words with recorded timing can be corrected
+in the source transcript. Director assigns new playback times using the
 caption styles, **Cut pacing** settings, and the durations of the selected
 portions of original speech. The minimum cut time gives each caption a
 baseline hold. Code Rain and Linux Terminal use the fast character rate for
@@ -1741,7 +1754,8 @@ per minute for interaction cards, opening titles, and credits. Choose **Slow thr
 individual scrolling scene to use the slow rate for all its rows.
 **Recalculate cut times** reapplies the settings to the current script.
 Correct or redact source text before generating the chronology.
-Save and preview the script before rendering. The eight-minute limit applies to the final runtime, including
+Save and preview the script before rendering. The runtime editor uses Director's
+`m:ss.sss` time format. The eight-minute limit applies to the final runtime, including
 adjustments for generated narration.
 
 The chronology uses speaker labels and the imported Codex Markdown turn
@@ -1806,10 +1820,12 @@ position and nearby badges stack to keep their labels readable.
 One file-scoped `music_marks` text metadata track holds all
 mark types for that audio file. It supports custom names and shortcuts,
 timestamp editing, JSON download, and up to 10,000 marks. Save the sheet before previewing
-the script. **Repeat between marks** loops the music between the chosen
-start and end marks. Choose matching beats at the two boundaries for the
-transition. The renderer uses the same loop duration to repeat the decoded
-audio and the cut marks. Select and save the **Music track** in Storytelling
+the script. A newly selected soundtrack defaults to **Repeat whole track**,
+which restarts the song from the beginning whenever it ends. **Loop a
+marked section** plays only the audio between two chosen marks. **Play once**
+stops the music at the track's end. When the track duration is available,
+Director and the renderer use the same loop duration for the audio and
+repeated cut marks. Select and save the **Music track** in Storytelling
 to use it as a soundtrack. Director displays the selected track beside
 the render button and in render history. Cuts use the first mark up to 350 ms
 after the planned boundary when there is room in the runtime. Cuts preserve
@@ -1830,8 +1846,7 @@ receipt identifies the MP4 and PNG with size and hash. The existing recording
 caption and Agent-interface video tools retain their own render paths.
 
 When the original recording's plan contains saved clip drafts, **Saved clip
-drafts** lists them for promotion to numbered Library children. Promotion
-keeps the source recording, selected range, and parent relation.
+drafts** also lists them for promotion to numbered Library items.
 
 ### Coding-session render worker
 
@@ -1887,11 +1902,11 @@ sync points, orientation, opening, credits, and the thumbnail hook. Sync
 points map the keyboard's elapsed microseconds onto the recording clock.
 Keyboard activity before the recording can have negative aligned times.
 The plan stores placement and presentation separately from the track data.
-Original plans can retain clip drafts without
-assigning sequence numbers. The promotion operation atomically moves one
-draft's plan to a numbered child and keeps its exact recording and time
-range. Both items can reference the same stored bytes. The child's
-`parent_content_id` exposes the relationship in both directions in Network.
+Original plans can retain clip drafts without assigning sequence numbers.
+Promotion saves the original file ID and one or two recording-clock ranges as
+`clipOrigin` in the numbered item's Director JSON. A saved draft is removed
+from the original plan in the same transaction that creates the numbered item.
+The `parent_content_id` exposes the relationship in both directions in Network.
 
 Expanded timeline lanes list the attached media's size and duration.
 **Video sources** accepts separate face and screen MP4s in

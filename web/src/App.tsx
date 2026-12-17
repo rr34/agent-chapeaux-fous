@@ -13,7 +13,7 @@ import AuthApp from "./AuthApp";
 import { SectionFilter } from "./components/SectionFilter";
 import { SavedPromptsDialog, type SavedPrompt } from "./components/SavedPrompts";
 import { LibraryTagEditor, type LibraryTag } from "./components/LibraryTagEditor";
-import { formatDirectorTime, parseDirectorTime } from "./director-time";
+import { directorRoute, formatDirectorTime, parseDirectorTime } from "./director-time";
 import { loadLibraryVideoLimits, saveLibraryVideoLimits, validLibraryVideoLimits, type LibraryVideoLength } from "./library-video-length";
 import { CodingSessionEditor, type DirectorContent } from "./components/CodingSessionEditor";
 import { Markdown } from "./components/Markdown";
@@ -2429,6 +2429,7 @@ function LibraryScreen({ selectedTag, openDirector }: { selectedTag: string; ope
                 links: [
                   ...(textKey(entity, "contentUrl") ? [{ label: "Open content", href: textKey(entity, "contentUrl") }] : []),
                   ...(isVideo && fileId > 0 ? [{ label: "Download recording", href: `/api/files/${fileId}/download` }] : []),
+                  ...(isVideo && Number(entity.parentContentId) > 0 ? [{ label: "Original recording", href: `#director/${entity.parentContentId}` }] : []),
                 ],
                 badges: [textKey(entity, "medium"), textKey(entity, "contentStatus", "status").replaceAll("_", " "),
                   ...tags.filter((label) => !tagSlugs.has(label))],
@@ -2894,18 +2895,6 @@ function DailyPaperRoute() {
   return data ? <DailyPaper model={data} /> : null;
 }
 
-function directorRoute(view: string) {
-  const route = /^director(?:\/(?<contentId>[1-9]\d*)(?:\?at=(?<start>\d+)(?:&out=(?<end>\d+))?&source=(?<source>[1-9]\d*))?)?$/u.exec(view);
-  if (!route?.groups) return null;
-  const { contentId, start, end, source } = route.groups;
-  const startMs = start == null ? undefined : Number(start);
-  const endMs = end == null ? undefined : Number(end);
-  const sourceId = source == null ? undefined : Number(source);
-  if ([startMs, endMs, sourceId].some((value) => value != null && !Number.isSafeInteger(value))
-    || (endMs != null && (startMs == null || endMs <= startMs))) return null;
-  return { contentId, startMs, endMs, sourceId };
-}
-
 function libraryRoute(view: string) {
   if (view === "content") return "";
   if (!view.startsWith("content?")) return null;
@@ -2923,6 +2912,9 @@ function DirectorScreen({ contentId, startMs, endMs, sourceId }: { contentId?: s
   );
   const library = useApi<{ content: Entity[] }>(contentId ? null : "/api/content-items?limit=1000");
   const content = data?.content;
+  const [showClipTools, setShowClipTools] = useState(false);
+  const original = content?.original;
+  const originalTitle = original ? `${original.sequence == null ? "" : `#${original.sequence} · `}${original.title}` : "";
   const libraryVideos = library.data?.content.filter((item) => item.medium === "video") ?? [];
   const currentError = contentId ? error : library.error;
   return <>
@@ -2933,7 +2925,17 @@ function DirectorScreen({ contentId, startMs, endMs, sourceId }: { contentId?: s
     {currentError != null && <ErrorState error={currentError} retry={contentId ? reload : library.reload} />}
     {content && sourceId != null && sourceId !== content.primaryFileId &&
       <p className="inline-error" role="alert">The source recording changed. Search again for the passage.</p>}
-    {content && <CodingSessionEditor key={content.id} content={content}
+    {original && <section className="director-stage" aria-label="Original recording">
+      <p>Original recording · {original.available ? <a href={`#director/${original.id}`}>{originalTitle}</a> : originalTitle}</p>
+      {original.ranges && <ul>{original.ranges.map(({ startMs: start, endMs: end }, index) => {
+        const label = `${original.ranges?.length === 2 ? (index === 0 ? "Hook" : "Payoff") : "Selected range"} · ${formatDirectorTime(start)}–${formatDirectorTime(end)}`;
+        return <li key={start}>{original.available && original.canPreview
+          ? <a href={`#director/${original.id}?at=${start}&out=${end}&source=${original.fileId}`}>{label}</a> : label}</li>;
+      })}</ul>}
+      {content?.primaryFileId != null && original.ranges && <p><a href={`/api/files/${content.primaryFileId}/download`}>Download clip recording</a></p>}
+      {original.ranges && !showClipTools && <button type="button" className="button button--quiet" onClick={() => setShowClipTools(true)}>Open clip editing tools</button>}
+    </section>}
+    {content && (!original?.ranges || showClipTools) && <CodingSessionEditor key={content.id} content={content}
       initialPositionMs={sourceId === content.primaryFileId ? startMs : undefined}
       initialEndMs={sourceId === content.primaryFileId ? endMs : undefined} />}
     {!contentId && library.data && <section className="coding-session-list">
