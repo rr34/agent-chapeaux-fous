@@ -366,10 +366,12 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
     const range = main && duration > 0 ? [0, duration] as Range : mediaCoverage(file);
     const name = file.title || file.filename || `File #${file.fileId}`;
     const timing = main || file.sourceOffsetMs != null ? "Duration unknown" : "Awaiting alignment";
-    const method = kind === "face" || kind === "screen" ? file.uploadedVideo ? "upload" : "generate" : sourceMethod(kind);
-    addLane(kind, { key: `file:${file.fileId}`, label: kind ? laneLabels[kind] : name,
+    const isCrop = kind === "face" || kind === "screen";
+    const method = isCrop ? file.uploadedVideo ? "upload" : "generate" : sourceMethod(kind);
+    const useFileTitle = isCrop && !file.uploadedVideo;
+    addLane(kind, { key: `file:${file.fileId}`, label: kind && !useFileTitle ? laneLabels[kind] : name,
       fileId: file.fileId, uploadKind: kind ? sourceUploads[kind] : file.role === "keyboard_capture" ? "keyboard" : undefined,
-      detail: [kind && name, main && "Master clock", !range && timing].filter(Boolean).join(" · "), ranges: range ? [range] : [] }, method);
+      detail: [kind && !useFileTitle && name, main && "Master clock", !range && timing].filter(Boolean).join(" · "), ranges: range ? [range] : [] }, method);
   }
   if (recordingId && !active) addLane("main", { key: `file:${recordingId}`, label: laneLabels.main, fileId: recordingId, detail: "Master clock",
     ranges: duration > 0 ? [[0, duration]] : [] });
@@ -470,9 +472,11 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   const laneGroups: LaneGroup[] = [
     {
       title: "Video sources",
-      lanes: [...sourceLanes("main", "face", "screen"), ...(lanesByKind.get("previousRecording") ?? [])].map((lane) => ({
-        ...lane, children: childLanes(lane, lane.label === laneLabels.screen ? ["videoActivity", "screen_ocr"] : ["videoActivity"]),
-      })),
+      lanes: [
+        ...sourceLanes("main", "face").map((lane) => ({ ...lane, children: childLanes(lane, ["videoActivity"]) })),
+        ...sourceLanes("screen").map((lane) => ({ ...lane, children: childLanes(lane, ["videoActivity", "screen_ocr"]) })),
+        ...(lanesByKind.get("previousRecording") ?? []).map((lane) => ({ ...lane, children: childLanes(lane, ["videoActivity"]) })),
+      ],
     },
     {
       title: "Audio sources",

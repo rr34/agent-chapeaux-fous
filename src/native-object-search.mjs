@@ -1,5 +1,5 @@
 import { nativeFirstClassObjectTypes } from "./native-object-types.mjs";
-import { matchingObjectTitles, objectTitleId, objectTitleTerms } from "./search/object-title-matching.mjs";
+import { matchingObjectTitles, objectTitleSequence, objectTitleTerms } from "./search/object-title-matching.mjs";
 import { rankRequestMatch, requestMatchTerms } from "./search/request-matching.mjs";
 
 // Native object search is a bounded read path across searchable application
@@ -337,6 +337,10 @@ function visitCandidateSources(read, readNumberedTodos) {
 }
 
 const titlesPerType = 24;
+const pickerSequences = {
+  todo: { sequence: "task.sequence", groupName: "todo_group.name" },
+  content_item: { sequence: "content.sequence", groupName: "content_group.name" },
+};
 
 export async function searchNativeObjectTitles(database, { query = null, limit = 24, domainTypes = null, signal } = {}) {
   const snapshot = query === null;
@@ -346,30 +350,47 @@ export async function searchNativeObjectTitles(database, { query = null, limit =
 
   const selectedTypes = selectedSearchTypes(domainTypes);
   const perTypeLimit = snapshot ? titlesPerType : limit;
-  const exactId = snapshot ? null : objectTitleId(query);
+  const sequenceSearch = snapshot ? null : objectTitleSequence(query);
   const clauses = [];
   const parameters = [];
   visitCandidateSources((type, display, _select, from, baseWhere) => {
     if (selectedTypes && !selectedTypes.has(type)) return;
+    const sequenceSource = pickerSequences[type];
+    if (sequenceSearch?.sequenceOnly && !sequenceSource) return;
     const { key } = byType.get(type);
     const rawTitle = `LEFT(COALESCE(${display}, ''), 160)`;
     const title = `TRIM(REGEXP_REPLACE(${rawTitle}, '[[:space:]]+', ' '))`;
     const normalized = `TRIM(REGEXP_REPLACE(LOWER(${rawTitle}), '[^[:alnum:]]+', ' '))`;
-    const hasEveryTerm = terms.map(() => `LOCATE(?, LOWER(${rawTitle})) > 0`).join(" AND ");
+    const titleMatch = terms.map(() => `LOCATE(?, LOWER(${rawTitle})) > 0`).join(" AND ");
     const wordPrefixes = terms.map(() => `LOCATE(CONCAT(' ', ?), CONCAT(' ', ${normalized})) > 0`).join(" AND ");
-    const match = exactId == null ? hasEveryTerm : `${key} = ?`;
+    const sequenceParameters = [];
+    const matches = [];
+    let sequenceRank = "";
+    if (sequenceSearch && sequenceSource) {
+      const { sequence, groupName } = sequenceSource;
+      const qualifier = `LOWER(CONCAT_WS(' ', ${groupName}, ${rawTitle}))`;
+      const match = [`${sequence} = ?`, ...sequenceSearch.terms.map(() => `LOCATE(?, ${qualifier}) > 0`)].join(" AND ");
+      matches.push(`(${match})`);
+      sequenceRank = `WHEN ${match} THEN 0`;
+      sequenceParameters.push(sequenceSearch.number, ...sequenceSearch.terms);
+    }
+    const sortByTitle = !snapshot && !sequenceSearch?.sequenceOnly;
+    if (sortByTitle) matches.push(`(${titleMatch})`);
     const rank = `CASE
+      ${sequenceRank}
       WHEN ${normalized} = ? THEN 1
       WHEN ${wordPrefixes} THEN 2
       ELSE 3
     END`;
+    const groupName = sequenceSource ? `CONVERT(${sequenceSource.groupName} USING utf8mb4) COLLATE utf8mb4_unicode_ci` : "NULL";
     clauses.push(`(SELECT '${type}' AS object_type, ${key} AS id,
-      CONVERT(${title} USING utf8mb4) COLLATE utf8mb4_unicode_ci AS title
+      CONVERT(${title} USING utf8mb4) COLLATE utf8mb4_unicode_ci AS title,
+      ${sequenceSource?.sequence ?? "NULL"} AS sequence_no, ${groupName} AS group_name
       FROM ${type === "todo" ? activeTodoSource : from}
-      WHERE (${baseWhere}) AND ${rawTitle} <> '' ${snapshot ? "" : `AND (${match})`}
-      ORDER BY ${snapshot || exactId != null ? "" : `${rank}, `} id DESC LIMIT ?)`);
-    if (exactId != null) parameters.push(exactId);
-    else if (!snapshot) parameters.push(...terms, queryWords.join(" "), ...terms);
+      WHERE (${baseWhere}) AND ${rawTitle} <> '' ${matches.length ? `AND (${matches.join(" OR ")})` : ""}
+      ORDER BY ${sortByTitle ? `${rank}, ` : ""} id DESC LIMIT ?)`);
+    parameters.push(...sequenceParameters);
+    if (sortByTitle) parameters.push(...terms, ...sequenceParameters, queryWords.join(" "), ...terms);
     parameters.push(perTypeLimit + 1);
   });
   if (!clauses.length) return { objects: [], complete: true };
@@ -378,7 +399,7 @@ export async function searchNativeObjectTitles(database, { query = null, limit =
   let complete = true;
   const objects = [];
   const rows = await database.all(clauses.join("\nUNION ALL\n"), parameters, signal);
-  for (const { object_type: type, id, title } of rows) {
+  for (const { object_type: type, id, title, sequence_no: sequence, group_name: groupName } of rows) {
     const definition = byType.get(type);
     const objectId = canonicalCandidateId(id, definition);
     if (objectId == null || !title) continue;
@@ -389,7 +410,10 @@ export async function searchNativeObjectTitles(database, { query = null, limit =
       continue;
     }
     const { domainType, source, label, refPrefix } = definition;
-    objects.push({ type, domainType, source, id: objectId, ref: `${refPrefix}${objectId}`, label, title });
+    objects.push({
+      type, domainType, source, id: objectId, ref: `${refPrefix}${objectId}`, label, title,
+      ...(sequence == null ? {} : { sequence: Number(sequence), groupName }),
+    });
   }
   return snapshot ? { objects, complete } : {
     objects: matchingObjectTitles(objects, query, limit),

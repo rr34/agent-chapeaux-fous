@@ -776,8 +776,11 @@ list of recent display titles and exact identities into browser memory. It
 matches any part of a title locally. When the list is incomplete, a 200 ms
 pause triggers a single-query title lookup across the same eligible objects.
 That fallback uses a bounded asynchronous read pool so a large title scan
-can finish without blocking unrelated requests. Numeric queries match exact
-IDs. Both paths retain the exact type, source, primary ID, stable reference,
+can finish without blocking unrelated requests. Numeric queries such as `@22`
+match Library and To-do sequence numbers. The picker shows those numbers with
+their titles. You can type the number before or after title or group words,
+for example `@#22 Watch Jobs` or `@Watch Jobs #22`. Both paths retain the exact
+type, source, primary ID, stable reference,
 and display name in request metadata. When a checked calendar card is a computed RRULE occurrence, the
 metadata also retains its exact original UTC occurrence start as a typed
 qualifier; that qualifier distinguishes multiple checked occurrences of the
@@ -1651,8 +1654,8 @@ stores a validated JSON brief as LONGTEXT. The fields are `description`,
 contains a `hook` and a `payoff` intended to fulfill it. Existing plain text opens
 as an overview in the tag editor. The Agent and web editor use the same store and stale-write check. Agent updates preserve omitted fields and
 return the saved tags. All changes in an Agent tag batch commit together.
-Library tags can be selected from the Agent’s `@` picker by label or numeric
-ID. A transcript prompt can reference an exact tag with `@ID` or `[@ID]`.
+Library tags can be selected from the Agent’s `@` picker by label. A transcript
+prompt can reference an exact tag with `@ID` or `[@ID]`.
 
 In transcript discovery, a match tag supplies explicit keywords for lexical
 retrieval and a brief for evaluation. A source tag restricts recordings. A
@@ -1953,12 +1956,14 @@ The original capture remains available for deliberate review and correction.
 An exclusion does not change the original audio or video.
 
 The **Metadata extraction** pass takes an MP4 video source up to 32 GiB
-from R2. **Extract a crop** lets you draw a rectangle on a local or R2
-preview. **Add a screen crop** lets you draw independent face and screen
-rectangles on the same preview and export both in one pass. Each crop is a
-silent H.264 MP4 at its selected pixel dimensions. Both use the existing
-`face_crop` file role. When activity detection is enabled on a pass with
-two crops, it uses the face crop. **Extract audio as a separate WAV** saves
+from R2. **Extract crop 1** lets you draw a rectangle on a local or R2
+preview. **Extract crop 2** adds a second rectangle on the same preview.
+Enter a title for each crop before running the pass, or use **Crop 1**
+and **Crop 2**. The titles appear in Files and the extraction results.
+Each crop is a silent H.264 MP4 at its selected pixel dimensions. Both
+use the existing `face_crop` file role, and the second crop is classified as
+a screen source for OCR. Activity detection can scan both crops.
+**Extract audio as a separate WAV** saves
 one 16 kHz mono derivative, either by itself or with the video outputs.
 The RunPod worker downloads the source once, saves the chosen assets in
 Files, and records their source offsets and durations.

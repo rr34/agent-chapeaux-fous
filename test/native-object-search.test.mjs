@@ -575,14 +575,57 @@ test("picker snapshots detect additional titles per type and keep a bounded shar
   assert.equal(result.objects.filter(({ type }) => type === "content_item").length, 1);
 });
 
-test("local picker filters find title words anywhere and numeric queries match IDs exactly", () => {
+test("local picker searches titles by substring and numbers by sequence, with an optional group", () => {
   const objects = [
     { id: 32, ref: "tag:32", title: "Vibe Coding Philosophies" },
     { id: 33, ref: "tag:33", title: "Philosophies" },
-    { id: 221, ref: "video:221", title: "My Coding Philosophy 32" },
+    { id: 221, ref: "video:221", title: "My Coding Philosophy", sequence: 32, groupName: "Livestreams" },
+    { id: 104, ref: "job:104", title: "Replace battery", sequence: 32, groupName: "Watch Jobs" },
   ];
   assert.deepEqual(matchingObjectTitles(objects, "philosophies", 48).map(({ id }) => id), [33, 32]);
   assert.deepEqual(matchingObjectTitles(objects, "losophies vibe", 48).map(({ id }) => id), [32]);
   assert.deepEqual(matchingObjectTitles(objects, "philo", 48).map(({ id }) => id), [221, 33, 32]);
-  assert.deepEqual(matchingObjectTitles(objects, "32", 48).map(({ id }) => id), [32]);
+  assert.deepEqual(matchingObjectTitles(objects, "32", 48).map(({ id }) => id), [221, 104]);
+  assert.deepEqual(matchingObjectTitles(objects, "#32", 48).map(({ id }) => id), [221, 104]);
+  assert.deepEqual(matchingObjectTitles(objects, "Watch Jobs #32", 48).map(({ id }) => id), [104]);
+  assert.deepEqual(matchingObjectTitles(objects, "#32 Replace battery", 48).map(({ id }) => id), [104]);
+  assert.deepEqual(matchingObjectTitles(objects, "Replace #32 battery", 48).map(({ id }) => id), [104]);
+  assert.deepEqual(matchingObjectTitles(objects, "32 Coding Philosophy", 48).map(({ id }) => id), [221]);
+  assert.deepEqual(matchingObjectTitles(objects, "Coding Philosophy #32", 48).map(({ id }) => id), [221]);
+  assert.deepEqual(matchingObjectTitles(objects, "Livestreams 32", 48).map(({ id }) => id), [221]);
+  assert.deepEqual(matchingObjectTitles(objects, "221", 48), []);
+});
+
+test("picker numeric fallback looks up scoped sequence columns and returns exact underlying identities", async () => {
+  const database = { all(sql, parameters) {
+    assert.match(sql, /task\.sequence = \?/u);
+    assert.match(sql, /content\.sequence = \?/u);
+    assert.doesNotMatch(sql, /(?:personal_task_id|content_id) = \?|FROM content_tags|FROM contacts/u);
+    assert.deepEqual(parameters, [32, 25, 32, 25]);
+    return [
+      { object_type: "todo", id: "104", title: "Replace battery", sequence_no: "32", group_name: "Watch Jobs" },
+      { object_type: "content_item", id: "221", title: "Vibe Coding", sequence_no: "32", group_name: "Livestreams" },
+    ];
+  } };
+  const { objects } = await searchNativeObjectTitles(database, { query: "#32" });
+  assert.deepEqual(objects.map(({ ref, sequence, groupName }) => ({ ref, sequence, groupName })), [
+    { ref: "agent-slayer://todos/104", sequence: 32, groupName: "Watch Jobs" },
+    { ref: "agent-slayer://content-items/221", sequence: 32, groupName: "Livestreams" },
+  ]);
+  assert.deepEqual(await searchNativeObjectTitles(database, { query: "32", domainTypes: ["video.content_tag"] }),
+    { objects: [], complete: true });
+});
+
+
+test("picker fallback searches the number and title words together in either order", async () => {
+  const database = { all(sql, parameters) {
+    assert.match(sql, /content\.sequence = \?/u);
+    assert.match(sql, /CONCAT_WS\(' ', content_group\.name,/u);
+    assert.deepEqual(parameters, [89, "verbose", "chronology", 25]);
+    return [{ object_type: "content_item", id: "221", title: "Verbose Chronology Script", sequence_no: 89, group_name: "Time v3" }];
+  } };
+  for (const query of ["#89 Verbose Chronology", "Verbose Chronology #89"]) {
+    const { objects } = await searchNativeObjectTitles(database, { query, domainTypes: ["video.content_item"] });
+    assert.deepEqual(objects.map(({ title, sequence }) => ({ title, sequence })), [{ title: "Verbose Chronology Script", sequence: 89 }]);
+  }
 });

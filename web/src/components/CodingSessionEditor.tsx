@@ -568,8 +568,9 @@ export function CodingSessionEditor({ content, initialPositionMs, initialEndMs }
         if (event.target.value) void changeVideoSource(Number(event.target.value), "clock");
       }}>
         {attachedId == null && <option value="">Choose a video</option>}
-        {videoSources.map(({ fileId, title, filename, screenCrop, role }) => <option value={fileId} key={fileId}>
-          {screenCrop ? "Screen capture" : role === "face_crop" ? "Face video" : "Recording"} · {title || filename || `File #${fileId}`}
+        {videoSources.map(({ fileId, title, filename, screenCrop, role, uploadedVideo }) => <option value={fileId} key={fileId}>
+          {(role !== "face_crop" || uploadedVideo) && `${screenCrop ? "Screen capture" : role === "face_crop" ? "Face video" : "Recording"} · `}
+          {title || filename || `File #${fileId}`}
         </option>)}
       </select>
     </label>}
@@ -630,9 +631,9 @@ export function CodingSessionEditor({ content, initialPositionMs, initialEndMs }
       deletedTrackId={deletedTrackId} detachedSource={detachedSource} extraction={(runHost) => <>
       <DirectorRow title="Metadata extraction">
         <label className="object-editor-check"><input type="checkbox" checked={extractVideo}
-          onChange={(event) => setExtractVideo(event.target.checked)} />Extract a crop</label>
+          onChange={(event) => setExtractVideo(event.target.checked)} />Extract crop 1</label>
         {extractVideo && <label className="object-editor-check"><input type="checkbox" checked={extractScreen}
-          onChange={(event) => setExtractScreen(event.target.checked)} />Add a screen crop</label>}
+          onChange={(event) => setExtractScreen(event.target.checked)} />Extract crop 2</label>}
         <label className="object-editor-check"><input type="checkbox" checked={extractAudio}
           onChange={(event) => setExtractAudio(event.target.checked)} />Extract audio as a separate WAV</label>
         {extractAudio && <label className="object-editor-check"><input type="checkbox" checked={normalizeAudio}

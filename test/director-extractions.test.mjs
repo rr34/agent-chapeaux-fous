@@ -181,6 +181,7 @@ test("transcription preserves RunPod timings when it verifies and commits the st
 
 test("the combined pass saves activity for the recording and both crops on their own clocks", async () => {
   const input = { requestId, sourceFileId: 42, sourceFilename: "source.mp4", transcribe: true, detectActivity: true,
+    cropTitle: "Work surface", screenCropTitle: "Reference notes",
     perVideoActivity: true,
     screenCrop: { x: 0, y: 0, width: 8, height: 6, sourceWidth: 12, sourceHeight: 8 },
     keyboardSync: {
@@ -241,12 +242,17 @@ test("the combined pass saves activity for the recording and both crops on their
   director.recordEvent = () => {};
   director.row = () => row;
   director.fail = (id, message) => ({ id, message });
-  assert.match((await director.finish(9, input, { ...result, screen: undefined })).message, /worker did not return the screen crop/u);
+  assert.match((await director.finish(9, input, { ...result, screen: undefined })).message, /worker did not return crop 2/u);
   await assert.rejects(director.finish(9, input, { ...result, screen: { ...result.screen, bytes: 1 } }), /verified in R2/u);
   assert.equal(registered.length, 0);
   const job = await director.finish(9, input, result);
   assert.deepEqual([job.faceFileId, job.screenFileId, job.audioFileId], [44, 45, 46]);
-  assert.deepEqual(registered.map(({ originalFilename }) => originalFilename), ["source-face-crop.mp4", "source-screen-crop.mp4", "source-audio.wav"]);
+  assert.deepEqual([job.cropTitle, job.screenCropTitle], ["Work surface", "Reference notes"]);
+  assert.deepEqual(registered.map(({ originalFilename, title, titleSource }) => [originalFilename, title, titleSource]), [
+    ["source-crop-1.mp4", "Work surface", "user"],
+    ["source-crop-2.mp4", "Reference notes", "user"],
+    ["source-audio.wav", undefined, undefined],
+  ]);
   assert.equal(job.trackId, 19);
   assert.deepEqual(job.videoActivityFiles, [
     { sourceFileId: 42, crop: null, ...result.videoActivities.source },
@@ -256,6 +262,19 @@ test("the combined pass saves activity for the recording and both crops on their
   assert.deepEqual(JSON.parse(row.input_json).keyboardSync.matches, result.syncMatches);
   assert.deepEqual(links, [[4, 42, "recording"], [4, 44, "face_crop"], [4, 45, "face_crop"], [4, 46, "extracted_audio"]]);
   assert.deepEqual(removed, ["transcript.json"]);
+});
+
+test("crop titles are validated and must match when retrying an extraction request", async () => {
+  const input = { requestId, sourceFileId: 42, crop, cropTitle: "Work surface", extractAudio: false };
+  const row = { video_job_id: 9, status: "queued", input_json: JSON.stringify(input) };
+  const director = new DirectorExtractions({
+    store: { requireReady: () => ({ prepare: () => ({ get: () => row }) }) },
+  });
+  const job = await director.create({ ...input, cropTitle: " Work surface " });
+  assert.equal(job.cropTitle, "Work surface");
+  await assert.rejects(director.create({ ...input, cropTitle: "Reference notes" }), { statusCode: 409 });
+  await assert.rejects(director.create({ ...input, cropTitle: "x".repeat(201) }), { statusCode: 400 });
+  await assert.rejects(director.create({ ...input, screenCropTitle: "Reference notes" }), { statusCode: 400 });
 });
 
 test("activity-only extraction persists verified ranges without creating media outputs", async () => {

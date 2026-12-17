@@ -1762,7 +1762,7 @@ export class Ledger {
 
   registerFile({
     storagePath, originalFilename, mimeType, sha256, byteSize, mediaKind = "audio",
-    durationMs = null, width = null, height = null, title = originalFilename, description = null,
+    durationMs = null, width = null, height = null, title = originalFilename, titleSource = "original_filename", description = null,
     storageProvider = "local", storageBucket = null,
   }) {
     const database = this.store.requireReady();
@@ -1772,11 +1772,11 @@ export class Ledger {
       INSERT INTO files (
         storage_path, original_filename, title, description, title_source, media_kind, mime_type,
         sha256, byte_size, duration_ms, width, height, storage_provider, storage_bucket
-      ) VALUES (?, ?, ?, ?, 'original_filename', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       RETURNING *
     `).get(
       storagePath, originalFilename, String(title || originalFilename || "Stored file").trim(),
-      description == null ? null : String(description).trim(), mediaKind, mimeType,
+      description == null ? null : String(description).trim(), titleSource, mediaKind, mimeType,
       sha256, byteSize, durationMs, width, height, storageProvider, storageBucket,
     );
     return { ...publicFile(row), duplicate: false, storagePath };

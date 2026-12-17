@@ -21,7 +21,7 @@ const groupOrder = [
   ["Profile", ["profile."]],
 ] as const;
 
-type ObjectTitle = Omit<ObjectSearchCandidate, "matchedOn">;
+type ObjectTitle = Omit<ObjectSearchCandidate, "matchedOn"> & { sequence?: number; groupName?: string };
 type ObjectTitleList = { objects: ObjectTitle[]; complete: boolean };
 type TitleLookup = { query: string; objects?: ObjectTitle[]; error?: string };
 
@@ -73,6 +73,10 @@ function mentionAtCursor(value: string, cursor: number, selections: SelectedObje
   return { start, end: cursor, query: fragment.trimStart() } satisfies ActiveMention;
 }
 
+function sequenceLabel(candidate: ObjectTitle) {
+  return candidate.sequence == null ? undefined : `${candidate.groupName || candidate.label} · #${candidate.sequence}`;
+}
+
 function submissionCandidate(candidate: ObjectTitle): SelectedObjectCandidate {
   return {
     mention: descriptiveObjectMention({
@@ -84,7 +88,7 @@ function submissionCandidate(candidate: ObjectTitle): SelectedObjectCandidate {
     ref: candidate.ref,
     display: candidate.title,
     label: candidate.label,
-    detail: candidate.detail,
+    detail: sequenceLabel(candidate) ?? candidate.detail,
     selectionOrigin: "mention",
   };
 }
@@ -418,8 +422,8 @@ export function ObjectMentionInput({
             onMouseEnter={() => setActiveRef(candidate.ref)}
             onClick={() => choose(candidate)}
           >
-            <strong>{candidate.title}</strong>
-            <span>{candidate.label} · #{candidate.id}</span>
+            <strong>{candidate.sequence == null ? candidate.title : `#${candidate.sequence} ${candidate.title}`}</strong>
+            <span>{candidate.groupName || candidate.label}</span>
           </button>;
         })}
       </section>)}
