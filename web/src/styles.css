@@ -521,6 +521,8 @@ button.editable-object-content:focus-visible, button.todo-item-content:focus-vis
 .object-editor-check { display: flex !important; align-items: center; gap: 8px !important; }
 .object-editor-check input { width: 17px; height: 17px; margin: 0; accent-color: var(--olive-dark); }
 .object-editor-note, .object-editor-state { margin: 0; padding: 10px 12px; border-radius: 9px; color: var(--muted); background: var(--olive-soft); font-size: 12px; }
+.content-editor-suggestion { display: grid; gap: 8px; min-width: 0; }
+.content-editor-suggestion p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .object-editor-actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
 .app-shell--director > .workspace { max-width: none; }
 .coding-session-list ul { display: grid; gap: 10px; padding-left: 22px; }

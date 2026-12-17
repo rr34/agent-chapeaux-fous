@@ -1690,6 +1690,10 @@ lines in the Library description editor.
 generate coaching in Director or copy a prompt with the transcript, including
 any generated draft, for another AI. Review suggestions and preview marks
 require no changes to the Library item's saved metadata.
+**Open content editor** shows the suggested title and description beside the
+current Library fields. Copy either suggestion, use the suggested title, or
+append the suggested description to the draft. **Save content** applies edits
+to the Library item.
 
 **Identify parent source** follows **Suggest improvements** in Manage
 Content. It lets you link a fresh upload to an existing Library video by

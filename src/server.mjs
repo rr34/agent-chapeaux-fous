@@ -1972,6 +1972,14 @@ const server = http.createServer(async (request, response) => {
       return;
     }
     const contentMatch = /^\/api\/content-items\/(\d+)$/.exec(url.pathname);
+    if (request.method === "GET" && contentMatch) {
+      const content = organizer.getContent(contentMatch[1]);
+      if (!content || content.groupArchivedAtUtc) {
+        throw Object.assign(new Error("Content not found."), { statusCode: 404 });
+      }
+      sendJson(response, 200, { content });
+      return;
+    }
     const directorReviewMatch = /^\/api\/director\/content\/(\d+)\/review$/u.exec(url.pathname);
     if (directorReviewMatch && (request.method === "GET" || request.method === "POST")) {
       if (request.timev3Auth?.person.experience !== "full") {

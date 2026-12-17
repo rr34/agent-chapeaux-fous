@@ -2,10 +2,9 @@ import { useState } from "react";
 import { api } from "../api";
 import { copyText } from "../clipboard";
 import { useApi } from "../hooks";
+import type { ContentSuggestions } from "./EditableItems";
 
-type VideoSuggestions = {
-  title: string | null;
-  description: string | null;
+type VideoSuggestions = ContentSuggestions & {
   tags: string[];
   hook: string | null;
   payoff: string | null;
@@ -31,7 +30,10 @@ function reviewPrompt(transcript: string, suggestions?: VideoSuggestions) {
   ].join("\n\n");
 }
 
-export function DirectorVideoReview({ contentId }: { contentId: number }) {
+export function DirectorVideoReview({ contentId, onEditContent }: {
+  contentId: number;
+  onEditContent: (suggestions: ContentSuggestions) => void;
+}) {
   const path = `/api/director/content/${contentId}/review`;
   const [open, setOpen] = useState(false);
   const { data, error: sourceError, loading, reload } = useApi<{ transcript: string }>(open ? path : null);
@@ -95,5 +97,9 @@ export function DirectorVideoReview({ contentId }: { contentId: number }) {
           : value}</dd></div>;
       })}
     </dl>}
+    {suggestions && (suggestions.title || suggestions.description) &&
+      <button type="button" className="button button--quiet" onClick={() => {
+        onEditContent({ title: suggestions.title, description: suggestions.description });
+      }}>Open content editor</button>}
   </details>;
 }

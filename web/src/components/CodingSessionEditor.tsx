@@ -1,4 +1,5 @@
 import { DirectorVideoReview } from "./DirectorVideoReview";
+import type { ContentSuggestions } from "./EditableItems";
 import { formatDirectorTime, normalizeDirectorTime, parseDirectorTime } from "../director-time";
 import type { ClipRange } from "./DirectorClipDrafts";
 import { useCallback, useId, useMemo, useEffect, useRef, useState, type ReactNode } from "react";
@@ -249,8 +250,9 @@ function DirectorFileDelete({ label, master, onDelete }: { label: string; master
   </section>;
 }
 
-export function CodingSessionEditor({ content, initialPositionMs, initialEndMs, parentSource }: {
+export function CodingSessionEditor({ content, initialPositionMs, initialEndMs, parentSource, onEditContent }: {
   content: DirectorContent; initialPositionMs?: number; initialEndMs?: number; parentSource?: ReactNode;
+  onEditContent: (suggestions: ContentSuggestions) => void;
 }) {
   const [uploadKind, setUploadKind] = useState<SourceUploadKind | null>(null);
   const uploadDialog = useRef<HTMLDialogElement>(null);
@@ -625,7 +627,8 @@ export function CodingSessionEditor({ content, initialPositionMs, initialEndMs, 
         </div>;
       })}
     </section>}
-    {(content.hasTranscript || tracks.some(({ kind }) => kind === "speech")) && <DirectorVideoReview contentId={contentId} />}
+    {(content.hasTranscript || tracks.some(({ kind }) => kind === "speech")) &&
+      <DirectorVideoReview contentId={contentId} onEditContent={onEditContent} />}
     {parentSource}
     <DirectorPlan gpuRunning={gpuRunning} contentId={contentId} recordingId={attachedId} tracks={tracks} files={attachedFiles} exportFiles={exportFiles}
       parentSourceVersion={content.parentSourceVersion} hasParent={Boolean(content.original)}

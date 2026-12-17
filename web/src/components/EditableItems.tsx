@@ -3,6 +3,7 @@ import {
   durationMinutes, formatDurationClock, parseDurationClock, updateEventTiming,
 } from "../../../public/event-date-time.js";
 import { api } from "../api";
+import { copyText } from "../clipboard";
 import { formatDisplayDate } from "../date-format";
 import { formatDirectorTime, normalizeDirectorTime, parseDirectorTime } from "../director-time";
 import type { CalendarEvent, CalendarRoutine, Entity, LinkedTodo } from "../types";
@@ -285,13 +286,45 @@ function libraryContentDraft(
   };
 }
 
-export function LibraryContentEditor({ content, groups, initialGroupId, knownTags, onClose, onChanged }: {
+export type ContentSuggestions = { title: string | null; description: string | null };
+
+function ContentSuggestion({ label, value, applyLabel, applied, onApply }: {
+  label: string;
+  value: string;
+  applyLabel: string;
+  applied: boolean;
+  onApply: () => void;
+}) {
+  const [copyStatus, setCopyStatus] = useState("");
+
+  async function copy() {
+    try {
+      await copyText(value);
+      setCopyStatus("Copied.");
+    } catch {
+      setCopyStatus("Select the suggestion text to copy it.");
+    }
+  }
+
+  return <div className="object-editor-note content-editor-suggestion">
+    <strong>Suggested {label}</strong>
+    <p>{value}</p>
+    <div className="director-actions">
+      <button type="button" className="button button--quiet" onClick={() => void copy()}>Copy suggested {label}</button>
+      <button type="button" className="button button--quiet" disabled={applied} onClick={onApply}>{applyLabel}</button>
+      <span role="status">{copyStatus}</span>
+    </div>
+  </div>;
+}
+
+export function LibraryContentEditor({ content, groups, initialGroupId, knownTags, suggestions, onClose, onChanged }: {
   content?: Entity;
   groups: Entity[];
   initialGroupId?: number;
   knownTags: string[];
+  suggestions?: ContentSuggestions;
   onClose: () => void;
-  onChanged: Changed;
+  onChanged: (content: Entity | null) => void | Promise<void>;
 }) {
   const creating = content == null;
   const [draft, setDraft] = useState(() => libraryContentDraft(content, groups, initialGroupId));
@@ -300,6 +333,11 @@ export function LibraryContentEditor({ content, groups, initialGroupId, knownTag
   const [deleting, setDeleting] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [error, setError] = useState("");
+  const suggestedTitle = suggestions?.title;
+  const suggestedDescription = suggestions?.description;
+  const descriptionHasSuggestion = Boolean(suggestedDescription && (
+    draft.description === suggestedDescription || draft.description.endsWith(`\n\n${suggestedDescription}`)
+  ));
   const selectedGroup = groups.find((group) => String(group.id) === draft.groupId);
   const pendingTag = newTag.trim();
   const availableTags = knownTags.filter((tag) => !draft.tags.includes(tag));
@@ -338,16 +376,17 @@ export function LibraryContentEditor({ content, groups, initialGroupId, knownTag
         title: draft.title,
         transcript: draft.transcript || null,
         description: draft.description || null,
-        publishedAtUtc: localDateTimeIso(draft.publishedAt),
+        ...(creating || draft.publishedAt !== localDateTimeValue(String(content.publishedAtUtc || ""))
+          ? { publishedAtUtc: localDateTimeIso(draft.publishedAt) } : {}),
         contentHost: draft.contentHost,
         contentStatus: draft.contentStatus,
         contentUrl: draft.contentUrl || null,
       };
-      await api(creating ? "/api/content-items" : `/api/content-items/${Number(content.id)}`, {
+      const saved = await api<{ content: Entity }>(creating ? "/api/content-items" : `/api/content-items/${Number(content.id)}`, {
         method: creating ? "POST" : "PATCH",
         body: JSON.stringify(payload),
       });
-      await onChanged();
+      await onChanged(saved.content);
       onClose();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -365,7 +404,7 @@ export function LibraryContentEditor({ content, groups, initialGroupId, knownTag
         method: "DELETE",
         body: JSON.stringify({ version: content.version }),
       });
-      await onChanged();
+      await onChanged(null);
       onClose();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -378,6 +417,8 @@ export function LibraryContentEditor({ content, groups, initialGroupId, knownTag
     <form onSubmit={(submitEvent) => void save(submitEvent)}>
       <header className="object-editor-heading"><div><p className="eyebrow">Library</p><h2>{creating ? "Add content" : "Edit content"}</h2></div><button className="button button--quiet" type="button" onClick={onClose}>Close</button></header>
       <label>Title<input autoFocus required maxLength={10_000} value={draft.title} onChange={(change) => setDraft({ ...draft, title: change.target.value })} /></label>
+      {suggestedTitle && <ContentSuggestion label="title" value={suggestedTitle} applyLabel="Use suggested title"
+        applied={draft.title === suggestedTitle} onApply={() => setDraft((current) => ({ ...current, title: suggestedTitle }))} />}
       <div className="object-editor-grid">
         <label>Group<select required value={draft.groupId} onChange={(change) => setDraft({ ...draft, groupId: change.target.value })}>
           {groups.map((group) => <option value={String(group.id)} key={String(group.id)}>{String(group.name || "Untitled group")}</option>)}
@@ -417,6 +458,10 @@ export function LibraryContentEditor({ content, groups, initialGroupId, knownTag
       </div>}
       <label>URL<input type="url" maxLength={2048} placeholder="https://…" value={draft.contentUrl} onChange={(change) => setDraft({ ...draft, contentUrl: change.target.value })} /></label>
       <label>Description<textarea rows={5} value={draft.description} onChange={(change) => setDraft({ ...draft, description: change.target.value })} /></label>
+      {suggestedDescription && <ContentSuggestion label="description" value={suggestedDescription} applyLabel="Append to description"
+        applied={descriptionHasSuggestion} onApply={() => setDraft((current) => ({
+          ...current, description: [current.description, suggestedDescription].filter(Boolean).join("\n\n"),
+        }))} />}
       <label>Transcript<textarea rows={10} value={draft.transcript} onChange={(change) => setDraft({ ...draft, transcript: change.target.value })} /></label>
       {error && <p className="inline-error" role="alert">{error}</p>}
       {!groups.length && <p className="inline-error" role="alert">Create a library group before adding content.</p>}

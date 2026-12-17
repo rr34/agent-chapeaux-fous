@@ -8,7 +8,7 @@ import { RoutineScreen } from "./components/RoutineCalendar";
 import {
   ObjectMentionInput, ObjectMentionText, removeObjectMentions, UnmentionedObjectReferences,
 } from "./components/ObjectMentionInput";
-import { CalendarEventEditor, ContactEditor, JournalEntryEditor, JournalTrackerEditor, LibraryContentEditor, PhysicalItemEditor, TodoEditor, TodoItem } from "./components/EditableItems";
+import { CalendarEventEditor, ContactEditor, EditorFrame, JournalEntryEditor, JournalTrackerEditor, LibraryContentEditor, PhysicalItemEditor, TodoEditor, TodoItem, type ContentSuggestions } from "./components/EditableItems";
 import { TrackerSchedule } from "./components/TrackerSchedule";
 import { AccountScreen, CorrespondenceScreen, MusicScreen, useWebMusicPlayer } from "./components/AdditionalScreens";
 import AuthApp from "./AuthApp";
@@ -3005,6 +3005,32 @@ function workspaceView() {
     || navigation.some(([id]) => id === view) ? view : "agent";
 }
 
+function DirectorContentEditor({ contentId, suggestions, onClose, onChanged }: {
+  contentId: number;
+  suggestions: ContentSuggestions;
+  onClose: () => void;
+  onChanged: (content: Entity | null) => void | Promise<void>;
+}) {
+  const item = useApi<{ content: Entity }>(`/api/content-items/${contentId}`);
+  const groups = useApi<{ groups: Entity[] }>("/api/content-groups");
+  const tags = useApi<{ tags: LibraryTag[] }>("/api/content-tags");
+  const error = item.error ?? groups.error ?? tags.error;
+  if (!error && item.data && groups.data && tags.data) {
+    return <LibraryContentEditor content={item.data.content} groups={groups.data.groups}
+      knownTags={tags.data.tags.map(({ label }) => label)} suggestions={suggestions} onClose={onClose} onChanged={onChanged} />;
+  }
+
+  return <EditorFrame title="Edit content" onClose={onClose}>
+    <header className="object-editor-heading">
+      <h2>Edit content</h2>
+      <button type="button" className="button button--quiet" autoFocus onClick={onClose}>Close</button>
+    </header>
+    {error != null
+      ? <ErrorState error={error} retry={() => void Promise.all([item.reload(), groups.reload(), tags.reload()])} />
+      : <Loading label="Loading content editor" />}
+  </EditorFrame>;
+}
+
 function DirectorScreen({ contentId, startMs, endMs, sourceId }: { contentId?: string; startMs?: number; endMs?: number; sourceId?: number }) {
   const { data, error, loading, reload, setData } = useApi<{ content: DirectorContent }>(
     contentId ? `/api/director/content/${contentId}` : null,
@@ -3012,6 +3038,7 @@ function DirectorScreen({ contentId, startMs, endMs, sourceId }: { contentId?: s
   const library = useApi<{ content: Entity[] }>(contentId ? null : "/api/content-items?limit=1000");
   const content = data?.content;
   const [showClipTools, setShowClipTools] = useState(false);
+  const [editingSuggestions, setEditingSuggestions] = useState<ContentSuggestions | null>(null);
   const original = content?.original;
   const description = directorDescription(content?.description ?? "");
   const parentSource = content && <DirectorParentSource content={content} onSaved={(updated) => setData({ content: updated })}
@@ -3042,8 +3069,15 @@ function DirectorScreen({ contentId, startMs, endMs, sourceId }: { contentId?: s
       {content?.compactClip && !showClipTools && <button type="button" className="button button--quiet" onClick={() => setShowClipTools(true)}>Open clip editing tools</button>}
     </section>}
     {content && (!content.compactClip || showClipTools) && <CodingSessionEditor key={content.id} content={content} parentSource={parentSource}
+      onEditContent={setEditingSuggestions}
       initialPositionMs={sourceId === content.primaryFileId ? startMs : undefined}
       initialEndMs={sourceId === content.primaryFileId ? endMs : undefined} />}
+    {content && editingSuggestions && <DirectorContentEditor contentId={content.id} suggestions={editingSuggestions}
+      onClose={() => setEditingSuggestions(null)}
+      onChanged={(updated) => {
+        if (updated?.medium === "video") return reload();
+        location.hash = "content";
+      }} />}
     {!contentId && library.data && <section className="coding-session-list">
       <h2>Choose a video</h2>
       {libraryVideos.length ? <ul>{libraryVideos.map((item) => <li key={item.id}>
