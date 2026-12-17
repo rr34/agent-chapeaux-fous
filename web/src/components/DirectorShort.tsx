@@ -306,13 +306,10 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
           {storyCaptionSelected && <div className="director-actions">
             <span>Use this caption on a script line with the matching recording evidence.</span>
             <button type="button" className="button button--quiet" onClick={() => {
-              const panel = document.querySelector<HTMLDetailsElement>(`details[data-story-content="${contentId}"]`);
-              if (panel) {
-                panel.open = true;
-                panel.querySelector("summary")?.focus();
-                panel.scrollIntoView({ block: "start" });
-              }
-            }}>Open Storytelling</button>
+              const heading = document.getElementById("director-storytelling");
+              heading?.focus({ preventScroll: true });
+              heading?.scrollIntoView({ block: "start" });
+            }}>Go to Storytelling</button>
           </div>}
           {captionStyle === "narration-2" && <div className="director-actions">
             <label>Word highlight color

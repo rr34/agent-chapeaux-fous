@@ -1432,10 +1432,10 @@ button.director-source-status:focus-visible { outline: 2px solid var(--accent); 
   .director-speech-pages { margin-inline-start: 0; }
 }
 
-.director-story, .director-music-marks { display: grid; gap: 12px; margin-block: 12px; }
-.director-music-marks { justify-self: stretch; min-width: 0; }
-.director-story > summary, .director-music-marks > summary { cursor: pointer; font-weight: 650; }
-.director-story[open] > *, .director-music-marks[open] > * { margin-block: 10px; }
+.director-music-marks { display: grid; gap: 12px; margin-block: 12px; justify-self: stretch; min-width: 0; }
+.director-music-marks > summary { cursor: pointer; font-weight: 650; }
+.director-music-marks[open] > * { margin-block: 10px; }
+.director-story h3, .director-story h4 { margin: 0; }
 .director-story-json { display: block; width: 100%; font-family: monospace; }
 .director-story-text { display: block; width: 100%; }
 .director-story-character { display: block; padding: 4px 0; }

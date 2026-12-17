@@ -109,7 +109,6 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
   const [promptCopyStatus, setPromptCopyStatus] = useState("");
   const [customPrompt, setCustomPrompt] = useState(() => localStorage.getItem(promptStorageKey));
   const [editorJson, setEditorJson] = useState("");
-  const [importOpen, setImportOpen] = useState(false);
   const [captionLine, setCaptionLine] = useState(0);
   const [highlightError, setHighlightError] = useState("");
   const sceneText = useRef<HTMLTextAreaElement>(null);
@@ -353,8 +352,8 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
           onClick={() => void generateChronology()}>{generatingChronology ? "Generating chronology…"
             : generatedChronology ? "Regenerate and download chronology" : "Generate and download chronology"}</button>
       </div>
-      {editingPrompt != null && <details>
-        <summary>Editing prompt</summary>
+      {editingPrompt != null && <fieldset>
+        <legend>Editing prompt</legend>
         <label>Editing instructions
           <textarea className="director-story-json" rows={9} value={editingPrompt} onChange={(event) => {
             setCustomPrompt(event.target.value);
@@ -377,12 +376,10 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
           }}>Reset to default prompt</button>}
           {promptCopyStatus && <span role="status">{promptCopyStatus}</span>}
         </div>
-      </details>}
+      </fieldset>}
       {chronologyNotice && <p role="status">{chronologyNotice}</p>}
       {chronologyError && <p role="alert" className="inline-error">{chronologyError}</p>}
     </section>}
-    <details className="director-story" data-story-content={contentId}>
-    <summary>Storytelling</summary>
     <div className="object-editor-grid">
       <label>Orientation <select value={settings.orientation} disabled={busy} onChange={(event) => {
         change("orientation", event.target.value === "portrait" ? "portrait" : "landscape");
@@ -424,8 +421,8 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
         Recalculate cut times
       </button>
     </fieldset>
-    {lines.length > 0 && <details>
-      <summary>Concurrent channels</summary>
+    {lines.length > 0 && <fieldset>
+      <legend>Concurrent channels</legend>
       {overlayChannels.length ? <>
         <p className="director-status-note">Check a channel to scroll its livestream comments over the main video.</p>
         <div className="director-concurrent-channels">
@@ -437,9 +434,9 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
           </label>)}
         </div>
       </> : <p className="director-status-note">Choose the Livestream Chat caption on a scene to make its channel available here.</p>}
-    </details>}
-    <details className="director-story-cast" open={importOpen} onToggle={(event) => setImportOpen(event.currentTarget.open)}>
-      <summary>Import script</summary>
+    </fieldset>}
+    <fieldset>
+      <legend>Import script</legend>
       <label>Complete script JSON
         <textarea value={editorJson} rows={4} disabled={busy} className="director-story-json" onChange={(event) => setEditorJson(event.target.value)} />
       </label>
@@ -447,14 +444,13 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
         onClick={() => void act(async () => {
           await prepareEdit(parseStoryPaste(editorJson));
           setEditorJson("");
-          setImportOpen(false);
         })}>Prepare script</button>
       {linesEdited && <p className="director-status-note">Save or discard scene edits before importing another script.</p>}
-    </details>
+    </fieldset>
     <label><input type="checkbox" checked={settings.alternating} disabled={busy}
       onChange={(event) => change("alternating", event.target.checked)} /> Show an interaction card before each message</label>
-    <details className="director-story-cast">
-      <summary>Cast draft · {cast.length - cast.filter(({ id }) => excluded.includes(id)).length} selected</summary>
+    <fieldset>
+      <legend>Cast draft · {cast.length - cast.filter(({ id }) => excluded.includes(id)).length} selected</legend>
       <p>Paste a cast list into the Agent and ask it to save the characters to the storytelling registry. Then refresh the cast here.</p>
       <div className="director-actions">
         <button type="button" className="button button--quiet" disabled={busy} onClick={() => void data.reload()}>Refresh cast</button>
@@ -470,7 +466,7 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
         {(!character.description || !character.iconFileId) && <small> {(character.description ? ["icon"] : character.iconFileId
           ? ["description"] : ["icon", "description"]).join(" and ")} needed</small>}
       </label>)}
-    </details>
+    </fieldset>
     {selection && <fieldset disabled={busy || revision == null}>
       <legend>Scene editor</legend>
       <label>Scene <select value={Math.min(captionLine, lines.length - 1)}
@@ -589,8 +585,8 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
           aria-describedby={renderStatus ? renderStatusId : undefined} onClick={() => void render(null)}>Render story MP4</button>
       </div>
       <p id={renderStatusId} role="status" className="director-status-note" hidden={!renderStatus}>{renderStatus}</p>
-      <details>
-        <summary>Render a time range</summary>
+      <fieldset>
+        <legend>Render a time range</legend>
         <div className="director-actions">
           <label>Start (ms) <input type="number" min={0} max={playbackMs - 500} value={rangeStart}
             onChange={(event) => setRangeStart(event.target.value)} /></label>
@@ -600,7 +596,7 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
             || range.startMs < 0 || range.endMs > playbackMs || range.endMs - range.startMs < 500}
             aria-describedby={renderBlocker ? renderStatusId : undefined} onClick={() => void render(range)}>Render time range</button>
         </div>
-      </details>
+      </fieldset>
     </>}
     {notice && <p role="status">{notice}</p>}
     {(failure || data.error != null || jobs.error != null) && <p role="alert" className="inline-error">{failure || String(data.error ?? jobs.error)}</p>}
@@ -611,13 +607,12 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
         {musicFileId !== undefined && <span>Soundtrack · {musicLabel(musicFileId)}</span>}
         {outputFileId && <>
           <a href={`/api/files/${outputFileId}/download`}>Download MP4</a>
-          <details><summary>Play video</summary><video controls preload="none" src={`/api/files/${outputFileId}/preview`} /></details>
+          <video aria-label="Play rendered story" controls preload="none" src={`/api/files/${outputFileId}/preview`} />
         </>}
         {coverFileId && <a href={`/api/files/${coverFileId}/download`}>Download cover</a>}
         {error && <span className="inline-error">{error}</span>}
       </li>)}
     </ul> : null}
-    </details>
   </>;
 }
 
@@ -789,8 +784,8 @@ function StoryPreview({ preview, musicId, orientation }: {
       <label>Position <input type="range" min={0} max={duration} value={Math.round(time)} onChange={(event) => seek(Number(event.target.value))} /></label>
       <output>{formatDirectorTime(Math.round(time))}</output>
     </div>
-    <details>
-      <summary>Cut times</summary>
+    <div className="director-operation">
+      <h4>Cut times</h4>
       <ol className="director-mark-list">
         {preview.scenes.map(({ line, startMs, caption }) => <li key={line.timestamp}>
           <button type="button" className="button button--quiet" onClick={() => seek(startMs)}>{formatDirectorTime(startMs)}</button>
@@ -798,14 +793,14 @@ function StoryPreview({ preview, musicId, orientation }: {
           {line.timestamp !== startMs && <small>Music mark · from {formatDirectorTime(line.timestamp)}</small>}
         </li>)}
       </ol>
-    </details>
-    {Boolean(preview.overlays?.length) && <details>
-      <summary>Concurrent comments · {preview.overlays?.length}</summary>
+    </div>
+    {Boolean(preview.overlays?.length) && <div className="director-operation">
+      <h4>Concurrent comments · {preview.overlays?.length}</h4>
       <ol className="director-mark-list">{preview.overlays?.map(({ timestamp, startMs, name, message }) => <li key={timestamp}>
         <button type="button" className="button button--quiet" onClick={() => seek(startMs)}>{formatDirectorTime(startMs)}</button>
         <span>{name} · {message.slice(0, 90)}</span>
       </li>)}</ol>
-    </details>}
+    </div>}
   </section>;
 }
 

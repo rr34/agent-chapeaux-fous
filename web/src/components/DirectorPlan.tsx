@@ -17,17 +17,18 @@ type OutputOption = { id: number; label: string; kind: "Video" | "Audio" | "Meta
 type Plan = { plan: { clips?: ClipDraft[]; studio?: Studio } | null; version: string };
 const empty: Studio = { orientation: "landscape", opening: "", credits: "", hook: "", trackIds: [] };
 
-export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files, exportFiles, keyboardSyncJobs, screenOcrJobs, videoActivity, syncTrackId, sources, extraction, gpu, onTracksSaved, deletedTrackId, detachedSource, sourceRevision, initialPositionMs, initialEndMs, parentSourceVersion, hasParent }: {
+export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files, exportFiles, keyboardSyncJobs, screenOcrJobs, videoActivity, syncTrackId, sources, extraction, gpu, videoReview, onTracksSaved, deletedTrackId, detachedSource, sourceRevision, initialPositionMs, initialEndMs, parentSource, parentSourceVersion, hasParent }: {
   gpuRunning: boolean; contentId: number; recordingId: number | null; tracks: DirectorTrack[]; files: TimelineFile[];
   exportFiles: TimelineFile[]; keyboardSyncJobs: KeyboardSyncJobs;
   videoActivity: VideoActivity[];
   sourceRevision: number;
+  parentSource: ReactNode;
   parentSourceVersion: string;
   hasParent: boolean;
   initialPositionMs?: number; initialEndMs?: number;
   detachedSource: { fileId: number; trackIds: number[] } | null;
   sources: TimelineSources; screenOcrJobs: ReturnType<typeof useDirectorScreenOcrJobs>;
-  syncTrackId: number | null; extraction: (runHost: HTMLDivElement | null) => ReactNode; gpu: ReactNode;
+  syncTrackId: number | null; extraction: (runHost: HTMLDivElement | null) => ReactNode; gpu: ReactNode; videoReview: ReactNode;
   onTracksSaved: () => Promise<void>; deletedTrackId: number | null;
 }) {
   const path = `/api/content-items/${contentId}/director-plan`;
@@ -119,6 +120,7 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
   return <>
     <section className="director-stage" aria-labelledby="director-recording">
       <h2 id="director-recording">1. Gather sources</h2>
+      {parentSource}
       {!data && error == null && <p role="status">Loading timeline…</p>}
       <div ref={setTimelineHost} />
     </section>
@@ -130,9 +132,16 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
       sources={sources} extraction={extraction} gpu={gpu}
       keyboardId={syncTrackId} saved={data.plan?.studio}
       onTracksSaved={onTracksSaved} onReload={() => void reload()} />}
-    <section className="director-stage director-row-body" aria-labelledby="director-use">
-      <h2 id="director-use">Use in video</h2>
+    <section className="director-stage" aria-labelledby="director-review">
+      <h2 id="director-review">5. Improvement suggestions</h2>
+      {videoReview || <p className="director-status-note">Add a transcript to generate suggestions.</p>}
+    </section>
+    <section className="director-stage director-row-body director-story" aria-labelledby="director-storytelling">
+      <h2 id="director-storytelling" tabIndex={-1}>6. Storytelling</h2>
       <DirectorStory key={contentId} contentId={contentId} files={files} recordingId={recordingId} />
+    </section>
+    <section className="director-stage director-row-body" aria-labelledby="director-short-clips">
+      <h2 id="director-short-clips">7. Generate short clips</h2>
       {recordingId != null && data && !hasParent && (Boolean(data.plan?.clips?.length) || promotionRecordingId === recordingId) &&
         <DirectorClipDrafts key={recordingId} clips={data.plan?.clips ?? []} busy={busy} onPromote={async (clipId, sequence) => {
           setBusy(true);
@@ -145,7 +154,6 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
             return content.id;
           } finally { setBusy(false); }
         }} />}
-      <h3>Recording outputs</h3>
       <div className="director-operation" ref={setShortHost} />
       <div className="object-editor-grid">
         <label>Generated output orientation

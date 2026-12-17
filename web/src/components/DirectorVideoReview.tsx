@@ -35,8 +35,7 @@ export function DirectorVideoReview({ contentId, onEditContent }: {
   onEditContent: (suggestions: ContentSuggestions) => void;
 }) {
   const path = `/api/director/content/${contentId}/review`;
-  const [open, setOpen] = useState(false);
-  const { data, error: sourceError, loading, reload } = useApi<{ transcript: string }>(open ? path : null);
+  const { data, error: sourceError, loading, reload } = useApi<{ transcript: string }>(path);
   const [review, setReview] = useState<{ transcript: string; suggestions: VideoSuggestions } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -70,12 +69,15 @@ export function DirectorVideoReview({ contentId, onEditContent }: {
     }
   }
 
-  return <details className="director-operation" onToggle={(event) => setOpen(event.currentTarget.open)}>
-    <summary>Suggest improvements</summary>
+  return <div className="director-operation">
     <div className="director-actions">
       <button type="button" className="button" disabled={busy || !transcript} onClick={() => void generate()}>
         {busy ? "Generating suggestions…" : "Generate suggestions"}
       </button>
+      {suggestions && (suggestions.title || suggestions.description) &&
+        <button type="button" className="button button--quiet" onClick={() => {
+          onEditContent({ title: suggestions.title, description: suggestions.description });
+        }}>Open content editor</button>}
       <button type="button" className="button button--quiet" disabled={!transcript} onClick={() => void copyPrompt()}>
         Copy prompt
       </button>
@@ -97,9 +99,5 @@ export function DirectorVideoReview({ contentId, onEditContent }: {
           : value}</dd></div>;
       })}
     </dl>}
-    {suggestions && (suggestions.title || suggestions.description) &&
-      <button type="button" className="button button--quiet" onClick={() => {
-        onEditContent({ title: suggestions.title, description: suggestions.description });
-      }}>Open content editor</button>}
-  </details>;
+  </div>;
 }

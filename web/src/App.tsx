@@ -3054,7 +3054,10 @@ function DirectorScreen({ contentId, startMs, endMs, sourceId }: { contentId?: s
     {currentError != null && <ErrorState error={currentError} retry={contentId ? reload : library.reload} />}
     {content && sourceId != null && sourceId !== content.primaryFileId &&
       <p className="inline-error" role="alert">The source recording changed. Search again for the passage.</p>}
-    {content?.compactClip && !showClipTools && parentSource}
+    {content?.compactClip && !showClipTools && <section className="director-stage" aria-labelledby="director-recording">
+      <h2 id="director-recording">1. Gather sources</h2>
+      {parentSource}
+    </section>}
     {(original || description.links.length > 0) && <section className="director-stage" aria-label="Source references">
       {original && <p>Parent source · {original.available ? <a href={`#director/${original.id}`}>{originalTitle}</a> : originalTitle}</p>}
       {original?.ranges && <ul>{original.ranges.map(({ startMs: start, endMs: end }) => {

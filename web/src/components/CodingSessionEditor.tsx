@@ -627,11 +627,10 @@ export function CodingSessionEditor({ content, initialPositionMs, initialEndMs, 
         </div>;
       })}
     </section>}
-    {(content.hasTranscript || tracks.some(({ kind }) => kind === "speech")) &&
-      <DirectorVideoReview contentId={contentId} onEditContent={onEditContent} />}
-    {parentSource}
     <DirectorPlan gpuRunning={gpuRunning} contentId={contentId} recordingId={attachedId} tracks={tracks} files={attachedFiles} exportFiles={exportFiles}
-      parentSourceVersion={content.parentSourceVersion} hasParent={Boolean(content.original)}
+      parentSource={parentSource} parentSourceVersion={content.parentSourceVersion} hasParent={Boolean(content.original)}
+      videoReview={(content.hasTranscript || tracks.some(({ kind }) => kind === "speech")) &&
+        <DirectorVideoReview contentId={contentId} onEditContent={onEditContent} />}
       initialPositionMs={attachedId === content.primaryFileId ? initialPositionMs : undefined}
       initialEndMs={attachedId === content.primaryFileId ? initialEndMs : undefined}
       keyboardSyncJobs={keyboardSyncJobs} screenOcrJobs={screenOcrJobs} videoActivity={videoActivity}

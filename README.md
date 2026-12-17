@@ -1686,25 +1686,25 @@ preview links from the same recording. Those links open the original
 timeline at their In and Out points. You can also paste links on their own
 lines in the Library description editor.
 
-**Suggest improvements** reviews only the video transcript. The user can
-generate coaching in Director or copy a prompt with the transcript, including
-any generated draft, for another AI. Review suggestions and preview marks
-require no changes to the Library item's saved metadata.
+**5. Improvement suggestions** follows **4. CPU analysis**. It reviews only
+the video transcript.
+The user can generate coaching in Director or copy a prompt with the transcript,
+including any generated draft, for another AI. Review suggestions and preview
+marks require no changes to the Library item's saved metadata.
 **Open content editor** shows the suggested title and description beside the
 current Library fields. Copy either suggestion, use the suggested title, or
 append the suggested description to the draft. **Save content** applies edits
 to the Library item.
 
-**Identify parent source** follows **Suggest improvements** in Manage
-Content. It lets you link a fresh upload to an existing Library video by
-searching or pasting a timed preview link. The parent is optional and can
-be changed or removed. Recording files, transcripts, and analysis stay
-with their own items.
+Under **1. Gather sources**, **Identify parent source** lets you link a
+fresh upload to an existing Library video by searching or pasting a timed
+preview link. The parent is optional and can be changed or removed.
+Recording files, transcripts, and analysis stay with their own items.
 
 ### Agent Director storytelling
 
-Open a numbered video item in **Manage content**, then choose **Storytelling**
-under **Use in video**. A Library video can have a story without a source
+Open a numbered video item in **Manage content** to see **6. Storytelling**.
+A Library video can have a story without a source
 recording. The item owns immutable script revisions. Rendering uses the saved
 revision and attaches its MP4 and PNG cover to that same Library item. Full
 renders and optional time-range renders have independent attempts. New
@@ -1737,8 +1737,8 @@ The chronology labels transcribed speech from the recording with the
 **Spoken audio** channel (`C: "spoken_audio"`). Its caption can still use
 `guitar-string-v2` to play the original audio with timed words.
 
-Under **Use in video**, **Generate and download chronology** builds a portable
-JSON document from the current sources. **Regenerate and download chronology**
+Under **6. Storytelling**, **Generate and download chronology** builds a
+portable JSON document from the current sources. **Regenerate and download chronology**
 runs the same export again, including source edits made since the last run.
 The timestamped sources in the selected recording range form the backbone.
 While capturing the keyboard, type and submit a unique marker such as
@@ -2210,7 +2210,7 @@ fills the current Library item's **Transcript** field if that field is null.
 manual corrections. A completed full pass is skipped when the same transcript
 revision is submitted again.
 
-Under **Use in video**, choose **Generate captions** or the planned
+Under **7. Generate short clips**, choose **Generate captions** or the planned
 **Livestream highlight reel**, which will use the whole current video.
 Caption styles render a ProRes 4444 MOV layer with alpha and normalized
 recording audio from the timeline's **In** and **Out** points. Place the MOV
@@ -2251,7 +2251,7 @@ normalized audio without re-encoding the ProRes stream. The worker verifies
 the video alpha and audio streams before uploading. Director records the
 analysis job, source range, and transcript revision, then links the MOV and
 matching clips to the same Library item as exports. Download attached exports
-under **Generated downloads** at the bottom of **Use in video**. Full-length
+under **Generated downloads** at the bottom of **7. Generate short clips**. Full-length
 crops and extracted audio remain in the parallel source timeline for alignment.
 
 See [RunPod worker deployment](#runpod-worker-deployment) for the publish
