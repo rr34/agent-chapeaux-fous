@@ -11,20 +11,18 @@ export function directorSourceMatches(left, right) {
 
 export function validateClipOrigin(input) {
   const { fileId, ranges } = input ?? {};
-  if (!Number.isSafeInteger(fileId) || fileId < 1 || !Array.isArray(ranges) || ranges.length < 1 || ranges.length > 2) {
-    throw invalid("Choose a recording and one or two playback ranges.");
+  if (!Number.isSafeInteger(fileId) || fileId < 1 || !Array.isArray(ranges) || ranges.length < 1 || ranges.length > 10) {
+    throw invalid("Choose a recording and up to ten playback ranges.");
   }
-  const validated = ranges.map((range, index) => {
+  const validated = ranges.map((range) => {
     const { startMs, endMs } = range ?? {};
     if (!Number.isSafeInteger(startMs) || !Number.isSafeInteger(endMs) || startMs < 0 || endMs <= startMs) {
       throw invalid("Each clip range needs a valid In and Out point.");
     }
-    if (index > 0 && startMs < ranges[index - 1].endMs) {
-      throw invalid("The payoff must start at or after the end of the hook.");
-    }
     return { startMs, endMs };
   });
-  return { fileId, ranges: validated };
+  const distinct = new Map(validated.map((range) => [`${range.startMs}:${range.endMs}`, range]));
+  return { fileId, ranges: [...distinct.values()] };
 }
 
 export function automaticTapAlignment(patterns, matches) {

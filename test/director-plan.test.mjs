@@ -35,15 +35,14 @@ test("Director keeps clip IDs unique and ranges inside the pinned source recordi
   }
 });
 
-test("clip promotion preserves separate hook and payoff ranges on the original clock", () => {
-  const hook = { startMs: 1_000, endMs: 4_000 };
-  const payoff = { startMs: 980_000, endMs: 986_000 };
-  assert.deepEqual(validateClipOrigin({ fileId: 71, ranges: [hook] }), { fileId: 71, ranges: [hook] });
-  assert.deepEqual(validateClipOrigin({ fileId: 71, ranges: [hook, payoff] }), { fileId: 71, ranges: [hook, payoff] });
-  assert.throws(() => validateClipOrigin({ fileId: 71, ranges: [payoff, hook] }), /payoff must start/);
-  assert.throws(() => validateClipOrigin({ fileId: 71, ranges: [hook, { ...payoff, startMs: 3_999 }] }), /payoff must start/);
-  assert.throws(() => validateClipOrigin({ fileId: 71, ranges: [hook, payoff, payoff] }), /one or two/);
-  assert.throws(() => validateClipOrigin({ fileId: 71, ranges: [{ ...hook, startMs: -1 }] }), /valid In and Out/);
+test("clip promotion keeps the chosen range first and accepts generic links in either time order", () => {
+  const selected = { startMs: 980_000, endMs: 986_000 };
+  const additional = { startMs: 1_000, endMs: 4_000 };
+  assert.deepEqual(validateClipOrigin({ fileId: 71, ranges: [selected] }), { fileId: 71, ranges: [selected] });
+  assert.deepEqual(validateClipOrigin({ fileId: 71, ranges: [selected, additional, selected] }),
+    { fileId: 71, ranges: [selected, additional] });
+  assert.throws(() => validateClipOrigin({ fileId: 71, ranges: Array(11).fill(selected) }), /up to ten/);
+  assert.throws(() => validateClipOrigin({ fileId: 71, ranges: [{ ...selected, startMs: -1 }] }), /valid In and Out/);
 });
 
 test("Director stores media output IDs independently of metadata track IDs", () => {

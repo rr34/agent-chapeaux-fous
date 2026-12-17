@@ -4342,20 +4342,91 @@ export class OrganizerStore {
       throw new OrganizerInputError("Library video not found.", 404);
     }
     const { title, primaryFileId, groupName, parentContentId } = item;
-    const parent = includeOriginal && parentContentId != null ? this.database.prepare(`
+    const source = includeOriginal ? this.database.prepare(`
       SELECT parent.title, parent.sequence, parent.medium, parent.primary_file_id, library_group.archived_at_utc, child.director_json
-      FROM content_items AS child JOIN content_items AS parent ON parent.content_id = child.parent_content_id
-      JOIN content_groups AS library_group ON library_group.content_group_id = parent.content_group_id
+      FROM content_items AS child LEFT JOIN content_items AS parent ON parent.content_id = child.parent_content_id
+      LEFT JOIN content_groups AS library_group ON library_group.content_group_id = parent.content_group_id
       WHERE child.content_id = ?
     `).get(id) : null;
-    const clipOrigin = parent && JSON.parse(parent.director_json ?? "null")?.clipOrigin;
+    const plan = source && JSON.parse(source.director_json ?? "null");
+    const clipOrigin = plan?.clipOrigin ?? null;
     return { id: Number(id), title, primaryFileId, groupName, sequence: item.sequence,
       hasTranscript: Boolean(item.transcript?.trim()),
-      ...(parent && { original: { id: parentContentId, title: parent.title,
-        sequence: parent.sequence == null ? null : Number(parent.sequence),
-        available: parent.medium === "video" && !parent.archived_at_utc,
-        ...(clipOrigin && { ...clipOrigin, canPreview: Number(parent.primary_file_id) === clipOrigin.fileId }) } }),
+      ...(includeOriginal && { description: item.description, compactClip: Boolean(plan?.id && clipOrigin),
+        parentSourceVersion: JSON.stringify([parentContentId, clipOrigin]) }),
+      ...(source?.title != null && { original: { id: parentContentId, title: source.title,
+        sequence: source.sequence == null ? null : Number(source.sequence),
+        available: source.medium === "video" && !source.archived_at_utc,
+        ...(clipOrigin && { ...clipOrigin, canPreview: Number(source.primary_file_id) === clipOrigin.fileId }) } }),
     };
+  }
+
+  directorParentCandidates(idValue, query) {
+    const id = identifier(idValue, "content id");
+    const conditions = ["item.content_id <> ?", "item.parent_content_id IS NULL", "item.medium = 'video'", "library_group.archived_at_utc IS NULL"];
+    const values = [id];
+    appendTermSearch(conditions, values, searchPatterns(query), ["item.title", "library_group.name", "CAST(item.sequence AS CHAR)"]);
+    return this.database.prepare(`
+      SELECT item.content_id AS id, item.title, item.sequence, library_group.name AS groupName
+      FROM content_items AS item JOIN content_groups AS library_group USING (content_group_id)
+      WHERE ${conditions.join(" AND ")} ORDER BY item.content_id DESC LIMIT 31
+    `).all(...values);
+  }
+
+  setDirectorParentSource(idValue, input) {
+    const id = identifier(idValue, "content id");
+    if (!input || !Object.hasOwn(input, "parentId")) throw new OrganizerInputError("Choose a parent source.");
+    const parentId = input.parentId === null ? null : identifier(input.parentId, "parent content id");
+    if (parentId === id) throw new OrganizerInputError("Choose a different Library video as the parent source.");
+    const clipOrigin = input.selection == null ? null : validateClipOrigin(input.selection);
+    if (clipOrigin && (parentId === null || clipOrigin.ranges.length !== 1)) {
+      throw new OrganizerInputError("Choose one range from the parent source.");
+    }
+    this.database.exec("START TRANSACTION");
+    try {
+      const rows = new Map((parentId === null ? [id] : [id, parentId].sort((left, right) => left - right))
+        .map((itemId) => [itemId, this.#directorPlanRow(itemId, true)]));
+      const child = rows.get(id);
+      const parent = rows.get(parentId);
+      const storedParentId = child.parent_content_id == null ? null : Number(child.parent_content_id);
+      const plan = JSON.parse(child.director_json ?? "null") ?? { version: 1 };
+      const current = JSON.stringify([storedParentId, plan.clipOrigin ?? null]);
+      const next = JSON.stringify([parentId, clipOrigin]);
+      const preservesLegacyRanges = storedParentId === parentId && plan.clipOrigin?.ranges.length > 1
+        && next === JSON.stringify([parentId, { ...plan.clipOrigin, ranges: plan.clipOrigin.ranges.slice(0, 1) }]);
+      if (current !== next && !preservesLegacyRanges) {
+        if (current !== input.version) throw new OrganizerInputError("The parent source changed. Reload it before saving.", 409);
+        if (parent && (parent.parent_content_id != null || this.database.prepare(
+          "SELECT content_id FROM content_items WHERE parent_content_id = ? LIMIT 1 FOR UPDATE",
+        ).get(id))) {
+          throw new OrganizerInputError("Link a child clip directly to an original Library video.", 409);
+        }
+        if (clipOrigin) {
+          if (Number(parent.primary_file_id) !== clipOrigin.fileId) {
+            throw new OrganizerInputError("The preview link does not use the parent’s current recording.", 409);
+          }
+          this.#checkClipOrigin(clipOrigin);
+        }
+        if (clipOrigin) plan.clipOrigin = clipOrigin;
+        else delete plan.clipOrigin;
+        const text = JSON.stringify(plan);
+        if (Buffer.byteLength(text) > 250_000) throw new OrganizerInputError("Director plan exceeds the saved size limit.");
+        this.database.prepare("UPDATE content_items SET parent_content_id = ?, director_json = ?, updated_at_utc = ? WHERE content_id = ?")
+          .run(parentId, text, new Date().toISOString(), id);
+        this.#activity({
+          eventType: "content.director.parent_source_saved", status: "complete",
+          name: parent ? "Parent source saved" : "Parent source removed",
+          subjectType: "content_item", subjectId: id, contentText: null,
+          payload: { previousParentId: storedParentId, parentContentId: parentId, clipOrigin },
+        });
+      }
+      const result = this.directorContent(id, { includeOriginal: true });
+      this.database.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   directorFiles(idValue) {
@@ -4480,10 +4551,11 @@ export class OrganizerStore {
     try {
       const row = this.#directorPlanRow(id, true);
       if (row.version !== input?.version) throw new OrganizerInputError("The Library video changed. Reload the Director plan.", 409);
-      const child = row.parent_content_id !== null;
       const saved = row.director_json == null ? null : JSON.parse(row.director_json);
-      const text = validateDirectorPlan({ ...input.plan, ...(saved?.studio && { studio: saved.studio }),
-        videoSources: saved?.videoSources, clipOrigin: saved?.clipOrigin }, { child });
+      const child = row.parent_content_id !== null && Boolean(saved?.id && !saved.clipOrigin && saved.source);
+      const text = validateDirectorPlan({ ...input.plan, ...(saved?.clipOrigin && saved.id && { id: saved.id }),
+        ...(saved?.studio && { studio: saved.studio }), videoSources: saved?.videoSources,
+        clipOrigin: saved?.clipOrigin }, { child });
       const source = input.plan.source;
       if (child && saved) {
         if (saved.id !== input.plan.id || (saved.source && !directorSourceMatches(saved.source, source))) {
@@ -4491,6 +4563,7 @@ export class OrganizerStore {
         }
       }
       if (input.plan.clips?.length) {
+        if (row.parent_content_id != null) throw new OrganizerInputError("Save clip drafts on the original Library video.");
         const promotedIds = new Set(this.database.prepare(`
           SELECT JSON_UNQUOTE(JSON_EXTRACT(director_json, '$.id')) AS clip_id
           FROM content_items WHERE parent_content_id = ?
@@ -4526,6 +4599,16 @@ export class OrganizerStore {
     }
   }
 
+  #checkClipOrigin({ fileId, ranges }) {
+    const file = this.database.prepare(`
+      SELECT duration_ms FROM files WHERE file_id = ? AND media_kind = 'video' AND purged_at_utc IS NULL FOR UPDATE
+    `).get(fileId);
+    if (!file) throw new OrganizerInputError("The clip’s source recording is no longer available.", 409);
+    if (file.duration_ms != null && ranges.some(({ endMs }) => endMs > Number(file.duration_ms))) {
+      throw new OrganizerInputError("The clip ranges must fit within the original recording.");
+    }
+  }
+
   promoteDirectorClip(idValue, input) {
     const id = identifier(idValue, "content id");
     const clipId = requiredText(input?.clipId, "clip ID", 80);
@@ -4551,7 +4634,11 @@ export class OrganizerStore {
       if (selection && selection.fileId !== Number(parent.primary_file_id)) {
         throw new OrganizerInputError("The original recording changed. Reopen the clip preview.", 409);
       }
-      const clipOrigin = selection ?? validateClipOrigin({ fileId: draft.source.fileId, ranges: [draft.source] });
+      const selected = selection ?? validateClipOrigin({ fileId: draft.source.fileId, ranges: [draft.source] });
+      const [range, ...additionalRanges] = selected.ranges;
+      const clipOrigin = { fileId: selected.fileId, ranges: [range] };
+      const description = additionalRanges.map(({ startMs, endMs }) =>
+        `#director/${id}?at=${startMs}&out=${endMs}&source=${selected.fileId}`).join("\n") || null;
       const title = requiredText(selection ? input.title : draft.title, "Clip title", 200);
       const clipText = JSON.stringify({ version: 1, id: clipId, clipOrigin });
       const group = this.database.prepare(`
@@ -4565,20 +4652,14 @@ export class OrganizerStore {
         sequence = optionalPositiveInteger(Number(current ?? 0) + 1, "sequence");
       }
       if (sequence === null) throw new OrganizerInputError("Choose a sequence number for this Library group.");
-      const source = this.database.prepare(`
-        SELECT duration_ms FROM files WHERE file_id = ? AND media_kind = 'video' AND purged_at_utc IS NULL FOR UPDATE
-      `).get(clipOrigin.fileId);
-      if (!source) throw new OrganizerInputError("The clip’s source recording is no longer available.", 409);
-      if (source.duration_ms != null && clipOrigin.ranges.some(({ endMs }) => endMs > Number(source.duration_ms))) {
-        throw new OrganizerInputError("The clip ranges must fit within the original recording.");
-      }
-      const durationMs = clipOrigin.ranges.reduce((total, { startMs, endMs }) => total + endMs - startMs, 0);
+      this.#checkClipOrigin(selected);
+      const durationMs = range.endMs - range.startMs;
       const now = new Date().toISOString();
       const result = this.database.prepare(`
         INSERT INTO content_items (content_group_id, sequence, content_type, title, content_host, parent_content_id,
-          director_json, created_at_utc, medium, video_duration_ms)
-        VALUES (?, ?, ?, ?, 'none', ?, ?, ?, 'video', ?)
-      `).run(parent.content_group_id, sequence, parent.content_type, title, id, clipText, now, durationMs);
+          director_json, created_at_utc, medium, video_duration_ms, description)
+        VALUES (?, ?, ?, ?, 'none', ?, ?, ?, 'video', ?, ?)
+      `).run(parent.content_group_id, sequence, parent.content_type, title, id, clipText, now, durationMs, description);
       const childId = Number(result.lastInsertRowid);
       if (draft) {
         const remaining = { ...plan, clips: plan.clips.filter(({ id: draftId }) => draftId !== clipId) };
@@ -4588,7 +4669,7 @@ export class OrganizerStore {
       const eventId = this.#activity({
         eventType: "content.director.clip_promoted", status: "complete", name: "Clip promoted to Library",
         subjectType: "content_item", subjectId: childId, contentText: title,
-        payload: { parentContentId: id, clipId, clipOrigin, sequence },
+        payload: { parentContentId: id, clipId, clipOrigin, sequence, description },
       });
       this.database.prepare("UPDATE content_items SET source_event_id = ? WHERE content_id = ?").run(eventId, childId);
       const child = this.getContent(childId);

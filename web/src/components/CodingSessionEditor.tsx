@@ -19,6 +19,7 @@ type DirectorFile = {
   sourceVideoFileId?: number;
 };
 export type DirectorContent = { id: number; title: string; groupName: string; sequence: number | null; primaryFileId: number | null; hasTranscript: boolean;
+  description: string | null; compactClip: boolean; parentSourceVersion: string;
   original?: { id: number; title: string; sequence: number | null; available: boolean;
     fileId?: number; ranges?: ClipRange[]; canPreview?: boolean } };
 const sourceLabels = {
@@ -248,7 +249,9 @@ function DirectorFileDelete({ label, master, onDelete }: { label: string; master
   </section>;
 }
 
-export function CodingSessionEditor({ content, initialPositionMs, initialEndMs }: { content: DirectorContent; initialPositionMs?: number; initialEndMs?: number }) {
+export function CodingSessionEditor({ content, initialPositionMs, initialEndMs, parentSource }: {
+  content: DirectorContent; initialPositionMs?: number; initialEndMs?: number; parentSource?: ReactNode;
+}) {
   const [uploadKind, setUploadKind] = useState<SourceUploadKind | null>(null);
   const uploadDialog = useRef<HTMLDialogElement>(null);
   const [mediaUploads, setMediaUploads] = useState<Partial<Record<MediaKind, MediaUpload>>>({});
@@ -623,7 +626,9 @@ export function CodingSessionEditor({ content, initialPositionMs, initialEndMs }
       })}
     </section>}
     {(content.hasTranscript || tracks.some(({ kind }) => kind === "speech")) && <DirectorVideoReview contentId={contentId} />}
+    {parentSource}
     <DirectorPlan gpuRunning={gpuRunning} contentId={contentId} recordingId={attachedId} tracks={tracks} files={attachedFiles} exportFiles={exportFiles}
+      parentSourceVersion={content.parentSourceVersion} hasParent={Boolean(content.original)}
       initialPositionMs={attachedId === content.primaryFileId ? initialPositionMs : undefined}
       initialEndMs={attachedId === content.primaryFileId ? initialEndMs : undefined}
       keyboardSyncJobs={keyboardSyncJobs} screenOcrJobs={screenOcrJobs} videoActivity={videoActivity}

@@ -15,7 +15,8 @@ import AuthApp from "./AuthApp";
 import { SectionFilter } from "./components/SectionFilter";
 import { SavedPromptsDialog, type SavedPrompt } from "./components/SavedPrompts";
 import { LibraryTagEditor, type LibraryTag } from "./components/LibraryTagEditor";
-import { directorRoute, formatDirectorTime, parseDirectorTime } from "./director-time";
+import { directorDescription, directorRangeHref, directorRoute, formatDirectorTime, parseDirectorTime } from "./director-time";
+import { DirectorParentSource } from "./components/DirectorParentSource";
 import { loadLibraryVideoLimits, saveLibraryVideoLimits, validLibraryVideoLimits, type LibraryVideoLength } from "./library-video-length";
 import { CodingSessionEditor, type DirectorContent } from "./components/CodingSessionEditor";
 import { Markdown } from "./components/Markdown";
@@ -2492,6 +2493,8 @@ function LibraryScreen({ selectedTag, openDirector }: { selectedTag: string; ope
             const duration = Number(entity.videoDurationMs);
             const fileId = Number(entity.primaryFileId);
             const transcript = textKey(entity, "transcript");
+            const description = textKey(entity, "description", "summary", "contentText");
+            const descriptionParts = isVideo ? directorDescription(description) : { body: description, links: [] };
             const tags = Array.isArray(entity.tags) ? entity.tags.map(String) : [];
             const badgeLinks = tags.flatMap((label) => {
               const slug = tagSlugs.get(label);
@@ -2502,7 +2505,7 @@ function LibraryScreen({ selectedTag, openDirector }: { selectedTag: string; ope
               key={entityId}
               object={objectCardData({
                 id: Number(entity.id), type: "video.content_item", label: "Library item", display: title,
-                body: textKey(entity, "description", "summary", "contentText") || null,
+                body: descriptionParts.body || null,
                 attributes: [
                   ...(readKey(entity, "sequence") != null ? [{ label: "Sequence", value: `#${String(entity.sequence)}` }] : []),
                   ...(textKey(entity, "groupName") ? [{ label: "Group", value: textKey(entity, "groupName") }] : []),
@@ -2522,7 +2525,12 @@ function LibraryScreen({ selectedTag, openDirector }: { selectedTag: string; ope
               onEdit={() => setEditingContent(entity)}
               actions={isVideo ? [{ key: "manage-content", label: "Manage content",
                 onClick: () => openDirector(Number(entity.id)) }] : undefined}
-              details={transcript ? <details className="library-transcript"><summary>Transcript</summary><p>{transcript}</p></details> : undefined}
+              details={descriptionParts.links.length || transcript ? <>
+                {descriptionParts.links.length > 0 && <ul aria-label="Source links from description">
+                  {descriptionParts.links.map(({ href, label }) => <li key={href}><a href={href}>{label}</a></li>)}
+                </ul>}
+                {transcript && <details className="library-transcript"><summary>Transcript</summary><p>{transcript}</p></details>}
+              </> : undefined}
               controls={<ObjectSelectionControls identity={genericEntityIdentity("content", entity)} subject={`library ${title}`} />}
             />;
           })}
@@ -2998,13 +3006,16 @@ function workspaceView() {
 }
 
 function DirectorScreen({ contentId, startMs, endMs, sourceId }: { contentId?: string; startMs?: number; endMs?: number; sourceId?: number }) {
-  const { data, error, loading, reload } = useApi<{ content: DirectorContent }>(
+  const { data, error, loading, reload, setData } = useApi<{ content: DirectorContent }>(
     contentId ? `/api/director/content/${contentId}` : null,
   );
   const library = useApi<{ content: Entity[] }>(contentId ? null : "/api/content-items?limit=1000");
   const content = data?.content;
   const [showClipTools, setShowClipTools] = useState(false);
   const original = content?.original;
+  const description = directorDescription(content?.description ?? "");
+  const parentSource = content && <DirectorParentSource content={content} onSaved={(updated) => setData({ content: updated })}
+    onReload={() => void reload()} />;
   const originalTitle = original ? sequencedTitle(original.title, original.sequence) : "";
   const libraryVideos = library.data?.content.filter((item) => item.medium === "video") ?? [];
   const currentError = contentId ? error : library.error;
@@ -3016,17 +3027,21 @@ function DirectorScreen({ contentId, startMs, endMs, sourceId }: { contentId?: s
     {currentError != null && <ErrorState error={currentError} retry={contentId ? reload : library.reload} />}
     {content && sourceId != null && sourceId !== content.primaryFileId &&
       <p className="inline-error" role="alert">The source recording changed. Search again for the passage.</p>}
-    {original && <section className="director-stage" aria-label="Original recording">
-      <p>Original recording · {original.available ? <a href={`#director/${original.id}`}>{originalTitle}</a> : originalTitle}</p>
-      {original.ranges && <ul>{original.ranges.map(({ startMs: start, endMs: end }, index) => {
-        const label = `${original.ranges?.length === 2 ? (index === 0 ? "Hook" : "Payoff") : "Selected range"} · ${formatDirectorTime(start)}–${formatDirectorTime(end)}`;
-        return <li key={start}>{original.available && original.canPreview
-          ? <a href={`#director/${original.id}?at=${start}&out=${end}&source=${original.fileId}`}>{label}</a> : label}</li>;
+    {content?.compactClip && !showClipTools && parentSource}
+    {(original || description.links.length > 0) && <section className="director-stage" aria-label="Source references">
+      {original && <p>Parent source · {original.available ? <a href={`#director/${original.id}`}>{originalTitle}</a> : originalTitle}</p>}
+      {original?.ranges && <ul>{original.ranges.map(({ startMs: start, endMs: end }) => {
+        const label = `Source range · ${formatDirectorTime(start)}–${formatDirectorTime(end)}`;
+        return <li key={`${start}:${end}`}>{original.available && original.canPreview && original.fileId != null
+          ? <a href={directorRangeHref(original.id, original.fileId, start, end)}>{label}</a> : label}</li>;
       })}</ul>}
-      {content?.primaryFileId != null && original.ranges && <p><a href={`/api/files/${content.primaryFileId}/download`}>Download clip recording</a></p>}
-      {original.ranges && !showClipTools && <button type="button" className="button button--quiet" onClick={() => setShowClipTools(true)}>Open clip editing tools</button>}
+      {description.links.length > 0 && <ul aria-label="Source links from description">
+        {description.links.map(({ href, label }) => <li key={href}><a href={href}>{label}</a></li>)}
+      </ul>}
+      {content?.primaryFileId != null && content.compactClip && <p><a href={`/api/files/${content.primaryFileId}/download`}>Download clip recording</a></p>}
+      {content?.compactClip && !showClipTools && <button type="button" className="button button--quiet" onClick={() => setShowClipTools(true)}>Open clip editing tools</button>}
     </section>}
-    {content && (!original?.ranges || showClipTools) && <CodingSessionEditor key={content.id} content={content}
+    {content && (!content.compactClip || showClipTools) && <CodingSessionEditor key={content.id} content={content} parentSource={parentSource}
       initialPositionMs={sourceId === content.primaryFileId ? startMs : undefined}
       initialEndMs={sourceId === content.primaryFileId ? endMs : undefined} />}
     {!contentId && library.data && <section className="coding-session-list">

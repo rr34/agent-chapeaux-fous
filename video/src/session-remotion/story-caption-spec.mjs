@@ -17,6 +17,18 @@ export const storyCaptionStyles = {
 export const storyCardMs = 800;
 export const defaultStoryPacing = { minimumCutMs: 1000, fastCps: 180, slowCps: 28, readingWpm: 200 };
 
+export function storyOverlayChannel({ C, X, caption, senderLabel }) {
+  if (caption === "livestream-chat") return C;
+  if (caption && caption !== "message") return null;
+
+  // Older chronology exports used generic Message captions for audience chat.
+  if (!caption && C === "livestream_chat") return C;
+  if (C !== "livestream_chat" && (X === "livestream_chatters" || (C === "chat" && senderLabel?.startsWith("@")))) {
+    return "livestream_chat";
+  }
+  return null;
+}
+
 export function storyAgentRevealMs(message) {
   return Math.max(350, Math.ceil((message.match(/\S+/gu)?.length ?? 0) * 1000 / 32));
 }

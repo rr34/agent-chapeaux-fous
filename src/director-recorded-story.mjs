@@ -9,7 +9,7 @@ import { speechSegmentText, speechWordsInRange } from "./director-speech.mjs";
 import { directorSyncMarker, directorSyncMarkerLabel, directorTranscriptSync } from "./director-transcript-sync.mjs";
 import { readDirectorYouTubeChat } from "./director-youtube-chat.mjs";
 import { livestreamChatChannel, spokenAudioChannel, storyDisplayNames, storyError, storyInteractionCardMs, storyPlaybackCaption, storySceneMinimumMs, validateStory } from "./director-story.mjs";
-import { storyAgentRevealMs, storySpokenHighlights } from "../video/src/session-remotion/story-caption-spec.mjs";
+import { storyAgentRevealMs, storyOverlayChannel, storySpokenHighlights } from "../video/src/session-remotion/story-caption-spec.mjs";
 
 const normalize = (name) => name.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 const agentLabels = /^(?:assistant|codex|chatgpt|claude)(?: said)?$/iu;
@@ -677,7 +677,7 @@ export function prepareStoryEdit(contentId, tracks, { script, orientation, music
     const { message: sourceText, audioRanges } = storyMessagePresentation(line, { recordedSpeech });
     const { message, highlights } = storyCaptionPresentation(line, caption);
     let speechMs = 0;
-    const concurrent = draft.concurrentChannels?.includes(line.C);
+    const concurrent = draft.concurrentChannels?.includes(storyOverlayChannel(line));
     if (recordedSpeech && !concurrent) {
       if (!source?.trackId || source.ms == null || source.endMs == null) {
         throw storyError("Keep the original timed speech evidence for each guitar string line.");

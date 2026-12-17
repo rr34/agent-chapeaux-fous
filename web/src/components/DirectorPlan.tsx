@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { DirectorClipDrafts, type ClipDraft } from "./DirectorClipDrafts";
 import { DirectorStory } from "./DirectorStory";
 import { api } from "../api";
@@ -14,14 +14,16 @@ type Studio = {
   orientation: "portrait" | "landscape"; opening: string; credits: string; hook: string; trackIds: number[]; outputFileIds?: number[];
 } & CleanupState;
 type OutputOption = { id: number; label: string; kind: "Video" | "Audio" | "Metadata"; field: "outputFileIds" | "trackIds" };
-type Plan = { plan: { clips?: ClipDraft[]; studio?: Studio } | null; version: string; promotedClip?: boolean };
+type Plan = { plan: { clips?: ClipDraft[]; studio?: Studio } | null; version: string };
 const empty: Studio = { orientation: "landscape", opening: "", credits: "", hook: "", trackIds: [] };
 
-export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files, exportFiles, keyboardSyncJobs, screenOcrJobs, videoActivity, syncTrackId, sources, extraction, gpu, onTracksSaved, deletedTrackId, detachedSource, sourceRevision, initialPositionMs, initialEndMs }: {
+export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files, exportFiles, keyboardSyncJobs, screenOcrJobs, videoActivity, syncTrackId, sources, extraction, gpu, onTracksSaved, deletedTrackId, detachedSource, sourceRevision, initialPositionMs, initialEndMs, parentSourceVersion, hasParent }: {
   gpuRunning: boolean; contentId: number; recordingId: number | null; tracks: DirectorTrack[]; files: TimelineFile[];
   exportFiles: TimelineFile[]; keyboardSyncJobs: KeyboardSyncJobs;
   videoActivity: VideoActivity[];
   sourceRevision: number;
+  parentSourceVersion: string;
+  hasParent: boolean;
   initialPositionMs?: number; initialEndMs?: number;
   detachedSource: { fileId: number; trackIds: number[] } | null;
   sources: TimelineSources; screenOcrJobs: ReturnType<typeof useDirectorScreenOcrJobs>;
@@ -43,6 +45,12 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
   const includesCaptions = recordingId != null && videoType === "captions";
   const orientationHint = useId();
   useEffect(() => { if (sourceRevision) void reload(); }, [sourceRevision, reload]);
+  const previousParentSource = useRef(parentSourceVersion);
+  useEffect(() => {
+    if (previousParentSource.current === parentSourceVersion) return;
+    previousParentSource.current = parentSourceVersion;
+    void reload();
+  }, [parentSourceVersion, reload]);
   const outputOptions = new Map<string, OutputOption>();
   for (const { fileId, title, filename, mediaKind } of files) {
     if (mediaKind !== "audio" && mediaKind !== "video") continue;
@@ -115,7 +123,7 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
       <div ref={setTimelineHost} />
     </section>
     {data && <DirectorCleanup key={recordingId} gpuRunning={gpuRunning} contentId={contentId} recordingId={recordingId}
-      initialPositionMs={initialPositionMs} initialEndMs={initialEndMs} allowPromotion={!data.promotedClip}
+      initialPositionMs={initialPositionMs} initialEndMs={initialEndMs} allowPromotion={!hasParent}
       files={files} tracks={tracks} jobList={keyboardSyncJobs} screenOcrJobs={screenOcrJobs} videoActivity={videoActivity} timelineHost={timelineHost}
       shortHost={shortHost} renderHost={renderHost} videoType={videoType} setVideoType={setVideoType}
       orientation={studio.orientation} outputFileIds={outputFileIds} settingsBusy={!loaded || busy}
@@ -125,7 +133,7 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
     <section className="director-stage director-row-body" aria-labelledby="director-use">
       <h2 id="director-use">Use in video</h2>
       <DirectorStory key={contentId} contentId={contentId} files={files} recordingId={recordingId} />
-      {recordingId != null && data && !data.promotedClip && (Boolean(data.plan?.clips?.length) || promotionRecordingId === recordingId) &&
+      {recordingId != null && data && !hasParent && (Boolean(data.plan?.clips?.length) || promotionRecordingId === recordingId) &&
         <DirectorClipDrafts key={recordingId} clips={data.plan?.clips ?? []} busy={busy} onPromote={async (clipId, sequence) => {
           setBusy(true);
           try {

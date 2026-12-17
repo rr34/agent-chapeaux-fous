@@ -72,6 +72,22 @@ test("the playback plan waits for the next nearby beat and removes concurrent co
   assert.deepEqual([comment.startMs, comment.endMs, comment.senderLabel], [0, 3600, "@guest"]);
 });
 
+test("a shared chat channel scrolls audience comments and keeps agent replies on the main timeline", () => {
+  const story = validateStory({ durationMs: 6500, concurrentChannels: ["chat", "livestream_chat", "spoken_audio"], lines: [
+    { ...line(0, "chat"), X: "codex", caption: "agent-stream", M: "The build passed." },
+    { ...line(1500, "chat"), X: "livestream_chatters", caption: "livestream-chat", senderLabel: "@live", M: "Live message" },
+    { ...line(2400, "chat"), X: "livestream_chatters", caption: "message", senderLabel: "@old", M: "Older message" },
+    { ...line(4500, "spoken_audio"), caption: "guitar-string-v2", M: "Here are the results." },
+  ] });
+  const main = mainStoryTimeline(story);
+  assert.deepEqual(story.concurrentChannels, ["chat", "livestream_chat"]);
+  assert.deepEqual(main.indexes, [0, 3]);
+  assert.deepEqual(main.lines.map(({ caption }) => caption), ["agent-stream", "guitar-string-v2"]);
+  assert.deepEqual(storyChatOverlays(story, main.indexes, [0, 1500], main.durationMs).map(({ senderLabel }) => senderLabel),
+    ["@live", "@old"]);
+  assert.deepEqual(mainStoryTimeline({ ...story, concurrentChannels: [] }).indexes, [0, 1, 2, 3]);
+});
+
 test("interaction cards follow the configured static reading rate", () => {
   const story = { alternating: true, pacing: { readingWpm: 120 } };
   assert.equal(storyInteractionCardMs(story, "message", "Codex Nate English Spoken audio"), 2500);

@@ -50,10 +50,11 @@ function AgentResponse({ message, highlights, elapsedMs, sender }) {
     if (panel) panel.scrollTop = revealing || !firstHighlight.current ? panel.scrollHeight
       : Math.max(0, firstHighlight.current.offsetTop - 45);
   }, [text, revealing, start]);
-  return <div style={{ width: "100%", maxHeight: "85%", border: "1px solid #455568", borderRadius: 22,
+  return <div style={{ position: "absolute", inset: "10% 8% auto", maxHeight: "80%", boxSizing: "border-box",
+    border: "1px solid #455568", borderRadius: 22,
     background: "#0b1423", textAlign: "left", padding: "28px 38px", display: "flex", flexDirection: "column" }}>
     <strong style={{ fontSize: 25, color: palette.teal, marginBottom: 20 }}>{sender}</strong>
-    <div ref={viewport} style={{ ...messageStyle(message), position: "relative", overflow: "hidden",
+    <div ref={viewport} style={{ ...messageStyle(message), position: "relative", overflow: "hidden", minHeight: 0,
       fontSize: 36, fontWeight: 500, lineHeight: 1.4, color: "#eef4fa" }}>
       {start != null && start < text.length ? <>
         <MarkedStoryText text={text.slice(0, start)} spans={highlights} />

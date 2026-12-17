@@ -2356,7 +2356,7 @@ const server = http.createServer(async (request, response) => {
       sendJson(response, 200, { durationMs, clips: directorClipMarkers(track, primaryFileId, durationMs, phrases) });
       return;
     }
-    const directorPlanMatch = /^\/api\/content-items\/(\d+)\/director-plan(?:\/(promote|studio))?$/u.exec(url.pathname);
+    const directorPlanMatch = /^\/api\/content-items\/(\d+)\/director-plan(?:\/(promote|studio|parent-source))?$/u.exec(url.pathname);
     if (directorPlanMatch && (directorPlanMatch[2] === "promote" ? request.method === "POST"
       : directorPlanMatch[2] === "studio" ? request.method === "PUT" : ["GET", "PUT"].includes(request.method))) {
       if (request.timev3Auth?.person.experience !== "full") {
@@ -2364,12 +2364,16 @@ const server = http.createServer(async (request, response) => {
       }
       const id = directorPlanMatch[1];
       if (request.method === "GET") {
-        sendJson(response, 200, organizer.getDirectorPlan(id));
+        sendJson(response, 200, directorPlanMatch[2] === "parent-source"
+          ? { candidates: organizer.directorParentCandidates(id, url.searchParams.get("q")) }
+          : organizer.getDirectorPlan(id));
         return;
       }
       requireRequestOrigin(request, new URL(config.publicUrl).origin);
       if (directorPlanMatch[2] === "promote") {
         sendJson(response, 200, { content: organizer.promoteDirectorClip(id, await readJson(request, 8192)) });
+      } else if (directorPlanMatch[2] === "parent-source") {
+        sendJson(response, 200, { content: organizer.setDirectorParentSource(id, await readJson(request, 8192)) });
       } else if (directorPlanMatch[2] === "studio") {
         sendJson(response, 200, organizer.saveDirectorStudio(id, await readJson(request, 256 * 1024)));
       } else {

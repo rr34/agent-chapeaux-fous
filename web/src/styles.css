@@ -1437,6 +1437,9 @@ button.director-source-status:focus-visible { outline: 2px solid var(--accent); 
 .director-story-json { display: block; width: 100%; font-family: monospace; }
 .director-story-text { display: block; width: 100%; }
 .director-story-character { display: block; padding: 4px 0; }
+.director-concurrent-channels { display: grid; gap: 0.35rem; justify-items: start; }
+.director-concurrent-channels > label { display: flex; align-items: center; gap: 0.5rem; width: fit-content; }
+.director-concurrent-channels input[type="checkbox"] { flex: none; width: auto; margin: 0; }
 .director-story-character-editor { display: grid; gap: 6px; margin-block: 12px; }
 .director-story-character-editor textarea { display: block; width: 100%; }
 .director-music-pads {
@@ -1502,4 +1505,6 @@ button.director-source-status:focus-visible { outline: 2px solid var(--accent); 
 }
 .director-story-preview strong { color: #7bebc2; }
 .director-story-preview p { margin: 0; overflow-wrap: anywhere; font-size: clamp(1rem, 2.2vw, 1.5rem); }
+.director-story-preview--agent { align-content: start; justify-items: stretch; text-align: left; }
+.director-story-preview--agent p { white-space: pre-wrap; overflow: auto; min-height: 0; }
 .director-story video { width: min(100%, 40rem); }

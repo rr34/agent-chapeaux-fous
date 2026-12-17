@@ -1,6 +1,6 @@
 import { captionMarkdown } from "../video/src/session-remotion/caption-markdown.mjs";
 import { escapeStoryMarkup, storyCaptionPresentation, storyMessagePresentation, validateStoryAudioRanges } from "../video/src/session-remotion/story-emphasis.mjs";
-import { defaultStoryPacing, hasInteractionCard, isScrollingStoryCaption, storyAgentRevealMs, storyCaptionStyles, storyCardMs, storyScrollTiming } from "../video/src/session-remotion/story-caption-spec.mjs";
+import { defaultStoryPacing, hasInteractionCard, isScrollingStoryCaption, storyAgentRevealMs, storyCaptionStyles, storyCardMs, storyOverlayChannel, storyScrollTiming } from "../video/src/session-remotion/story-caption-spec.mjs";
 import { normalizeNarrationHighlight } from "../video/src/session-remotion/narration-settings.mjs";
 import { alignTimedWordsToDisplay } from "../video/src/word-timing.mjs";
 
@@ -158,13 +158,15 @@ export function mainStoryTimeline(story) {
   const indexes = [];
   let removedMs = 0;
   for (const [index, line] of story.lines.entries()) {
-    if (concurrent.has(line.C)) {
+    if (concurrent.has(storyOverlayChannel(line))) {
       removedMs += (story.lines[index + 1]?.timestamp ?? story.durationMs) - line.timestamp;
     } else {
       indexes.push(index);
       lines.push({ ...line, timestamp: line.timestamp - removedMs });
     }
   }
+  // Saved revisions can predate the recognition of legacy livestream scenes.
+  if (!lines.length) return { lines: story.lines, indexes: story.lines.map((_line, index) => index), durationMs: story.durationMs };
   return { lines, indexes, durationMs: Math.max(500, story.durationMs - removedMs) };
 }
 
@@ -326,10 +328,13 @@ export function validateStory(input) {
   if (pacing && pacing.fastCps < pacing.slowCps) throw storyError("Set the fast text rate at least as high as the slow rate.");
   const channels = input.concurrentChannels ?? [];
   if (!Array.isArray(channels) || channels.length > 100) throw storyError("Choose up to 100 concurrent channels.");
-  const concurrentChannels = [...new Set(channels.map(key))];
-  if (concurrentChannels.length && !lines.some(({ C }) => !concurrentChannels.includes(C))) {
-    throw storyError("Leave at least one channel on the main timeline.");
+  const overlayChannels = lines.map(storyOverlayChannel);
+  const eligible = new Set(overlayChannels);
+  const concurrent = new Set(channels.map(key).filter((channel) => eligible.has(channel)));
+  if (concurrent.size && overlayChannels.every((channel) => concurrent.has(channel))) {
+    throw storyError("Leave at least one scene on the main timeline.");
   }
+  const concurrentChannels = [...concurrent];
   return { version: 1, durationMs, orientation, musicFileId, coverMs, lines, evidence: provenance,
     ...(pacing && { pacing }),
     ...(concurrentChannels.length && { concurrentChannels }),
@@ -505,7 +510,7 @@ export class DirectorStory {
       if (story.pacing) {
         const names = storyDisplayNames(references);
         const timed = extendStoryTimeline(story.lines, story.durationMs, story.lines.map((line) =>
-          story.concurrentChannels?.includes(line.C) ? 34 : storySceneMinimumMs(story, line, undefined, names(line))));
+          story.concurrentChannels?.includes(storyOverlayChannel(line)) ? 34 : storySceneMinimumMs(story, line, undefined, names(line))));
         const timestamps = new Map(story.lines.map((line, index) => [line.timestamp, timed.lines[index].timestamp]));
         const coverLine = story.lines.findLast(({ timestamp }) => timestamp <= story.coverMs);
         story.coverMs += timestamps.get(coverLine.timestamp) - coverLine.timestamp;

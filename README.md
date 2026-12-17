@@ -1678,20 +1678,24 @@ grounded pair can share one preview or carry separate links when far apart.
 One suggestion can cite multiple matching tag briefs. These matches are
 descriptive and previewing them leaves the recording's assignments intact.
 
-In the original recording's timeline, **Promote clip to Library** creates a
-draft with its own title and sequence in the same Library group. It uses the
-current In and Out points. For a split hook and payoff, open the hook preview,
-select **Include a separate payoff**, and paste the payoff preview link from
-the same recording. Both ranges belong to one numbered item. Leave the
-sequence blank in an auto-numbered group or enter an available number.
-The new item opens with links to the original recording and selected ranges.
-Recording files, transcripts, and analysis stay on the original. **Open clip
-editing tools** can be used to attach an edited recording to the new item.
+In the original recording's timeline, **Promote child clip to Library with
+sequence number** creates a draft in the same group using the current In and
+Out points. Leave the sequence blank in an auto-numbered group or enter an
+available number. **Add source links to description** accepts additional
+preview links from the same recording. Those links open the original
+timeline at their In and Out points. You can also paste links on their own
+lines in the Library description editor.
 
 **Suggest improvements** reviews only the video transcript. The user can
 generate coaching in Director or copy a prompt with the transcript, including
 any generated draft, for another AI. Review suggestions and preview marks
 require no changes to the Library item's saved metadata.
+
+**Identify parent source** follows **Suggest improvements** in Manage
+Content. It lets you link a fresh upload to an existing Library video by
+searching or pasting a timed preview link. The parent is optional and can
+be changed or removed. Recording files, transcripts, and analysis stay
+with their own items.
 
 ### Agent Director storytelling
 
@@ -1801,10 +1805,11 @@ uses an existing character alias when it recognizes the handle. Other
 handles share the **Livestream chatters** character and keep their handle
 as the sender label. These scenes use the separate **Livestream chat** channel.
 Check that channel under **Concurrent channels** to show the comments over
-the main story. Director keeps comments in script order and distributes
-untimed trailing comments through the available playback. Existing scripts
-can use **Overlay existing livestream comments** to move recognized handles
-into that channel. Terminal output uses the transcript title as its sender
+the main story. The checkboxes apply to Livestream Chat captions and
+recognized comments from older scripts. Agent Response and other caption
+styles follow the main timeline. Director keeps comments in script order and
+distributes untimed trailing comments through the available playback.
+Terminal output uses the transcript title as its sender
 label and as the terminal window title in the render. Keyboard scenes use reconstructed
 text chunks and match the active window against character names or aliases
 when possible. The script references the timed keyboard entry for animation.
@@ -1941,10 +1946,12 @@ points map the keyboard's elapsed microseconds onto the recording clock.
 Keyboard activity before the recording can have negative aligned times.
 The plan stores placement and presentation separately from the track data.
 Original plans can retain clip drafts without assigning sequence numbers.
-Promotion saves the original file ID and one or two recording-clock ranges as
-`clipOrigin` in the numbered item's Director JSON. A saved draft is removed
+Promotion saves the original file ID and one recording-clock range as
+`clipOrigin` in the numbered item's Director JSON. Additional preview links
+are editable text in the Library description. A saved draft is removed
 from the original plan in the same transaction that creates the numbered item.
-The `parent_content_id` exposes the relationship in both directions in Network.
+The `parent_content_id` stores one parent and exposes the relationship in
+both directions in Network. An item can link to a parent with or without a range.
 
 Expanded timeline lanes list the attached media's size and duration.
 **Video sources** accepts separate face and screen MP4s in

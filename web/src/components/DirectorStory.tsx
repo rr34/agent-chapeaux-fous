@@ -1,7 +1,7 @@
 import { escapeStoryMarkup, markedTextPieces, parseStoryMarkup, storyCaptionPresentation, type StoryAudioRange, type StoryHighlight } from "../../../video/src/session-remotion/story-emphasis.mjs";
-import { defaultStoryPacing, isScrollingStoryCaption, storyAgentRevealMs, storyCaptionStyles } from "../../../video/src/session-remotion/story-caption-spec.mjs";
+import { defaultStoryPacing, isScrollingStoryCaption, storyAgentRevealMs, storyCaptionStyles, storyOverlayChannel } from "../../../video/src/session-remotion/story-caption-spec.mjs";
 import { defaultNarrationHighlight } from "../../../video/src/session-remotion/narration-settings.mjs";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { copyText } from "../clipboard";
 import { useApi } from "../hooks";
@@ -148,8 +148,7 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
   const channels = new Map((data.data?.channels ?? []).filter(({ archived }) => !archived).map(({ id, name }) => [id, name]));
   if (!channels.has("livestream_chat")) channels.set("livestream_chat", "Livestream chat");
   for (const line of lines) if (!channels.has(line.C)) channels.set(line.C, line.C);
-  const isLegacyLivestream = (line: Line) => line.C !== "livestream_chat" &&
-    (line.X === "livestream_chatters" || Boolean(line.caption === "message" && line.senderLabel?.startsWith("@")));
+  const overlayChannels = [...new Set(lines.map(storyOverlayChannel).filter((id) => id != null))];
 
 
   useEffect(() => {
@@ -427,17 +426,17 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
     </fieldset>
     {lines.length > 0 && <details>
       <summary>Concurrent channels</summary>
-      <p className="director-status-note">Checked channels scroll over the main video as comments.</p>
-      {[...new Set(lines.map(({ C }) => C))].map((id) => <label key={id} className="director-story-character">
-        <input type="checkbox" checked={settings.concurrentChannels.includes(id)} disabled={busy} onChange={(event) =>
-          change("concurrentChannels", event.target.checked ? [...settings.concurrentChannels, id]
-            : settings.concurrentChannels.filter((channel) => channel !== id))} /> {channels.get(id)}
-      </label>)}
-      {lines.some(isLegacyLivestream) && <button type="button" className="button button--quiet" disabled={busy} onClick={() => {
-        changeScenes((line) => isLegacyLivestream(line)
-          ? { ...line, C: "livestream_chat", caption: "livestream-chat", textPace: undefined } : line);
-        change("concurrentChannels", [...new Set([...settings.concurrentChannels, "livestream_chat"])]);
-      }}>Overlay existing livestream comments</button>}
+      {overlayChannels.length ? <>
+        <p className="director-status-note">Check a channel to scroll its livestream comments over the main video.</p>
+        <div className="director-concurrent-channels">
+          {overlayChannels.map((id) => <label key={id}>
+            <input type="checkbox" checked={settings.concurrentChannels.includes(id)} disabled={busy} onChange={(event) =>
+              change("concurrentChannels", event.target.checked ? [...settings.concurrentChannels, id]
+                : settings.concurrentChannels.filter((channel) => channel !== id))} />
+            <span>{channels.get(id)}</span>
+          </label>)}
+        </div>
+      </> : <p className="director-status-note">Choose the Livestream Chat caption on a scene to make its channel available here.</p>}
     </details>}
     <details className="director-story-cast" open={importOpen} onToggle={(event) => setImportOpen(event.currentTarget.open)}>
       <summary>Import script</summary>
@@ -694,10 +693,18 @@ function StoryPreview({ preview, musicId, orientation }: {
     [line.timestamp, storyCaptionPresentation(line, caption)])), [preview.scenes]);
   const presentation = current && presentations.get(current.line.timestamp);
   const elapsedMs = current ? time - current.startMs - (current.cardMs ?? 0) : 0;
+  const agentStream = !showCard && current?.caption === "agent-stream";
+  const agentText = useRef<HTMLParagraphElement>(null);
   const streamText = presentation && current?.caption === "agent-stream" ? (() => {
     const chunks = presentation.message.match(/\s*\S+\s*/gu) ?? [];
     return chunks.slice(0, Math.floor(chunks.length * Math.max(0, elapsedMs) / storyAgentRevealMs(presentation.message)) + 1).join("");
   })() : presentation?.message;
+  useLayoutEffect(() => {
+    if (agentStream) {
+      const panel = agentText.current;
+      if (panel) panel.scrollTop = panel.scrollHeight;
+    }
+  }, [agentStream, streamText]);
   const activeChat = (preview.overlays ?? []).filter(({ startMs, endMs }) => startMs <= time && time < endMs);
   const loop = preview.musicLoop;
   const audioPosition = (ms: number) => {
@@ -744,16 +751,16 @@ function StoryPreview({ preview, musicId, orientation }: {
   }
 
   return <section aria-label="Story preview">
-    <div className="director-story-preview" style={{ aspectRatio: orientation === "portrait" ? "2 / 3" : "3 / 2",
+    <div className={agentStream ? "director-story-preview director-story-preview--agent" : "director-story-preview"} style={{ aspectRatio: orientation === "portrait" ? "2 / 3" : "3 / 2",
       position: "relative", overflow: "hidden", containerType: "inline-size" }}>
       {current && <>
-        <strong>{showCard ? "Interaction" : captions[current.caption]}</strong>
+        <strong>{showCard ? "Interaction" : agentStream ? current.sender.name : captions[current.caption]}</strong>
         {(showCard || current.caption === "interaction" || current.line.C === "introduction") && <span>
           {current.line.C === "introduction" ? current.sender.name : `${current.sender.name} → ${current.receiver.name} · ${current.language.name} · ${current.channel.name}`}
         </span>}
-        {!showCard && current.caption !== "interaction" && current.line.C !== "introduction" && current.line.senderLabel &&
+        {!showCard && !agentStream && current.caption !== "interaction" && current.line.C !== "introduction" && current.line.senderLabel &&
           <span>{current.sender.name}</span>}
-        {!showCard && presentation && current.caption !== "livestream-chat" && <p>{markedTextPieces(streamText ?? "", presentation.highlights)
+        {!showCard && presentation && current.caption !== "livestream-chat" && <p ref={agentStream ? agentText : undefined}>{markedTextPieces(streamText ?? "", presentation.highlights)
           .map((part, index) => part.marked ? <mark key={index}>{part.text}</mark> : part.text)}</p>}
       </>}
       {[...activeChat, ...(!showCard && current?.caption === "livestream-chat" && presentation ? [{

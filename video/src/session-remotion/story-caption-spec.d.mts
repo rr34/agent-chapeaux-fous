@@ -3,6 +3,7 @@ import type { storyMessagePresentation } from "./story-emphasis.mjs";
 export const storyCaptionStyles: Readonly<Record<string, string>>;
 export const storyCardMs: number;
 export const defaultStoryPacing: { minimumCutMs: number; fastCps: number; slowCps: number; readingWpm: number };
+export function storyOverlayChannel(line: { C: string; X: string; caption?: string; senderLabel?: string }): string | null;
 export function storyAgentRevealMs(message: string): number;
 export function isScrollingStoryCaption(caption: string | undefined): boolean;
 export function storyScrollTiming(message: string, highlights: ReturnType<typeof storyMessagePresentation>["highlights"], caption: string, width: number,

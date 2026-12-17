@@ -33,3 +33,28 @@ export function directorRoute(view: string) {
     || (endMs != null && (startMs == null || endMs <= startMs))) return null;
   return { contentId, startMs, endMs, sourceId };
 }
+
+export function directorRangeHref(contentId: number, fileId: number, startMs: number, endMs: number) {
+  return `#director/${contentId}?at=${startMs}&out=${endMs}&source=${fileId}`;
+}
+
+export function directorRangeLink(value: string) {
+  const link = value.trim();
+  const route = directorRoute(link.slice(link.indexOf("#") + 1));
+  if (!route?.contentId || route.sourceId == null || route.startMs == null || route.endMs == null) return null;
+  return { contentId: Number(route.contentId), fileId: route.sourceId, startMs: route.startMs, endMs: route.endMs };
+}
+
+export function directorDescription(value: string) {
+  const lines = value.split("\n");
+  const links = new Map<string, string>();
+  const body = lines.filter((line) => {
+    if (!/^(?:https?:\/\/\S+)?#director\//u.test(line.trim())) return true;
+    const range = directorRangeLink(line);
+    if (!range) return true;
+    links.set(directorRangeHref(range.contentId, range.fileId, range.startMs, range.endMs),
+      `Source range · ${formatDirectorTime(range.startMs)}–${formatDirectorTime(range.endMs)}`);
+    return false;
+  }).join("\n").trim();
+  return { body, links: Array.from(links, ([href, label]) => ({ href, label })) };
+}
