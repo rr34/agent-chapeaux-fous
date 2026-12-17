@@ -8,6 +8,9 @@ import type {
   ObjectSearchCandidate, PersistedObjectCandidate, SelectedObjectCandidate,
 } from "../types";
 import { descriptiveObjectMention, maximumObjectReferences } from "../object-references";
+import { objectSelectionKey } from "./ObjectSelectionContext";
+
+export const objectReferenceDragType = "application/x-agent-object-reference";
 
 const groupOrder = [
   ["Contacts", ["contacts."]],
@@ -128,6 +131,17 @@ function mentionSegments<T extends MentionSelection>(
   return segments;
 }
 
+function unmentionedSelections<T extends PersistedObjectCandidate>(segments: MentionSegment<T>[], selections: T[]) {
+  const inline = new Set(segments.flatMap(({ selection }) => selection ? [objectSelectionKey(selection)] : []));
+  return selections.filter((selection) => !inline.has(objectSelectionKey(selection)));
+}
+
+function objectReferenceName(selection: PersistedObjectCandidate) {
+  return selection.occurrenceStartsAtUtc
+    ? `${selection.mention} (${new Date(selection.occurrenceStartsAtUtc).toLocaleString()})`
+    : selection.mention;
+}
+
 export function ObjectMentionText({
   value, selections, onSelect,
 }: {
@@ -136,28 +150,78 @@ export function ObjectMentionText({
   onSelect: (selection: PersistedObjectCandidate) => void;
 }) {
   const segments = mentionSegments(value, selections);
-  return <>{segments.map((segment) => segment.selection
-    ? <button
+  const referenceButton = (selection: PersistedObjectCandidate, name: string) => (
+    <button
       type="button"
       className="mention-inline-token request-object-reference"
-      key={`${segment.selection.ref}-${segment.start}`}
-      title={`Use ${segment.selection.display} in the next request`}
-      aria-label={`Use ${segment.selection.display} in the next Agent request`}
-      onClick={() => onSelect(segment.selection!)}
+      title={`Use ${name} in the next request`}
+      aria-label={`Use ${name} in the next Agent request`}
+      onClick={() => onSelect(selection)}
     >
-      {segment.text}
+      {name}
     </button>
-    : <span key={`text-${segment.start}`}>{segment.text}</span>)}</>;
+  );
+  return <>
+    {segments.map(({ selection, start, text }) => <span key={start}>
+      {selection ? referenceButton(selection, text) : text}
+    </span>)}
+    {unmentionedSelections(segments, selections).map((selection) => (
+      <span key={objectSelectionKey(selection)}> {referenceButton(selection, objectReferenceName(selection))}</span>
+    ))}
+  </>;
+}
+
+export function UnmentionedObjectReferences<T extends PersistedObjectCandidate>({
+  value, selections, onSelect,
+}: {
+  value: string;
+  selections: T[];
+  onSelect: (selection: T) => void;
+}) {
+  const attached = unmentionedSelections(mentionSegments(value, selections), selections);
+  if (!attached.length) return null;
+
+  return <ul className="attached-object-references" aria-label="Attached objects">
+    {attached.map((selection) => {
+      const key = objectSelectionKey(selection);
+      const name = objectReferenceName(selection);
+      return <li key={key}><button
+        className="mention-inline-token request-object-reference"
+        type="button"
+        draggable
+        title="Drag into the request or click to insert at the cursor"
+        aria-label={`Insert ${name} at the cursor`}
+        onClick={() => onSelect(selection)}
+        onDragStart={(event) => {
+          event.dataTransfer.setData(objectReferenceDragType, key);
+          event.dataTransfer.effectAllowed = "copy";
+        }}
+      >{name}</button></li>;
+    })}
+  </ul>;
+}
+
+export function removeObjectMentions(
+  value: string, selections: SelectedObjectCandidate[], keys?: Set<string>,
+) {
+  const segments = mentionSegments(value, selections);
+  const keep = ({ selection }: MentionSegment<SelectedObjectCandidate>) =>
+    !selection || (keys !== undefined && !keys.has(objectSelectionKey(selection)));
+  const retained = segments.filter(keep);
+  if (retained.length === segments.length) return value;
+  return retained.map(({ text }) => text).join("")
+    .replace(/ {2,}/gu, " ").trimStart();
 }
 
 export function ObjectMentionInput({
-  value, onChange, selections, onSelectionsChange, onSelectionChange, textareaRef,
+  value, onChange, selections, onSelectionsChange, onSelectionChange, onObjectDrop, textareaRef,
 }: {
   value: string;
   onChange: (value: string) => void;
   selections: SelectedObjectCandidate[];
   onSelectionsChange: (selections: SelectedObjectCandidate[]) => void;
   onSelectionChange: (selection: { start: number; end: number }) => void;
+  onObjectDrop: (key: string) => void;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
 }) {
   const [activeMention, setActiveMention] = useState<ActiveMention | null>(null);
@@ -270,20 +334,21 @@ export function ObjectMentionInput({
   const choose = (candidate: ObjectTitle) => {
     if (!activeMention) return;
     const selected = submissionCandidate(candidate);
-    if (!selections.some(({ ref }) => ref === selected.ref) && selections.length >= maximumObjectReferences) {
+    const existing = selections.find((selection) => objectSelectionKey(selection) === selected.ref);
+    if (!existing && selections.length >= maximumObjectReferences) {
       setError(`A request can reference up to ${maximumObjectReferences} objects.`);
       return;
     }
     setError(null);
+    const reference = existing?.selectionOrigin === "card" ? existing : selected;
     const suffix = value.slice(activeMention.end);
     const spacer = suffix.startsWith(" ") ? "" : " ";
-    const next = value.slice(0, activeMention.start) + selected.mention + spacer + suffix;
-    const cursor = activeMention.start + selected.mention.length + spacer.length;
+    const next = value.slice(0, activeMention.start) + reference.mention + spacer + suffix;
+    const cursor = activeMention.start + reference.mention.length + spacer.length;
     onChange(next);
-    const existing = selections.find(({ ref }) => ref === selected.ref);
     onSelectionsChange([
-      ...selections.filter(({ ref }) => ref !== selected.ref),
-      existing?.selectionOrigin === "card" ? existing : selected,
+      ...selections.filter((selection) => objectSelectionKey(selection) !== selected.ref),
+      reference,
     ]);
     setActiveMention(null);
     setActiveRef(null);
@@ -346,7 +411,19 @@ export function ObjectMentionInput({
   };
 
   return <div className="mention-composer">
-    <div className="mention-input-shell">
+    <div className="mention-input-shell"
+      onDragOver={(event) => {
+        if (!event.dataTransfer.types.includes(objectReferenceDragType)) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+      }}
+      onDrop={(event) => {
+        const key = event.dataTransfer.getData(objectReferenceDragType);
+        if (!key) return;
+        event.preventDefault();
+        onObjectDrop(key);
+      }}
+    >
       <div className="mention-highlight-layer" aria-label="Selected object references">
         <div className="mention-highlight-content" style={{ transform: `translate(${-scroll.left}px, ${-scroll.top}px)` }}>
           {highlightedSegments.map((segment) => segment.selection
@@ -399,7 +476,9 @@ export function ObjectMentionInput({
       <strong>{popover.selection.display}</strong>
       <span>{popover.selection.label}</span>
       {popover.selection.detail && <small>{popover.selection.detail}</small>}
-      <small>Delete the highlighted text to remove this reference.</small>
+      <small>{popover.selection.selectionOrigin === "card"
+        ? "This object is attached to the request."
+        : "Delete the highlighted text to remove this reference."}</small>
     </div>}
     {open && <div className="mention-picker" id="object-mention-listbox" role="listbox" aria-label="Objects">
       {!activeMention.query.trim() && <p className="mention-picker-state">Type after @ to find an object.</p>}

@@ -63,7 +63,7 @@ export function ObjectSelectionControls({ identity, subject }: {
   </span>;
 }
 
-export function exchangeIdentity(request: RequestRecord) {
+export function exchangeIdentity(request: Pick<RequestRecord, "requestId"> & Partial<Pick<RequestRecord, "request">>) {
   const display = `Exchange ${request.requestId.slice(0, 8)}`;
   const detail = [
     `Exchange: ${concise(request.request || "Agent conversation")}`,

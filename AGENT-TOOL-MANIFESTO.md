@@ -448,10 +448,11 @@ domain-owned augmentation does not materialize correspondence participants in
 the general edge index.
 
 While the user composes a request, every canonical object card exposes the same
-selection checkbox, and the persistent Agent composer shows the bounded total
-selected for the next request. The checked source cards remain the sole object
-visualization while selection is in progress; the composer does not duplicate
-them. The client submits each selection's matching domain type, owning source,
+selection checkbox. The persistent Agent composer shows the selection count and
+named `@` references for attached objects outside the draft text. The user can
+click a reference or drag it into the editor to insert it at the current cursor.
+The submitted request body highlights all attached objects by name. The client
+submits each selection's matching domain type, owning source,
 provider ID, stable reference, and display name as bounded request metadata,
 and the server validates every exact tuple before accepting the request. The
 optional draft-only `@` picker uses the same selection metadata while also

@@ -5,7 +5,9 @@ import { CalendarGrid, DailyPaper, DayTimeline } from "./components/DailyPaper";
 import { MilestoneTimer } from "./components/MilestoneTimer";
 import { Empty, ErrorState, Loading } from "./components/State";
 import { RoutineScreen } from "./components/RoutineCalendar";
-import { ObjectMentionInput, ObjectMentionText } from "./components/ObjectMentionInput";
+import {
+  ObjectMentionInput, ObjectMentionText, removeObjectMentions, UnmentionedObjectReferences,
+} from "./components/ObjectMentionInput";
 import { CalendarEventEditor, ContactEditor, JournalEntryEditor, JournalTrackerEditor, LibraryContentEditor, PhysicalItemEditor, TodoEditor, TodoItem } from "./components/EditableItems";
 import { TrackerSchedule } from "./components/TrackerSchedule";
 import { AccountScreen, CorrespondenceScreen, MusicScreen, useWebMusicPlayer } from "./components/AdditionalScreens";
@@ -1173,6 +1175,7 @@ function AgentComposer({
         submittedAtMs,
         attachedObjectCount: selections.length,
         selectedObjectCandidates,
+        referencedRequestIds,
         progress: {
           label: "Queued",
           startedAtMs: submittedAtMs,
@@ -1200,12 +1203,27 @@ function AgentComposer({
             : "Record a voice request";
 
   const clearObjectSelections = () => {
-    const mentions = selections.filter(({ selectionOrigin }) => selectionOrigin === "mention").map(({ mention }) => mention);
-    if (mentions.length) {
-      setText(mentions.reduce((current, mention) => current.replaceAll(mention, ""), text).replace(/ {2,}/gu, " ").trimStart());
-    }
+    setText(removeObjectMentions(text, selections));
     setSelections([]);
     clearSelectionNotice();
+  };
+
+  const insertAttachedMention = (selection: SelectedObjectCandidate) => {
+    const field = textArea.current;
+    if (!field) return;
+    const inserted = insertObjectMentions(text, [selection.mention], {
+      start: field.selectionStart, end: field.selectionEnd,
+    });
+    setText(inserted.value);
+    setSelections(selections.filter(({ mention, selectionOrigin }) =>
+      selectionOrigin === "card" || inserted.value.includes(mention),
+    ));
+    clearSelectionNotice();
+    window.requestAnimationFrame(() => {
+      field.focus();
+      field.setSelectionRange(inserted.cursor, inserted.cursor);
+      onSelectionChange({ start: inserted.cursor, end: inserted.cursor });
+    });
   };
 
   const chooseAttachments = (files: FileList | null) => {
@@ -1272,7 +1290,10 @@ function AgentComposer({
     {conversationResetMessage && <div className="composer-feedback" role="status">{conversationResetMessage}</div>}
     {submitError && <ErrorState error={submitError} dismiss={() => setSubmitError(null)} />}
     {selections.length > 0 && <div className="composer-selection-summary">
-      <span role="status">{selectedObjectSummary(selections)}</span>
+      <div>
+        <span role="status">{selectedObjectSummary(selections)}</span>
+        <UnmentionedObjectReferences value={text} selections={selections} onSelect={insertAttachedMention} />
+      </div>
       <button className="button button--quiet" type="button" onClick={clearObjectSelections}>Clear</button>
     </div>}
     {!isRecording && confirmingConversationReset && <section className="composer-conversation-reset-confirmation" role="alertdialog" aria-labelledby="conversation-reset-title" aria-describedby="conversation-reset-detail">
@@ -1342,6 +1363,10 @@ function AgentComposer({
         selections={selections}
         onSelectionsChange={setSelections}
         onSelectionChange={onSelectionChange}
+        onObjectDrop={(key) => {
+          const selection = selections.find((candidate) => objectSelectionKey(candidate) === key);
+          if (selection) insertAttachedMention(selection);
+        }}
         textareaRef={textArea}
       />}
       <div className="voice-recorder">
@@ -1531,17 +1556,25 @@ function AgentScreen({
     <SectionFilter query={filterQuery} onChange={setFilterQuery} onSearch={searchRequests} searching={loading || searchLoading} count={visibleRequests.length} noun="exchange" />
     <section className="conversation">
       {(loading || searchLoading) && <Loading label="Loading requests" />}{(serverQuery ? searchError : error) ? <ErrorState error={(serverQuery ? searchError : error)!} retry={serverQuery ? reloadSearch : reload} /> : null}
-      {visibleRequests.length ? [...visibleRequests].reverse().map((request) => <article className="request-card" key={request.requestId}>
-        <div className="request-question"><span>You</span><p><ObjectMentionText value={request.request} selections={request.selectedObjectCandidates || []} onSelect={onReuseObjectMention} /></p></div>
-        {request.turnBriefApproval?.approvalId && <div className="turn-brief">
-          <p className="eyebrow">Turn brief</p><strong>{request.turnBriefApproval.objective || request.turnBriefApproval.summary}</strong><p>{request.turnBriefApproval.summary}</p>
-          <div><button className="button" onClick={() => void decide(request, "continue")}>Continue</button><button className="button button--quiet" onClick={() => void decide(request, "cancel")}>Cancel</button></div>
-        </div>}
-        {request.response && <div className="request-response"><span>Time v3 Agent</span><Markdown className="request-response-markdown" source={request.response} copyableFragments />{request.smsDraft && <div className="sms-draft-actions"><button className="button button--quiet" onClick={() => void navigator.clipboard.writeText(request.smsDraft!.body)}>Copy SMS</button><a className="button" href={`sms:${encodeURIComponent(request.smsDraft.address)}?body=${encodeURIComponent(request.smsDraft.body)}`}>Open SMS app</a><small>Prepared for {request.smsDraft.contact_name}; not sent.</small></div>}</div>}
-        {request.error && <p className="inline-error">{request.error}</p>}
-        <RequestInteractionMetrics request={request} />
-        <footer><span className={`status-dot status-${request.status}`} />{request.status.replaceAll("_", " ")}<CopyRequestIdButton requestId={request.requestId} label={request.requestId.slice(0, 8)} className="trace-button request-id-button" /><button className="trace-button" type="button" onClick={() => onShowTrace(request.requestId)}>Show trace</button>{["complete", "error"].includes(request.status) && <ObjectSelectionControls identity={exchangeIdentity(request)} subject={`exchange ${request.requestId.slice(0, 8)}`} />}</footer>
-      </article>) : !loading && <Empty>{filterQuery.trim() ? "No exchanges match the filter." : "No requests yet. Start with what is on your mind."}</Empty>}
+      {visibleRequests.length ? [...visibleRequests].reverse().map((request) => {
+        const references = [
+          ...(request.selectedObjectCandidates ?? []),
+          ...(request.referencedRequestIds ?? []).map((requestId) => exchangeIdentity({ requestId })),
+        ];
+        return <article className="request-card" key={request.requestId}>
+          <div className="request-question"><span>You</span>
+            <p><ObjectMentionText value={request.request} selections={references} onSelect={onReuseObjectMention} /></p>
+          </div>
+          {request.turnBriefApproval?.approvalId && <div className="turn-brief">
+            <p className="eyebrow">Turn brief</p><strong>{request.turnBriefApproval.objective || request.turnBriefApproval.summary}</strong><p>{request.turnBriefApproval.summary}</p>
+            <div><button className="button" onClick={() => void decide(request, "continue")}>Continue</button><button className="button button--quiet" onClick={() => void decide(request, "cancel")}>Cancel</button></div>
+          </div>}
+          {request.response && <div className="request-response"><span>Time v3 Agent</span><Markdown className="request-response-markdown" source={request.response} copyableFragments />{request.smsDraft && <div className="sms-draft-actions"><button className="button button--quiet" onClick={() => void navigator.clipboard.writeText(request.smsDraft!.body)}>Copy SMS</button><a className="button" href={`sms:${encodeURIComponent(request.smsDraft.address)}?body=${encodeURIComponent(request.smsDraft.body)}`}>Open SMS app</a><small>Prepared for {request.smsDraft.contact_name}; not sent.</small></div>}</div>}
+          {request.error && <p className="inline-error">{request.error}</p>}
+          <RequestInteractionMetrics request={request} />
+          <footer><span className={`status-dot status-${request.status}`} />{request.status.replaceAll("_", " ")}<CopyRequestIdButton requestId={request.requestId} label={request.requestId.slice(0, 8)} className="trace-button request-id-button" /><button className="trace-button" type="button" onClick={() => onShowTrace(request.requestId)}>Show trace</button>{["complete", "error"].includes(request.status) && <ObjectSelectionControls identity={exchangeIdentity(request)} subject={`exchange ${request.requestId.slice(0, 8)}`} />}</footer>
+        </article>;
+      }) : !loading && <Empty>{filterQuery.trim() ? "No exchanges match the filter." : "No requests yet. Start with what is on your mind."}</Empty>}
     </section>
   </>;
 }
@@ -2998,13 +3031,8 @@ function Workspace() {
   const changeObjectSelections = (identities: SelectedObjectCandidate[], selected: boolean) => {
     const identityKeys = new Set(identities.map(objectSelectionKey));
     if (!selected) {
-      const removedMentions = agentObjectSelections
-        .filter((candidate) => identityKeys.has(objectSelectionKey(candidate)) && candidate.selectionOrigin === "mention")
-        .map(({ mention }) => mention);
       setAgentObjectSelections((current) => current.filter((candidate) => !identityKeys.has(objectSelectionKey(candidate))));
-      if (removedMentions.length) {
-        setAgentDraft((current) => removedMentions.reduce((draft, mention) => draft.replaceAll(mention, ""), current).replace(/ {2,}/gu, " ").trimStart());
-      }
+      setAgentDraft((current) => removeObjectMentions(current, agentObjectSelections, identityKeys));
       setAgentSelectionNotice(null);
       return;
     }
@@ -3027,7 +3055,7 @@ function Workspace() {
   const reuseObjectMention = (selection: PersistedObjectCandidate) => {
     const selectionKey = objectSelectionKey(selection);
     const existingSelection = agentObjectSelections.find((candidate) => objectSelectionKey(candidate) === selectionKey);
-    const existingMentionStart = agentDraft.indexOf(selection.mention);
+    const existingMentionStart = agentDraft.indexOf((existingSelection ?? selection).mention);
     if (!existingSelection && agentObjectSelections.length >= maximumObjectReferences) {
       setAgentSelectionNotice(`A request can reference at most ${maximumObjectReferences} objects. Nothing was selected or truncated.`);
       return;
@@ -3041,13 +3069,13 @@ function Workspace() {
       ? selection.mention.slice(labelStart + 3, labelEnd)
       : "Object";
     const stagedSelection: SelectedObjectCandidate = {
-      ...selection,
-      label,
-      selectionOrigin: "mention",
+      ...(existingSelection ?? selection),
+      label: existingSelection?.label ?? label,
+      selectionOrigin: existingSelection?.selectionOrigin ?? "mention",
     };
     let cursor = existingMentionStart < 0 ? null : existingMentionStart + selection.mention.length;
     if (existingMentionStart < 0) {
-      const inserted = insertObjectMentions(agentDraft, [selection.mention], agentComposerSelection);
+      const inserted = insertObjectMentions(agentDraft, [stagedSelection.mention], agentComposerSelection);
       setAgentDraft(inserted.value);
       cursor = inserted.cursor;
     }

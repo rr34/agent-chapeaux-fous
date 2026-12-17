@@ -768,10 +768,12 @@ request metadata; orientation and execution then receive the source-referenced
 request and response even when that exchange is outside ordinary recent history.
 
 Every first-class object card exposes the same selection checkbox. Checked
-cards stage a bounded batch for the next Agent request, and the persistent
-composer shows only the selected count while the source cards remain the sole
-object visualization. The optional `@` picker can also search native objects in
-fixed domain groups and insert an inline mention. The picker preloads a bounded
+cards stage a bounded batch for the next Agent request. The composer shows the
+selection count and names any attached objects outside the draft text. In a
+submitted request, their highlighted `@` names appear in the request body.
+In the composer, click a reference or drag it into the editor
+to insert it at the current cursor. The optional `@` picker can also search
+native objects in fixed domain groups and insert an inline mention. The picker preloads a bounded
 list of recent display titles and exact identities into browser memory. It
 matches any part of a title locally. When the list is incomplete, a 200 ms
 pause triggers a single-query title lookup across the same eligible objects.

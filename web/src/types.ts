@@ -207,6 +207,7 @@ export interface PersistedObjectCandidate {
   ref: string;
   display: string;
   occurrenceStartsAtUtc?: string;
+  referencedRequestId?: string;
 }
 
 export interface NetworkObject {
@@ -253,6 +254,7 @@ export interface RequestRecord {
   submittedAtMs?: number;
   elapsedMs?: number | null;
   attachedObjectCount?: number;
+  referencedRequestIds?: string[];
   selectedObjectCandidates?: PersistedObjectCandidate[];
   progress?: RequestProgress | null;
   usage?: RequestUsage | null;

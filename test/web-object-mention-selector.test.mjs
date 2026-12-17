@@ -57,18 +57,21 @@ test("selected identities render as inline objects with hover details", () => {
   assert.match(references, /maximumObjectReferences = 500/);
 });
 
-test("submitted request text retains exact selected-object formatting", () => {
-  assert.match(app, /ObjectMentionText value=\{request\.request\} selections=\{request\.selectedObjectCandidates \|\| \[\]\} onSelect=\{onReuseObjectMention\}/);
+test("the submitted request highlights all attached object names in its body", () => {
+  assert.match(app, /<p><ObjectMentionText value=\{request\.request\} selections=\{references\} onSelect=\{onReuseObjectMention\} \/><\/p>/);
+  assert.doesNotMatch(app, /UnmentionedObjectReferences value=\{request\.request\}/);
+  assert.match(app, /\.\.\.\(request\.referencedRequestIds \?\? \[\]\)\.map\(\(requestId\) => exchangeIdentity\(\{ requestId \}\)\)/);
   assert.match(app, /selectedObjectCandidates,/);
   assert.match(picker, /className="mention-inline-token request-object-reference"/);
   assert.match(picker, /type="button"/);
-  assert.match(picker, /onClick=\{\(\) => onSelect\(segment\.selection!\)\}/);
+  assert.match(picker, /onClick=\{\(\) => onSelect\(selection\)\}/);
+  assert.match(picker, /unmentionedSelections\(segments, selections\)\.map/);
 });
 
 test("clicking a submitted object mention stages it in the next request", () => {
   assert.match(app, /const reuseObjectMention = \(selection: PersistedObjectCandidate\) =>/);
-  assert.match(app, /insertObjectMentions\(agentDraft, \[selection\.mention\], agentComposerSelection\)/);
-  assert.match(app, /selectionOrigin: "mention"/);
+  assert.match(app, /insertObjectMentions\(agentDraft, \[stagedSelection\.mention\], agentComposerSelection\)/);
+  assert.match(app, /selectionOrigin: existingSelection\?\.selectionOrigin \?\? "mention"/);
   assert.match(app, /current\.filter\(\(candidate\) => objectSelectionKey\(candidate\) !== selectionKey\)/);
   assert.match(app, /is already in the next request/);
   assert.match(app, /onReuseObjectMention=\{reuseObjectMention\}/);

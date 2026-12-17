@@ -865,11 +865,10 @@ export class Ledger {
         ...(occurrenceStartsAtUtc ? { occurrenceStartsAtUtc } : {}),
       }))
       : [];
-    const attachedObjectCount = selectedObjectCandidates.length + (
-      Array.isArray(request.payload?.referencedRequestIds)
-        ? new Set(request.payload.referencedRequestIds).size
-        : 0
-    );
+    const referencedRequestIds = Array.isArray(request.payload?.referencedRequestIds)
+      ? [...new Set(request.payload.referencedRequestIds)]
+      : [];
+    const attachedObjectCount = selectedObjectCandidates.length + referencedRequestIds.length;
     const status = terminal?.status || (events.some((event) => ["request.processing", "agent.turn.start", "voice.transcription.start"].includes(event.type)) ? "processing" : "queued");
     const requestKind = request.payload?.requestKind ?? null;
     const sourceFile = !includeAttachment || request.primaryFileId == null
@@ -905,6 +904,7 @@ export class Ledger {
       usage,
       attachedObjectCount,
       ...(selectedObjectCandidates.length ? { selectedObjectCandidates } : {}),
+      ...(referencedRequestIds.length ? { referencedRequestIds } : {}),
       ...(includeSteps ? { steps: workflowSteps(events) } : {}),
       ...(includeObjectActivity ? { objectActivity: interactionObjectActivity(events) } : {}),
       eventCount: events.length,

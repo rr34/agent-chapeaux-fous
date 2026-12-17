@@ -294,7 +294,13 @@ textarea { resize: vertical; }
 .app-shell:has(.network-backdrop) > .composer { z-index: 41; }
 .composer-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 9px; }
 .composer-selection-summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 9px; padding: 8px 10px; border: 1px solid var(--theme-border); border-radius: 9px; color: var(--olive-dark); background: var(--olive-soft); font-size: 12px; }
-.composer-selection-summary .button { min-height: 30px; padding: 4px 9px; font-size: 11px; }
+.composer-selection-summary > div { min-width: 0; }
+.composer-selection-summary > .button { flex: 0 0 auto; min-height: 30px; margin-inline-start: auto; padding: 4px 9px; font-size: 11px; }
+.attached-object-references { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; margin: 0; padding: 3px; list-style: none; }
+.attached-object-references > li { max-width: 100%; }
+.attached-object-references .request-object-reference { padding: 2px 5px; overflow-wrap: anywhere; }
+.composer-selection-summary .attached-object-references { max-height: 132px; overflow: auto; }
+.composer-selection-summary .request-object-reference[draggable="true"] { cursor: grab; }
 .composer-run-limits { display: flex; align-items: center; gap: 9px; min-width: 0; }
 .composer-toolbar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: 0 0 auto; }
 .run-limits-button { min-height: 32px; padding: 5px 10px; font-size: 12px; }
