@@ -3596,7 +3596,7 @@ export class OrganizerStore {
     }
   }
 
-  listContent({ groupId = null, status = null, query = null, tag = null, minVideoMs = null, maxVideoMs = null,
+  listContent({ groupId = null, status = null, medium = null, query = null, tag = null, minVideoMs = null, maxVideoMs = null,
     unknownVideoLength = false, limit = 1000 } = {}) {
     const conditions = ["content_group.archived_at_utc IS NULL"];
     const values = [];
@@ -3607,6 +3607,10 @@ export class OrganizerStore {
     if (status != null && status !== "") {
       conditions.push("content.content_status = ?");
       values.push(enumValue(status, contentStatuses, "status", "draft"));
+    }
+    if (medium != null && medium !== "") {
+      conditions.push("content.medium = ?");
+      values.push(enumValue(medium, contentMedia, "medium", "unknown"));
     }
     if (tag) {
       conditions.push(`EXISTS (SELECT 1 FROM content_items_tags_join AS link JOIN content_tags AS tag USING (tag_id)

@@ -2307,6 +2307,7 @@ function LibraryScreen({ selectedTag, openDirector }: { selectedTag: string; ope
   const [serverQuery, setServerQuery] = useState("");
   const [selectedGroupId, setSelectedGroupId] = useState("all");
   const [videoLength, setVideoLength] = useState<LibraryVideoLength>("all");
+  const [videoStatus, setVideoStatus] = useState("");
   const [videoLimits, setVideoLimits] = useState(loadLibraryVideoLimits);
   const [mediumStarts, setMediumStarts] = useState(() => formatDirectorTime(videoLimits.mediumStartsMs));
   const [longStarts, setLongStarts] = useState(() => formatDirectorTime(videoLimits.longStartsMs));
@@ -2317,10 +2318,14 @@ function LibraryScreen({ selectedTag, openDirector }: { selectedTag: string; ope
   const [editingContent, setEditingContent] = useState<Entity | null>(null);
   const [editingGroup, setEditingGroup] = useState<EditableGroup | null>(null);
   const [sequenceError, setSequenceError] = useState("");
-  const filteringLibrary = selectedTag !== "" || videoLength !== "all";
+  const filteringLibrary = selectedTag !== "" || videoLength !== "all" || videoStatus !== "";
   const contentParameters = new URLSearchParams({ limit: serverQuery || filteringLibrary ? "5000" : "1000" });
   if (serverQuery) contentParameters.set("q", serverQuery);
   if (selectedTag) contentParameters.set("tag", selectedTag);
+  if (videoStatus) {
+    contentParameters.set("medium", "video");
+    contentParameters.set("status", videoStatus);
+  }
   if (videoLength === "short" || videoLength === "medium") {
     contentParameters.set("maxVideoMs", String(videoLength === "short" ? videoLimits.mediumStartsMs : videoLimits.longStartsMs));
   }
@@ -2333,7 +2338,9 @@ function LibraryScreen({ selectedTag, openDirector }: { selectedTag: string; ope
   const tagOptions = tagData?.tags ?? [];
   const tagSlugs = new Map(tagOptions.map(({ label, slug }) => [label, slug]));
   const { data: groupData, error: groupError, loading: groupsLoading, reload: reloadGroups } = useApi<{ groups: Entity[] }>("/api/content-groups");
-  const content = data?.content || [];
+  const content = (data?.content || []).filter((item) =>
+    !videoStatus || (item.medium === "video" && textKey(item, "contentStatus", "status") === videoStatus),
+  );
   const libraryGroupCounts = new Map<string, number>();
   for (const item of content) {
     const groupId = String(readKey(item, "groupId") ?? "");
@@ -2453,11 +2460,22 @@ function LibraryScreen({ selectedTag, openDirector }: { selectedTag: string; ope
       </div>
     </>} />
     <SectionFilter query={filterQuery} onChange={setFilterQuery} onSearch={searchLibrary} searching={loading} count={visibleContent.length} noun="item"
-      controls={<div className="library-tag-controls">
+      controls={<div className="library-filter-controls">
         <label className="section-filter-field">Tag<select aria-label="Tag" value={selectedTag} onChange={(event) => { location.hash = libraryTagHref(event.target.value); }}>
           <option value="">All tags</option>
           {selectedTag && !tagOptions.some(({ slug }) => slug === selectedTag) && <option value={selectedTag}>{selectedTag}</option>}
           {tagOptions.map(({ slug, label }) => <option key={slug} value={slug}>{label}</option>)}
+        </select></label>
+        <label className="section-filter-field">Video length<select value={videoLength} onChange={(event) => setVideoLength(event.target.value as LibraryVideoLength)}>
+          <option value="all">All lengths</option>
+          <option value="short">Short · under {formatDirectorTime(videoLimits.mediumStartsMs)}</option>
+          <option value="medium">Medium · {formatDirectorTime(videoLimits.mediumStartsMs)} to under {formatDirectorTime(videoLimits.longStartsMs)}</option>
+          <option value="long">Long · {formatDirectorTime(videoLimits.longStartsMs)} and up</option>
+          <option value="unknown">Unknown video length</option>
+        </select></label>
+        <label className="section-filter-field">Video status<select value={videoStatus} onChange={(event) => setVideoStatus(event.target.value)}>
+          <option value="">All statuses</option>
+          {libraryContentStatusLabels.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select></label>
         <div className="library-tag-actions">
           <button className="button button--quiet" type="button" onClick={() => setTagEditor("add")}>Add tag</button>
@@ -2467,24 +2485,15 @@ function LibraryScreen({ selectedTag, openDirector }: { selectedTag: string; ope
       </div>} />
     {tagEditor && <LibraryTagEditor mode={tagEditor} tags={tagOptions} selectedTag={selectedTag}
       onTagsChanged={async () => { await Promise.all([reloadTags(), reload()]); }} onClose={() => setTagEditor(null)} />}
-    <div className="director-actions">
-      <label>Video length<select aria-label="Video length" value={videoLength} onChange={(event) => setVideoLength(event.target.value as LibraryVideoLength)}>
-        <option value="all">All lengths</option>
-        <option value="short">Short · under {formatDirectorTime(videoLimits.mediumStartsMs)}</option>
-        <option value="medium">Medium · {formatDirectorTime(videoLimits.mediumStartsMs)} to under {formatDirectorTime(videoLimits.longStartsMs)}</option>
-        <option value="long">Long · {formatDirectorTime(videoLimits.longStartsMs)} and up</option>
-        <option value="unknown">Unknown video length</option>
-      </select></label>
-      <details>
-        <summary>Adjust length cutoffs</summary>
-        <form className="director-actions" onSubmit={applyLengthLimits}>
-          <label>Medium starts at<input required type="text" value={mediumStarts} onChange={(event) => setMediumStarts(event.target.value)} /></label>
-          <label>Long starts at<input required type="text" value={longStarts} onChange={(event) => setLongStarts(event.target.value)} /></label>
-          <button className="button button--quiet" type="submit">Apply cutoffs</button>
-          {lengthError && <p className="inline-error" role="alert">{lengthError}</p>}
-        </form>
-      </details>
-    </div>
+    <details className="library-length-cutoffs">
+      <summary>Adjust length cutoffs</summary>
+      <form className="director-actions" onSubmit={applyLengthLimits}>
+        <label>Medium starts at<input required type="text" value={mediumStarts} onChange={(event) => setMediumStarts(event.target.value)} /></label>
+        <label>Long starts at<input required type="text" value={longStarts} onChange={(event) => setLongStarts(event.target.value)} /></label>
+        <button className="button button--quiet" type="submit">Apply cutoffs</button>
+        {lengthError && <p className="inline-error" role="alert">{lengthError}</p>}
+      </form>
+    </details>
     {(loading || groupsLoading) && <Loading />}
     {error && <ErrorState error={error} retry={reloadLibrary} />}
     {groupError && <ErrorState error={groupError} retry={reloadLibrary} />}
@@ -3050,11 +3059,13 @@ function DirectorContentEditor({ contentId, suggestions, onClose, onChanged }: {
   return <EditorFrame title="Edit content" onClose={onClose}>
     <header className="object-editor-heading">
       <h2>Edit content</h2>
-      <button type="button" className="button button--quiet" autoFocus onClick={onClose}>Close</button>
     </header>
     {error != null
       ? <ErrorState error={error} retry={() => void Promise.all([item.reload(), groups.reload(), tags.reload()])} />
       : <Loading label="Loading content editor" />}
+    <footer className="object-editor-actions">
+      <button type="button" className="button button--quiet" autoFocus onClick={onClose}>Cancel</button>
+    </footer>
   </EditorFrame>;
 }
 

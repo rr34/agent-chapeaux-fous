@@ -1661,6 +1661,9 @@ counts use the saved status. Library statuses cycle through Draft, Unlisted,
 Published, Unused, and Obsolete, then return to Draft. Publishing to a video
 host happens separately.
 
+The Library can combine video length and saved video status with tag, group,
+and text filters.
+
 Edit tag changes the display name and brief. Renaming preserves the slug and
 assignments, and the new name resolves to the same tag. The description column
 stores a validated JSON brief as LONGTEXT. The fields are `description`,
@@ -1700,8 +1703,8 @@ marks require no changes to the Library item's saved metadata.
 **Edit title & description** stays visible in Director from the moment a
 Library video item exists. The editor shows available suggestions beside the
 current fields. Use the suggested title or append the suggested description,
-then choose **Save content**. The editor stays open so **Copy title** and
-**Copy description** can copy the saved text.
+then choose **Save content** to save the changes and close the editor. Reopen
+the editor to use **Copy title** or **Copy description** on the saved text.
 
 Under **1. Gather sources**, **Identify parent source** lets you link a
 fresh upload to an existing Library video by searching or pasting a timed

@@ -327,7 +327,7 @@ function CopySavedContentField({ field, draft, saved }: {
   </div>;
 }
 
-export function LibraryContentEditor({ content: initialContent, groups, initialGroupId, knownTags, suggestions, onClose, onChanged }: {
+export function LibraryContentEditor({ content, groups, initialGroupId, knownTags, suggestions, onClose, onChanged }: {
   content?: Entity;
   groups: Entity[];
   initialGroupId?: number;
@@ -336,7 +336,6 @@ export function LibraryContentEditor({ content: initialContent, groups, initialG
   onClose: () => void;
   onChanged: (content: Entity | null) => void | Promise<void>;
 }) {
-  const [content, setContent] = useState(initialContent);
   const creating = content == null;
   const [draft, setDraft] = useState(() => libraryContentDraft(content, groups, initialGroupId));
   const [newTag, setNewTag] = useState("");
@@ -344,7 +343,6 @@ export function LibraryContentEditor({ content: initialContent, groups, initialG
   const [deleting, setDeleting] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [error, setError] = useState("");
-  const [saved, setSaved] = useState(false);
   const savedTitle = content?.title ?? "";
   const savedDescription = content?.description ?? "";
   const hasUnsavedCopy = !creating && (draft.title !== savedTitle || draft.description !== savedDescription);
@@ -376,7 +374,6 @@ export function LibraryContentEditor({ content: initialContent, groups, initialG
     submitEvent.preventDefault();
     if (saving || deleting || confirmingDelete) return;
     setSaving(true);
-    setSaved(false);
     setError("");
     try {
       const duration = draft.medium === "video" && draft.videoDuration.trim() ? parseDirectorTime(draft.videoDuration) : null;
@@ -403,14 +400,8 @@ export function LibraryContentEditor({ content: initialContent, groups, initialG
         method: creating ? "POST" : "PATCH",
         body: JSON.stringify(payload),
       });
-      if (!creating) {
-        setContent(result.content);
-        setDraft(libraryContentDraft(result.content, groups));
-        setNewTag("");
-        setSaved(true);
-      }
       await onChanged(result.content);
-      if (creating) onClose();
+      onClose();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -440,7 +431,7 @@ export function LibraryContentEditor({ content: initialContent, groups, initialG
 
   return <EditorFrame title={creating ? "Add content" : "Edit content"} onClose={close}>
     <form onSubmit={(submitEvent) => void save(submitEvent)}>
-      <header className="object-editor-heading"><div><p className="eyebrow">Library</p><h2>{creating ? "Add content" : "Edit content"}</h2></div><button className="button button--quiet" type="button" disabled={saving || deleting} onClick={close}>Close</button></header>
+      <header className="object-editor-heading"><div><p className="eyebrow">Library</p><h2>{creating ? "Add content" : "Edit content"}</h2></div></header>
       <fieldset className="content-editor-fields" disabled={saving || deleting}>
         <div className="content-editor-copy-field">
           <label>Title<input autoFocus required maxLength={10_000} value={draft.title} onChange={(change) => setDraft({ ...draft, title: change.target.value })} /></label>
@@ -500,9 +491,7 @@ export function LibraryContentEditor({ content: initialContent, groups, initialG
       {confirmingDelete && content && <section className="group-delete-confirmation" role="alertdialog" aria-label="Confirm content deletion"><p>Permanently delete {String(content.title || `content #${String(content.id)}`)}? This cannot be undone.</p><div><button className="button button--quiet" type="button" disabled={deleting} onClick={() => setConfirmingDelete(false)}>Cancel</button><button className="button button--danger" type="button" disabled={deleting} onClick={() => void deleteContent()}>{deleting ? "Deleting..." : "Delete permanently"}</button></div></section>}
       <footer className="content-editor-footer">
         {error && <p className="inline-error" role="alert">{error}</p>}
-        {(hasUnsavedCopy || saved) && <p className="field-hint" role="status">
-          {hasUnsavedCopy ? "Save your changes before copying the updated text." : "Content saved."}
-        </p>}
+        {hasUnsavedCopy && <p className="field-hint" role="status">Save and reopen the editor to copy the updated text.</p>}
         <div className="object-editor-actions">
           {!creating && !confirmingDelete && <button className="button button--danger" type="button" disabled={saving || deleting}
             onClick={() => { setError(""); setConfirmingDelete(true); }}>Delete permanently</button>}

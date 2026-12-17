@@ -1765,6 +1765,7 @@ const server = http.createServer(async (request, response) => {
         content: organizer.listContent({
           groupId: url.searchParams.get("groupId"),
           status: url.searchParams.get("status"),
+          medium: url.searchParams.get("medium"),
           query: url.searchParams.get("q"),
           tag: url.searchParams.get("tag"),
           minVideoMs: url.searchParams.get("minVideoMs"),

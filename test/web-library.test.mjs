@@ -48,6 +48,9 @@ test("the React library creates, edits, and permanently deletes content from the
   assert.match(editableItemsSource, /aria-label="Confirm content deletion"/);
   assert.match(editableItemsSource, /!creating && !confirmingDelete[\s\S]*Delete permanently/);
   const contentEditor = editableItemsSource.slice(editableItemsSource.indexOf("interface LibraryContentDraft"), editableItemsSource.indexOf("interface JournalTrackerDraft"));
+  assert.match(contentEditor, /await onChanged\(result\.content\);\s+onClose\(\);/);
+  assert.match(contentEditor, /onClick=\{close\}>Cancel<\/button>/);
+  assert.doesNotMatch(contentEditor, />Close<\/button>/);
   for (const value of ["video", "audio", "image", "text", "unknown"]) {
     assert.match(contentEditor, new RegExp(`<option value="${value}">`));
   }
