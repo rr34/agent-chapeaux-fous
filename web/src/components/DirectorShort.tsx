@@ -95,7 +95,8 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
   const analysisRequest = useRef<{ key: string; requestId: string } | null>(null);
   const harmonyRequest = useRef<{ key: string; requestId: string } | null>(null);
   const track = tracks.find(({ id }) => id === trackId) ?? tracks[0];
-  const [start, end] = range;
+  const fullRecording = range[0] == null && range[1] == null && duration >= second && duration <= 480 * second;
+  const [start, end] = fullRecording ? [0, duration] : range;
   const validRange = start != null && end != null && start >= 0 && end > start && end <= duration;
   const renderable = validRange && end - start >= second && end - start <= 480 * second;
   const storyCaptionSelected = activityCaptions.some((style) => style === captionStyle);
@@ -337,7 +338,7 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
             </select></label>
           </div>}
           <p className="object-editor-note">{renderable
-            ? `${formatDirectorTime(start / 1000)}–${formatDirectorTime(end / 1000)} selected on the timeline.`
+            ? `${fullRecording ? "Full recording" : "Timeline selection"} · ${formatDirectorTime(start / 1000)}–${formatDirectorTime(end / 1000)}`
             : "Set In and Out on the timeline to select a segment from 1 second to 8 minutes."}</p>
           {!storyCaptionSelected && tracks.length === 0 && <p className="object-editor-note">Transcribe this recording’s extracted audio to render timed speech.</p>}
           {!storyCaptionSelected && !renderAnalysis && <p className="object-editor-note">Save all four audio measurements to render captions.</p>}

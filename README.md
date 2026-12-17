@@ -2214,8 +2214,8 @@ revision is submitted again.
 Under **7. Generate short clips**, choose **Generate captions** or the planned
 **Livestream highlight reel**, which will use the whole current video.
 Caption styles render a ProRes 4444 MOV layer with alpha and normalized
-recording audio from the timeline's **In** and **Out** points. Place the MOV
-above the matching footage at the In point. **Narration 1** shows a whole
+recording audio over the chosen range. Place the MOV above the matching
+footage at the start of that range. **Narration 1** shows a whole
 phrase in white and highlights the active word in teal. **Narration 2** uses
 extruded Barlow Semi Condensed ExtraBold and an adjustable **Word highlight
 color**. Its transparent overlay renders at 3240 × 2160 in landscape or
@@ -2243,9 +2243,11 @@ exports are planned.
 **Save output settings** stores that list, the orientation, and production text
 on the Library item. **Render outputs** submits the available caption render.
 
-For the caption render, save all four audio measurements, choose a speech
-transcript aligned to that recording, and select a segment from 1 second
-to 8 minutes on the timeline. Director sends the corrected timed words
+For the caption render, save all four audio measurements and choose a speech
+transcript aligned to that recording. With both **In** and **Out** unset,
+Director uses the whole recording if it runs from 1 second to 8 minutes.
+Set both points to render a timeline segment within the same duration limits.
+Director sends the corrected timed words
 and the saved audio measurements for the range. The CPU RunPod worker
 renders the extruded words on a transparent canvas and adds the aligned
 normalized audio without re-encoding the ProRes stream. The worker verifies
