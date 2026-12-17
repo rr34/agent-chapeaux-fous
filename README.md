@@ -771,9 +771,14 @@ Every first-class object card exposes the same selection checkbox. Checked
 cards stage a bounded batch for the next Agent request, and the persistent
 composer shows only the selected count while the source cards remain the sole
 object visualization. The optional `@` picker can also search native objects in
-fixed domain groups and insert an inline mention. Both paths retain the exact
-type, source, primary ID, stable reference, and display name in request
-metadata. When a checked calendar card is a computed RRULE occurrence, the
+fixed domain groups and insert an inline mention. The picker preloads a bounded
+list of recent display titles and exact identities into browser memory. It
+matches any part of a title locally. When the list is incomplete, a 200 ms
+pause triggers a single-query title lookup across the same eligible objects.
+That fallback uses a bounded asynchronous read pool so a large title scan
+can finish without blocking unrelated requests. Numeric queries match exact
+IDs. Both paths retain the exact type, source, primary ID, stable reference,
+and display name in request metadata. When a checked calendar card is a computed RRULE occurrence, the
 metadata also retains its exact original UTC occurrence start as a typed
 qualifier; that qualifier distinguishes multiple checked occurrences of the
 same recurring master without copying the card's presentation text. The server

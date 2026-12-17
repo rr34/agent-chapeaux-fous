@@ -112,7 +112,8 @@ export class SearchCoordinator {
     if (!provider || (typeof provider.available === "function" && !provider.available())) {
       throw inputError(`Unknown search scope: ${scope}`);
     }
-    const query = normalizedQuery(input?.query);
+    const titleSnapshot = scope === "objects" && input?.options?.titlesOnly === true && input.query === null;
+    const query = titleSnapshot ? null : normalizedQuery(input?.query);
     const mode = input?.mode ?? "terms";
     if (!searchModes.has(mode)) throw inputError("mode must be terms, phrase, or near.");
     return provider.search({
@@ -129,11 +130,12 @@ export class SearchCoordinator {
     });
   }
 
-  async searchNativeObjects({ query, limit = 24, domainTypes = null } = {}) {
+  async searchNativeObjects({ query, limit = 24, domainTypes = null, titlesOnly = false, signal } = {}) {
     const result = await this.searchScope("objects", {
       query,
       limit,
-      options: { domainTypes },
+      options: { domainTypes, titlesOnly },
+      signal,
     });
     return result.native;
   }

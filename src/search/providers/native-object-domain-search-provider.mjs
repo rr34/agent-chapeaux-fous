@@ -30,17 +30,20 @@ export class NativeObjectDomainSearchProvider {
     this.capabilities = { phrase: false, proximity: false, snippets: false };
   }
 
-  search({ query, mode, limit, options = {} }) {
+  async search({ query, mode, limit, options = {}, signal }) {
     const requestedDomainTypes = options.domainTypes ?? this.domainTypes;
     const boundedLimit = Math.min(48, limit);
-    const native = this.organizer.searchNativeObjects({
+    const titlesOnly = this.id === "objects" && options.titlesOnly === true;
+    const native = titlesOnly ? await this.organizer.searchNativeObjectTitles({
+      query, limit: boundedLimit, domainTypes: requestedDomainTypes, signal,
+    }) : this.organizer.searchNativeObjects({
       query,
       limit: boundedLimit,
       ...(options.tolerateNameTypos ? { tolerateNameTypos: true } : {}),
       ...(options.requestLookup ? { requestLookup: true } : {}),
       ...(requestedDomainTypes ? { domainTypes: requestedDomainTypes } : {}),
     });
-    const hasMore = native.objects.length === boundedLimit;
+    const hasMore = titlesOnly ? !native.complete : native.objects.length === boundedLimit;
     return {
       native,
       matchMode: "terms",

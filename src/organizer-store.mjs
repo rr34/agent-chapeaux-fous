@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { openApplicationDatabase } from "./database-connection.mjs";
+import { openApplicationDatabase, openApplicationReadPool } from "./database-connection.mjs";
 import { compactLibraryTagBrief, libraryTagMentionId, libraryTagReference, normalizeLibraryTagBrief, publicLibraryTag, readLibraryTagBrief } from "./library-tag-brief.mjs";
 import { linkContentFile } from "./content-files.mjs";
 import { directorMediaClocks, directorVideoSettings } from "./director-video-sources.mjs";
 import { directorSourceMatches, removeDirectorTrackReferences, validateDirectorPlan, validateDirectorStudio } from "./director-plan.mjs";
 import rrulePackage from "rrule";
 import { searchCalendarEventRows } from "./calendar-search.mjs";
-import { resolveNativeObjectCandidates, searchNativeObjects } from "./native-object-search.mjs";
+import { resolveNativeObjectCandidates, searchNativeObjects, searchNativeObjectTitles } from "./native-object-search.mjs";
 import {
   clearDuplicateGroup, findContactDuplicateGroups, findExactContactDuplicateGroups,
   normalizedContactName, selectDuplicateKeeper,
@@ -1132,6 +1132,8 @@ function changedFields(before, after, fields) {
 }
 
 export class OrganizerStore {
+  #objectTitleReads = null;
+
   constructor(databaseTarget, { resolveTimeV3Handle = null } = {}) {
     this.databaseTarget = databaseTarget;
     this.database = openApplicationDatabase(databaseTarget);
@@ -1140,6 +1142,7 @@ export class OrganizerStore {
 
   close() {
     this.database.close();
+    return this.#objectTitleReads?.close();
   }
 
   searchNativeObjects({ query = "", limit = 4, domainTypes = null, tolerateNameTypos = false, requestLookup = false } = {}) {
@@ -1148,6 +1151,15 @@ export class OrganizerStore {
     }
     const boundedLimit = integer(limit, "limit", { fallback: 4, minimum: 1, maximum: 48 });
     return searchNativeObjects(this.database, { query, limit: boundedLimit, domainTypes, tolerateNameTypos, requestLookup });
+  }
+
+  searchNativeObjectTitles({ query = null, limit = 24, domainTypes = null, signal } = {}) {
+    if (query !== null && (typeof query !== "string" || query.length > 400)) {
+      throw new OrganizerInputError("Object search text must be at most 400 characters.");
+    }
+    const boundedLimit = integer(limit, "limit", { fallback: 24, minimum: 1, maximum: 48 });
+    this.#objectTitleReads ??= openApplicationReadPool(this.databaseTarget);
+    return searchNativeObjectTitles(this.#objectTitleReads, { query, limit: boundedLimit, domainTypes, signal });
   }
 
   resolveNativeObjectCandidates(selectedCandidates = []) {

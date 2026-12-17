@@ -1,4 +1,5 @@
 import { nativeFirstClassObjectTypes } from "./native-object-types.mjs";
+import { matchingObjectTitles, objectTitleId, objectTitleTerms } from "./search/object-title-matching.mjs";
 import { rankRequestMatch, requestMatchTerms } from "./search/request-matching.mjs";
 
 // Native object search is a bounded read path across searchable application
@@ -221,24 +222,10 @@ function oneTypo(left, right) {
       && left.slice(index + 2) === right.slice(index + 2));
 }
 
-function readCandidates(database, tokens, selectedTypes = null, query = "", tolerateNameTypos = false) {
-  const candidates = [];
-  const fragments = tolerateNameTypos ? nameFragments(tokens) : [];
-  const read = (type, select, from, baseWhere, fields, extras = [], order = "id DESC") => {
-    if (!tokens.length || (selectedTypes && !selectedTypes.has(type))) return;
-    const match = matchWhere(tokens, fields, extras);
-    const nameField = typoSearchFields[type];
-    const fuzzy = nameField && fragments.length ? matchWhere(fragments, [nameField]) : null;
-    const condition = fuzzy ? `(${match.sql} OR ${fuzzy.sql})` : match.sql;
-    const ordering = fuzzy ? `${match.sql} DESC, ${order}` : order;
-    const parameters = fuzzy ? [...match.values, ...fuzzy.values, ...match.values] : match.values;
-    const rows = database.prepare(`SELECT ${select} FROM ${from}
-      WHERE ${baseWhere} AND ${condition} ORDER BY ${ordering} LIMIT ?`)
-      .all(...parameters, 24);
-    for (const row of rows) candidates.push({ type, row });
-  };
+const activeTodoSource = "todo_personal AS task JOIN todo_groups AS todo_group USING (todo_group_id)";
 
-  read("contact",
+function visitCandidateSources(read, readNumberedTodos) {
+  read("contact", "c.display_name",
     `c.contact_id AS id, c.display_name AS title, c.given_name, c.family_name,
      c.organization_name, c.contact_kind,
      (SELECT GROUP_CONCAT(tag.label ORDER BY tag.label SEPARATOR ', ')
@@ -254,8 +241,8 @@ function readCandidates(database, tokens, selectedTypes = null, query = "", tole
         AND assignment.record_id = CAST(c.contact_id AS CHAR)
         AND tag.is_active = 1 AND LOWER(tag.label) LIKE ?)`],
     "c.display_name, c.contact_id");
-  read("contact_method", `method.contact_method_id AS id,
-      COALESCE(NULLIF(CONCAT_WS(': ', method.label, method.value), ''), CAST(method.contact_method_id AS CHAR)) AS title,
+  const contactMethodTitle = "COALESCE(NULLIF(CONCAT_WS(': ', method.label, method.value), ''), CAST(method.contact_method_id AS CHAR))";
+  read("contact_method", contactMethodTitle, `method.contact_method_id AS id, ${contactMethodTitle} AS title,
       method.method_kind, method.label, method.value,
       method.contact_id AS parent_id, contact.display_name AS parent_title`,
     "contact_methods AS method JOIN contacts AS contact USING (contact_id)",
@@ -263,38 +250,22 @@ function readCandidates(database, tokens, selectedTypes = null, query = "", tole
     ["method.label", "method.value", "method.method_kind", "contact.display_name"], [],
     "contact.display_name, method.contact_method_id");
 
-  read("todo_group", "g.todo_group_id AS id, g.name AS title",
+  read("todo_group", "g.name", "g.todo_group_id AS id, g.name AS title",
     "todo_groups AS g", "g.archived_at_utc IS NULL", ["g.name"], [], "g.name, g.todo_group_id");
-  const mentionedSequences = mentionedPositiveIntegers(query);
-  if (tokens.length && (!selectedTypes || selectedTypes.has("todo")) && mentionedSequences.length) {
-    const rows = database.prepare(`SELECT task.personal_task_id AS id, task.text AS title, task.status,
-      task.sequence, task.todo_group_id AS parent_id, todo_group.name AS parent_title,
-      task.related_contact_id AS contact_id, contact.display_name AS contact_title,
-      1 AS exact_group_sequence
-      FROM todo_personal AS task JOIN todo_groups AS todo_group USING (todo_group_id)
-      LEFT JOIN contacts AS contact ON contact.contact_id = task.related_contact_id
-        AND contact.status <> 'inactive'
-      WHERE task.status IN ('todo', 'ai_suggested')
-        AND todo_group.archived_at_utc IS NULL
-        AND task.sequence IN (${mentionedSequences.map(() => "?").join(", ")})
-        AND LOCATE(LOWER(todo_group.name), LOWER(?)) > 0
-      ORDER BY task.sequence, task.personal_task_id LIMIT ?`)
-      .all(...mentionedSequences, String(query), 24);
-    for (const row of rows) candidates.push({ type: "todo", row });
-  }
-  read("todo", `task.personal_task_id AS id, task.text AS title, task.status,
+  readNumberedTodos?.();
+  read("todo", "task.text", `task.personal_task_id AS id, task.text AS title, task.status,
       task.sequence, task.todo_group_id AS parent_id, todo_group.name AS parent_title,
       task.related_contact_id AS contact_id, contact.display_name AS contact_title`,
-    `todo_personal AS task JOIN todo_groups AS todo_group USING (todo_group_id)
+    `${activeTodoSource}
       LEFT JOIN contacts AS contact ON contact.contact_id = task.related_contact_id
         AND contact.status <> 'inactive'`,
     "task.status IN ('todo', 'ai_suggested') AND todo_group.archived_at_utc IS NULL",
     ["task.text", "todo_group.name", "contact.display_name"], [], "task.personal_task_id DESC");
 
-  read("physical_item_group", "physical_group.physical_item_group_id AS id, physical_group.name AS title",
+  read("physical_item_group", "physical_group.name", "physical_group.physical_item_group_id AS id, physical_group.name AS title",
     "physical_item_groups AS physical_group", "physical_group.archived_at_utc IS NULL",
     ["physical_group.name"], [], "physical_group.sort_position, physical_group.physical_item_group_id");
-  read("physical_item", `item.physical_item_id AS id, item.name AS title, item.status,
+  read("physical_item", "item.name", `item.physical_item_id AS id, item.name AS title, item.status,
       item.item_condition, item.location_text, item.physical_item_group_id AS parent_id,
       physical_group.name AS parent_title`,
     "physical_items AS item JOIN physical_item_groups AS physical_group USING (physical_item_group_id)",
@@ -303,16 +274,16 @@ function readCandidates(database, tokens, selectedTypes = null, query = "", tole
       "item.manufacturer", "item.model_number", "item.serial_number", "physical_group.name"], [],
     "item.physical_item_id DESC");
 
-  read("journal_group", "journal_group.journal_group_id AS id, journal_group.name AS title",
+  read("journal_group", "journal_group.name", "journal_group.journal_group_id AS id, journal_group.name AS title",
     "journal1_groups AS journal_group", "journal_group.archived_at_utc IS NULL",
     ["journal_group.name"], [], "journal_group.name, journal_group.journal_group_id");
-  read("tracker", `tracker.tracker_id AS id, tracker.name AS title, tracker.unit,
+  read("tracker", "tracker.name", `tracker.tracker_id AS id, tracker.name AS title, tracker.unit,
       tracker.journal_group_id AS parent_id, journal_group.name AS parent_title`,
     "journal2_trackers AS tracker JOIN journal1_groups AS journal_group USING (journal_group_id)",
     "tracker.archived_at_utc IS NULL AND journal_group.archived_at_utc IS NULL",
     ["tracker.name", "tracker.unit", "journal_group.name"], [], "tracker.name, tracker.tracker_id");
-  read("journal_entry", `entry.journal_entry_id AS id,
-      COALESCE(entry.content_text, CONCAT(CAST(entry.number_value AS CHAR), ' ', tracker.unit)) AS title,
+  const journalEntryTitle = "COALESCE(entry.content_text, CONCAT(CAST(entry.number_value AS CHAR), ' ', tracker.unit))";
+  read("journal_entry", journalEntryTitle, `entry.journal_entry_id AS id, ${journalEntryTitle} AS title,
       entry.occurred_at_utc, entry.tracker_id AS parent_id, tracker.name AS parent_title,
       tracker.journal_group_id AS grandparent_id, journal_group.name AS grandparent_title`,
     `journal3_entries AS entry JOIN journal2_trackers AS tracker USING (tracker_id)
@@ -320,47 +291,41 @@ function readCandidates(database, tokens, selectedTypes = null, query = "", tole
     "tracker.archived_at_utc IS NULL AND journal_group.archived_at_utc IS NULL",
     ["entry.content_text", "CAST(entry.number_value AS CHAR)", "tracker.name", "tracker.unit", "journal_group.name"], [],
     "entry.occurred_at_utc DESC, entry.journal_entry_id DESC");
-  read("calendar_event", `event.calendar_event_id AS id, event.title,
+  read("calendar_event", "event.title", `event.calendar_event_id AS id, event.title,
       event.starts_at_utc, event.location_text, event.status`,
     "calendar_events AS event", "event.status <> 'cancelled' AND COALESCE(event.ends_at_utc, event.starts_at_utc) >= DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 1 MONTH)",
     ["event.title", "event.description", "event.location_text"], [],
     "event.starts_at_utc DESC, event.calendar_event_id DESC");
-  read("calendar_routine", `routine.calendar_routine_id AS id, routine.title,
+  read("calendar_routine", "routine.title", `routine.calendar_routine_id AS id, routine.title,
       routine.first_starts_at_utc, routine.time_zone, routine.recurrence_rule`,
     "calendar_routines AS routine", "routine.disabled_at_utc IS NULL",
     ["routine.title", "routine.description", "routine.location_text"], [],
     "routine.title, routine.calendar_routine_id");
-  read("file", `file.file_id AS id, COALESCE(file.title, file.original_filename) AS title,
+  const fileTitle = "COALESCE(file.title, file.original_filename)";
+  read("file", fileTitle, `file.file_id AS id, ${fileTitle} AS title,
       file.original_filename, file.description, file.media_kind, file.mime_type`,
     "files AS file", "1 = 1", ["file.title", "file.original_filename", "file.description"], [],
     "file.created_at_utc DESC, file.file_id DESC");
-  read("profile_fact", "fact.profile_fact_id AS id, fact.fact_text AS title, fact.fact_type, fact.fact_status",
+  read("profile_fact", "fact.fact_text", "fact.profile_fact_id AS id, fact.fact_text AS title, fact.fact_type, fact.fact_status",
     "profile_facts AS fact", "fact.fact_status = 'active'", ["fact.fact_text", "fact.fact_type"], [],
     "fact.profile_fact_id DESC");
-  read("correspondence", `item.correspondence_id AS id,
-      COALESCE(item.subject, CONCAT(item.medium, ' ', item.direction)) AS title,
+  const correspondenceTitle = "COALESCE(item.subject, CONCAT(item.medium, ' ', item.direction))";
+  read("correspondence", correspondenceTitle, `item.correspondence_id AS id, ${correspondenceTitle} AS title,
       item.body AS description, item.medium, item.direction, item.occurred_at_utc`,
     "correspondence AS item", "1 = 1", ["item.subject", "item.body", "item.internet_message_id"], [],
     "item.occurred_at_utc DESC, item.correspondence_id DESC");
-  read("video_script", "script.video_script_id AS id, script.title, script.status",
+  read("video_script", "script.title", "script.video_script_id AS id, script.title, script.status",
     "video_scripts AS script", "script.status = 'draft'", ["script.title"], [],
     "script.created_at_utc DESC, script.video_script_id DESC");
-  read("content_group", "content_group.content_group_id AS id, content_group.name AS title",
+  read("content_group", "content_group.name", "content_group.content_group_id AS id, content_group.name AS title",
     "content_groups AS content_group", "content_group.archived_at_utc IS NULL", ["content_group.name"], [],
     "content_group.sort_position, content_group.content_group_id");
-  const exactTagId = exactContentTagId(query);
-  if (exactTagId == null) {
-    read("content_tag", "tag.tag_id AS id, tag.label AS title, tag.slug",
-      "content_tags AS tag", "1 = 1", ["tag.label", "tag.slug"], [], "tag.label, tag.tag_id");
-  } else if (!selectedTypes || selectedTypes.has("content_tag")) {
-    const rows = database.prepare("SELECT tag_id AS id, label AS title, slug, 1 AS exact_tag_id FROM content_tags WHERE tag_id = ?")
-      .all(exactTagId);
-    for (const row of rows) candidates.push({ type: "content_tag", row });
-  }
+  read("content_tag", "tag.label", "tag.tag_id AS id, tag.label AS title, tag.slug",
+    "content_tags AS tag", "1 = 1", ["tag.label", "tag.slug"], [], "tag.label, tag.tag_id");
   const contentTagLabels = `(SELECT GROUP_CONCAT(tag.label ORDER BY tag.slug SEPARATOR ', ')
     FROM content_items_tags_join AS link JOIN content_tags AS tag USING (tag_id)
     WHERE link.content_id = content.content_id)`;
-  read("content_item", `content.content_id AS id, content.title, content.sequence,
+  read("content_item", "content.title", `content.content_id AS id, content.title, content.sequence,
       content.content_status, content.medium, content.description, content.content_group_id AS parent_id,
       ${contentTagLabels} AS tag_labels,
       content_group.name AS parent_title,
@@ -369,6 +334,114 @@ function readCandidates(database, tokens, selectedTypes = null, query = "", tole
     "content.content_status IN ('draft', 'unlisted', 'published') AND content_group.archived_at_utc IS NULL",
     ["content.title", "content.description", "content.personal_notes", "content_group.name", contentTagLabels], [],
     "content.content_id DESC");
+}
+
+const titlesPerType = 24;
+
+export async function searchNativeObjectTitles(database, { query = null, limit = 24, domainTypes = null, signal } = {}) {
+  const snapshot = query === null;
+  const queryWords = snapshot ? [] : objectTitleTerms(query).slice(0, 8);
+  const terms = [...new Set(queryWords)];
+  if (!snapshot && !terms.length) return { objects: [], complete: true };
+
+  const selectedTypes = selectedSearchTypes(domainTypes);
+  const perTypeLimit = snapshot ? titlesPerType : limit;
+  const exactId = snapshot ? null : objectTitleId(query);
+  const clauses = [];
+  const parameters = [];
+  visitCandidateSources((type, display, _select, from, baseWhere) => {
+    if (selectedTypes && !selectedTypes.has(type)) return;
+    const { key } = byType.get(type);
+    const rawTitle = `LEFT(COALESCE(${display}, ''), 160)`;
+    const title = `TRIM(REGEXP_REPLACE(${rawTitle}, '[[:space:]]+', ' '))`;
+    const normalized = `TRIM(REGEXP_REPLACE(LOWER(${rawTitle}), '[^[:alnum:]]+', ' '))`;
+    const hasEveryTerm = terms.map(() => `LOCATE(?, LOWER(${rawTitle})) > 0`).join(" AND ");
+    const wordPrefixes = terms.map(() => `LOCATE(CONCAT(' ', ?), CONCAT(' ', ${normalized})) > 0`).join(" AND ");
+    const match = exactId == null ? hasEveryTerm : `${key} = ?`;
+    const rank = `CASE
+      WHEN ${normalized} = ? THEN 1
+      WHEN ${wordPrefixes} THEN 2
+      ELSE 3
+    END`;
+    clauses.push(`(SELECT '${type}' AS object_type, ${key} AS id,
+      CONVERT(${title} USING utf8mb4) COLLATE utf8mb4_unicode_ci AS title
+      FROM ${type === "todo" ? activeTodoSource : from}
+      WHERE (${baseWhere}) AND ${rawTitle} <> '' ${snapshot ? "" : `AND (${match})`}
+      ORDER BY ${snapshot || exactId != null ? "" : `${rank}, `} id DESC LIMIT ?)`);
+    if (exactId != null) parameters.push(exactId);
+    else if (!snapshot) parameters.push(...terms, queryWords.join(" "), ...terms);
+    parameters.push(perTypeLimit + 1);
+  });
+  if (!clauses.length) return { objects: [], complete: true };
+
+  const counts = new Map();
+  let complete = true;
+  const objects = [];
+  const rows = await database.all(clauses.join("\nUNION ALL\n"), parameters, signal);
+  for (const { object_type: type, id, title } of rows) {
+    const definition = byType.get(type);
+    const objectId = canonicalCandidateId(id, definition);
+    if (objectId == null || !title) continue;
+    const count = (counts.get(type) ?? 0) + 1;
+    counts.set(type, count);
+    if (count > perTypeLimit) {
+      complete = false;
+      continue;
+    }
+    const { domainType, source, label, refPrefix } = definition;
+    objects.push({ type, domainType, source, id: objectId, ref: `${refPrefix}${objectId}`, label, title });
+  }
+  return snapshot ? { objects, complete } : {
+    objects: matchingObjectTitles(objects, query, limit),
+    complete: complete && objects.length <= limit,
+  };
+}
+
+function readCandidates(database, tokens, selectedTypes = null, query = "", tolerateNameTypos = false) {
+  const candidates = [];
+  const exactTagId = exactContentTagId(query);
+  const fragments = tolerateNameTypos ? nameFragments(tokens) : [];
+  const read = (type, _title, select, from, baseWhere, fields, extras = [], order = "id DESC") => {
+    if (selectedTypes && !selectedTypes.has(type)) return;
+    if (type === "content_tag" && exactTagId != null) {
+      const rows = database.prepare("SELECT tag_id AS id, label AS title, slug, 1 AS exact_tag_id FROM content_tags WHERE tag_id = ?")
+        .all(exactTagId);
+      for (const row of rows) candidates.push({ type, row });
+      return;
+    }
+    if (!tokens.length) return;
+    const match = matchWhere(tokens, fields, extras);
+    const nameField = typoSearchFields[type];
+    const fuzzy = nameField && fragments.length ? matchWhere(fragments, [nameField]) : null;
+    const condition = fuzzy ? `(${match.sql} OR ${fuzzy.sql})` : match.sql;
+    const ordering = fuzzy ? `${match.sql} DESC, ${order}` : order;
+    const parameters = fuzzy ? [...match.values, ...fuzzy.values, ...match.values] : match.values;
+    const rows = database.prepare(`SELECT ${select} FROM ${from}
+      WHERE ${baseWhere} AND ${condition} ORDER BY ${ordering} LIMIT ?`)
+      .all(...parameters, 24);
+    for (const row of rows) candidates.push({ type, row });
+  };
+
+  const readNumberedTodos = () => {
+    const mentionedSequences = mentionedPositiveIntegers(query);
+    if (tokens.length && (!selectedTypes || selectedTypes.has("todo")) && mentionedSequences.length) {
+      const rows = database.prepare(`SELECT task.personal_task_id AS id, task.text AS title, task.status,
+        task.sequence, task.todo_group_id AS parent_id, todo_group.name AS parent_title,
+        task.related_contact_id AS contact_id, contact.display_name AS contact_title,
+        1 AS exact_group_sequence
+        FROM todo_personal AS task JOIN todo_groups AS todo_group USING (todo_group_id)
+        LEFT JOIN contacts AS contact ON contact.contact_id = task.related_contact_id
+          AND contact.status <> 'inactive'
+        WHERE task.status IN ('todo', 'ai_suggested')
+          AND todo_group.archived_at_utc IS NULL
+          AND task.sequence IN (${mentionedSequences.map(() => "?").join(", ")})
+          AND LOCATE(LOWER(todo_group.name), LOWER(?)) > 0
+        ORDER BY task.sequence, task.personal_task_id LIMIT ?`)
+        .all(...mentionedSequences, String(query), 24);
+      for (const row of rows) candidates.push({ type: "todo", row });
+    }
+  };
+  visitCandidateSources(read, readNumberedTodos);
   return candidates;
 }
 

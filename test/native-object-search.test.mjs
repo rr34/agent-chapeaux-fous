@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
-import { nativeObjectTypes, normalizeSelectedObjectCandidates, objectSearchTerms, registerNativeObjectContextView, resolveNativeObjectCandidates, searchNativeObjects } from "../src/native-object-search.mjs";
+import { matchingObjectTitles } from "../src/search/object-title-matching.mjs";
+import { nativeObjectTypes, normalizeSelectedObjectCandidates, objectSearchTerms, registerNativeObjectContextView, resolveNativeObjectCandidates, searchNativeObjects, searchNativeObjectTitles } from "../src/native-object-search.mjs";
 import { objectReferenceGroupsFromToolResult } from "../src/object-references.mjs";
 import { OrganizerStore } from "../src/organizer-store.mjs";
 import { ToolRegistry } from "../src/tools/registry.mjs";
@@ -533,4 +534,55 @@ test("the object picker finds a Library tag by exact ID and rereads its current 
   }]);
   assert.equal(selected.title, "Coding Vocabulary");
   assert.equal(selected.fields.tag_id, 7);
+});
+
+
+test("picker title search uses one bounded query across eligible objects and omits descriptions and related reads", async () => {
+  let calls = 0;
+  const rows = [
+    { object_type: "content_tag", id: "32", title: "Vibe Coding Philosophies" },
+    { object_type: "content_item", id: "221", title: "Philosophies in Practice" },
+  ];
+  const database = { async all(sql, parameters) {
+    calls++;
+    assert.match(sql, /UNION ALL/u);
+    assert.match(sql, /content_group.archived_at_utc IS NULL/u);
+    assert.doesNotMatch(sql, /content\.description|personal_notes|GROUP_CONCAT/u);
+    assert.ok(parameters.includes("losoph"));
+    return rows;
+  } };
+  const result = await searchNativeObjectTitles(database, {
+    query: "losoph", domainTypes: ["video.content_tag", "video.content_item"],
+  });
+  assert.equal(calls, 1);
+  assert.equal(result.complete, true);
+  assert.ok(result.objects.some(({ ref }) => ref === "agent-slayer://content-tags/32"));
+  assert.ok(result.objects.every((object) => !Object.hasOwn(object, "related")));
+});
+
+test("picker snapshots detect additional titles per type and keep a bounded share from each type", async () => {
+  const database = { async all(sql, parameters) {
+    assert.match(sql, /UNION ALL/u);
+    assert.deepEqual(parameters, [25, 25]);
+    return [
+      ...Array.from({ length: 25 }, (_, i) => ({ object_type: "content_tag", id: i + 1, title: `Tag ${i + 1}` })),
+      { object_type: "content_item", id: 221, title: "Video" },
+    ];
+  } };
+  const result = await searchNativeObjectTitles(database, { domainTypes: ["video.content_tag", "video.content_item"] });
+  assert.equal(result.complete, false);
+  assert.equal(result.objects.filter(({ type }) => type === "content_tag").length, 24);
+  assert.equal(result.objects.filter(({ type }) => type === "content_item").length, 1);
+});
+
+test("local picker filters find title words anywhere and numeric queries match IDs exactly", () => {
+  const objects = [
+    { id: 32, ref: "tag:32", title: "Vibe Coding Philosophies" },
+    { id: 33, ref: "tag:33", title: "Philosophies" },
+    { id: 221, ref: "video:221", title: "My Coding Philosophy 32" },
+  ];
+  assert.deepEqual(matchingObjectTitles(objects, "philosophies", 48).map(({ id }) => id), [33, 32]);
+  assert.deepEqual(matchingObjectTitles(objects, "losophies vibe", 48).map(({ id }) => id), [32]);
+  assert.deepEqual(matchingObjectTitles(objects, "philo", 48).map(({ id }) => id), [221, 33, 32]);
+  assert.deepEqual(matchingObjectTitles(objects, "32", 48).map(({ id }) => id), [32]);
 });

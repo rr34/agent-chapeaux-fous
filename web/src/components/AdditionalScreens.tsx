@@ -623,6 +623,8 @@ export function ProfileScreen() {
   const [passwordConfirmation, setPasswordConfirmation] = useState("");
   const [passwordAction, setPasswordAction] = useState(false);
   const [passwordStatus, setPasswordStatus] = useState("");
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState("");
   const [nodeCode, setNodeCode] = useState("");
   const [nodeAction, setNodeAction] = useState("");
   const { data: nodeData, error: nodeError, loading: nodesLoading, reload: reloadNodes } = useApi<{
@@ -660,6 +662,21 @@ export function ProfileScreen() {
     } catch (caught) {
       setPasswordStatus(caught instanceof Error ? caught.message : String(caught));
       setPasswordAction(false);
+    }
+  };
+  const signOut = async () => {
+    setSigningOut(true);
+    setSignOutError("");
+    try {
+      const { authLogoutUrl } = await api<{ authLogoutUrl: string }>("/api/auth/logout", { method: "POST" });
+      const form = document.createElement("form");
+      form.method = "post";
+      form.action = authLogoutUrl;
+      document.body.append(form);
+      form.submit();
+    } catch (caught) {
+      setSignOutError(caught instanceof Error ? caught.message : String(caught));
+      setSigningOut(false);
     }
   };
   const approveNode = async (event: React.FormEvent) => {
@@ -718,7 +735,13 @@ export function ProfileScreen() {
       {!nodesLoading && !nodeError && !nodeData?.devices.length && <Empty>No devices are linked to this profile.</Empty>}
     </section>
     {status && <p role="status">{status}</p>}
-    <section className="surface"><p>Your browser uses a revocable Time v3 session stored in a secure, HTTP-only cookie.</p><button className="button button--quiet" type="button" onClick={async () => { await api("/api/auth/logout", { method: "POST", body: "{}" }); location.assign("/api/auth/start"); }}>Sign out</button></section>
+    <section className="surface">
+      <p>Your browser uses a revocable Time v3 session stored in a secure, HTTP-only cookie.</p>
+      <button className="button button--quiet" type="button" disabled={signingOut} onClick={() => void signOut()}>
+        {signingOut ? "Signing out…" : "Sign out"}
+      </button>
+      {signOutError && <p className="auth-message auth-message--error" role="alert">{signOutError}</p>}
+    </section>
   </>;
 }
 

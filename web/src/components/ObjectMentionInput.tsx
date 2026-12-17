@@ -1,7 +1,8 @@
 import {
   type ChangeEvent, type KeyboardEvent, type RefObject,
-  useEffect, useMemo, useState,
+  useCallback, useEffect, useMemo, useRef, useState,
 } from "react";
+import { matchingObjectTitles } from "../../../src/search/object-title-matching.mjs";
 import { api } from "../api";
 import type {
   ObjectSearchCandidate, PersistedObjectCandidate, SelectedObjectCandidate,
@@ -19,6 +20,19 @@ const groupOrder = [
   ["Library and video", ["video."]],
   ["Profile", ["profile."]],
 ] as const;
+
+type ObjectTitle = Omit<ObjectSearchCandidate, "matchedOn">;
+type ObjectTitleList = { objects: ObjectTitle[]; complete: boolean };
+type TitleLookup = { query: string; objects?: ObjectTitle[]; error?: string };
+
+const titleResultLimit = 48;
+const recentTitleLimit = 96;
+const titleCatalogRefreshMs = 60_000;
+
+function mergeTitles(newer: ObjectTitle[], older: ObjectTitle[]) {
+  const existing = new Set(newer.map(({ ref }) => ref));
+  return [...newer, ...older.filter(({ ref }) => !existing.has(ref))];
+}
 
 interface ActiveMention {
   start: number;
@@ -59,7 +73,7 @@ function mentionAtCursor(value: string, cursor: number, selections: SelectedObje
   return { start, end: cursor, query: fragment.trimStart() } satisfies ActiveMention;
 }
 
-function submissionCandidate(candidate: ObjectSearchCandidate): SelectedObjectCandidate {
+function submissionCandidate(candidate: ObjectTitle): SelectedObjectCandidate {
   return {
     mention: descriptiveObjectMention({
       display: candidate.title, label: candidate.label, id: candidate.id,
@@ -143,46 +157,76 @@ export function ObjectMentionInput({
   textareaRef: RefObject<HTMLTextAreaElement | null>;
 }) {
   const [activeMention, setActiveMention] = useState<ActiveMention | null>(null);
-  const [results, setResults] = useState<ObjectSearchCandidate[]>([]);
-  const [activeIndex, setActiveIndex] = useState(0);
-  const [loading, setLoading] = useState(false);
+  const [catalog, setCatalog] = useState<ObjectTitleList>({ objects: [], complete: false });
+  const [recentTitles, setRecentTitles] = useState<ObjectTitle[]>([]);
+  const [lookup, setLookup] = useState<TitleLookup | null>(null);
+  const [activeRef, setActiveRef] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [scroll, setScroll] = useState({ left: 0, top: 0 });
   const [popover, setPopover] = useState<MentionPopover | null>(null);
+  const catalogRequest = useRef<AbortController | null>(null);
+  const catalogRequestedAt = useRef<number | null>(null);
+  const query = activeMention?.query.trim() || "";
+  const open = activeMention !== null;
+
+  const loadCatalog = useCallback(() => {
+    if (catalogRequest.current || (catalogRequestedAt.current != null
+      && Date.now() - catalogRequestedAt.current < titleCatalogRefreshMs)) return;
+    const controller = new AbortController();
+    catalogRequest.current = controller;
+    catalogRequestedAt.current = Date.now();
+    void api<ObjectTitleList>("/api/native-objects/search?titles=1", { signal: controller.signal })
+      .then((response) => {
+        if (controller.signal.aborted) return;
+        setCatalog(response);
+        setRecentTitles([]);
+      })
+      .catch(() => {
+        // The debounced title lookup is still available when preloading fails.
+      })
+      .finally(() => {
+        if (catalogRequest.current === controller) catalogRequest.current = null;
+      });
+  }, []);
+
+  useEffect(() => () => {
+    catalogRequest.current?.abort();
+    catalogRequest.current = null;
+    catalogRequestedAt.current = null;
+  }, []);
 
   useEffect(() => {
-    const query = activeMention?.query.trim() || "";
-    if (!query) {
-      setResults([]);
-      setLoading(false);
-      setError(null);
-      return;
-    }
+    if (open) loadCatalog();
+  }, [open, loadCatalog]);
+
+  useEffect(() => {
+    if (!query || catalog.complete) return;
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
-      setLoading(true);
-      setError(null);
       try {
-        const response = await api<{ objects: ObjectSearchCandidate[] }>(
-          `/api/native-objects/search?q=${encodeURIComponent(query)}&limit=48`,
+        const { objects } = await api<ObjectTitleList>(
+          `/api/native-objects/search?titles=1&q=${encodeURIComponent(query)}&limit=${titleResultLimit}`,
           { signal: controller.signal },
         );
-        setResults(response.objects || []);
-        setActiveIndex(0);
+        if (controller.signal.aborted) return;
+        setLookup({ query, objects });
+        setRecentTitles((current) => mergeTitles(objects, current).slice(0, recentTitleLimit));
       } catch (caught) {
-        if ((caught as Error).name !== "AbortError") {
-          setResults([]);
-          setError(caught instanceof Error ? caught.message : String(caught));
+        if (!controller.signal.aborted) {
+          setLookup({ query, error: caught instanceof Error ? caught.message : String(caught) });
         }
-      } finally {
-        if (!controller.signal.aborted) setLoading(false);
       }
-    }, 140);
+    }, 200);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [activeMention?.query]);
+  }, [query, catalog.complete]);
 
+  const currentLookup = !catalog.complete && lookup?.query === query ? lookup : null;
+  const loading = Boolean(query && !catalog.complete && !currentLookup);
+  const results = useMemo(() => currentLookup?.objects ?? matchingObjectTitles(
+    mergeTitles(recentTitles, catalog.objects), query, titleResultLimit,
+  ), [catalog.objects, currentLookup, query, recentTitles]);
   const grouped = useMemo(() => {
-    const groups = new Map<string, ObjectSearchCandidate[]>();
+    const groups = new Map<string, ObjectTitle[]>();
     for (const candidate of results) {
       const group = groupFor(candidate.domainType);
       const entries = groups.get(group) || [];
@@ -193,14 +237,16 @@ export function ObjectMentionInput({
     return names.flatMap((name) => groups.has(name) ? [[name, groups.get(name)!] as const] : []);
   }, [results]);
   const orderedResults = grouped.flatMap(([, candidates]) => candidates);
+  const activeIndex = Math.max(0, orderedResults.findIndex(({ ref }) => ref === activeRef));
   const highlightedSegments = useMemo(() => mentionSegments(value, selections), [value, selections]);
-  const open = activeMention !== null;
 
   const update = (event: ChangeEvent<HTMLTextAreaElement>) => {
     const next = event.target.value;
     const cursor = event.target.selectionStart ?? next.length;
     const selectionEnd = event.target.selectionEnd ?? cursor;
     onChange(next);
+    setActiveRef(null);
+    setError(null);
     onSelectionChange({ start: cursor, end: selectionEnd });
     onSelectionsChange(selections.filter(({ mention, selectionOrigin }) => (
       selectionOrigin === "card" || next.includes(mention)
@@ -217,7 +263,7 @@ export function ObjectMentionInput({
     setActiveMention(mentionAtCursor(value, start, selections));
   };
 
-  const choose = (candidate: ObjectSearchCandidate) => {
+  const choose = (candidate: ObjectTitle) => {
     if (!activeMention) return;
     const selected = submissionCandidate(candidate);
     if (!selections.some(({ ref }) => ref === selected.ref) && selections.length >= maximumObjectReferences) {
@@ -236,7 +282,7 @@ export function ObjectMentionInput({
       existing?.selectionOrigin === "card" ? existing : selected,
     ]);
     setActiveMention(null);
-    setResults([]);
+    setActiveRef(null);
     window.requestAnimationFrame(() => {
       textareaRef.current?.focus();
       textareaRef.current?.setSelectionRange(cursor, cursor);
@@ -261,7 +307,8 @@ export function ObjectMentionInput({
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const direction = event.key === "ArrowDown" ? 1 : -1;
-      setActiveIndex((current) => (current + direction + orderedResults.length) % orderedResults.length);
+      const next = (activeIndex + direction + orderedResults.length) % orderedResults.length;
+      setActiveRef(orderedResults[next].ref);
       return;
     }
     if (event.key === "Enter" || event.key === "Tab") {
@@ -319,6 +366,7 @@ export function ObjectMentionInput({
         ref={textareaRef}
         value={value}
         onChange={update}
+        onFocus={loadCatalog}
         onClick={refreshAtCursor}
         onSelect={(event) => onSelectionChange({
           start: event.currentTarget.selectionStart ?? value.length,
@@ -351,9 +399,9 @@ export function ObjectMentionInput({
     </div>}
     {open && <div className="mention-picker" id="object-mention-listbox" role="listbox" aria-label="Objects">
       {!activeMention.query.trim() && <p className="mention-picker-state">Type after @ to find an object.</p>}
-      {loading && <p className="mention-picker-state">Searching objects…</p>}
-      {error && <p className="mention-picker-state mention-picker-error">{error}</p>}
-      {!loading && activeMention.query.trim() && !error && !orderedResults.length && <p className="mention-picker-state">No matching objects.</p>}
+      {loading && !orderedResults.length && <p className="mention-picker-state">Searching objects…</p>}
+      {(error || currentLookup?.error) && <p className="mention-picker-state mention-picker-error">{error || currentLookup?.error}</p>}
+      {!loading && query && !error && !currentLookup?.error && !orderedResults.length && <p className="mention-picker-state">No matching objects.</p>}
       {grouped.map(([name, candidates]) => <section className="mention-group" role="group" aria-label={name} key={name}>
         <h3>{name}</h3>
         {candidates.map((candidate) => {
@@ -367,11 +415,11 @@ export function ObjectMentionInput({
             aria-selected={selected}
             key={candidate.ref}
             onMouseDown={(event) => event.preventDefault()}
-            onMouseEnter={() => setActiveIndex(index)}
+            onMouseEnter={() => setActiveRef(candidate.ref)}
             onClick={() => choose(candidate)}
           >
             <strong>{candidate.title}</strong>
-            {candidate.detail && <span>{candidate.detail}</span>}
+            <span>{candidate.label} · #{candidate.id}</span>
           </button>;
         })}
       </section>)}

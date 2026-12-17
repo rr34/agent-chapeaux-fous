@@ -727,12 +727,39 @@ async function handlePublicAuthRoute(request, response, url) {
     sendJson(response, 200, { reset: true });
     return true;
   }
+  if (authHost && request.method === "POST" && url.pathname === "/api/auth/logout/start") {
+    requireRequestOrigin(request, agentOrigin);
+    // Start a same-origin POST so the Auth cookie is sent even when the two hosts are on different sites.
+    response.writeHead(200, {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    });
+    response.end(`<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Signing out of Time v3</title>
+<form method="post" action="/api/auth/logout">
+  <button type="submit">Finish signing out</button>
+</form>
+<script>document.forms[0].requestSubmit()</script>
+</html>`);
+    return true;
+  }
   if (request.method === "POST" && url.pathname === "/api/auth/logout") {
     requireRequestOrigin(request, authHost ? authOrigin : agentOrigin);
     const clientId = authHost ? "auth" : "agent";
     identityStore.revokeSession(requestCookies[cookieName(clientId)], clientId);
-    response.setHeader("Set-Cookie", sessionCookie(clientId, "", { clear: true }));
-    sendJson(response, 200, { signedOut: true });
+    const clearedSession = sessionCookie(clientId, "", { clear: true });
+    if (authHost) {
+      redirect(response, new URL("/login", config.authPublicUrl).toString(), { "Set-Cookie": clearedSession });
+    } else {
+      response.setHeader("Set-Cookie", [clearedSession, stateCookie("", { clear: true })]);
+      sendJson(response, 200, {
+        signedOut: true,
+        authLogoutUrl: new URL("/api/auth/logout/start", config.authPublicUrl).toString(),
+      });
+    }
     return true;
   }
   if (request.method === "POST" && ["/api/node/pairings", "/api/device/pairings"].includes(url.pathname)) {
@@ -1251,11 +1278,24 @@ const server = http.createServer(async (request, response) => {
     }
     if (request.method === "GET" && url.pathname === "/api/native-objects/search") {
       const domainTypes = url.searchParams.getAll("domainType");
-      sendJson(response, 200, await searchCoordinator.searchNativeObjects({
-        query: url.searchParams.get("q") || "",
-        limit: url.searchParams.get("limit") || 24,
-        ...(domainTypes.length ? { domainTypes } : {}),
-      }));
+      const titlesOnly = url.searchParams.get("titles") === "1";
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      if (titlesOnly) response.once("close", abort);
+      try {
+        const result = await searchCoordinator.searchNativeObjects({
+          query: titlesOnly ? url.searchParams.get("q") : url.searchParams.get("q") || "",
+          limit: url.searchParams.get("limit") || 24,
+          ...(domainTypes.length ? { domainTypes } : {}),
+          titlesOnly,
+          signal: controller.signal,
+        });
+        if (!controller.signal.aborted) sendJson(response, 200, result);
+      } catch (error) {
+        if (!controller.signal.aborted) throw error;
+      } finally {
+        response.off("close", abort);
+      }
       return;
     }
     if (request.method === "GET" && url.pathname === "/api/object-network") {
@@ -2722,7 +2762,7 @@ async function shutdown() {
   transcriber.close();
   await modelTransport.close();
   await mcp.close();
-  organizer?.close();
+  await organizer?.close();
   correspondenceSync?.close();
   messagesWebSync?.close();
   identityStore?.close();

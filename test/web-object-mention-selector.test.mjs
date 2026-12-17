@@ -9,7 +9,11 @@ const server = fs.readFileSync(new URL("../src/server.mjs", import.meta.url), "u
 
 test("the Agent composer searches and groups native objects after @", () => {
   assert.match(app, /<ObjectMentionInput/);
-  assert.match(picker, /\/api\/native-objects\/search\?q=\$\{encodeURIComponent\(query\)\}&limit=48/);
+  assert.match(picker, /"\/api\/native-objects\/search\?titles=1"/);
+  assert.match(picker, /\/api\/native-objects\/search\?titles=1&q=\$\{encodeURIComponent\(query\)\}/);
+  assert.match(picker, /if \(!query \|\| catalog\.complete\) return;/);
+  assert.match(picker, /matchingObjectTitles\(/);
+  assert.match(picker, /\}, 200\);/);
   const labels = [
     "Contacts", "Events", "To-dos", "Routines", "Files", "Journal",
     "Correspondence", "Library and video", "Profile",
