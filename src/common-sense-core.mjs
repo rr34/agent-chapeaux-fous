@@ -124,7 +124,7 @@ export function commonSenseCoreSchema({
       ...semanticParticipantFields,
       container: {
         anyOf: [{ $ref: "#/$defs/semanticRole" }, { type: "null" }],
-        description: "The complete immediate containing role, which recursively names its own container. Use null only for an outermost participant. This field states that this participant is inside the nested role; visual JSON nesting does not reverse containment.",
+        description: "The complete immediate containing role, which recursively names its own container. Use null only for an outermost participant. This participant belongs inside the role named here. Reuse the same role name when each member belongs to one instance of a role that is plural across the action.",
       },
     },
     required: ["role", "description", "multiplicity", "container"],
@@ -828,6 +828,10 @@ export function connectCoreIntent(core) {
       const action = fromOrientation ? unpackOrientationAction(rawAction) : rawAction;
       const { outcomeObjects: legacyOutcomes, ...semanticAction } = action;
       const semanticRoles = [];
+      const actionParticipants = fromOrientation ? [
+        ...action.semanticRoles,
+        ...action.mappings.flatMap(({ sourceRole, destinationRole }) => [sourceRole, destinationRole]),
+      ] : [];
       const addRole = (role) => {
         const compatible = semanticRoles.find((candidate) => (
           candidate.role === role.role
@@ -862,8 +866,16 @@ export function connectCoreIntent(core) {
         }
         let containerRole = null;
         for (const nested of ancestry.reverse()) {
-          const { container: _container, ...role } = nested;
-          addRole({ ...role, containerRole, sameCountAs: nested === participant ? sameCountAs : null });
+          const isEndpoint = nested === participant;
+          // One owner of an individual member can belong to a plural action-wide role.
+          const actionRole = !isEndpoint && nested.multiplicity === "one"
+            ? actionParticipants.find((candidate) => (
+              candidate.role === nested.role
+              && (candidate.container?.role ?? null) === containerRole
+            ))
+            : null;
+          const { container: _container, ...role } = actionRole ?? nested;
+          addRole({ ...role, containerRole, sameCountAs: isEndpoint ? sameCountAs : null });
           containerRole = nested.role;
         }
       };

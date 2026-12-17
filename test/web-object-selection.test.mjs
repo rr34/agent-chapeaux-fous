@@ -42,6 +42,9 @@ test("contact cards share their Agent checkbox with bulk actions and suggest exi
   assert.doesNotMatch(app, /aria-label=\{`Select \$\{name\}`\}/);
   assert.match(app, /list="contact-bulk-tag-options"/);
   assert.match(app, /<datalist id="contact-bulk-tag-options">\{contactTags\.map/);
+  assert.match(app, /onClick=\{\(\) => contactActionsDialog\.current\?\.showModal\(\)\}>Bulk actions/);
+  assert.match(app, /<dialog ref=\{contactActionsDialog\}/);
+  assert.doesNotMatch(app, /contact-bulk-actions/);
 });
 
 test("the composer lists named attachments and lets the user insert them at the cursor", () => {

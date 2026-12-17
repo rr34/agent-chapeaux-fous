@@ -2188,7 +2188,8 @@ const server = http.createServer(async (request, response) => {
       };
       if (request.method === "GET") {
         if (!rawTrackId) {
-          sendJson(response, 200, directorTracks.list(contentId, url.searchParams.get("q")));
+          sendJson(response, 200, url.searchParams.has("capturedWindows")
+            ? { windows: directorTracks.transcriptWindows(contentId) } : directorTracks.list(contentId, url.searchParams.get("q")));
           return;
         }
         const track = directorTracks.read(contentId, trackId);
@@ -2235,6 +2236,8 @@ const server = http.createServer(async (request, response) => {
         catch { throw Object.assign(new Error("The source text must be valid UTF-8."), { statusCode: 400 }); }
         const track = directorTracks.importText(contentId, {
           kind: url.searchParams.get("kind"), filename: url.searchParams.get("filename"), label: url.searchParams.get("label"), text,
+          windowOption: url.searchParams.has("windowKey") || url.searchParams.has("keyboardTrackId")
+            ? { windowKey: url.searchParams.get("windowKey"), keyboardTrackId: Number(url.searchParams.get("keyboardTrackId")) } : null,
         });
         sendJson(response, 201, { track });
         return;
@@ -2244,7 +2247,8 @@ const server = http.createServer(async (request, response) => {
         const track = Object.hasOwn(input ?? {}, "privacy")
           ? await directorTracks.setKeyboardPrivacy(contentId, trackId, input)
           : Object.hasOwn(input ?? {}, "keyboardText") ? await directorTracks.setKeyboardText(contentId, trackId, input)
-            : directorTracks.edit(contentId, trackId, input);
+            : Object.hasOwn(input ?? {}, "windowOption") ? directorTracks.setTranscriptWindow(contentId, trackId, input)
+              : directorTracks.edit(contentId, trackId, input);
         sendJson(response, 200, { track: review(track) });
         return;
       }
@@ -2318,7 +2322,7 @@ const server = http.createServer(async (request, response) => {
         result = { draft: directorStory.castDraft(content, await readJson(request, 64 * 1024)) };
       } else if (action === "recorded-draft" && request.method === "POST") {
         const input = (await readJson(request, 8192)) ?? {};
-        result = draftRecordedStory(recordedStoryPacket(content, directorStory, input), input);
+        result = draftRecordedStory(await recordedStoryPacket(content, directorStory, input), input);
       } else if (action === "editing-prompt" && request.method === "POST") {
         await readJson(request, 8192);
         result = { prompt: storyEditorPrompt(), notices: [] };

@@ -1981,7 +1981,9 @@ function ContactsScreen({ selectedTag }: { selectedTag: string }) {
   const [serverQuery, setServerQuery] = useState("");
   const [selectedKind, setSelectedKind] = useState("all");
   const [selectedStatus, setSelectedStatus] = useState("active");
+  const contactActionsDialog = useRef<HTMLDialogElement>(null);
   const [bulkTag, setBulkTag] = useState("");
+  const [bulkError, setBulkError] = useState("");
   const [confirmingContactDelete, setConfirmingContactDelete] = useState(false);
   const [renamingTag, setRenamingTag] = useState(false);
   const [renameCurrentTag, setRenameCurrentTag] = useState("");
@@ -2036,13 +2038,15 @@ function ContactsScreen({ selectedTag }: { selectedTag: string }) {
   };
   const selectedContacts = contacts.filter((contact) => selectedContactIds.has(Number(contact.id)));
   const bulkContacts = async (action: "add_tag" | "delete") => {
-    if (!selectedContacts.length || (action === "add_tag" && !bulkTag.trim())) return;
-    setContactAction(action); setContactStatus("");
+    if (contactAction || !selectedContacts.length || (action === "add_tag" && !bulkTag.trim())) return;
+    setContactAction(action); setContactStatus(""); setBulkError("");
     try {
       await api("/api/contacts/bulk", { method: "POST", body: JSON.stringify({ action, ...(managedPersonId ? { managedPersonId: Number(managedPersonId) } : {}), ...(action === "add_tag" ? { tag: bulkTag } : {}), contacts: selectedContacts.map((contact) => ({ id: Number(contact.id), expectedVersion: contact.version })) }) });
-      objectSelection?.changeSelections(selectedContacts.map(contactIdentity), false); setBulkTag(""); setConfirmingContactDelete(false); setContactStatus(action === "delete" ? "Selected contacts deleted." : "Tag added to selected contacts.");
+      objectSelection?.changeSelections(selectedContacts.map(contactIdentity), false);
+      contactActionsDialog.current?.close();
+      setContactStatus(action === "delete" ? "Selected contacts deleted." : "Tag added to selected contacts.");
       await Promise.all([reload(), reloadDuplicates()]);
-    } catch (caught) { setContactStatus(caught instanceof Error ? caught.message : String(caught)); }
+    } catch (caught) { setBulkError(caught instanceof Error ? caught.message : String(caught)); }
     finally { setContactAction(""); }
   };
   const renameTag = async () => {
@@ -2089,6 +2093,8 @@ function ContactsScreen({ selectedTag }: { selectedTag: string }) {
   };
   const managedPeople = (provisionedData?.people || []).filter(({ person }) => person.contactPolicy === "manager_managed");
   return <><PageHeading title="Contacts" actions={<div className="section-heading-actions">
+    <button className="button button--quiet" type="button" aria-haspopup="dialog" disabled={!selectedContacts.length || Boolean(contactAction)}
+      onClick={() => contactActionsDialog.current?.showModal()}>Bulk actions</button>
     <button className="button button--quiet" type="button" disabled={!contactTags.length || Boolean(contactAction)} onClick={() => { const current = contactTags.includes(selectedTag) ? selectedTag : contactTags[0]; setRenameCurrentTag(current || ""); setRenameNextTag(current || ""); setRenamingTag(true); }}>Rename tag</button>
     <button className="button button--quiet" type="button" disabled={!duplicateData?.groups?.length} onClick={() => setShowDuplicates((current) => !current)}>Review duplicates · {duplicateData?.groups?.length || 0}</button>
     <button className="button" type="button" onClick={() => setAddingContact(true)}>Add contact</button>
@@ -2112,8 +2118,6 @@ function ContactsScreen({ selectedTag }: { selectedTag: string }) {
           {contactTags.map((tag) => <option value={tag} key={tag}>{tag}</option>)}
         </SectionSelectFilter>
       </>} />
-      {selectedContacts.length > 0 && <section className="surface contact-bulk-actions"><strong>{selectedContacts.length} selected</strong><input aria-label="Tag selected contacts" placeholder="Tag" list="contact-bulk-tag-options" autoComplete="off" value={bulkTag} onChange={(event) => setBulkTag(event.target.value)} /><datalist id="contact-bulk-tag-options">{contactTags.map((tag) => <option value={tag} key={tag} />)}</datalist><button className="button button--quiet" disabled={Boolean(contactAction) || !bulkTag.trim()} onClick={() => void bulkContacts("add_tag")}>Add tag</button><button className="button button--danger" disabled={Boolean(contactAction)} onClick={() => setConfirmingContactDelete(true)}>Delete selected</button></section>}
-      {confirmingContactDelete && <section className="group-delete-confirmation" role="alertdialog" aria-label="Confirm contact deletion"><p>Permanently delete {selectedContacts.length} selected contacts? This cannot be undone.</p><div><button className="button button--quiet" onClick={() => setConfirmingContactDelete(false)}>Cancel</button><button className="button button--danger" onClick={() => void bulkContacts("delete")}>Delete permanently</button></div></section>}
       {renamingTag && <section className="surface integration-add-form" role="dialog" aria-label="Rename contact tag"><h2>Rename or merge tag</h2><label>Current tag<select value={renameCurrentTag} onChange={(event) => { setRenameCurrentTag(event.target.value); setRenameNextTag(event.target.value); }}>{contactTags.map((tag) => <option key={tag}>{tag}</option>)}</select></label><label>New tag<input value={renameNextTag} onChange={(event) => setRenameNextTag(event.target.value)} /></label><p className="field-hint">If the new tag already exists, assignments are merged into it.</p><div><button className="button button--quiet" onClick={() => setRenamingTag(false)}>Cancel</button><button className="button" disabled={!renameNextTag.trim() || renameNextTag.trim() === renameCurrentTag} onClick={() => void renameTag()}>Rename tag</button></div></section>}
       {showDuplicates && <section className="surface duplicate-review"><div className="section-title"><h2>Possible duplicate contacts</h2><button className="button button--quiet" onClick={() => setShowDuplicates(false)}>Close</button></div>{(duplicateData?.groups || []).map((group, index) => <ContactDuplicateGroup key={((group.contactIds as number[] | undefined) || [index]).join("-")} group={group} contacts={contacts} busy={Boolean(contactAction)} onMerge={(keepId, mergeIds) => void mergeDuplicates(keepId, mergeIds)} />)}</section>}
       {contactStatus && <p className="account-tool-refresh-status" role="status">{contactStatus}</p>}
@@ -2164,6 +2168,33 @@ function ContactsScreen({ selectedTag }: { selectedTag: string }) {
         </section>)}
       </div>}
     </>}
+    <dialog ref={contactActionsDialog} className="object-editor contact-actions-dialog" aria-labelledby="contact-actions-title"
+      onCancel={(event) => { if (contactAction) event.preventDefault(); }}
+      onClose={() => { setBulkTag(""); setBulkError(""); setConfirmingContactDelete(false); }}>
+      <header className="object-editor-heading">
+        <h2 id="contact-actions-title">Bulk actions</h2>
+        <button className="button button--quiet" type="button" disabled={Boolean(contactAction)}
+          onClick={() => contactActionsDialog.current?.close()}>Close</button>
+      </header>
+      {confirmingContactDelete ? <section className="group-delete-confirmation" aria-label="Confirm contact deletion">
+        <p>Permanently delete {selectedContacts.length} selected contacts? This cannot be undone.</p>
+        <div>
+          <button className="button button--quiet" type="button" disabled={Boolean(contactAction)} onClick={() => setConfirmingContactDelete(false)}>Cancel</button>
+          <button className="button button--danger" type="button" disabled={!selectedContacts.length || Boolean(contactAction)}
+            onClick={() => void bulkContacts("delete")}>Delete permanently</button>
+        </div>
+      </section> : <form onSubmit={(event) => { event.preventDefault(); void bulkContacts("add_tag"); }}>
+        <label>Tag<input aria-label="Tag selected contacts" list="contact-bulk-tag-options" autoComplete="off" value={bulkTag}
+          onChange={(event) => setBulkTag(event.target.value)} /></label>
+        <datalist id="contact-bulk-tag-options">{contactTags.map((tag) => <option value={tag} key={tag} />)}</datalist>
+        <footer className="object-editor-actions">
+          <button className="button button--danger" type="button" disabled={!selectedContacts.length || Boolean(contactAction)}
+            onClick={() => { setBulkError(""); setConfirmingContactDelete(true); }}>Delete selected</button>
+          <button className="button" disabled={!selectedContacts.length || Boolean(contactAction) || !bulkTag.trim()}>Add tag</button>
+        </footer>
+      </form>}
+      {bulkError && <p className="inline-error" role="alert">{bulkError}</p>}
+    </dialog>
     {addingContact && <ContactEditor managedPersonId={managedPersonId ? Number(managedPersonId) : null} onClose={() => setAddingContact(false)} onChanged={reload} />}
     {editingContactId != null && <ContactEditor contactId={editingContactId} managedPersonId={managedPersonId ? Number(managedPersonId) : null} onClose={() => setEditingContactId(null)} onChanged={reload} />}
   </>;

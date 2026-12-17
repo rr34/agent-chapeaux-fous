@@ -86,6 +86,48 @@ test("all Director text source types accept imports above the former 4 MiB limit
   assert.throws(() => tracks.importText(11, { kind: "text", text: "é".repeat(maxDirectorTextBytes / 2 + 1) }), { statusCode: 413 });
 });
 
+test("transcripts save a window from their keyboard capture and preserve it across text edits", () => {
+  const window = { app: "browser.exe", title: "Project chat" };
+  let saved;
+  const database = {
+    exec() {},
+    prepare(sql) {
+      return {
+        all(contentId, linkedContentId, keyboardId) {
+          assert.match(sql, /track_kind = 'keyboard'/u);
+          assert.equal(linkedContentId, contentId);
+          return contentId === 11 && (keyboardId == null || keyboardId === 17)
+            ? [{ track_id: 17, label: "Recording capture", windows_json: JSON.stringify([window]) }] : [];
+        },
+        get(...values) {
+          if (sql.includes("FROM content_items")) return { content_id: 11 };
+          if (sql.includes("WHERE import_key")) return undefined;
+          const [content_id, track_kind, label, original_filename, originalText, data] = values;
+          saved = { id: 1, kind: track_kind, revision: 1, originalText, data: JSON.parse(data) };
+          return { track_id: 1, content_id, track_kind, label, original_filename, revision: 1 };
+        },
+      };
+    },
+  };
+  const tracks = new DirectorTracks({ store: { requireReady: () => database }, ledger: { append() {} } });
+  const [{ keyboardTrackId, windowKey }] = tracks.transcriptWindows(11);
+  const windowOption = { keyboardTrackId, windowKey };
+  const focus = { keyboardTrackId, window };
+  assert.throws(() => tracks.importText(12, { kind: "chat", text: "Hello", windowOption }), { statusCode: 409 });
+  tracks.importText(11, { kind: "chat", text: "Hello", windowOption });
+  assert.deepEqual(saved.data.focus, focus);
+  tracks.read = () => saved;
+  tracks.saveCorrection = (_contentId, _id, revision, data) => {
+    saved = { ...saved, revision: revision + 1, data };
+    return saved;
+  };
+  assert.deepEqual(tracks.edit(11, 1, { revision: 1, text: "Hello again" }).data.focus, focus);
+  assert.throws(() => tracks.setTranscriptWindow(11, 1, { revision: 1, windowOption: null }), { statusCode: 409 });
+  assert.equal(tracks.setTranscriptWindow(11, 1, { revision: 2, windowOption: null }).data.focus, undefined);
+  assert.deepEqual(tracks.setTranscriptWindow(11, 1, { revision: 3, windowOption }).data,
+    { version: 1, text: "Hello again", focus });
+});
+
 test("a large text edit saves searchable text in the same transaction within the packet budget", () => {
   const calls = [];
   const database = {

@@ -294,6 +294,65 @@ test("nested containers merge repeated Accounting roles without an order convent
   assert.equal(intentContinuityProblem(connected), null);
 });
 
+test("a selected contact can own one detail per member of a plural mapping", () => {
+  const targetRefs = ["agent-slayer://contacts/1647", "agent-slayer://contacts/1648"];
+  const selectedSet = "agent-slayer://reference-sets/objects/67e858444d3841b3e89894f8";
+  const schema = commonSenseCoreSchema({
+    capabilities: ["contacts"], objectRefs: targetRefs, objectSetRefs: [selectedSet],
+  });
+  const sourceRole = {
+    role: "selected_contact", description: "The two selected contacts",
+    multiplicity: "many", container: null,
+  };
+  const destinationRole = {
+    role: "added_youtube_handle_detail", description: "One YouTube handle detail for each selected contact",
+    multiplicity: "many",
+    container: { ...sourceRole, description: "The contact that owns the detail", multiplicity: "one" },
+  };
+  const mapping = {
+    sourceRole, destinationRole, shape: "one_to_one", coverage: "all", preserveMemberBoundaries: true,
+  };
+  const value = {
+    ...orientationOutput(validCore()),
+    objective: "Add each selected contact’s YouTube handle as an Other contact detail.",
+    conversationSummary: "The selected contacts use their handles as display names.",
+    capabilities: ["contacts"],
+    actions: [{
+      instruction: "Add each selected contact's existing handle as an Other detail labeled YouTube handle.",
+      targets: [{ kind: "object_set", ref: selectedSet }],
+      scope: [sourceRole, mapping, {
+        description: "Each contact has its own labeled detail.",
+        targetRefs, cardinality: { minimum: 2, maximum: 2, basis: "request" },
+      }],
+    }],
+  };
+  const connect = () => connectCoreIntent(
+    parseStructuredModelOutput(JSON.stringify(value), schema, "Orientation"),
+  );
+  const connected = connect();
+  const [action] = connected.actions;
+  assert.equal(intentContinuityProblem(connected), null);
+  assert.deepEqual(action.targetSetRefs, [selectedSet]);
+  assert.deepEqual(action.outcomes[0].targetRefs, targetRefs);
+  assert.deepEqual(action.semanticRoles.map(({ role, multiplicity, containerRole, sameCountAs }) => (
+    { role, multiplicity, containerRole, sameCountAs }
+  )), [
+    { role: sourceRole.role, multiplicity: "many", containerRole: null, sameCountAs: null },
+    { role: destinationRole.role, multiplicity: "many", containerRole: sourceRole.role, sameCountAs: sourceRole.role },
+  ]);
+  assert.deepEqual(action.mappings, [{
+    fromRole: sourceRole.role, toRole: destinationRole.role,
+    shape: "one_to_one", coverage: "all", preserveMemberBoundaries: true,
+  }]);
+
+  // Even when a nested owner is visited first, the endpoint supplies the action-wide count.
+  value.actions[0].scope[0] = destinationRole;
+  assert.equal(intentContinuityProblem(connect()), null);
+  // Two incompatible action-wide counts still fail validation.
+  value.actions[0].scope[0] = { ...sourceRole, multiplicity: "one" };
+  assert.match(intentContinuityProblem(connect()), /duplicate semantic role selected_contact/u);
+});
+
 test("read-only work is answer mode and current receipts can correct factual premises", () => {
   assert.match(commonSenseInstructions, /rejects an object the agent just created by mistake/i);
   assert.match(commonSenseExecutionInstructions(validCore(), []), /Tool results are authoritative for current facts/);

@@ -679,7 +679,6 @@ export function CodingSessionEditor({ content, initialPositionMs, initialEndMs }
       <header className="director-actions">
         <h2 id="director-upload-title">{mediaKind === "audio" ? "Add source audio"
           : mediaKind ? `Upload ${sourceLabels[mediaKind].name}`
-          : textKind === "transcript" ? "Add transcript"
           : textKind ? `Upload or paste ${trackKinds[textKind].toLowerCase()}` : "Upload source"}</h2>
         <button className="button button--quiet" type="button" onClick={() => uploadDialog.current?.close()}>Close</button>
       </header>

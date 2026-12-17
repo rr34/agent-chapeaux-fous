@@ -32,7 +32,7 @@ const sourceMethods = {
   either: { label: "Upload or Generate", icon: "M5 10V4m-2 2 2-2 2 2M2 10v3h6v-3m3.5-8 1 2.5L15 5.5l-2.5 1-1 2.5-1-2.5-2.5-1 2.5-1 1-2.5Z" },
 };
 type SourceMethod = keyof typeof sourceMethods;
-export type SourceUploadKind = "recording" | "face" | "screen" | "audio" | "keyboard" | "transcript" | "text";
+export type SourceUploadKind = "recording" | "face" | "screen" | "audio" | "keyboard" | "chat" | "terminal" | "text";
 export type SourceLaneActions = {
   fileId?: number; trackId?: number; uploadKind?: SourceUploadKind; downloadHref?: string; label: string;
 };
@@ -48,7 +48,7 @@ type Lane = SourceLaneActions & {
   method: SourceMethod; present: boolean; children?: Lane[]; track?: DirectorTrack;
 };
 type LaneGroup = {
-  title: string; lanes: Lane[]; transcripts?: Lane[];
+  title: string; lanes: Lane[];
 };
 const laneLabels = {
   main: "Main source video",
@@ -58,6 +58,8 @@ const laneLabels = {
   extractedAudio: "Extracted audio",
   sourceAudio: "Source audio",
   ...trackKinds,
+  chat: "Chat transcripts",
+  terminal: "Terminal transcripts",
   videoActivity: "Video activity",
   ffmpeg: `${analyzers.ffmpeg} audio analysis`,
   scipy: `${analyzers.scipy} audio analysis`,
@@ -68,7 +70,7 @@ const laneLabels = {
 type LaneKind = keyof typeof laneLabels;
 const sourceUploads: Partial<Record<LaneKind, SourceUploadKind>> = {
   main: "recording", previousRecording: "recording", face: "face", screen: "screen", sourceAudio: "audio",
-  keyboard: "keyboard", text: "text",
+  keyboard: "keyboard", chat: "chat", terminal: "terminal", text: "text",
 };
 
 function sourceMethod(kind: LaneKind | undefined): SourceMethod {
@@ -450,10 +452,10 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
       if (activity.startUs != null && activity.endUs != null) coverage = [align(activity.startUs), align(activity.endUs)];
     }
     const importedTranscript = track.kind === "chat" || track.kind === "terminal";
-    const timing = track.kind === "music_marks" ? "" : track.kind === "text" || importedTranscript ? "Untimed text" : "Awaiting alignment";
+    const timing = track.kind === "music_marks" || importedTranscript ? "" : track.kind === "text" ? "Untimed text" : "Awaiting alignment";
     const detail = [`#${track.id}`,
       !offset && ranges.length === 0 && timing].filter(Boolean).join(" · ");
-    addLane(track.kind, { key: `track:${track.id}`, label: importedTranscript ? track.label || "Untitled transcript" : laneLabels[track.kind],
+    addLane(track.kind, { key: `track:${track.id}`, label: laneLabels[track.kind],
       detail, ranges, coverage, track, trackId: track.id, uploadKind: sourceUploads[track.kind], fileId: track.fileId ?? undefined },
       importedTranscript ? "upload" : sourceMethod(track.kind));
   }
@@ -492,8 +494,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
         ...lane, children: childLanes(lane, ["speech", "music_marks"]),
       }))],
     },
-    { title: "Text metadata", lanes: [...sourceLanes("keyboard", "text"), ...otherLanes],
-      transcripts: [...(lanesByKind.get("chat") ?? []), ...(lanesByKind.get("terminal") ?? [])] },
+    { title: "Text metadata", lanes: [...sourceLanes("keyboard", "chat", "terminal", "text"), ...otherLanes] },
   ];
   const textTracks = tracks.filter(({ kind }) => kind === "chat" || kind === "terminal" || kind === "text" || kind === "speech" || kind === "keyboard");
   const selectedTextTrack = textTracks.find(({ id }) => textSource === `track:${id}`);
@@ -705,20 +706,18 @@ function Timeline({ duration, position, groups, sources, seek, shortRange, setSh
   }
   const visibleGroups = search ? groups.map((group) => ({
     ...group,
-    transcripts: group.transcripts?.filter(matchesSearch),
     lanes: group.lanes.flatMap((lane) => {
       if (matchesSearch(lane)) return [lane];
       const children = lane.children?.filter(matchesSearch);
       return children?.length ? [{ ...lane, children }] : [];
     }),
-  })).filter(({ lanes, transcripts }) => lanes.length > 0 || transcripts?.length) : groups;
-  const expandableKeys = visibleGroups.flatMap(({ lanes, transcripts = [] }) =>
-    [...lanes, ...transcripts].flatMap((lane) => [lane, ...(lane.children ?? [])]))
+  })).filter(({ lanes }) => lanes.length > 0) : groups;
+  const expandableKeys = visibleGroups.flatMap(({ lanes }) =>
+    lanes.flatMap((lane) => [lane, ...(lane.children ?? [])]))
     .filter(expandable).map(({ key }) => key);
   function renderLane(lane: Lane) {
     const { key, label, detail, ranges, coverage, method, present, children, uploadKind, track } = lane;
-    const titleIsLabel = track?.kind === "chat" || track?.kind === "terminal";
-    const description = [!titleIsLabel && track?.label, detail].filter(Boolean).join(" · ");
+    const description = [track?.label, detail].filter(Boolean).join(" · ");
     const expanded = expandedLanes.has(key);
     const childId = `${timelineId}-${key}`;
     return <div className="director-timeline-lane" key={key}>
@@ -731,7 +730,7 @@ function Timeline({ duration, position, groups, sources, seek, shortRange, setSh
           })}><span aria-hidden="true">▸</span></button> : <span className="director-lane-toggle-space" aria-hidden="true" />}
         <SourceStatus method={method} present={present} source={label}
           onUpload={!present && uploadKind ? () => sources.onUpload(uploadKind) : undefined} />
-        <div>{!titleIsLabel && <span>{label}</span>}
+        <div><span>{label}</span>
           {track ? <div className="director-track-description">{sources.title(track)}
             {detail && <small>{detail}</small>}
           </div> : detail && <small>{detail}</small>}
@@ -852,16 +851,9 @@ function Timeline({ duration, position, groups, sources, seek, shortRange, setSh
         if (event.detail > 0) seek(timeAtPointer(event));
       }}><span>{timelineTime(left)}</span><span>{timelineTime(right)}</span></button>}
     {search && !visibleGroups.length && <p role="status">No matching timeline tracks.</p>}
-    {visibleGroups.map(({ title, lanes, transcripts }) => <section className="director-timeline-group" aria-label={title} key={title}>
+    {visibleGroups.map(({ title, lanes }) => <section className="director-timeline-group" aria-label={title} key={title}>
       <h3>{title}</h3>
       {lanes.map(renderLane)}
-      {transcripts && (!search || transcripts.length > 0) && <section className="director-transcript-group" aria-label="Transcripts">
-        <div className="director-actions director-transcript-heading">
-          <h4>Transcripts</h4>
-          <button className="button button--quiet" type="button" onClick={() => sources.onUpload("transcript")}>Add transcript</button>
-        </div>
-        {transcripts.map(renderLane)}
-      </section>}
     </section>)}
   </div>;
 }

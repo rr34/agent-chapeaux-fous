@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { draftRecordedStory, importedStoryBlocks, mergeStoryChats, prepareStoryEdit, recordedStoryPacket, storyEditorPrompt, storyKeyboardEntries, storyKeyCues } from "../src/director-recorded-story.mjs";
 import { DirectorStory } from "../src/director-story.mjs";
+import { transcriptFocusIntervals, focusedSpeechAnchors } from "../src/director-transcript-focus.mjs";
 import { hasInteractionCard } from "../video/src/session-remotion/story-caption-spec.mjs";
 
 const member = (id, name = id, aliases = []) => ({ id, name, aliases });
@@ -222,13 +223,13 @@ test("named terminal transcripts share a character with separate names in previe
     [["Hostwinds Server", "Hostwinds Server"], ["WSL Server", "WSL Server"]]);
 });
 
-test("keyboard text is grouped by reconstructed entry and uses the active window for the recipient", () => {
+test("keyboard text is grouped by reconstructed entry and uses the active window for the recipient", async () => {
   const characters = [...cast.characters, member("editor", "VS Code")];
   const track = { id: 7, revision: 1, kind: "keyboard", data: { textEntries: [
     { id: 4, text: "Typed text", startUs: 1800000, window: { app: "Code.exe", title: "project - Visual Studio Code" } },
     { id: 5, text: "Other text", startUs: 2700000, window: { app: "Unknown" } },
   ] } };
-  const packet = recordedStoryPacket({ id: 1, primaryFileId: 5 }, {
+  const packet = await recordedStoryPacket({ id: 1, primaryFileId: 5 }, {
     organizer: { directorFiles: () => [], getDirectorPlan: () => ({}) },
     tracks: { recordingStoryTracks: () => [track], read: () => track },
     entries: (kind) => ({ ...cast, characters })[kind],
@@ -269,7 +270,7 @@ test("a conflicting chat match cannot reorder messages or the backbone", () => {
   assert.equal(result.matched, 1);
 });
 
-test("the selected range bounds the backbone and imported transcripts ignore legacy placements", () => {
+test("the selected range bounds the backbone and imported transcripts ignore legacy placements", async () => {
   const tracks = [
     { id: 8, fileId: 6, revision: 1, kind: "speech", data: { recording: { fileId: 5, audioStartMs: 0 }, segments: [
       { startMs: 100, endMs: 1800, text: "Speech before the selected range.", words: [] },
@@ -279,7 +280,7 @@ test("the selected range bounds the backbone and imported transcripts ignore leg
       originalText: "You:\nInspect the checkout preview layout\nAssistant:\nThe preview layout is ready." },
     { id: 10, revision: 1, label: "Terminal", kind: "terminal", data: {}, originalText: "$ npm test\nTests passed." },
   ];
-  const packet = recordedStoryPacket({ id: 1, primaryFileId: 5 }, {
+  const packet = await recordedStoryPacket({ id: 1, primaryFileId: 5 }, {
     organizer: {
       directorFiles: () => [{ fileId: 6 }],
       getDirectorPlan: () => ({ plan: { studio: { cleanup: { recordingFileId: 5, transcripts: [
@@ -300,7 +301,7 @@ test("the selected range bounds the backbone and imported transcripts ignore leg
   assert.ok(packet.cast.channels.some(({ id, name }) => id === "spoken_audio" && name === "Spoken audio"));
 });
 
-test("submitted andaction markers put shell, chat, and plain text on the recording clock", () => {
+test("submitted andaction markers put shell, chat, and plain text on the recording clock", async () => {
   const keyboard = { id: 1, revision: 1, kind: "keyboard", data: { textEntries: [
     { id: 1, text: "andaction01", startUs: 1_000_000, endUs: 2_000_000, boundary: "enter" },
     { id: 2, text: "andaction02", startUs: 3_000_000, endUs: 4_000_000, boundary: "enter" },
@@ -332,7 +333,7 @@ test("submitted andaction markers put shell, chat, and plain text on the recordi
     tracks: { recordingStoryTracks: () => tracks, read: (_, id) => tracks.find((track) => track.id === id) },
     entries: (kind) => cast[kind],
   }, range);
-  const packet = build();
+  const packet = await build();
   const { draft } = draftRecordedStory(packet);
   assert.deepEqual(draft.evidence.map(({ source }) => [source.trackId, source.ms, source.line]),
     [[2, 13740, 4], [3, 16000, 2], [4, 17000, 2], [5, null, 1]]);
@@ -340,10 +341,10 @@ test("submitted andaction markers put shell, chat, and plain text on the recordi
   assert.equal(packet.events[1].text, "The change is ready.");
   assert.equal(packet.events[2].text, "Demo begins.");
   assert.ok(packet.notices.includes("Synchronized Bash using andaction01."));
-  assert.deepEqual(build({ fromMs: 14000, toMs: 17000 }).events.map(({ source }) => source.trackId), [3, 5]);
+  assert.deepEqual((await build({ fromMs: 14000, toMs: 17000 })).events.map(({ source }) => source.trackId), [3, 5]);
 });
 
-test("YouTube replay times stay fixed while markers check the clock and anchor untimed chats", () => {
+test("YouTube replay times stay fixed while markers check the clock and anchor untimed chats", async () => {
   const row = (ms, name, ...runs) => JSON.stringify({
     replayChatItemAction: { videoOffsetTimeMsec: String(ms), actions: [
       { addChatItemAction: { item: { liveChatTextMessageRenderer: {
@@ -366,10 +367,10 @@ test("YouTube replay times stay fixed while markers check the clock and anchor u
   ];
   const build = (keyboard) => recordedStoryPacket({ id: 1, primaryFileId: 5 }, {
     organizer: { directorFiles: () => [], getDirectorPlan: () => ({ plan: { studio: { keyboard } } }) },
-    tracks: { recordingStoryTracks: () => tracks, read: (_, id) => tracks.find((track) => track.id === id) },
+    tracks: { recordingStoryTracks: () => tracks, read: (_, id) => tracks.find((track) => track.id === id), keyboardWorkingEvents: async () => [] },
     entries: (kind) => cast[kind],
   });
-  const packet = build({ trackId: 3, recordingFileId: 5, first: { sourceUs: 0, keyboardUs: 0 } });
+  const packet = await build({ trackId: 3, recordingFileId: 5, first: { sourceUs: 0, keyboardUs: 0 } });
   const { draft } = draftRecordedStory(packet);
   assert.deepEqual(draft.lines.map(({ M, X, senderLabel }) => [M, X, senderLabel]), [
     ["Hello 👋", "livestream_chatters", "@viewer"],
@@ -378,7 +379,94 @@ test("YouTube replay times stay fixed while markers check the clock and anchor u
   ]);
   assert.deepEqual(draft.evidence.map(({ source }) => [source.line, source.ms]), [[1, 250], [2, null], [3, 3500]]);
   assert.ok(packet.notices.includes("YouTube sync check for Replay. andaction02 is 300 ms after keyboard Enter."));
-  assert.deepEqual(build().events.filter(({ kind }) => kind === "livestream-chat").map(({ recordingMs }) => recordingMs), [250, 3500]);
+  assert.deepEqual((await build()).events.filter(({ kind }) => kind === "livestream-chat").map(({ recordingMs }) => recordingMs), [250, 3500]);
+});
+
+test("untimed chat matches Enter and Whisper in its selected window alongside explicit markers", async () => {
+  const typed = "Make the audit list sortable";
+  const spoken = "Explain the cache refresh behavior";
+  const code = { app: "browser.exe", title: "Project chat" };
+  const other = { app: "terminal.exe", title: "Terminal" };
+  const tracks = [
+    { id: 1, fileId: 6, revision: 1, kind: "speech", data: { recording: { fileId: 5, audioStartMs: 0 }, segments: [
+      { startMs: 100, endMs: 900, text: spoken, words: [] },
+      { startMs: 4100, endMs: 4300, text: "Still typing.", words: [] },
+      { startMs: 5500, endMs: 6300, text: spoken, words: [] },
+    ] } },
+    { id: 2, revision: 1, kind: "keyboard", data: { textEntries: [
+      { id: 1, startUs: 1_000_000, endUs: 1_500_000, boundary: "enter", text: typed, window: other },
+      { id: 2, startUs: 3_300_000, endUs: 4_600_000, boundary: "enter", text: typed, window: code },
+      { id: 3, startUs: 5_100_000, endUs: 5_200_000, boundary: "enter", text: "andaction01", window: code },
+    ] } },
+    { id: 3, revision: 1, kind: "chat", label: "Project chat", data: { focus: { keyboardTrackId: 2, window: code } }, originalText: [
+      `You: ${typed}`, "Assistant: I changed the sort order.",
+      "You: andaction01", `You: ${spoken}`, "Assistant: The refresh runs once a minute.",
+    ].join("\n") },
+  ];
+  const packet = await recordedStoryPacket({ id: 1, primaryFileId: 5 }, {
+    organizer: { directorFiles: () => [{ fileId: 6 }], getDirectorPlan: () => ({ plan: { studio: { keyboard: {
+      trackId: 2, recordingFileId: 5, first: { sourceUs: 0, keyboardUs: 0 },
+    } } } }) },
+    tracks: {
+      recordingStoryTracks: () => tracks,
+      read: (_, id) => tracks.find((track) => track.id === id),
+      keyboardWorkingEvents: async () => [
+        { type: "window_initial", elapsedUs: 0, data: other },
+        { type: "window_focus_change", elapsedUs: 2_000_000, data: code },
+        { type: "window_focus_change", elapsedUs: 8_000_000, data: other },
+      ],
+    },
+    entries: (kind) => cast[kind],
+  });
+  assert.deepEqual(packet.events.map(({ kind, text }) => [kind, text]), [
+    ["speech", spoken], ["typing", typed], ["typing", typed], ["speech", "Still typing."],
+    ["prompt", typed], ["reply", "I changed the sort order."], ["speech", spoken], ["prompt", spoken],
+    ["reply", "The refresh runs once a minute."],
+  ]);
+  assert.ok(packet.events.filter(({ kind }) => kind === "prompt" || kind === "reply").every(({ source }) => source.ms == null));
+});
+
+test("speech anchors exclude words outside the selected window and inside keyboard privacy ranges", () => {
+  const target = { app: "browser.exe", title: "Project chat" };
+  const events = [
+    { type: "window_initial", elapsedUs: 1_000_000, data: target },
+    { type: "key_down", elapsedUs: 3_500_000 },
+    { type: "window_focus_change", elapsedUs: 5_000_000, data: { app: "Browser.exe" } },
+  ];
+  const intervals = transcriptFocusIntervals(events, {
+    windows: [], ranges: [{ startUs: 2_000_000, endUs: 3_000_000 }], excludeMessaging: false,
+  }, { at: (us) => us }, target);
+  assert.deepEqual(intervals, [{ startMs: 1000, endMs: 2000 }, { startMs: 3500, endMs: 5000 }]);
+  const words = [
+    { startMs: 900, endMs: 1100, word: "Outside" },
+    { startMs: 1200, endMs: 1400, word: " Check" },
+    { startMs: 2100, endMs: 2800, word: " private" },
+    { startMs: 3600, endMs: 4100, word: " progress" },
+  ];
+  assert.deepEqual(focusedSpeechAnchors([{ startMs: 900, endMs: 4100, text: "Outside Check private progress", words }], 0, intervals),
+    [{ text: "Check", recordingMs: 1400 }, { text: "progress", recordingMs: 4100 }]);
+});
+
+test("an untimed terminal transcript matches command submissions in its selected window", async () => {
+  const selected = { app: "terminal.exe", title: "Remote shell" };
+  const tracks = [
+    { id: 1, revision: 1, kind: "keyboard", data: { textEntries: [
+      { id: 1, startUs: 1000, endUs: 5000, boundary: "enter", text: "git status", window: selected },
+      { id: 2, startUs: 10000, endUs: 15000, boundary: "enter", text: "git status", window: { ...selected, title: "Local shell" } },
+    ] } },
+    { id: 2, revision: 1, kind: "terminal", label: "Server log", data: { focus: { keyboardTrackId: 1, window: selected } },
+      originalText: "$ git status\nWorking tree clean." },
+  ];
+  const packet = await recordedStoryPacket({ id: 1, primaryFileId: 5 }, {
+    organizer: { directorFiles: () => [], getDirectorPlan: () => ({ plan: { studio: { keyboard: {
+      trackId: 1, recordingFileId: 5, first: { sourceUs: 0, keyboardUs: 0 },
+    } } } }) },
+    tracks: { recordingStoryTracks: () => tracks, read: (_, id) => tracks.find((track) => track.id === id), keyboardWorkingEvents: async () => [] },
+    entries: (kind) => cast[kind],
+  });
+  assert.deepEqual(packet.events.map(({ kind, source }) => [kind, source.ms]), [
+    ["typing", 1], ["terminal", null], ["typing", 10],
+  ]);
 });
 
 test("verbose drafts export one script without message, line-count or runtime truncation", () => {

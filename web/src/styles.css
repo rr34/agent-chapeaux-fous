@@ -1130,13 +1130,15 @@ button.request-object-reference { display: inline; margin: 0; padding: 0; appear
 .account-tool-refresh h2 { margin-bottom: .35rem; }
 .account-tool-refresh p:not(.eyebrow) { margin: 0; color: var(--muted); }
 .account-tool-refresh-status { grid-column: 1 / -1; }
-.account-integrations, .duplicate-review, .contact-bulk-actions { display: grid; gap: 14px; }
+.account-integrations, .duplicate-review { display: grid; gap: 14px; }
 .integration-list, .integration-add-form, .object-editor-related, .object-editor-related-add { display: grid; gap: 10px; }
 .integration-card, .object-editor-related-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; }
 .integration-card > div { display: grid; gap: 3px; }
 .integration-card.ready { border-color: #88aa8a; }
 .object-editor-related-add { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); align-items: end; }
-.contact-bulk-actions { grid-template-columns: auto minmax(160px, 1fr) auto auto; align-items: center; }
+.contact-actions-dialog { color: var(--ink); }
+.contact-actions-dialog::backdrop { background: rgb(var(--theme-base-rgb) / .62); backdrop-filter: blur(4px); }
+.contact-actions-dialog > form { margin-top: 14px; }
 .duplicate-group { display: flex; gap: 12px; align-items: end; justify-content: space-between; padding-block: 12px; border-top: 1px solid var(--line); }
 .usage-summary { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 1rem; }
 .usage-summary strong { overflow-wrap: anywhere; }
@@ -1301,9 +1303,9 @@ button.request-object-reference { display: inline; margin: 0; padding: 0; appear
   padding: 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); color: var(--ink);
 }
 .director-upload-dialog[open] { display: grid; gap: 12px; }
-.director-upload-dialog[data-kind="transcript"] { width: min(62rem, calc(100% - 24px)); }
-.director-upload-dialog[data-kind="transcript"] .director-text-paste { grid-column: 1 / -1; }
-.director-upload-dialog[data-kind="transcript"] .director-text-paste textarea {
+.director-upload-dialog:is([data-kind="chat"], [data-kind="terminal"]) { width: min(62rem, calc(100% - 24px)); }
+.director-upload-dialog:is([data-kind="chat"], [data-kind="terminal"]) .director-text-paste { grid-column: 1 / -1; }
+.director-upload-dialog:is([data-kind="chat"], [data-kind="terminal"]) .director-text-paste textarea {
   min-height: clamp(14rem, 48dvh, 36rem);
   resize: vertical;
 }
@@ -1314,8 +1316,6 @@ button.request-object-reference { display: inline; margin: 0; padding: 0; appear
 .director-timeline-group, .director-timeline-children:not([hidden]) { display: grid; gap: 7px; min-width: 0; }
 .director-timeline-group { border-top: 1px solid var(--line); padding-block: 8px; }
 .director-timeline-group > h3 { margin: 0; font-size: 15px; }
-.director-transcript-group { display: grid; gap: 7px; min-width: 0; }
-.director-transcript-heading h4 { margin: 0; font-size: 14px; }
 .director-timeline-children { grid-column: 1 / -1; }
 .director-lane-actions { padding-inline-start: 24px; }
 .director-timeline-children .director-timeline-lane-label { padding-inline-start: 12px; }

@@ -19,6 +19,7 @@ const textKinds = new Map([
   ["keyboard", "Keyboard capture"],
 ]);
 const textExtensions = /\.(txt|log|json|jsonl|ndjson)$/iu;
+const transcriptKind = (kind) => kind === "chat" || kind === "terminal";
 const trackColumns = "track_id, content_id, file_id, track_kind, label, original_filename, revision, updated_at_utc";
 const inContent = `(track.content_id = ? OR track.file_id IN (
   SELECT link.file_id FROM content_files_join AS link JOIN files AS file USING (file_id)
@@ -376,7 +377,32 @@ export class DirectorTracks {
     }
   }
 
-  importText(contentId, { kind, filename = null, label, text }) {
+  transcriptWindows(contentId, keyboardTrackId = null) {
+    const rows = this.database.prepare(`
+      SELECT track_id, label, JSON_EXTRACT(track_json, '$.windows') AS windows_json
+      FROM content_metadata_tracks AS track
+      WHERE ${inContent} AND track.track_kind = 'keyboard' AND (? IS NULL OR track.track_id = ?)
+      ORDER BY track.track_id
+    `).all(contentId, contentId, keyboardTrackId, keyboardTrackId);
+    return rows.flatMap((row) => (JSON.parse(row.windows_json ?? "null") ?? []).map((window) => ({
+      keyboardTrackId: Number(row.track_id), label: row.label, window,
+      windowKey: createHash("sha256").update(JSON.stringify([window.app, window.title])).digest("hex"),
+    })));
+  }
+
+  transcriptFocus(contentId, kind, option) {
+    if (option == null) return null;
+    const { keyboardTrackId, windowKey } = option;
+    if (!transcriptKind(kind) || !Number.isSafeInteger(keyboardTrackId) || keyboardTrackId < 1
+      || typeof windowKey !== "string" || !/^[0-9a-f]{64}$/u.test(windowKey)) {
+      throw invalid("Choose a captured window for this transcript.");
+    }
+    const match = this.transcriptWindows(contentId, keyboardTrackId).find((entry) => entry.windowKey === windowKey);
+    if (!match) throw invalid("This captured window is no longer available.", 409);
+    return { keyboardTrackId, window: match.window };
+  }
+
+  importText(contentId, { kind, filename = null, label, text, windowOption = null }) {
     const defaultLabel = textKinds.get(kind);
     if (!defaultLabel) throw invalid("Choose a supported source type.");
     if (filename != null && (typeof filename !== "string" || filename.length > 255
@@ -387,6 +413,8 @@ export class DirectorTracks {
     const name = typeof label === "string" && label.trim() ? label.trim() : filename ?? defaultLabel;
     if (name.length > 255) throw invalid("The track label is too long.");
     const data = textTrack(kind, original, filename);
+    const focus = this.transcriptFocus(contentId, kind, windowOption);
+    if (focus) data.focus = focus;
     const key = createHash("sha256").update(JSON.stringify([contentId, kind, filename, name, original])).digest("hex");
     const database = this.database;
     database.exec("START TRANSACTION");
@@ -606,11 +634,24 @@ export class DirectorTracks {
       search = keyboardSearchText(data);
     } else {
       const text = textValue(input.text);
-      data = { ...textTrack(track.kind, text, track.originalFilename), ...(text === track.originalText ? {} : { text }) };
+      data = { ...textTrack(track.kind, text, track.originalFilename), ...(text === track.originalText ? {} : { text }),
+        ...(track.data?.focus && { focus: track.data.focus }) };
       search = text === track.originalText ? "" : text;
     }
 
     return this.saveCorrection(contentId, trackId, input.revision, data, search, "corrected", "Metadata track corrected");
+  }
+
+  setTranscriptWindow(contentId, trackId, { revision, windowOption }) {
+    const track = this.read(contentId, trackId);
+    if (!transcriptKind(track.kind)) throw invalid("Choose a chat or terminal transcript.");
+    if (track.revision !== revision) throw invalid("The track changed. Reopen it before saving.", 409);
+    const focus = this.transcriptFocus(contentId, track.kind, windowOption);
+    const data = { ...track.data };
+    if (focus) data.focus = focus;
+    else delete data.focus;
+    return this.saveCorrection(contentId, trackId, revision, data, data.text ?? "",
+      "window_changed", "Transcript captured window updated");
   }
 
   speechPunctuationStatus(contentId, trackId) {

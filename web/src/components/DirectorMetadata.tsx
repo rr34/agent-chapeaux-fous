@@ -19,6 +19,9 @@ export type DirectorTrack = {
 };
 export type DirectorTrackList = { tracks: DirectorTrack[]; hasMore: boolean };
 type KeyboardWindow = { app: string | null; title: string | null };
+type WindowReference = { keyboardTrackId: number; windowKey: string };
+type CapturedWindow = WindowReference & { label: string; window: KeyboardWindow };
+type TranscriptFocus = { keyboardTrackId: number; window: KeyboardWindow };
 type PrivacyRange = { startUs: number; endUs: number };
 type KeyboardPrivacy = { excludeMessaging: boolean; windows: KeyboardWindow[]; ranges: PrivacyRange[] };
 const emptyPrivacy: KeyboardPrivacy = { excludeMessaging: false, windows: [], ranges: [] };
@@ -31,6 +34,7 @@ export type TrackDetails = DirectorTrack & {
   data: {
     text?: string; startUs?: number | null; endUs?: number | null; lastUs?: number; eventCount?: number;
     windows?: KeyboardWindow[]; privacy?: KeyboardPrivacy;
+    focus?: TranscriptFocus;
     textEntries?: { id: number; startUs: number; endUs: number; text: string; boundary: string;
       issues: string[]; window: KeyboardWindow | null; edited?: boolean }[];
     terminalHistory?: { id: number; enterUs: number | null }[];
@@ -116,11 +120,38 @@ export function DirectorTrackTitle({ endpoint, track, onRenamed, onConflict }: {
   </form>;
 }
 
-export function DirectorTextImport({ endpoint, onSaved, sourceKind }: {
-  endpoint: string; onSaved: () => Promise<void>; sourceKind: TextSourceKind | "transcript";
+const windowOptionId = ({ keyboardTrackId, windowKey }: WindowReference) => `${keyboardTrackId}:${windowKey}`;
+
+function CapturedWindowSelect({ options, value, onChange, disabled, unavailable, status }: {
+  options: CapturedWindow[]; value: string; onChange: (value: string) => void;
+  disabled: boolean; unavailable?: string; status?: string;
 }) {
-  const [transcriptKind, setTranscriptKind] = useState<"chat" | "terminal">("chat");
-  const kind = sourceKind === "transcript" ? transcriptKind : sourceKind;
+  const multipleCaptures = new Set(options.map(({ keyboardTrackId }) => keyboardTrackId)).size > 1;
+  return <label>Captured window (optional)
+    <select value={value} onChange={(event) => onChange(event.target.value)} disabled={disabled}>
+      <option value="">No window selected</option>
+      {unavailable && <option value="unavailable" disabled>{unavailable} (unavailable)</option>}
+      {options.map((option) => <option key={windowOptionId(option)} value={windowOptionId(option)}>
+        {windowName(option.window)}{multipleCaptures ? ` · ${option.label} (#${option.keyboardTrackId})` : ""}
+      </option>)}
+    </select>
+    {status && <small role="status">{status}</small>}
+  </label>;
+}
+
+function useCapturedWindows(endpoint: string | null) {
+  const { data, error, loading } = useApi<{ windows: CapturedWindow[] }>(endpoint && `${endpoint}?capturedWindows=1`);
+  const options = data?.windows ?? [];
+  return { options, status: loading ? "Loading captured windows…" : error != null ? errorMessage(error)
+    : options.length === 0 ? "Upload a keyboard capture to choose a window." : undefined };
+}
+
+export function DirectorTextImport({ endpoint, onSaved, sourceKind: kind }: {
+  endpoint: string; onSaved: () => Promise<void>; sourceKind: TextSourceKind;
+}) {
+  const transcript = kind === "chat" || kind === "terminal";
+  const { options, status } = useCapturedWindows(transcript ? endpoint : null);
+  const [windowOption, setWindowOption] = useState("");
   const [filename, setFilename] = useState<File | null>(null);
   const [label, setLabel] = useState("");
   const [paste, setPaste] = useState("");
@@ -138,6 +169,11 @@ export function DirectorTextImport({ endpoint, onSaved, sourceKind }: {
     const params = new URLSearchParams({ kind });
     if (filename) params.set("filename", filename.name);
     if (label.trim()) params.set("label", label.trim());
+    const selected = options.find((option) => windowOptionId(option) === windowOption);
+    if (selected) {
+      params.set("windowKey", selected.windowKey);
+      params.set("keyboardTrackId", String(selected.keyboardTrackId));
+    }
     setBusy(true);
     setFailure("");
     setSaved("");
@@ -149,6 +185,7 @@ export function DirectorTextImport({ endpoint, onSaved, sourceKind }: {
       setFilename(null);
       setPaste("");
       setLabel("");
+      setWindowOption("");
       setSaved(`Saved ${trackKinds[track.kind].toLowerCase()} “${track.label}” as track #${track.id}.`);
       void onSaved().catch((error) => setFailure(errorMessage(error)));
     } catch (error) { setFailure(errorMessage(error)); }
@@ -158,24 +195,19 @@ export function DirectorTextImport({ endpoint, onSaved, sourceKind }: {
   return <form className="director-text-import" onSubmit={(event) => { event.preventDefault(); void save(); }}>
       <header>
         <button type="submit" className="button" disabled={busy}>
-          {busy ? "Saving…" : sourceKind === "transcript" ? "Save transcript" : `Save ${textSourceKinds[kind].toLowerCase()}`}
+          {busy ? "Saving…" : `Save ${textSourceKinds[kind].toLowerCase()}`}
         </button>
       </header>
       {saved && <p className="object-editor-note" role="status">{saved}</p>}
       {failure && <p className="inline-error" role="alert">{failure}</p>}
       <div className="object-editor-grid">
-        {sourceKind === "transcript" && <label>Transcript type
-          <select value={transcriptKind} disabled={busy} onChange={(event) =>
-            setTranscriptKind(event.target.value === "terminal" ? "terminal" : "chat")}>
-            <option value="chat">Chat</option>
-            <option value="terminal">Terminal</option>
-          </select>
-        </label>}
         <label>Name (optional)<input value={label} onChange={(event) => setLabel(event.target.value)} maxLength={255} disabled={busy} /></label>
-        <label>{sourceKind === "transcript" && kind === "chat" ? "Import text or YouTube live chat (.live_chat.json)" : "Import text file"}
+        {transcript && <CapturedWindowSelect options={options} value={windowOption} onChange={setWindowOption}
+          disabled={busy || !options.length} status={status} />}
+        <label>{kind === "chat" ? "Import text or YouTube live chat (.live_chat.json)" : "Import text file"}
           <input ref={fileInput} type="file" accept=".txt,.log,.json,.jsonl,.ndjson"
           disabled={busy || Boolean(paste)} onChange={(event) => setFilename(event.target.files?.[0] ?? null)} /></label>
-        <label className="director-text-paste">Paste text<textarea rows={sourceKind === "transcript" ? 14 : 4} value={paste} disabled={busy || Boolean(filename)}
+        <label className="director-text-paste">Paste text<textarea rows={transcript ? 14 : 4} value={paste} disabled={busy || Boolean(filename)}
           onChange={(event) => setPaste(event.target.value)} /></label>
       </div>
     </form>;
@@ -280,16 +312,41 @@ export function DirectorTrackRow({ endpoint, track, onSaved, onDeleted, keyboard
             setData(await api<{ track: TrackDetails }>(path));
             await onSaved();
           }} />
-        : <TextReview key={details.revision} track={details} busy={busy || deleting} save={save} />)}
+        : <>
+          {(details.kind === "chat" || details.kind === "terminal") && <CapturedWindowReview key={details.revision}
+            endpoint={endpoint} focus={details.data.focus} busy={busy || deleting} save={save} />}
+          <TextReview key={details.id} track={details} busy={busy || deleting} save={save} />
+        </>)}
     {open && failure && <p className="inline-error" role="alert">{failure}</p>}
   </>;
   return embedded ? <div className="director-operation">{controls}</div>
     : <DirectorRow title={track.label} detail={`${trackKinds[track.kind]} · #${track.id}`}>{controls}</DirectorRow>;
 }
 
+function CapturedWindowReview({ endpoint, focus, busy, save }: {
+  endpoint: string; focus?: TranscriptFocus; busy: boolean; save: (data: object) => Promise<void>;
+}) {
+  const { options, status } = useCapturedWindows(endpoint);
+  const [choice, setChoice] = useState<string | null>(null);
+  const stored = focus && options.find((option) => option.keyboardTrackId === focus.keyboardTrackId
+    && windowKey(option.window) === windowKey(focus.window));
+  const current = stored ? windowOptionId(stored) : focus ? "unavailable" : "";
+  const selection = choice ?? current;
+  const option = options.find((entry) => windowOptionId(entry) === selection);
+  return <div className="director-actions">
+    <CapturedWindowSelect options={options} value={selection} onChange={setChoice} disabled={busy || (!options.length && !focus)}
+      unavailable={focus && !stored ? windowName(focus.window) : undefined} status={status} />
+    <button type="button" className="button button--quiet" disabled={busy || selection === current || (selection !== "" && !option)}
+      onClick={() => void save({ windowOption: option ? { keyboardTrackId: option.keyboardTrackId, windowKey: option.windowKey } : null })}>
+      Save captured window
+    </button>
+  </div>;
+}
+
 function TextReview({ track, busy, save }: { track: TrackDetails; busy: boolean; save: (data: object) => Promise<void> }) {
   const saved = track.data.text ?? track.originalText ?? "";
   const [text, setText] = useState(saved);
+  useEffect(() => { setText(saved); }, [saved]);
   return <>
     <label>Working text<textarea rows={7} value={text} disabled={busy} onChange={(event) => setText(event.target.value)} /></label>
     <div><button type="button" className="button button--quiet" disabled={busy || text === saved || !text.trim()}

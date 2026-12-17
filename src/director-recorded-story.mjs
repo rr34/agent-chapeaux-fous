@@ -1,6 +1,7 @@
 import { escapeStoryMarkup, storyCaptionPresentation, storyMessagePresentation } from "../video/src/session-remotion/story-emphasis.mjs";
 import { alignTimedWordsToDisplay } from "../video/src/word-timing.mjs";
-import { indexDirectorText, scoreDirectorText, splitDirectorTranscript } from "./director-cleanup.mjs";
+import { directorTerminalPrompt, indexDirectorText, scoreDirectorText, splitDirectorTranscript } from "./director-cleanup.mjs";
+import { focusedSpeechAnchors, matchesTranscriptWindow, transcriptFocusIntervals } from "./director-transcript-focus.mjs";
 import { keyboardClock } from "./director-keyboard-clock.mjs";
 import { filterKeyboardEvents } from "./director-keyboard-privacy.mjs";
 import { applyKeyboardTextEdits, reconstructKeyboardText } from "./director-keyboard-text.mjs";
@@ -168,7 +169,8 @@ export function importedStoryBlocks(track, recordingId, characters = [], timing)
   }
   const namedParticipant = track.kind === "chat" ? chatParticipant(track, characters) : null;
   const codex = resolveStoryRole(characters, ["codex"]);
-  const codexExport = track.kind === "chat" ? codexExportLines(raw, codex && namedParticipant === codex) : null;
+  const namedCodex = track.kind === "chat" && ((codex != null && namedParticipant === codex) || /\bcodex\b/iu.test(track.label ?? ""));
+  const codexExport = track.kind === "chat" ? codexExportLines(raw, namedCodex) : null;
   const livestreamExport = track.kind === "chat" && !codexExport ? livestreamChatLines(raw, track.label) : null;
   const exportLines = codexExport ?? livestreamExport;
   const namedChatAgent = namedParticipant ?? (codexExport ? codex : null);
@@ -195,7 +197,10 @@ export function importedStoryBlocks(track, recordingId, characters = [], timing)
       const senderLabel = terminal ? track.label : livestreamExport ? label : null;
       const common = { recordingMs, source, line, label, senderLabel, authorId: terminal ?? authorId,
         interlocutorId: namedChatAgent, inferred: true };
-      if (terminal) events.push({ ...common, kind: "terminal", text });
+      if (terminal) {
+        const command = text.split("\n", 1)[0].replace(directorTerminalPrompt, "").trim();
+        events.push({ ...common, kind: "terminal", text, matchText: command });
+      }
       else {
         const kind = livestreamExport ? "livestream-chat" : authorId === human ? "prompt"
           : agentLabels.test(label ?? "") || authorId ? "reply" : "unattributed-chat";
@@ -233,8 +238,11 @@ function keyboardRecipient(window, characters) {
   return resolveStoryRole(characters, [window.title, applicationTitle, app, ...aliases].filter(Boolean));
 }
 
-function speechEvents(track, file, recordingId) {
-  const offset = track.data.recording?.fileId === recordingId ? track.data.recording.audioStartMs : file?.sourceOffsetMs;
+function speechOffset(track, file, recordingId) {
+  return track.data.recording?.fileId === recordingId ? track.data.recording.audioStartMs : file?.sourceOffsetMs;
+}
+
+function speechEvents(track, file, offset) {
   if (!file) return [];
   return track.data.segments.flatMap((segment) => {
     const text = speechSegmentText(segment).trim();
@@ -316,30 +324,52 @@ export function resolveStoryAudioRanges(message, captions, ranges) {
   return timed;
 }
 
-function relatedBackboneEntry(event, textIndex) {
-  const text = normalize(event.text.slice(0, 1500));
-  const ranked = [...scoreDirectorText(textIndex, event.text.slice(0, 4000))].map(([entry, score]) => {
-    const exact = text.length >= 16 && text === entry.normalized;
-    return { gap: entry.gap, score: score + (exact ? 5 : 0) };
-  }).sort((a, b) => b.score - a.score || a.gap - b.gap);
+function relatedBackboneEntry(event, textIndex, minGap = 0, maxGap = Infinity, focused = false) {
+  const body = focused ? event.matchText ?? event.text : event.text;
+  const text = normalize(body.slice(0, 1500));
+  const candidates = [...scoreDirectorText(textIndex, body.slice(0, 4000))]
+    .filter(([{ gap }]) => gap >= minGap && gap <= maxGap);
+  if (focused) {
+    const submissions = candidates.filter(([entry]) => entry.submitted && text === entry.normalized);
+    if (submissions.length) {
+      const [[entry, score]] = submissions;
+      return submissions.length === 1 ? { gap: entry.gap, score: score + 12 } : null;
+    }
+  }
+  const ranked = candidates.map(([entry, score]) => ({
+    gap: entry.gap, score: score + (text.length >= 16 && text === entry.normalized ? 5 : 0),
+  })).sort((a, b) => b.score - a.score || a.gap - b.gap);
   const [best, runnerUp] = ranked;
   return best && best.score >= 3.5 && best.score >= (runnerUp?.score ?? 0) * 1.25 ? best : null;
 }
 
+const canUseWindowAnchor = (kind) => ["prompt", "unattributed-chat", "livestream-chat", "terminal"].includes(kind);
+
 // Find the strongest chain of related entries that keeps this chat in order.
 // Each prefix maximum covers matches at or before the current backbone gap.
-function orderedChatAnchors(chat, textIndex, backboneLength) {
-  const prefixes = new Array(backboneLength + 1).fill(null);
+function orderedChatAnchors(chat, textIndex, backboneLength, fixed = new Map(), focused = false) {
+  const prefixes = new Array(backboneLength + 2).fill(null);
+  const upperGaps = new Array(chat.length);
+  let upperGap = backboneLength;
+  for (let i = chat.length - 1; i >= 0; i--) {
+    upperGap = fixed.get(i) ?? upperGap;
+    upperGaps[i] = upperGap;
+  }
+  let lowerGap = 0;
   let best = null;
   for (const [chatIndex, event] of chat.entries()) {
-    const match = relatedBackboneEntry(event, textIndex);
+    const fixedGap = fixed.get(chatIndex);
+    if (fixedGap != null) lowerGap = fixedGap;
+    const match = fixedGap != null ? { gap: fixedGap, score: 1 }
+      : (!focused || canUseWindowAnchor(event.kind))
+        && relatedBackboneEntry(event, textIndex, lowerGap, upperGaps[chatIndex], focused);
     if (!match) continue;
     let previous = null;
-    for (let i = match.gap; i > 0; i -= i & -i) {
+    for (let i = match.gap + 1; i > 0; i -= i & -i) {
       if (prefixes[i] && (!previous || prefixes[i].weight > previous.weight)) previous = prefixes[i];
     }
     const anchor = { chatIndex, gap: match.gap, weight: match.score + (previous?.weight ?? 0), previous };
-    for (let i = match.gap; i < prefixes.length; i += i & -i) {
+    for (let i = match.gap + 1; i < prefixes.length; i += i & -i) {
       if (!prefixes[i] || anchor.weight > prefixes[i].weight) prefixes[i] = anchor;
     }
     if (!best || anchor.weight > best.weight) best = anchor;
@@ -349,28 +379,53 @@ function orderedChatAnchors(chat, textIndex, backboneLength) {
   return gaps;
 }
 
-export function mergeStoryChats(backbone, chats) {
+export function mergeStoryChats(backbone, chats, { focusAnchors = new Map(), inRange = () => true } = {}) {
   if (!chats.length) return { events: backbone, matched: 0, bySequence: 0, withoutMatch: 0 };
   const textIndex = indexDirectorText(backbone.map((event, index) => ({
     text: event.text, normalized: normalize(event.text.slice(0, 1500)), gap: index + 1,
   })));
+  const times = backbone.flatMap(({ recordingMs }, index) => recordingMs == null ? [] : [{ recordingMs, gap: index + 1 }]);
+  function gapAt(recordingMs) {
+    let first = 0;
+    let end = times.length;
+    while (first < end) {
+      const middle = Math.floor((first + end) / 2);
+      if (times[middle].recordingMs <= recordingMs) first = middle + 1;
+      else end = middle;
+    }
+    return times[first - 1]?.gap ?? 0;
+  }
+  const indexes = new Map();
   const buckets = Array.from({ length: backbone.length + 1 }, () => []);
   let matched = 0;
   let bySequence = 0;
   let withoutMatch = 0;
   for (const chat of chats) {
-    const anchors = orderedChatAnchors(chat, textIndex, backbone.length);
-    const chatGaps = new Array(chat.length);
-    let nextGap = null;
+    const evidence = focusAnchors.get(chat);
+    const focused = Boolean(evidence);
+    if (focused && !indexes.has(evidence)) indexes.set(evidence, indexDirectorText(evidence.map((event) => ({
+      ...event, normalized: normalize(event.text.slice(0, 1500)), gap: gapAt(event.recordingMs),
+    }))));
+    const fixed = new Map(chat.flatMap(({ kind, recordingMs }, index) => kind === "sync-marker" ? [[index, gapAt(recordingMs)]] : []));
+    const anchors = orderedChatAnchors(chat, focused ? indexes.get(evidence) : textIndex, backbone.length, fixed, focused);
+    const following = new Array(chat.length);
+    let nextAnchor = null;
     for (let i = chat.length - 1; i >= 0; i--) {
-      if (anchors.has(i)) {
-        nextGap = anchors.get(i);
-        matched++;
-      } else if (nextGap != null) bySequence++;
-      else withoutMatch++;
-      chatGaps[i] = nextGap ?? backbone.length;
+      if (anchors.has(i)) nextAnchor = i;
+      following[i] = nextAnchor;
     }
-    chat.forEach((event, index) => buckets[chatGaps[index]].push(event));
+    let previousPrompt = null;
+    chat.forEach((event, index) => {
+      if (event.kind === "sync-marker" || canUseWindowAnchor(event.kind)) previousPrompt = anchors.has(index) ? index : null;
+      if (event.kind === "sync-marker") return;
+      const anchor = anchors.has(index) ? index : (focused ? previousPrompt : null) ?? following[index];
+      if (fixed.has(anchor) && !inRange(chat[anchor].recordingMs)) return;
+      const gap = anchors.get(anchor);
+      if (anchors.has(index)) matched++;
+      else if (gap != null) bySequence++;
+      else withoutMatch++;
+      buckets[gap ?? backbone.length].push(event);
+    });
   }
   const events = [];
   for (const [index, bucket] of buckets.entries()) {
@@ -380,7 +435,7 @@ export function mergeStoryChats(backbone, chats) {
   return { events, matched, bySequence, withoutMatch };
 }
 
-export function recordedStoryPacket(content, story, { fromMs = 0, toMs = null } = {}) {
+export async function recordedStoryPacket(content, story, { fromMs = 0, toMs = null } = {}) {
   if (!content.primaryFileId) throw storyError("Choose the original recording first.");
   if (!Number.isSafeInteger(fromMs) || fromMs < 0 || (toMs != null && (!Number.isSafeInteger(toMs) || toMs <= fromMs))) {
     throw storyError("Choose a valid recording range in milliseconds.");
@@ -394,6 +449,9 @@ export function recordedStoryPacket(content, story, { fromMs = 0, toMs = null } 
   const chats = [];
   const imported = [];
   const keyboardMarkers = new Map();
+  const submittedPrompts = [];
+  const speechSources = [];
+  let keyboardSource;
   const notices = [];
   const cast = Object.fromEntries(["characters", "languages", "channels"].map((kind) =>
     [kind, story.entries(kind).filter(({ archived }) => !archived).map(({ id, name, aliases }) => ({ id, name, aliases }))]));
@@ -407,23 +465,27 @@ export function recordedStoryPacket(content, story, { fromMs = 0, toMs = null } 
     }
     const track = tracks.read(content.id, id);
     if (kind === "speech") {
-      for (const event of speechEvents(track, files.get(track.fileId), content.primaryFileId)) events.push(event);
+      const file = files.get(track.fileId);
+      const offset = speechOffset(track, file, content.primaryFileId);
+      if (file) speechSources.push({ segments: track.data.segments, offset });
+      for (const event of speechEvents(track, file, offset)) events.push(event);
     }
     if (kind === "keyboard") {
       const alignment = matchingStoryKeyboard(track, studio, content.primaryFileId);
       const clock = alignment ? keyboardClock(alignment) : null;
       if (!clock) notices.push(`Keyboard track #${id} has no current recording alignment.`);
+      else keyboardSource = { track, clock };
       for (const entry of track.data.textEntries ?? []) {
         if (!Number.isSafeInteger(entry.id) || !entry.text.trim()) continue;
-        const marker = entry.boundary === "enter" ? directorSyncMarker(entry.text) : null;
+        const entered = entry.boundary === "enter";
+        const submittedMs = entered && clock && Number.isSafeInteger(entry.endUs) ? Math.round(clock.at(entry.endUs) / 1000) : null;
+        const marker = entered ? directorSyncMarker(entry.text) : null;
         if (marker != null) {
-          if (clock && Number.isSafeInteger(entry.endUs)) {
-            const recordingMs = Math.round(clock.at(entry.endUs) / 1000);
-            if (Number.isSafeInteger(recordingMs)) {
-              keyboardMarkers.set(marker, keyboardMarkers.has(marker) ? null : recordingMs);
-            }
-          }
+          if (Number.isSafeInteger(submittedMs)) keyboardMarkers.set(marker, keyboardMarkers.has(marker) ? null : submittedMs);
           continue;
+        }
+        if (Number.isSafeInteger(submittedMs) && entry.window) {
+          submittedPrompts.push({ text: entry.text.trim(), recordingMs: submittedMs, submitted: true, window: entry.window });
         }
         const aligned = clock && Math.round(clock.at(entry.startUs) / 1000);
         const recordingMs = aligned != null && aligned >= 0 ? aligned : null;
@@ -434,6 +496,7 @@ export function recordedStoryPacket(content, story, { fromMs = 0, toMs = null } 
       }
     }
   }
+  const transcripts = [];
   for (const { id, kind } of imported) {
     if (kind === "text" && !keyboardMarkers.size) continue;
     const track = tracks.read(content.id, id);
@@ -451,6 +514,40 @@ export function recordedStoryPacket(content, story, { fromMs = 0, toMs = null } 
     if (timing?.markers) notices.push(`Synchronized ${name} using ${timing.markers.join(", ")}.`);
     if (track.kind === "text" && !timing?.timed) continue;
     const blocks = importedStoryBlocks(track, content.primaryFileId, cast.characters, timing?.timed);
+    transcripts.push({ blocks, focus: track.data.focus, name });
+  }
+  const focusEligible = ({ blocks, focus }) => focus
+    && blocks.every(({ kind, recordingMs }) => kind === "sync-marker" || recordingMs == null);
+  let keyboardEvents;
+  if (keyboardSource && transcripts.some((entry) => focusEligible(entry) && entry.focus.keyboardTrackId === keyboardSource.track.id)) {
+    try { keyboardEvents = await tracks.keyboardWorkingEvents(keyboardSource.track); }
+    catch { notices.push("Keyboard window events could not be read for transcript alignment."); }
+  }
+  const inRange = (ms) => ms >= fromMs && (toMs == null || ms < toMs);
+  const withinRecording = (ms) => inRange(ms) && (recordingDurationMs == null || ms < recordingDurationMs);
+  const focusAnchors = new Map();
+  const windows = new Map();
+  for (const entry of transcripts) {
+    const { blocks, focus, name } = entry;
+    if (focusEligible(entry)) {
+      if (focus.keyboardTrackId === keyboardSource?.track.id) {
+        const { window } = focus;
+        const key = JSON.stringify([window.app, window.title]);
+        if (!windows.has(key)) {
+          const intervals = keyboardEvents
+            ? transcriptFocusIntervals(keyboardEvents, keyboardSource.track.data.privacy, keyboardSource.clock, window) : [];
+          const anchors = [
+            ...submittedPrompts.filter((prompt) => matchesTranscriptWindow(prompt.window, window)),
+            ...speechSources.flatMap(({ segments, offset }) => focusedSpeechAnchors(segments, offset, intervals)),
+          ].filter(({ recordingMs }) => withinRecording(recordingMs));
+          windows.set(key, anchors);
+        }
+        focusAnchors.set(blocks, windows.get(key));
+        chats.push(blocks);
+        continue;
+      }
+      notices.push(`The captured window for ${name} needs its keyboard track aligned to the recording.`);
+    }
     if (!blocks.some(({ recordingMs }) => recordingMs != null)) {
       chats.push(blocks);
       continue;
@@ -467,13 +564,12 @@ export function recordedStoryPacket(content, story, { fromMs = 0, toMs = null } 
     }
     group.blocks = group.blocks.concat(pending);
   }
-  const backbone = events.filter(({ recordingMs }) => recordingMs != null && recordingMs >= fromMs
-    && (toMs == null || recordingMs < toMs))
-    .filter((event) => !event.blocks || recordingDurationMs == null || event.recordingMs < recordingDurationMs)
+  const backbone = events.filter(({ recordingMs, blocks }) => recordingMs != null
+    && (blocks ? withinRecording(recordingMs) : inRange(recordingMs)))
     .sort((a, b) => a.recordingMs - b.recordingMs)
     .flatMap((event) => event.blocks ?? event)
     .filter(({ kind }) => kind !== "sync-marker");
-  const ordered = mergeStoryChats(backbone, chats);
+  const ordered = mergeStoryChats(backbone, chats, { focusAnchors, inRange: withinRecording });
   if (ordered.matched + ordered.bySequence + ordered.withoutMatch) {
     notices.push(`Transcript entries placed by a related backbone entry: ${ordered.matched}. Placed by transcript order before a match: ${ordered.bySequence}. Kept after the backbone without a following match: ${ordered.withoutMatch}.`);
   }

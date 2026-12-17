@@ -944,8 +944,11 @@ Leave `scope` empty when the instruction and targets sufficiently express the
 work. Application code normalizes the response into the version-4 accepted
 core before tool selection, including its existing target fields, role table,
 containment references, count equalities, and role-name mappings. This makes
-dangling semantic-role references unrepresentable in model output. One
-overall requested result and one destination
+dangling semantic-role references unrepresentable in model output. A singular
+nested container can describe one owner per member of a plural role. When the
+same role and immediate container appear at action scope, that declaration
+supplies the count in the accepted role table. One overall requested result
+and one destination
 container never make their members singular. Copy, move, transfer, migration,
 and conversion preserve member boundaries unless the user requests a merge,
 summary, bundle, consolidation, or another structural collapse. The exact
@@ -1207,8 +1210,8 @@ controls which exact tool schemas are callable.
   the model the same candidate groups shown by the Contacts review UI. Exact
   normalized names are candidates directly; different full names require both
   a shared normalized name word and an exact email or phone. Partial-name
-  candidates remain review-only. The Contacts view uses row checkboxes in place
-  of initials avatars for atomic bulk tag addition and permanent deletion.
+  candidates remain review-only. Select contacts with their row checkboxes,
+  then open **Bulk actions** to add a tag or permanently delete the selection.
   Existing contacts' postal addresses can be explicitly added or replaced in
   place with `contact_address_update`, including retaining multiple labeled
   addresses on one contact. It version-checks the selected contacts, preserves
@@ -1745,7 +1748,7 @@ ISO-style dates and times with an optional UTC offset, as well as times
 of day with optional AM or PM. A matching marker in a chat without
 timestamps places nearby messages by their order around the marker.
 
-To add YouTube replay chat, choose **Add transcript → Chat** and upload
+To add YouTube replay chat, use the **Chat transcripts** upload and select
 the `.live_chat.json` export directly. Director uses the replay offsets
 on the assumption that the master recording and YouTube replay start
 together. Matching markers report the difference from the captured
@@ -1757,6 +1760,13 @@ their source order. Imported passages retain their original track and line
 references. Without an unambiguous alignment, chat and terminal transcripts
 use related backbone entries for placement, and their recording timestamps
 stay blank. The script timestamps describe playback order and duration.
+
+For an untimed transcript, choose the **Captured window** during upload
+or in **Review track**. Director prefers matching text submitted with
+Enter in that window and matches Whisper wording within the aligned
+window's focus intervals. Keyboard privacy exclusions apply to those
+intervals. Matching text and explicit markers place nearby entries in
+transcript order. Inferred replies retain blank recording timestamps.
 
 The export preserves long messages and a continuous story timeline.
 Open **Editing prompt** and select **Copy editing prompt** to copy the
@@ -1913,11 +1923,14 @@ for corrections and source facts. The review UI loads a track's payload
 on demand and can download the original text. The indexed search in
 Director covers original text and the searchable projection of working
 text and transcripts.
-Audio transcripts expand under their audio files. **Text metadata** includes
-keyboard captures, plain text, and one **Transcripts** heading. Each imported
-transcript has a lane labeled with its title. **Add transcript** accepts a file
-or pasted text and lets you choose the chat or terminal type. Transcripts show
-the track number and a **Delete transcript** action.
+Audio transcripts expand under their audio files. **Text metadata** lists
+**Keyboard capture**, **Chat transcripts**, **Terminal transcripts**, and
+**Plain text** in that order. Chat and terminal lanes have their own upload
+controls, accept files or pasted text, and show imported tracks by title.
+An optional captured window stores the keyboard track ID and captured
+app and title in the transcript's `track_json`. Editing transcript text
+preserves this selection. Existing transcripts can select a window in
+**Review track**.
 Select a track's title or pencil in the timeline to rename it. Renaming
 preserves the source text and timing.
 
