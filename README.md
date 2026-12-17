@@ -672,7 +672,8 @@ feed, the calendar, the grouped to-do list, a searchable contacts address book,
 and a grouped personal journal with native entry creation. Contacts support
 people, organizations, and services with tags, birthday, notes, and stacked
 contact methods, atomic bulk tag/deletion actions, global tag rename/merge, and
-duplicate review. Calendar event editing includes contact roles, Fastmail
+duplicate review. Click a tag on a contact card to filter Contacts by that tag.
+Calendar event editing includes contact roles, Fastmail
 invitation drafts, archived search, and version-safe permanent deletion. To-do
 groups support creation, ordering, automatic sequence assignment, related
 contacts, and explicit calendar relationships. The Content Library exposes its
@@ -779,8 +780,10 @@ matches any part of a title locally. When the list is incomplete, a 200 ms
 pause triggers a single-query title lookup across the same eligible objects.
 That fallback uses a bounded asynchronous read pool so a large title scan
 can finish without blocking unrelated requests. Numeric queries such as `@22`
-match Library and To-do sequence numbers. The picker shows those numbers with
-their titles. You can type the number before or after title or group words,
+match Library and To-do sequence numbers. Numbered items display as
+`#22 Title` in cards and search results and begin with `@#22 Title` in object
+references. The stored title and sequence remain separate. You can type the
+number before or after title or group words,
 for example `@#22 Watch Jobs` or `@Watch Jobs #22`. Both paths retain the exact
 type, source, primary ID, stable reference,
 and display name in request metadata. When a checked calendar card is a computed RRULE occurrence, the
@@ -1727,13 +1730,33 @@ Under **Use in video**, **Generate and download chronology** builds a portable
 JSON document from the current sources. **Regenerate and download chronology**
 runs the same export again, including source edits made since the last run.
 The timestamped sources in the selected recording range form the backbone.
-Director keeps each chat and terminal transcript in its source order and uses
-related backbone entries to merge the transcripts into that sequence. A message without
-a direct match can follow its chat's order into the gap before its next
-matched message. Material without a following match stays available at
-the end. Imported transcript passages retain their original track and line references.
-Their recording timestamps stay blank. The script timestamps describe
-playback order and duration.
+While capturing the keyboard, type and submit a unique marker such as
+`andaction01` or `andaction02` in each terminal, chat, or other source
+you want to align. Director looks for markers in every imported chat.
+The spaced form `andaction api-01` is also accepted. Plain `andaction`
+works when it occurs once on the aligned keyboard track and once in the
+imported source.
+Director pairs the timestamped marker with the keyboard's Enter on the
+recording clock. A Bash terminal export can put the timestamp on the line
+after its prompt and command using `PS0='[$(date -u +%FT%T.%3NZ)]\n'`.
+For chat and plain text, put the timestamp at the start of the message
+line, for example `[10:03:45] You: andaction01`. Director accepts
+ISO-style dates and times with an optional UTC offset, as well as times
+of day with optional AM or PM. A matching marker in a chat without
+timestamps places nearby messages by their order around the marker.
+
+To add YouTube replay chat, choose **Add transcript → Chat** and upload
+the `.live_chat.json` export directly. Director uses the replay offsets
+on the assumption that the master recording and YouTube replay start
+together. Matching markers report the difference from the captured
+keyboard Enter without shifting the replay times.
+
+Director uses the marker's offset to place timestamped passages in the
+backbone and leaves the markers out of the story. Untimed passages retain
+their source order. Imported passages retain their original track and line
+references. Without an unambiguous alignment, chat and terminal transcripts
+use related backbone entries for placement, and their recording timestamps
+stay blank. The script timestamps describe playback order and duration.
 
 The export preserves long messages and a continuous story timeline.
 Open **Editing prompt** and select **Copy editing prompt** to copy the
@@ -1857,7 +1880,7 @@ Agent Director page for that item. The page URL uses the content item's
 primary key and loads its current group and sequence from the Library.
 The page opens with the recording and its parallel timeline lanes. The
 processing controls follow in order. Gather sources, extract crops and WAV
-and match keyboard taps on the CPU, run Whisper and screen OCR on the GPU,
+and match keyboard taps on the CPU, run Whisper and optional screen OCR on the GPU,
 then run CPU audio analyses. Director uses one
 keyboard capture and saves its alignment automatically when the two marked
 tap sequences match unambiguously. Each stage has its own
@@ -2030,8 +2053,8 @@ after committing. This analysis can run independently of speech analysis
 and video generation.
 
 **Run GPU pass** submits Whisper and Screen OCR as separate jobs on the GPU
-endpoint. Both are selected by default when needed. Uncheck either job to run
-the other on its own. Only selected jobs require their source files. Director
+endpoint. Whisper is selected by default when needed. Screen OCR starts
+unchecked. Only selected jobs require their source files. Director
 marks saved transcripts and screen text by source and skips them in the GPU
 pass. The pass shows job status and the queue delay and execution time reported by RunPod.
 Use the timeline tracks to review or download the results.

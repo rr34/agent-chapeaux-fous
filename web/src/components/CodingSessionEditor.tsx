@@ -718,7 +718,7 @@ function DirectorGpuPass({ contentId, recordingId, audio, screen, screenJobs, vo
   const screenReady = screenJobs.data?.jobs.some((job) => job.screenFileId === screenFile?.fileId && job.status === "complete");
   const [busy, setBusy] = useState(false);
   const [includeWhisper, setIncludeWhisper] = useState(true);
-  const [includeOcr, setIncludeOcr] = useState(true);
+  const [includeOcr, setIncludeOcr] = useState(false);
   const [failure, setFailure] = useState("");
   const requests = useRef(new Map<string, string>());
   const whisperSelected = includeWhisper && !voiceReady;
@@ -737,7 +737,7 @@ function DirectorGpuPass({ contentId, recordingId, audio, screen, screenJobs, vo
     && (transcribe || recognize);
   const canRefresh = screenReady && !busy && !screenPending && screenJobs.data?.configured === true;
   const runLabel = busy ? "Submitting…" : !canStart && (pending || screenPending) ? "GPU jobs running…"
-    : voiceReady && screenReady ? "GPU pass complete" : "Run GPU pass";
+    : (voiceReady || screenReady) && !whisperSelected && !ocrSelected ? "GPU pass complete" : "Run GPU pass";
 
   useEffect(() => { onRunningChange(busy || Boolean(pending || screenPending)); }, [busy, pending, screenPending, onRunningChange]);
   useEffect(() => { if (deletedTrackId != null) void reload(); }, [deletedTrackId, reload]);

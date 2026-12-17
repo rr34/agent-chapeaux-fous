@@ -22,7 +22,7 @@ test("the React library renders content as grouped list rows", () => {
   assert.match(appSource, /libraryTag !== null\) screen = <LibraryScreen selectedTag=\{libraryTag\}/);
   assert.match(styles, /\.library-groups/);
   assert.match(styles, /\.library-list/);
-  assert.match(styles, /\.object-card-sequence/);
+  assert.match(libraryCardSource, /object=\{withSequencedTitle\(props\.object\)\}/);
   assert.doesNotMatch(styles, /\.library-row|\.library-sequence/);
   assert.match(styles, /\.first-class-object-card/);
 });

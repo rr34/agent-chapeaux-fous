@@ -47,8 +47,7 @@ test("one reusable to-do item keeps completion separate from click-to-edit", () 
   assert.match(items, /const sequence = todo\.sequence != null \? String\(todo\.sequence\) : null/);
   assert.doesNotMatch(items, /variant === "row" && todo\.sequence/);
   assert.doesNotMatch(items, /className=.*scheduled-todo-card|className=.*todo-object-card/);
-  assert.match(todoCard, /prominentObjectSequence\(normalizedObject\)/);
-  assert.match(styles, /\.object-card-sequence \{[^}]*font: 750 22px\/1/s);
+  assert.match(todoCard, /withSequencedTitle\(normalizedObject\)/);
   assert.doesNotMatch(styles, /\.todo-row|\.todo-sequence/);
   assert.match(items, /version: current\.version/);
   assert.match(items, /status: current\.status === "complete" \? "todo" : "complete"/);

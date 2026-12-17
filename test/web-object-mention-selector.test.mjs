@@ -37,7 +37,8 @@ test("a chosen object submits its exact identity tuple", () => {
   assert.match(picker, /source: candidate\.source/);
   assert.match(picker, /ref: candidate\.ref/);
   assert.match(picker, /detail: sequenceLabel\(candidate\)/);
-  assert.match(picker, /`#\$\{candidate\.sequence\} \$\{candidate\.title\}`/);
+  assert.match(picker, /<strong>\{sequencedTitle\(candidate\.title, candidate\.sequence\)\}<\/strong>/);
+  assert.match(picker, /mention: descriptiveObjectMention\(\{\s*display: sequencedTitle\(candidate\.title, candidate\.sequence\)/);
   assert.match(picker, /candidate\.groupName \|\| candidate\.label/);
   assert.match(app, /const selectedObjectCandidates = selections\.flatMap/);
   assert.match(app, /detail: _detail/);

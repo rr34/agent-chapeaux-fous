@@ -197,24 +197,14 @@ test("journal tracker cards own their stock-style value history and default to o
   assert.match(styles, /\.tracker-chart-maximum, \.tracker-chart-minimum \{[^}]*font-size: 14px;/s);
 });
 
-test("sequenced to-dos and library items own one prominent marker in full and compact cards", () => {
+test("sequenced to-dos and library items include the sequence in their full and compact card titles", () => {
   const todo = fs.readFileSync(path.join(cardsRoot, "TodoCard.tsx"), "utf8");
   const library = fs.readFileSync(path.join(cardsRoot, "LibraryItemCard.tsx"), "utf8");
   const sequence = fs.readFileSync(path.join(cardsRoot, "ObjectCardSequence.tsx"), "utf8");
-  const simple = fs.readFileSync(path.join(cardsRoot, "SimpleObjectCard.tsx"), "utf8");
-  const compact = fs.readFileSync(path.join(cardsRoot, "CompactObjectCard.tsx"), "utf8");
-  const styles = fs.readFileSync(path.join(root, "web/src/styles.css"), "utf8");
-
-  assert.match(todo, /prominentObjectSequence\(normalizedObject\)/);
-  assert.match(library, /prominentObjectSequence\(props\.object\)/);
+  assert.match(todo, /withSequencedTitle\(normalizedObject\)/);
+  assert.match(library, /object=\{withSequencedTitle\(props\.object\)\}/);
+  assert.match(sequence, /sequencedTitle\(object\.display, attributeValue\(object, "Sequence"\)\)/);
   assert.match(sequence, /attributes: object\.attributes\?\.filter\(\(\{ label \}\) => label !== "Sequence"\)/);
-  assert.match(sequence, /className="object-card-sequence"/);
-  assert.match(sequence, />\{sequence\}<\/span>/);
-  assert.doesNotMatch(sequence, />#\{sequence\}<\/span>/);
-  assert.match(simple, /<CompactObjectCard[\s\S]*leading=\{leading\}/);
-  assert.match(compact, /leading && <div className="compact-object-leading">\{leading\}<\/div>/);
-  assert.match(styles, /\.object-card-sequence \{[^}]*min-width: 54px;[^}]*font: 750 22px\/1/s);
-  assert.match(styles, /\.compact-object-card \.object-card-sequence \{[^}]*min-width: 44px;/s);
 });
 
 test("interactive views do not retain pre-reusable or view-scoped card styling", () => {

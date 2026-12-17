@@ -300,6 +300,87 @@ test("the selected range bounds the backbone and imported transcripts ignore leg
   assert.ok(packet.cast.channels.some(({ id, name }) => id === "spoken_audio" && name === "Spoken audio"));
 });
 
+test("submitted andaction markers put shell, chat, and plain text on the recording clock", () => {
+  const keyboard = { id: 1, revision: 1, kind: "keyboard", data: { textEntries: [
+    { id: 1, text: "andaction01", startUs: 1_000_000, endUs: 2_000_000, boundary: "enter" },
+    { id: 2, text: "andaction02", startUs: 3_000_000, endUs: 4_000_000, boundary: "enter" },
+    { id: 3, text: "andaction", startUs: 5_000_000, endUs: 6_000_000, boundary: "enter" },
+    { id: 4, text: "andaction duplicate", startUs: 6_000_000, endUs: 7_000_000, boundary: "enter" },
+    { id: 5, text: "andaction duplicate", startUs: 7_000_000, endUs: 8_000_000, boundary: "enter" },
+  ] } };
+  const tracks = [
+    { id: 2, revision: 1, kind: "terminal", label: "Bash", data: {}, originalText: [
+      "nate@host:~/repo$ andaction01",
+      "[2026-12-17T10:03:45.485Z]",
+      "andaction: command not found",
+      "nate@host:~/repo$ git status",
+      "[2026-12-17T10:03:47.225Z]",
+      "Changes ready.",
+    ].join("\n") },
+    { id: 3, revision: 1, kind: "chat", label: "Codex", data: {}, originalText: [
+      "[11:59:59 PM] You: andaction02",
+      "[12:00:01 AM] Assistant: The change is ready.",
+    ].join("\n") },
+    { id: 4, revision: 1, kind: "text", data: {}, originalText: "[08:00:00] andaction\n[08:00:01] Demo begins." },
+    { id: 5, revision: 1, kind: "chat", data: {}, originalText: "[08:00:00] andaction duplicate\n[08:00:01] Ambiguous." },
+    keyboard,
+  ];
+  const build = (range) => recordedStoryPacket({ id: 1, primaryFileId: 5 }, {
+    organizer: { directorFiles: () => [], getDirectorPlan: () => ({ plan: { studio: { keyboard: {
+      trackId: 1, recordingFileId: 5, first: { sourceUs: 10_000_000, keyboardUs: 0 },
+    } } } }) },
+    tracks: { recordingStoryTracks: () => tracks, read: (_, id) => tracks.find((track) => track.id === id) },
+    entries: (kind) => cast[kind],
+  }, range);
+  const packet = build();
+  const { draft } = draftRecordedStory(packet);
+  assert.deepEqual(draft.evidence.map(({ source }) => [source.trackId, source.ms, source.line]),
+    [[2, 13740, 4], [3, 16000, 2], [4, 17000, 2], [5, null, 1]]);
+  assert.match(packet.events[0].text, /git status/u);
+  assert.equal(packet.events[1].text, "The change is ready.");
+  assert.equal(packet.events[2].text, "Demo begins.");
+  assert.ok(packet.notices.includes("Synchronized Bash using andaction01."));
+  assert.deepEqual(build({ fromMs: 14000, toMs: 17000 }).events.map(({ source }) => source.trackId), [3, 5]);
+});
+
+test("YouTube replay times stay fixed while markers check the clock and anchor untimed chats", () => {
+  const row = (ms, name, ...runs) => JSON.stringify({
+    replayChatItemAction: { videoOffsetTimeMsec: String(ms), actions: [
+      { addChatItemAction: { item: { liveChatTextMessageRenderer: {
+        authorName: { simpleText: name }, message: { runs },
+      } } } },
+    ] },
+  });
+  const tracks = [
+    { id: 1, revision: 1, kind: "chat", label: "Replay", data: {}, originalText: [
+      row(250, "@viewer", { text: "Hello " }, { emoji: { shortcuts: ["👋"] } }),
+      row(2300, "Nate", { text: "andaction02" }),
+      row(3500, "Nate", { text: "Welcome!" }),
+    ].join("\n") },
+    { id: 2, revision: 1, kind: "chat", label: "Codex", data: {},
+      originalText: "You: andaction03\nAssistant: Ready when you are." },
+    { id: 3, revision: 1, kind: "keyboard", data: { textEntries: [
+      { id: 1, boundary: "enter", text: "andaction02", endUs: 2_000_000 },
+      { id: 2, boundary: "enter", text: "andaction03", endUs: 3_000_000 },
+    ] } },
+  ];
+  const build = (keyboard) => recordedStoryPacket({ id: 1, primaryFileId: 5 }, {
+    organizer: { directorFiles: () => [], getDirectorPlan: () => ({ plan: { studio: { keyboard } } }) },
+    tracks: { recordingStoryTracks: () => tracks, read: (_, id) => tracks.find((track) => track.id === id) },
+    entries: (kind) => cast[kind],
+  });
+  const packet = build({ trackId: 3, recordingFileId: 5, first: { sourceUs: 0, keyboardUs: 0 } });
+  const { draft } = draftRecordedStory(packet);
+  assert.deepEqual(draft.lines.map(({ M, X, senderLabel }) => [M, X, senderLabel]), [
+    ["Hello 👋", "livestream_chatters", "@viewer"],
+    ["Ready when you are.", "agent", undefined],
+    ["Welcome!", "nate", "Nate"],
+  ]);
+  assert.deepEqual(draft.evidence.map(({ source }) => [source.line, source.ms]), [[1, 250], [2, null], [3, 3500]]);
+  assert.ok(packet.notices.includes("YouTube sync check for Replay. andaction02 is 300 ms after keyboard Enter."));
+  assert.deepEqual(build().events.filter(({ kind }) => kind === "livestream-chat").map(({ recordingMs }) => recordingMs), [250, 3500]);
+});
+
 test("verbose drafts export one script without message, line-count or runtime truncation", () => {
   const longReply = "a".repeat(4100);
   const events = Array.from({ length: 625 }, (_, index) => ({

@@ -1,6 +1,7 @@
 import { nativeFirstClassObjectTypes } from "./native-object-types.mjs";
 import { matchingObjectTitles, objectTitleSequence, objectTitleTerms } from "./search/object-title-matching.mjs";
 import { rankRequestMatch, requestMatchTerms } from "./search/request-matching.mjs";
+import { mentionSequence, sequencedTitle } from "./sequence-title.mjs";
 
 // Native object search is a bounded read path across searchable application
 // domains. The catalog names selected columns in their authoritative tables;
@@ -132,6 +133,12 @@ export function normalizeSelectedObjectCandidates(value, { maximum = maximumSele
     const acceptedMentions = display && id != null
       ? new Set([`@${display}`, descriptiveObjectMention(display, definition.label, id)])
       : new Set();
+    const sequence = pickerSequences[definition.type] && mention ? mentionSequence(mention) : null;
+    if (display && id != null && sequence) {
+      const numberedTitle = sequencedTitle(display, sequence);
+      acceptedMentions.add(`@${numberedTitle}`);
+      acceptedMentions.add(descriptiveObjectMention(numberedTitle, definition.label, id));
+    }
     if (id == null || !display || !acceptedMentions.has(mention) || candidate?.source !== definition.source
         || candidate?.ref !== expectedRef) {
       throw new TypeError(`selectedObjectCandidates[${index}] is not a valid ${definition.label} identity.`);
@@ -567,6 +574,7 @@ function scoreCandidate({ type, row }, tokens, tolerateNameTypos, requestQuery) 
     type, domainType: definition.domainType, source: definition.source,
     table: definition.table, id, ref,
     label: definition.label, title, detail: String(detail).slice(0, 160),
+    ...(pickerSequences[type] && row.sequence != null ? { sequence: Number(row.sequence) } : {}),
     matchedOn: [...matchedOn], score, row, fields: exactFields,
   };
 }

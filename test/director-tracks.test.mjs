@@ -52,7 +52,13 @@ test("terminal tracks preserve pasted text and imported log filenames", () => {
   const uploaded = tracks.importText(11, { kind: "terminal", filename: "terminal.log", text });
   assert.equal(uploaded.kind, "terminal");
   assert.equal(uploaded.originalFilename, "terminal.log");
-  assert.deepEqual(inserts.map((values) => values[4]), [text, text]);
+  const replay = [0, 1200].map((videoOffsetTimeMsec) => JSON.stringify({
+    replayChatItemAction: { videoOffsetTimeMsec: String(videoOffsetTimeMsec), actions: [] },
+  })).join("\n");
+  const chat = tracks.importText(11, { kind: "chat", filename: "stream.live_chat.json", text: replay });
+  assert.equal(chat.originalFilename, "stream.live_chat.json");
+  assert.throws(() => tracks.importText(11, { kind: "chat", filename: "bad.live_chat.json", text: "{}" }), /valid YouTube/u);
+  assert.deepEqual(inserts.map((values) => values[4]), [text, text, replay]);
 });
 
 test("all Director text source types accept imports above the former 4 MiB limit", () => {

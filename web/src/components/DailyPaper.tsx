@@ -3,6 +3,7 @@ import type {
   LinkedTodo, ScheduledTracker,
 } from "../types";
 import { formatDisplayDate, formatDisplayTime, formatLocalDate } from "../date-format";
+import { sequencedTitle } from "../../../src/sequence-title.mjs";
 import { CalendarEventItem } from "./EditableItems";
 import { matchesSearch, searchTerms } from "../search-filter";
 
@@ -132,7 +133,7 @@ export function DayTimeline({ events, timeZone, defaultExpanded = false, onChang
 }
 
 function todoTitle(todo: LinkedTodo) {
-  return todo.text || todo.title || "Task";
+  return sequencedTitle(todo.text || todo.title || "Task", todo.sequence);
 }
 
 function PrintableTodoCard({ todo }: { todo: LinkedTodo }) {

@@ -5,6 +5,8 @@ import { keyboardClock } from "./director-keyboard-clock.mjs";
 import { filterKeyboardEvents } from "./director-keyboard-privacy.mjs";
 import { applyKeyboardTextEdits, reconstructKeyboardText } from "./director-keyboard-text.mjs";
 import { speechSegmentText, speechWordsInRange } from "./director-speech.mjs";
+import { directorSyncMarker, directorSyncMarkerLabel, directorTranscriptSync } from "./director-transcript-sync.mjs";
+import { readDirectorYouTubeChat } from "./director-youtube-chat.mjs";
 import { livestreamChatChannel, spokenAudioChannel, storyDisplayNames, storyError, storyInteractionCardMs, storyPlaybackCaption, storySceneMinimumMs, validateStory } from "./director-story.mjs";
 import { storyAgentRevealMs, storySpokenHighlights } from "../video/src/session-remotion/story-caption-spec.mjs";
 
@@ -122,10 +124,48 @@ function sourceBlockMessages(exportLines, block) {
   return messages.map(({ line, speaker, lines }) => ({ line, speaker, text: lines.join("\n").trim() }));
 }
 
-export function importedStoryBlocks(track, recordingId, characters = []) {
+function youtubeStoryBlocks(track, messages, recordingId, characters, keyboardMarkers, notices) {
+  const markerCounts = new Map();
+  for (const { text } of messages) {
+    const id = directorSyncMarker(text);
+    if (id != null) markerCounts.set(id, (markerCounts.get(id) ?? 0) + 1);
+  }
+  const checkpoints = [];
+  const events = [];
+  for (const { text, sender, line, recordingMs } of messages) {
+    const id = directorSyncMarker(text);
+    if (id != null) {
+      const keyboardMs = keyboardMarkers.get(id);
+      if (keyboardMs != null && markerCounts.get(id) === 1) {
+        const difference = recordingMs - keyboardMs;
+        const time = difference === 0 ? "matches keyboard Enter"
+          : `is ${Math.abs(difference)} ms ${difference > 0 ? "after" : "before"} keyboard Enter`;
+        checkpoints.push(`${directorSyncMarkerLabel(id)} ${time}`);
+      }
+      continue;
+    }
+    const authorId = sender && resolveStoryRole(characters, [sender]);
+    events.push({ kind: "livestream-chat", text, authorId, senderLabel: sender,
+      recordingMs, inferred: true,
+      source: { fileId: recordingId, ms: recordingMs, trackId: track.id, trackRevision: track.revision, line } });
+  }
+  const name = track.label || `#${track.id}`;
+  notices.push(events.length ? `Used YouTube replay times for ${name}.` : `No timed YouTube chat messages found in ${name}.`);
+  if (checkpoints.length) notices.push(`YouTube sync check for ${name}. ${checkpoints.join(". ")}.`);
+  return events;
+}
+
+export function importedStoryBlocks(track, recordingId, characters = [], timing) {
   const speakerNames = characters.flatMap(({ name, aliases }) => [name, ...aliases]);
   const human = humanRole(characters);
   const raw = (track.data.text ?? track.originalText ?? "").split(/\r?\n/u);
+  const boundaries = new Set(timing?.keys());
+  if (timing && track.kind !== "terminal") {
+    for (const [index, { body, marker }] of timing) {
+      raw[index] = body;
+      if (marker) boundaries.add(index + 1);
+    }
+  }
   const namedParticipant = track.kind === "chat" ? chatParticipant(track, characters) : null;
   const codex = resolveStoryRole(characters, ["codex"]);
   const codexExport = track.kind === "chat" ? codexExportLines(raw, codex && namedParticipant === codex) : null;
@@ -134,20 +174,26 @@ export function importedStoryBlocks(track, recordingId, characters = []) {
   const namedChatAgent = namedParticipant ?? (codexExport ? codex : null);
   const terminal = track.kind === "terminal" ? resolveStoryRole(characters, [track.label].filter(Boolean)) ?? "terminal" : null;
   const events = [];
-  for (const block of splitDirectorTranscript(track, { speakerNames })) {
+  for (const block of splitDirectorTranscript(track, { speakerNames, lines: raw, timedLines: boundaries })) {
+    const time = timing?.get(block.line - 1);
+    if (time?.marker) {
+      events.push({ kind: "sync-marker", recordingMs: time.recordingMs });
+      continue;
+    }
     const body = raw.slice(block.line - 1, block.endLine).join("\n").trim();
     const messages = exportLines ? sourceBlockMessages(exportLines, block) : [{
       line: block.line, speaker: block.speaker,
       text: block.speaker ? body.replace(/^[^\n]*?(?::|\n|$)[ \t]*/u, "").trim() : body,
     }];
     for (const { line, speaker, text } of messages) {
-      const source = { fileId: recordingId, ms: null, trackId: track.id, trackRevision: track.revision, line };
+      const recordingMs = time?.recordingMs ?? null;
+      const source = { fileId: recordingId, ms: recordingMs, trackId: track.id, trackRevision: track.revision, line };
       const label = speaker?.replace(/ said$/iu, "") ?? null;
       const speakerId = label && resolveStoryRole(characters, [label]);
       const authorId = humanLabels.test(label ?? "") ? human
         : /^assistant$/iu.test(label ?? "") ? namedChatAgent ?? speakerId : speakerId;
       const senderLabel = terminal ? track.label : livestreamExport ? label : null;
-      const common = { recordingMs: null, source, line, label, senderLabel, authorId: terminal ?? authorId,
+      const common = { recordingMs, source, line, label, senderLabel, authorId: terminal ?? authorId,
         interlocutorId: namedChatAgent, inferred: true };
       if (terminal) events.push({ ...common, kind: "terminal", text });
       else {
@@ -341,10 +387,13 @@ export function recordedStoryPacket(content, story, { fromMs = 0, toMs = null } 
   }
   const { tracks, organizer } = story;
   const files = new Map(organizer.directorFiles(content.id).map((file) => [file.fileId, file]));
+  const recordingDurationMs = files.get(content.primaryFileId)?.durationMs;
   const { studio } = organizer.getDirectorPlan(content.id).plan ?? {};
 
   const events = [];
   const chats = [];
+  const imported = [];
+  const keyboardMarkers = new Map();
   const notices = [];
   const cast = Object.fromEntries(["characters", "languages", "channels"].map((kind) =>
     [kind, story.entries(kind).filter(({ archived }) => !archived).map(({ id, name, aliases }) => ({ id, name, aliases }))]));
@@ -352,6 +401,10 @@ export function recordedStoryPacket(content, story, { fromMs = 0, toMs = null } 
     if (!cast.channels.some(({ id }) => id === channel.id)) cast.channels.push({ ...channel, aliases: [] });
   }
   for (const { id, kind } of tracks.recordingStoryTracks(content.id)) {
+    if (kind === "chat" || kind === "terminal" || kind === "text") {
+      imported.push({ id, kind });
+      continue;
+    }
     const track = tracks.read(content.id, id);
     if (kind === "speech") {
       for (const event of speechEvents(track, files.get(track.fileId), content.primaryFileId)) events.push(event);
@@ -362,6 +415,16 @@ export function recordedStoryPacket(content, story, { fromMs = 0, toMs = null } 
       if (!clock) notices.push(`Keyboard track #${id} has no current recording alignment.`);
       for (const entry of track.data.textEntries ?? []) {
         if (!Number.isSafeInteger(entry.id) || !entry.text.trim()) continue;
+        const marker = entry.boundary === "enter" ? directorSyncMarker(entry.text) : null;
+        if (marker != null) {
+          if (clock && Number.isSafeInteger(entry.endUs)) {
+            const recordingMs = Math.round(clock.at(entry.endUs) / 1000);
+            if (Number.isSafeInteger(recordingMs)) {
+              keyboardMarkers.set(marker, keyboardMarkers.has(marker) ? null : recordingMs);
+            }
+          }
+          continue;
+        }
         const aligned = clock && Math.round(clock.at(entry.startUs) / 1000);
         const recordingMs = aligned != null && aligned >= 0 ? aligned : null;
         const textOffset = Array.from(entry.text).length - Array.from(entry.text.trimStart()).length;
@@ -370,10 +433,46 @@ export function recordedStoryPacket(content, story, { fromMs = 0, toMs = null } 
           source: { fileId: content.primaryFileId, ms: recordingMs, trackId: id, trackRevision: track.revision, entryId: entry.id, textOffset } });
       }
     }
-    if (kind === "chat" || kind === "terminal") chats.push(importedStoryBlocks(track, content.primaryFileId, cast.characters));
+  }
+  for (const { id, kind } of imported) {
+    if (kind === "text" && !keyboardMarkers.size) continue;
+    const track = tracks.read(content.id, id);
+    const text = track.data.text ?? track.originalText ?? "";
+    const youtube = kind === "chat" ? readDirectorYouTubeChat(text) : null;
+    if (youtube) {
+      for (const block of youtubeStoryBlocks(track, youtube, content.primaryFileId, cast.characters, keyboardMarkers, notices)) {
+        events.push({ recordingMs: block.recordingMs, blocks: [block] });
+      }
+      continue;
+    }
+    const timing = keyboardMarkers.size ? directorTranscriptSync(track, text.split(/\r?\n/u), keyboardMarkers) : null;
+    const name = track.label || `#${track.id}`;
+    if (timing?.conflict) notices.push(`Conflicting timestamps or sync markers in ${name}.`);
+    if (timing?.markers) notices.push(`Synchronized ${name} using ${timing.markers.join(", ")}.`);
+    if (track.kind === "text" && !timing?.timed) continue;
+    const blocks = importedStoryBlocks(track, content.primaryFileId, cast.characters, timing?.timed);
+    if (!blocks.some(({ recordingMs }) => recordingMs != null)) {
+      chats.push(blocks);
+      continue;
+    }
+    // Keep untimed passages in source order beside the next timed passage.
+    let pending = [];
+    let group;
+    for (const block of blocks) {
+      pending.push(block);
+      if (block.recordingMs == null) continue;
+      group = { recordingMs: block.recordingMs, blocks: pending };
+      events.push(group);
+      pending = [];
+    }
+    group.blocks = group.blocks.concat(pending);
   }
   const backbone = events.filter(({ recordingMs }) => recordingMs != null && recordingMs >= fromMs
-    && (toMs == null || recordingMs < toMs)).sort((a, b) => a.recordingMs - b.recordingMs);
+    && (toMs == null || recordingMs < toMs))
+    .filter((event) => !event.blocks || recordingDurationMs == null || event.recordingMs < recordingDurationMs)
+    .sort((a, b) => a.recordingMs - b.recordingMs)
+    .flatMap((event) => event.blocks ?? event)
+    .filter(({ kind }) => kind !== "sync-marker");
   const ordered = mergeStoryChats(backbone, chats);
   if (ordered.matched + ordered.bySequence + ordered.withoutMatch) {
     notices.push(`Transcript entries placed by a related backbone entry: ${ordered.matched}. Placed by transcript order before a match: ${ordered.bySequence}. Kept after the backbone without a following match: ${ordered.withoutMatch}.`);

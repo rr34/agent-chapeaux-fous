@@ -182,6 +182,7 @@ export interface ObjectSearchCandidate {
   label: string;
   title: string;
   detail?: string;
+  sequence?: number;
   matchedOn: string[];
 }
 

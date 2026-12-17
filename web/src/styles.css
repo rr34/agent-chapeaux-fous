@@ -138,9 +138,6 @@ a { color: inherit; }
 .compact-object-expanded { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px; }
 .compact-object-expanded > .compact-object-collapse { margin-top: 10px; background: var(--paper); }
 .todo-domain-leading { display: flex; align-items: center; gap: 9px; }
-.library-item-card-leading { display: flex; align-items: center; }
-.object-card-sequence { min-width: 54px; min-height: 54px; display: inline-grid; place-items: center; padding: 7px; border-radius: 11px; color: white; background: var(--olive-dark); font: 750 22px/1 "Newsreader", Georgia, serif; font-variant-numeric: tabular-nums; }
-.compact-object-card .object-card-sequence { min-width: 44px; min-height: 44px; padding: 5px; border-radius: 9px; font-size: 18px; }
 .first-class-object-card:has(.object-selection-checkbox:checked),
 .compact-object-card:has(.object-selection-checkbox:checked) { border-color: var(--olive-dark); box-shadow: 0 0 0 3px rgb(var(--theme-base-rgb) / .12); }
 .object-card-controls { display: inline-flex; align-items: center; gap: 6px; }

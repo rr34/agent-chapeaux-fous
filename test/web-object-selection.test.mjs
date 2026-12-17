@@ -69,6 +69,6 @@ test("explicit card selections preserve exact request text while the server vali
 });
 
 test("all card selections use the server's label-independent exact mention form", () => {
-  assert.match(controls, /mention: `@\$\{title\}`/u);
+  assert.match(controls, /mention: `@\$\{sequencedTitle\(title, sequence\)\}`/u);
   assert.doesNotMatch(controls, /mention: descriptiveObjectMention/u);
 });

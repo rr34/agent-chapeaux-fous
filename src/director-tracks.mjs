@@ -5,6 +5,7 @@ import { filterKeyboardEvents, keyboardWindowOptions, validateKeyboardPrivacy } 
 import { applyKeyboardTextEdits, keyboardEntryEdit, keyboardWindowEvents, reconstructKeyboardText } from "./director-keyboard-text.mjs";
 import { joinSpeechText, speechOriginalWords, speechSegmentText, speechWorkingWord } from "./director-speech.mjs";
 import { removeDirectorTrackReferences } from "./director-plan.mjs";
+import { readDirectorYouTubeChat } from "./director-youtube-chat.mjs";
 
 export const maxDirectorTextBytes = 12 * 1024 ** 2;
 const maxTrackBytes = 8 * 1024 ** 2;
@@ -134,6 +135,10 @@ export function summarizeKeyboard(text) {
 
 function textTrack(kind, source, filename) {
   if (kind === "keyboard") return keyboardCapture(readKeyboardLines(source), { derive: true });
+  if (kind === "chat") {
+    if (readDirectorYouTubeChat(source)) return { version: 1 };
+    if (/\.live_chat\.json$/iu.test(filename ?? "")) throw invalid("Choose a valid YouTube live chat replay JSON export.");
+  }
   const parse = filename && /\.(json|jsonl|ndjson)$/iu.exec(filename);
   if (parse) {
     try {
@@ -321,7 +326,7 @@ export class DirectorTracks {
     const page = this.database.prepare(`
       SELECT ${trackColumns} FROM content_metadata_tracks AS track
       WHERE ${inContent} AND track.analysis_job_id IS NULL
-        AND track.track_kind IN ('speech', 'keyboard', 'chat', 'terminal') AND track.track_id > ?
+        AND track.track_kind IN ('speech', 'keyboard', 'chat', 'terminal', 'text') AND track.track_id > ?
       ORDER BY track.track_id LIMIT 100
     `);
     let cursor = 0;

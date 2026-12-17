@@ -46,6 +46,7 @@ import { selectedObjectSummary } from "./object-selection-summary";
 import { formatDisplayDate, formatLocalDate } from "./date-format";
 import { matchesSearch } from "./search-filter";
 import { compareSequenceValuesDescending } from "./sequence-order";
+import { mentionSequence, sequencedTitle } from "../../src/sequence-title.mjs";
 import {
   aiPricingStorageKey, aiUsageCost, loadAiPricing, normalizeAiPricing,
   type AiPricingBook, type AiUsageCostInput,
@@ -327,7 +328,7 @@ type GlobalSearchHit = {
   snippet: string | null;
   matchedFields: string[];
   occurredAtUtc: string | null;
-  actionRef?: { occurrence_starts_at_utc?: string; director_path?: string; passage_start_ms?: number };
+  actionRef?: { occurrence_starts_at_utc?: string; director_path?: string; passage_start_ms?: number; sequence?: number };
 };
 
 type GlobalSearchResult = {
@@ -380,11 +381,12 @@ function GlobalSearchScreen() {
       const occurrenceStartsAtUtc = hit.actionRef?.occurrence_starts_at_utc;
       const startMs = hit.actionRef?.passage_start_ms;
       const directorPath = hit.actionRef?.director_path;
+      const sequence = hit.actionRef?.sequence;
       const selectable = hit.ref && hit.objectType && hit.source
         && Number.isSafeInteger(numericId) && numericId > 0
         && hit.objectType !== "agent.exchange";
       const identity = selectable ? {
-        mention: `@${hit.title}`,
+        mention: `@${sequencedTitle(hit.title, sequence)}`,
         type: hit.objectType!,
         source: hit.source!,
         id: numericId,
@@ -403,6 +405,7 @@ function GlobalSearchScreen() {
           display: hit.title,
           body: hit.snippet,
           attributes: [
+            ...(sequence != null ? [{ label: "Sequence", value: String(sequence) }] : []),
             { label: "Source", value: hit.provider },
             ...(hit.matchedFields.length ? [{ label: "Matched", value: hit.matchedFields.join(", ") }] : []),
             ...(hit.occurredAtUtc ? [{ label: "When", value: formatDisplayDate(hit.occurredAtUtc) }] : []),
@@ -1966,7 +1969,11 @@ function ContactDuplicateGroup({ group, contacts, busy, onMerge }: { group: Enti
   return <article className="duplicate-group"><p><strong>{candidates.length} possible matches</strong> · {((group.evidence as string[] | undefined) || []).join(" · ")}</p><label>Keep<select value={keepId} onChange={(event) => { setKeepId(Number(event.target.value)); setConfirming(false); }}>{candidates.map((contact) => <option value={Number(contact.id)} key={String(contact.id)}>{String(contact.displayName)}</option>)}</select></label>{confirming ? <section className="group-delete-confirmation" role="alertdialog" aria-label="Confirm contact merge"><p>Merge the other {mergeIds.length} {mergeIds.length === 1 ? "contact" : "contacts"} into {String(keeper?.displayName || "the selected contact")}? Source records remain as inactive history.</p><div><button className="button button--quiet" disabled={busy} onClick={() => setConfirming(false)}>Cancel</button><button className="button button--danger" disabled={busy} onClick={() => onMerge(keepId, mergeIds)}>Merge contacts</button></div></section> : <button className="button button--quiet" disabled={busy} onClick={() => setConfirming(true)}>Merge into selected contact</button>}</article>;
 }
 
-function ContactsScreen() {
+function contactTagHref(tag: string) {
+  return tag ? `#contacts?${new URLSearchParams({ tag })}` : "#contacts";
+}
+
+function ContactsScreen({ selectedTag }: { selectedTag: string }) {
   const objectSelection = useObjectSelection();
   const [addingContact, setAddingContact] = useState(false);
   const [editingContactId, setEditingContactId] = useState<number | null>(null);
@@ -1974,7 +1981,6 @@ function ContactsScreen() {
   const [serverQuery, setServerQuery] = useState("");
   const [selectedKind, setSelectedKind] = useState("all");
   const [selectedStatus, setSelectedStatus] = useState("active");
-  const [selectedTag, setSelectedTag] = useState("all");
   const [bulkTag, setBulkTag] = useState("");
   const [confirmingContactDelete, setConfirmingContactDelete] = useState(false);
   const [renamingTag, setRenamingTag] = useState(false);
@@ -2008,7 +2014,7 @@ function ContactsScreen() {
   const visibleContacts = contacts.filter((contact) =>
     (selectedKind === "all" || textKey(contact, "kind") === selectedKind)
     && (selectedStatus === "all" || textKey(contact, "status") === selectedStatus)
-    && (selectedTag === "all" || ((contact.tags as string[] | undefined) || []).includes(selectedTag))
+    && (!selectedTag || ((contact.tags as string[] | undefined) || []).includes(selectedTag))
     && matchesSearch(contact, query),
   );
   const contactGroups = useMemo(() => {
@@ -2022,7 +2028,7 @@ function ContactsScreen() {
     }
     return [...grouped.values()].filter((group) => group.contacts.length);
   }, [visibleContacts]);
-  const contactsFiltered = query.trim() || selectedKind !== "all" || selectedStatus !== "active" || selectedTag !== "all";
+  const contactsFiltered = query.trim() || selectedKind !== "all" || selectedStatus !== "active" || selectedTag;
   const searchContacts = () => {
     const nextQuery = query.trim();
     if (nextQuery === serverQuery) void reload();
@@ -2045,7 +2051,18 @@ function ContactsScreen() {
     const newTag = renameNextTag.trim();
     if (!newTag || newTag === currentTag) return;
     setContactAction("rename");
-    try { await api("/api/contacts/tags/rename", { method: "POST", body: JSON.stringify({ currentTag, newTag, ...(managedPersonId ? { managedPersonId: Number(managedPersonId) } : {}) }) }); setContactStatus(`Renamed ${currentTag} to ${newTag}.`); setRenamingTag(false); await reload(); }
+    try {
+      const renamed = await api<{ previousTag: string; tag: string }>("/api/contacts/tags/rename", {
+        method: "POST",
+        body: JSON.stringify({ currentTag, newTag, ...(managedPersonId ? { managedPersonId: Number(managedPersonId) } : {}) }),
+      });
+      if (contactTagRoute(location.hash.slice(1)) === renamed.previousTag) {
+        location.hash = contactTagHref(renamed.tag);
+      }
+      setContactStatus(`Renamed ${renamed.previousTag} to ${renamed.tag}.`);
+      setRenamingTag(false);
+      await reload();
+    }
     catch (caught) { setContactStatus(caught instanceof Error ? caught.message : String(caught)); }
     finally { setContactAction(""); }
   };
@@ -2072,7 +2089,7 @@ function ContactsScreen() {
   };
   const managedPeople = (provisionedData?.people || []).filter(({ person }) => person.contactPolicy === "manager_managed");
   return <><PageHeading title="Contacts" actions={<div className="section-heading-actions">
-    <button className="button button--quiet" type="button" disabled={!contactTags.length || Boolean(contactAction)} onClick={() => { const current = selectedTag === "all" ? contactTags[0] : selectedTag; setRenameCurrentTag(current || ""); setRenameNextTag(current || ""); setRenamingTag(true); }}>Rename tag</button>
+    <button className="button button--quiet" type="button" disabled={!contactTags.length || Boolean(contactAction)} onClick={() => { const current = contactTags.includes(selectedTag) ? selectedTag : contactTags[0]; setRenameCurrentTag(current || ""); setRenameNextTag(current || ""); setRenamingTag(true); }}>Rename tag</button>
     <button className="button button--quiet" type="button" disabled={!duplicateData?.groups?.length} onClick={() => setShowDuplicates((current) => !current)}>Review duplicates · {duplicateData?.groups?.length || 0}</button>
     <button className="button" type="button" onClick={() => setAddingContact(true)}>Add contact</button>
   </div>} />
@@ -2089,8 +2106,10 @@ function ContactsScreen() {
         <SectionSelectFilter label="Status" value={selectedStatus} onChange={setSelectedStatus}>
           <option value="active">Active</option><option value="all">All records</option><option value="inactive">Inactive</option><option value="blocked">Blocked</option><option value="deceased">Deceased</option>
         </SectionSelectFilter>
-        <SectionSelectFilter label="Tag" value={selectedTag} onChange={setSelectedTag} disabled={!contactTags.length}>
-          <option value="all">All tags</option>{contactTags.map((tag) => <option value={tag} key={tag}>{tag}</option>)}
+        <SectionSelectFilter label="Tag" value={selectedTag} onChange={(tag) => { location.hash = contactTagHref(tag); }} disabled={!contactTags.length && !selectedTag}>
+          <option value="">All tags</option>
+          {selectedTag && !contactTags.includes(selectedTag) && <option value={selectedTag}>{selectedTag}</option>}
+          {contactTags.map((tag) => <option value={tag} key={tag}>{tag}</option>)}
         </SectionSelectFilter>
       </>} />
       {selectedContacts.length > 0 && <section className="surface contact-bulk-actions"><strong>{selectedContacts.length} selected</strong><input aria-label="Tag selected contacts" placeholder="Tag" list="contact-bulk-tag-options" autoComplete="off" value={bulkTag} onChange={(event) => setBulkTag(event.target.value)} /><datalist id="contact-bulk-tag-options">{contactTags.map((tag) => <option value={tag} key={tag} />)}</datalist><button className="button button--quiet" disabled={Boolean(contactAction) || !bulkTag.trim()} onClick={() => void bulkContacts("add_tag")}>Add tag</button><button className="button button--danger" disabled={Boolean(contactAction)} onClick={() => setConfirmingContactDelete(true)}>Delete selected</button></section>}
@@ -2131,7 +2150,8 @@ function ContactsScreen() {
               id: Number(contact.id), type: "contacts.contact", label: "Contact", display: name,
               body: textKey(contact, "organizationName") || null,
               attributes: [...contactDetails, { label: "Status", value: status }],
-              badges: [...tags, ...(status !== "active" ? [status] : [])],
+              badges: status !== "active" ? [status] : [],
+              badgeLinks: tags.map((tag) => ({ label: tag, href: contactTagHref(tag) })),
               links,
             })}
             details={notes ? <section className="contact-card-notes"><h4>Notes</h4><p>{notes}</p></section> : undefined}
@@ -2934,9 +2954,16 @@ function libraryRoute(view: string) {
   return new URLSearchParams(view.slice("content?".length)).get("tag") ?? "";
 }
 
+function contactTagRoute(view: string) {
+  if (view === "contacts") return "";
+  if (!view.startsWith("contacts?")) return null;
+  return new URLSearchParams(view.slice("contacts?".length)).get("tag") ?? "";
+}
+
 function workspaceView() {
   const view = location.hash.slice(1);
-  return directorRoute(view) || libraryRoute(view) !== null || navigation.some(([id]) => id === view) ? view : "agent";
+  return directorRoute(view) || libraryRoute(view) !== null || contactTagRoute(view) !== null
+    || navigation.some(([id]) => id === view) ? view : "agent";
 }
 
 function DirectorScreen({ contentId, startMs, endMs, sourceId }: { contentId?: string; startMs?: number; endMs?: number; sourceId?: number }) {
@@ -2947,12 +2974,12 @@ function DirectorScreen({ contentId, startMs, endMs, sourceId }: { contentId?: s
   const content = data?.content;
   const [showClipTools, setShowClipTools] = useState(false);
   const original = content?.original;
-  const originalTitle = original ? `${original.sequence == null ? "" : `#${original.sequence} · `}${original.title}` : "";
+  const originalTitle = original ? sequencedTitle(original.title, original.sequence) : "";
   const libraryVideos = library.data?.content.filter((item) => item.medium === "video") ?? [];
   const currentError = contentId ? error : library.error;
   return <>
     <PageHeading eyebrow={content ? "Content Library: Agent Director" : "Content Library"}
-      title={content ? `${content.groupName} · ${content.sequence == null ? "" : `#${content.sequence} · `}${content.title}` : "Agent Director"}
+      title={content ? `${content.groupName} · ${sequencedTitle(content.title, content.sequence)}` : "Agent Director"}
       actions={<a className="button button--quiet" href="#content">Back to Content Library</a>} />
     {(contentId ? loading : library.loading) && <Loading />}
     {currentError != null && <ErrorState error={currentError} retry={contentId ? reload : library.reload} />}
@@ -2974,7 +3001,7 @@ function DirectorScreen({ contentId, startMs, endMs, sourceId }: { contentId?: s
     {!contentId && library.data && <section className="coding-session-list">
       <h2>Choose a video</h2>
       {libraryVideos.length ? <ul>{libraryVideos.map((item) => <li key={item.id}>
-        <a href={`#director/${item.id}`}>{textKey(item, "groupName")} · {item.sequence != null && `#${item.sequence} · `}{item.title}</a>
+        <a href={`#director/${item.id}`}>{textKey(item, "groupName")} · {sequencedTitle(textKey(item, "title"), item.sequence)}</a>
       </li>)}</ul> : <Empty>Add a video in Content Library to open it in Director.</Empty>}
     </section>}
   </>;
@@ -2984,6 +3011,8 @@ function Workspace() {
   const [view, setView] = useState(workspaceView);
   const director = directorRoute(view);
   const libraryTag = libraryRoute(view);
+  const contactTag = contactTagRoute(view);
+  const activeSection = contactTag === null ? view : "contacts";
   const [experience, setExperience] = useState<"full" | "light" | null>(null);
   const musicPlayer = useWebMusicPlayer(view === "music");
   const [calendarGenerationNotice, setCalendarGenerationNotice] = useState<string | null>(null);
@@ -3015,10 +3044,10 @@ function Workspace() {
     ? navigation.filter(([id]) => id === "contacts" || id === "correspondence" || id === "account")
     : navigation;
   useEffect(() => {
-    if (experience === "light" && !visibleNavigation.some(([id]) => id === view)) {
+    if (experience === "light" && !visibleNavigation.some(([id]) => id === activeSection)) {
       setView("correspondence"); history.replaceState(null, "", "#correspondence");
     }
-  }, [experience, view, visibleNavigation]);
+  }, [experience, activeSection, visibleNavigation]);
   const go = (next: string) => {
     const nextUrl = new URL(location.href);
     nextUrl.searchParams.delete("managedPersonId");
@@ -3083,9 +3112,10 @@ function Workspace() {
       ...current.filter((candidate) => objectSelectionKey(candidate) !== selectionKey),
       stagedSelection,
     ]);
+    const title = sequencedTitle(stagedSelection.display, mentionSequence(stagedSelection.mention));
     setAgentSelectionNotice(existingMentionStart < 0
-      ? `${selection.display} was added to the next request.`
-      : `${selection.display} is already in the next request.`);
+      ? `${title} was added to the next request.`
+      : `${title} is already in the next request.`);
     setAgentComposerSelection({ start: cursor!, end: cursor! });
     setAgentComposerCursorRequest((current) => ({
       position: cursor!,
@@ -3114,7 +3144,7 @@ function Workspace() {
   else if (view === "calendar") screen = <CalendarScreen generationNotice={calendarGenerationNotice} dismissGenerationNotice={() => setCalendarGenerationNotice(null)} />;
   else if (view === "todos") screen = <TodoScreen />;
   else if (view === "things") screen = <ThingsScreen />;
-  else if (view === "contacts") screen = <ContactsScreen />;
+  else if (contactTag !== null) screen = <ContactsScreen selectedTag={contactTag} />;
   else if (view === "hats") screen = <HatsScreen />;
   else if (view === "routine") screen = <RoutineScreen onGenerated={(message) => { setCalendarGenerationNotice(message); go("calendar"); }} />;
   else if (view === "journal") screen = <JournalScreen />;
@@ -3125,7 +3155,7 @@ function Workspace() {
   else if (view === "music") screen = <MusicScreen player={musicPlayer} />;
   else if (view === "correspondence") screen = <CorrespondenceScreen />;
   else screen = <GenericScreen kind={view as keyof typeof genericScreens} />;
-  return <ObjectSelectionProvider selections={agentObjectSelections} toggleSelection={toggleObjectSelection} changeSelections={changeObjectSelections}><div className={`app-shell${musicPlayer.queue.length ? " has-music-player" : ""}${director ? " app-shell--director" : ""}`}><aside className="sidebar"><a className="brand" href="/app"><img src="/brand/icon-192-opaque.png" alt="" /><span>Time v3<br />Agent</span></a><nav>{visibleNavigation.map(([id, label]) => <button className={view === id || (id === "content" && (director || libraryTag !== null)) ? "active" : ""} onClick={() => go(id)} key={id}><NavigationIcon id={id} label={label} />{label}</button>)}</nav></aside><main className="workspace">{screen}</main>{musicPlayer.element}{experience !== "light" && <AgentComposer
+  return <ObjectSelectionProvider selections={agentObjectSelections} toggleSelection={toggleObjectSelection} changeSelections={changeObjectSelections}><div className={`app-shell${musicPlayer.queue.length ? " has-music-player" : ""}${director ? " app-shell--director" : ""}`}><aside className="sidebar"><a className="brand" href="/app"><img src="/brand/icon-192-opaque.png" alt="" /><span>Time v3<br />Agent</span></a><nav>{visibleNavigation.map(([id, label]) => <button className={activeSection === id || (id === "content" && (director || libraryTag !== null)) ? "active" : ""} onClick={() => go(id)} key={id}><NavigationIcon id={id} label={label} />{label}</button>)}</nav></aside><main className="workspace">{screen}</main>{musicPlayer.element}{experience !== "light" && <AgentComposer
     text={agentDraft}
     setText={setAgentDraft}
     selections={agentObjectSelections}

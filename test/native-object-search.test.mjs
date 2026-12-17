@@ -138,6 +138,7 @@ test("named to-do group sequences outrank similarly numbered content-library tit
   assert.deepEqual(objects.slice(0, 2).map(({ detail }) => detail), [
     "Watch Jobs · #11 · todo", "Watch Jobs · #12 · todo",
   ]);
+  assert.deepEqual(objects.slice(0, 2).map(({ sequence }) => sequence), [11, 12]);
   const exactRead = statements.find(({ sql }) => sql.includes("exact_group_sequence"));
   assert.deepEqual(exactRead.parameters, [11, 12, request, 24]);
   assert.ok(objects.find(({ ref }) => ref === "agent-slayer://contacts/244"));
@@ -347,6 +348,31 @@ test("composer object selections retain exact searchable identity fields", () =>
     normalizeSelectedObjectCandidates(cardSelections).map(({ type, id }) => ({ type, id })),
     cardSelections.map(({ type, id }) => ({ type, id })),
   );
+});
+
+test("numbered mentions retain the original title and exact object identity", () => {
+  const library = {
+    type: "video.content_item", source: "native:video", id: 221,
+    ref: "agent-slayer://content-items/221", display: "Keyboard Capture from Scratch",
+  };
+  const todo = {
+    type: "todos.personal_task", source: "native:todos", id: 132,
+    ref: "agent-slayer://todos/132", display: "Replace battery",
+  };
+  for (const selection of [
+    { ...library, mention: "@#89 Keyboard Capture from Scratch" },
+    { ...library, mention: "@#89 Keyboard Capture from Scratch — Content item #221" },
+    { ...library, mention: "@Keyboard Capture from Scratch" },
+    { ...todo, mention: "@#12 Replace battery" },
+  ]) {
+    assert.deepEqual(normalizeSelectedObjectCandidates([selection]), [selection]);
+  }
+  assert.throws(() => normalizeSelectedObjectCandidates([{
+    ...library, mention: "@#89 Other title",
+  }]), /not a valid Content item identity/u);
+  assert.throws(() => normalizeSelectedObjectCandidates([{
+    ...library, ref: "agent-slayer://content-items/89", mention: "@#89 Keyboard Capture from Scratch",
+  }]), /not a valid Content item identity/u);
 });
 
 test("composer calendar selections retain distinct exact occurrences of one recurring master", () => {

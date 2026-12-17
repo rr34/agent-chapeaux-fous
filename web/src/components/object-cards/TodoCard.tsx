@@ -1,5 +1,5 @@
 import { SimpleObjectCard } from "./SimpleObjectCard";
-import { prominentObjectSequence } from "./ObjectCardSequence";
+import { withSequencedTitle } from "./ObjectCardSequence";
 import { attributeValue, type ObjectCardProps } from "./types";
 
 export function TodoCard(props: ObjectCardProps) {
@@ -9,16 +9,16 @@ export function TodoCard(props: ObjectCardProps) {
     ...props.object,
     badges: [status.replaceAll("_", " ")],
   };
-  const { object, marker: sequence } = prominentObjectSequence(normalizedObject);
+  const object = withSequencedTitle(normalizedObject);
   const toggle = props.onToggleComplete ? <button
     className={`todo-check${complete ? "" : " todo-check--mark-complete"}`}
     type="button"
     disabled={props.busy}
     onClick={props.onToggleComplete}
-    aria-label={`Mark ${props.object.display} ${complete ? "open" : "complete"}`}
+    aria-label={`Mark ${object.display} ${complete ? "open" : "complete"}`}
   >{complete ? "✓" : <><span>Mark</span><span>complete</span></>}</button> : null;
-  const leading = sequence || toggle || props.leading
-    ? <div className="todo-domain-leading">{sequence}{props.leading}{toggle}</div>
+  const leading = toggle || props.leading
+    ? <div className="todo-domain-leading">{props.leading}{toggle}</div>
     : undefined;
   return <SimpleObjectCard
     {...props}

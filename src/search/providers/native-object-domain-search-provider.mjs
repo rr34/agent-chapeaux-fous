@@ -15,6 +15,7 @@ export function nativeObjectHit(provider, object) {
       source: object.source,
       id: object.id,
       ref: object.ref,
+      ...(object.sequence != null ? { sequence: object.sequence } : {}),
     },
     object,
   };

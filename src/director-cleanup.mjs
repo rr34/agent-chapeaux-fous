@@ -1,17 +1,20 @@
-export function splitDirectorTranscript(track, { speakerNames = [] } = {}) {
-  const lines = (track.data.text ?? track.originalText ?? "").split(/\r?\n/u);
+export const directorTerminalPrompt = /^(?:PS\s+[^>]*>|\$\s+|[^\s]+@[^\s]+[: ][^$#\n]*[$#]\s+|[A-Z]:\\[^>]*>)/iu;
+
+export function splitDirectorTranscript(track, { speakerNames = [], lines = (track.data.text ?? track.originalText ?? "").split(/\r?\n/u),
+  timedLines } = {}) {
   const blocks = [];
   let start = 0;
-  const terminalPrompt = /^(?:PS\s+[^>]*>|\$\s+|[^\s]+@[^\s]+[: ][^$#\n]*[$#]\s+|[A-Z]:\\[^>]*>)/iu;
   const chatSpeaker = /^(?:(?:#+|\*\*)\s*)?(?:(you(?: said)?|user|human)|(assistant|codex(?: said)?|chatgpt(?: said)?|claude(?: said)?))(?:\*\*)?\s*(?::|$)/iu;
   const names = [...new Set(speakerNames)].filter((name) => name.trim() && !/[:\n\r]/u.test(name)).slice(0, 1500);
   const customSpeaker = names.length ? new RegExp(
     `^(?:(?:#+|\\*\\*)\\s*)?(${names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join("|")})(?: said)?(?:\\*\\*)?\\s*(?::|$)`, "iu",
   ) : null;
-  const isBoundary = (line) => track.kind === "chat" ? chatSpeaker.test(line) || customSpeaker?.test(line) : terminalPrompt.test(line);
-  const structured = lines.some((line) => isBoundary(line.trimStart()));
+  const isBoundary = (line) => track.kind === "chat" ? chatSpeaker.test(line) || customSpeaker?.test(line)
+    : track.kind === "terminal" && directorTerminalPrompt.test(line);
+  const structured = timedLines?.size || lines.some((line) => isBoundary(line.trimStart()));
   for (let index = 1; index <= lines.length; index++) {
-    if (index !== lines.length && !(structured ? isBoundary(lines[index].trimStart()) : !lines[index - 1].trim())) continue;
+    if (index !== lines.length && !timedLines?.has(index) &&
+      !(structured ? isBoundary(lines[index].trimStart()) : !lines[index - 1].trim())) continue;
     const excerpt = lines.slice(start, index).join("\n").trim();
     if (excerpt) {
       const speaker = track.kind === "chat" ? chatSpeaker.exec(excerpt.split("\n", 1)[0]) : null;
@@ -60,6 +63,7 @@ export function scoreDirectorText({ byPair, byWord }, text) {
 }
 
 export function matchKeyboardScreenText(track, screenEvidence) {
+  if (!screenEvidence.length) return [];
   const phrases = new Map();
   for (const { text, endUs } of track.data.textEntries ?? []) {
     const words = tokens(text).slice(-12);

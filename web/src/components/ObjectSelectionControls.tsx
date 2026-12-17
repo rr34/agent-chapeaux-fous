@@ -1,5 +1,6 @@
 import type { CalendarEvent, Entity, LinkedTodo, RequestRecord, SelectedObjectCandidate } from "../types";
 import { formatDisplayDate, formatDisplayTime } from "../date-format";
+import { sequencedTitle } from "../../../src/sequence-title.mjs";
 import { ObjectNetworkButton } from "./ObjectNetworkButton";
 import { ObjectCardSelectionCheckbox } from "./object-cards/ObjectCardButtons";
 import { objectSelectionKey, useObjectSelection } from "./ObjectSelectionContext";
@@ -21,7 +22,7 @@ function stableReference(collection: string, id: unknown) {
 }
 
 function nativeReference({
-  type, source, id, collection, label, display, detail,
+  type, source, id, collection, label, display, detail, sequence,
 }: {
   type: string;
   source: string;
@@ -30,11 +31,12 @@ function nativeReference({
   label: string;
   display: unknown;
   detail: string;
+  sequence?: unknown;
 }): SelectedObjectCandidate {
   const normalizedId = typeof id === "number" ? id : String(id);
   const title = concise(display, 160);
   return {
-    mention: `@${title}`,
+    mention: `@${sequencedTitle(title, sequence)}`,
     type,
     source,
     id: normalizedId,
@@ -122,7 +124,7 @@ export function todoIdentity(todo: Entity | LinkedTodo) {
   ].filter(Boolean).join("\n");
   return nativeReference({
     type: "todos.personal_task", source: "native:todos", id,
-    collection: "todos", label: "To-do", display: title, detail,
+    collection: "todos", label: "To-do", display: title, detail, sequence: todo.sequence,
   });
 }
 
@@ -194,7 +196,7 @@ export function genericEntityIdentity(kind: GenericObjectKind, entity: Entity) {
   ].filter(Boolean).join("\n");
   return nativeReference({
     type: config.type, source: config.source, id, collection: config.collection,
-    label: config.label, display: title, detail,
+    label: config.label, display: title, detail, sequence: kind === "content" ? entity.sequence : undefined,
   });
 }
 

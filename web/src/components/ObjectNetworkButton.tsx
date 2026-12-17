@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { sequencedTitle } from "../../../src/sequence-title.mjs";
 import { api, downloadAuthenticated } from "../api";
 import type {
   NetworkObject, ObjectNetworkGraph, ObjectSearchCandidate, SelectedObjectCandidate,
@@ -36,7 +37,7 @@ function graphUrl(object: NetworkObject | SelectedObjectCandidate) {
 
 function selectionOf(object: NetworkObject): SelectedObjectCandidate {
   return {
-    mention: `@${object.display}`,
+    mention: `@${sequencedTitle(object.display, attributeValue(object, "Sequence"))}`,
     type: object.type,
     source: object.source,
     id: object.id,
@@ -138,7 +139,7 @@ function NetworkObjectEditor({ object, onClose, onChanged }: {
 
 function candidateIdentity(candidate: ObjectSearchCandidate): SelectedObjectCandidate {
   return {
-    mention: `@${candidate.title}`,
+    mention: `@${sequencedTitle(candidate.title, candidate.sequence)}`,
     type: candidate.domainType,
     source: candidate.source,
     id: candidate.id,
@@ -339,6 +340,7 @@ function ObjectNetworkExplorer({ initial, onClose }: {
                   label: candidate.label,
                   display: candidate.title,
                   body: candidate.detail,
+                  attributes: candidate.sequence != null ? [{ label: "Sequence", value: String(candidate.sequence) }] : [],
                 };
                 return <ObjectCard
                   key={candidate.ref}

@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { sequencedTitle } from "../../../src/sequence-title.mjs";
 import { api } from "../api";
 import { directorRoute, formatDirectorTime } from "../director-time";
 
@@ -71,7 +72,7 @@ export function DirectorClipPromotion({ contentId, recordingId, range }: {
         <button type="submit" className="button button--quiet" disabled={busy || !title.trim()}>{busy ? "Promoting…" : "Create numbered clip"}</button>
       </div>
     </form> : <p>Set In and Out on the timeline to select a clip.</p>}
-    {created && <p role="status">Added <a href={`#director/${created.id}`}>#{created.sequence} · {created.title}</a> to the Library.</p>}
+    {created && <p role="status">Added <a href={`#director/${created.id}`}>{sequencedTitle(created.title, created.sequence)}</a> to the Library.</p>}
     {failure && <p className="inline-error" role="alert">{failure}</p>}
   </details>;
 }

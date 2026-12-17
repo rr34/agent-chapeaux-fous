@@ -1,19 +1,11 @@
-import type { ObjectCardModel } from "./types";
+import { sequencedTitle } from "../../../../src/sequence-title.mjs";
+import { attributeValue, type ObjectCardModel } from "./types";
 
-export function prominentObjectSequence(object: ObjectCardModel) {
-  const attribute = object.attributes?.find(({ label }) => label === "Sequence");
-  const sequence = attribute?.value.trim().replace(/^#\s*/, "") || "";
-  if (!sequence) return { object, marker: undefined };
-
-  return {
-    object: {
-      ...object,
-      attributes: object.attributes?.filter(({ label }) => label !== "Sequence"),
-    },
-    marker: <span
-      className="object-card-sequence"
-      aria-label={`Sequence ${sequence}`}
-      title={`Sequence ${sequence}`}
-    >{sequence}</span>,
+export function withSequencedTitle(object: ObjectCardModel) {
+  const display = sequencedTitle(object.display, attributeValue(object, "Sequence"));
+  return display === object.display ? object : {
+    ...object,
+    display,
+    attributes: object.attributes?.filter(({ label }) => label !== "Sequence"),
   };
 }

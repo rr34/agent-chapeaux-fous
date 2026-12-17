@@ -3,6 +3,7 @@ import {
   useCallback, useEffect, useMemo, useRef, useState,
 } from "react";
 import { matchingObjectTitles } from "../../../src/search/object-title-matching.mjs";
+import { mentionSequence, sequencedTitle } from "../../../src/sequence-title.mjs";
 import { api } from "../api";
 import type {
   ObjectSearchCandidate, PersistedObjectCandidate, SelectedObjectCandidate,
@@ -24,7 +25,7 @@ const groupOrder = [
   ["Profile", ["profile."]],
 ] as const;
 
-type ObjectTitle = Omit<ObjectSearchCandidate, "matchedOn"> & { sequence?: number; groupName?: string };
+type ObjectTitle = Omit<ObjectSearchCandidate, "matchedOn"> & { groupName?: string };
 type ObjectTitleList = { objects: ObjectTitle[]; complete: boolean };
 type TitleLookup = { query: string; objects?: ObjectTitle[]; error?: string };
 
@@ -71,7 +72,9 @@ function mentionAtCursor(value: string, cursor: number, selections: SelectedObje
   const fragment = match[2];
   const exactSelection = selections.find(({ mention }) => mention === `@${fragment}`);
   if (exactSelection) return null;
-  const selectedPrefix = selections.find(({ display }) => fragment.startsWith(`${display} `));
+  const selectedPrefix = selections.find(({ display, mention }) =>
+    fragment.startsWith(`${display} `) || prefix.startsWith(`${mention} `, start),
+  );
   if (selectedPrefix) return null;
   return { start, end: cursor, query: fragment.trimStart() } satisfies ActiveMention;
 }
@@ -83,7 +86,7 @@ function sequenceLabel(candidate: ObjectTitle) {
 function submissionCandidate(candidate: ObjectTitle): SelectedObjectCandidate {
   return {
     mention: descriptiveObjectMention({
-      display: candidate.title, label: candidate.label, id: candidate.id,
+      display: sequencedTitle(candidate.title, candidate.sequence), label: candidate.label, id: candidate.id,
     }),
     type: candidate.domainType,
     source: candidate.source,
@@ -473,7 +476,7 @@ export function ObjectMentionInput({
       />
     </div>
     {popover && <div className="mention-object-popover" role="tooltip" id="mention-object-detail" style={{ left: popover.left, bottom: popover.bottom }}>
-      <strong>{popover.selection.display}</strong>
+      <strong>{sequencedTitle(popover.selection.display, mentionSequence(popover.selection.mention))}</strong>
       <span>{popover.selection.label}</span>
       {popover.selection.detail && <small>{popover.selection.detail}</small>}
       <small>{popover.selection.selectionOrigin === "card"
@@ -501,7 +504,7 @@ export function ObjectMentionInput({
             onMouseEnter={() => setActiveRef(candidate.ref)}
             onClick={() => choose(candidate)}
           >
-            <strong>{candidate.sequence == null ? candidate.title : `#${candidate.sequence} ${candidate.title}`}</strong>
+            <strong>{sequencedTitle(candidate.title, candidate.sequence)}</strong>
             <span>{candidate.groupName || candidate.label}</span>
           </button>;
         })}

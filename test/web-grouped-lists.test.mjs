@@ -138,9 +138,10 @@ test("desktop group filters use the heading width and group cards stay horizonta
   assert.match(styles, /@media \(max-width: 700px\)[\s\S]*\.page-heading--grouped \{ display: flex; \}/);
 });
 
-test("contacts expose a tag filter and combine it with group and text filtering", () => {
+test("contact tag links and the dropdown use the same filter alongside group and text", () => {
   const contacts = screenSource("ContactsScreen", "LibraryScreen");
-  assert.match(contacts, /<SectionSelectFilter label="Tag"/);
+  assert.match(contacts, /<SectionSelectFilter label="Tag" value=\{selectedTag\} onChange=\{\(tag\) => \{ location\.hash = contactTagHref\(tag\); \}\}/);
+  assert.match(contacts, /badgeLinks: tags\.map\(\(tag\) => \(\{ label: tag, href: contactTagHref\(tag\) \}\)\)/);
   assert.match(contacts, /\.includes\(selectedTag\)/);
   assert.match(contacts, /&& matchesSearch\(contact, query\)/);
 });
@@ -151,7 +152,7 @@ test("contacts hide inactive records by default and identify them when requested
   assert.match(contacts, /selectedStatus === "all" \|\| textKey\(contact, "status"\) === selectedStatus/);
   assert.match(contacts, /<SectionSelectFilter label="Status"/);
   assert.match(contacts, /<option value="active">Active<\/option><option value="all">All records<\/option>/);
-  assert.match(contacts, /\.\.\.\(status !== "active" \? \[status\] : \[\]\)/);
+  assert.match(contacts, /badges: status !== "active" \? \[status\] : \[\]/);
   assert.match(contacts, /attributes: \[\.\.\.contactDetails, \{ label: "Status", value: status \}\]/);
   assert.match(styles, /\.contact-card\.is-inactive/);
 });
