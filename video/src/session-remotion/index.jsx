@@ -3,15 +3,12 @@ import {
   AbsoluteFill, Audio, Composition, Freeze, Img, OffthreadVideo, Sequence, Still,
   interpolate, registerRoot, staticFile, useCurrentFrame, useVideoConfig,
 } from "remotion";
-import { lastCueAt, sessionFrames } from "../session-timeline.mjs";
+import { lastCueAt, sessionDimensions, sessionFrames } from "../session-timeline.mjs";
 import { NarrationCaption } from "./NarrationCaption.jsx";
 import { StoryVideo, storyFrame } from "./StoryVideo.jsx";
 import { SpeechWords } from "./SpeechWords.jsx";
 import { GuitarStringCaption, GuitarStringCaptionV2 } from "./GuitarStringCaption.jsx";
 
-const dimensions = (input) => input.orientation === "landscape"
-  ? { width: 1620, height: 1080 }
-  : { width: 1080, height: 1620 };
 const coverFrames = (input, fps) => input.includeCoverFrame ? Math.round(fps / 2) : 0;
 const defaultProps = { fps: 30, input: {
   title: "Coding session", opening: "Coding session", hook: "Coding session",
@@ -178,20 +175,20 @@ function Root() {
     <Composition id="director-story" component={StoryVideo} width={1620} height={1080} fps={30} durationInFrames={30}
       defaultProps={{ fps: 30, input: { orientation: "landscape", durationMs: 1000, scenes: [] } }}
       calculateMetadata={({ props: { input, fps } }) => ({
-        ...dimensions(input), fps, durationInFrames: storyFrame(input.durationMs, fps),
+        ...sessionDimensions(input.orientation), fps, durationInFrames: storyFrame(input.durationMs, fps),
       })} />
     <Still id="session-cover" component={Cover} width={1080} height={1620}
-      defaultProps={defaultProps} calculateMetadata={({ props }) => dimensions(props.input)} />
+      defaultProps={defaultProps} calculateMetadata={({ props }) => sessionDimensions(props.input.orientation)} />
     <Composition id="session-captions" component={CaptionOverlay} width={1080} height={1620}
       fps={30} durationInFrames={30} defaultProps={{ ...defaultProps, input: { ...defaultProps.input, captionStyle: "cartoonish" } }}
       calculateMetadata={({ props: { input, fps } }) => ({
-        ...dimensions(input), fps, durationInFrames: sessionFrames(input, fps).body,
+        ...sessionDimensions(input.orientation), fps, durationInFrames: sessionFrames(input, fps).body,
       })} />
     <Composition id="session-video" component={SessionVideo} width={1080} height={1620}
       fps={30} durationInFrames={30} defaultProps={defaultProps} calculateMetadata={({ props }) => {
         const { input, fps } = props;
         const { opening, body, credits } = sessionFrames(input, fps);
-        return { ...dimensions(input), fps, durationInFrames: coverFrames(input, fps) + opening + body + credits };
+        return { ...sessionDimensions(input.orientation), fps, durationInFrames: coverFrames(input, fps) + opening + body + credits };
       }} />
   </>;
 }

@@ -5,7 +5,7 @@ import type {
   NetworkObject, ObjectNetworkGraph, ObjectSearchCandidate, SelectedObjectCandidate,
 } from "../types";
 import {
-  CalendarEventEditor, CalendarRoutineEditor, ContactEditor, TodoEditor, toggleTodoCompletion,
+  CalendarEventEditor, CalendarRoutineEditor, ContactEditor, TodoEditor, saveTodoStatus,
 } from "./EditableItems";
 import { ObjectCard, type ObjectCardModel } from "./object-cards/ObjectCard";
 import { ObjectCardNetworkButton, ObjectCardSelectionCheckbox } from "./object-cards/ObjectCardButtons";
@@ -85,12 +85,12 @@ function NetworkObjectControls({ object, onNetwork }: {
 }
 
 function NetworkCard({
-  object, focus = false, onToggleComplete, onEdit, onDownload,
+  object, focus = false, onSaveStatus, onEdit, onDownload,
   onOpen, onDisconnect, busy,
 }: {
   object: NetworkObject;
   focus?: boolean;
-  onToggleComplete?: () => void;
+  onSaveStatus?: (status: string) => Promise<void>;
   onEdit?: () => void;
   onDownload?: () => void;
   onOpen?: () => void;
@@ -103,7 +103,7 @@ function NetworkCard({
       mode="compact"
       focus={focus}
       controls={<NetworkObjectControls object={object} onNetwork={onOpen} />}
-      onToggleComplete={onToggleComplete}
+      onSaveStatus={onSaveStatus}
       onEdit={onEdit}
       onDownload={onDownload}
       busy={busy}
@@ -232,15 +232,13 @@ function ObjectNetworkExplorer({ initial, onClose }: {
     setGraph(await api<ObjectNetworkGraph>(graphUrl(graph.focus)));
   };
 
-  const toggleTodo = async (object: NetworkObject) => {
+  const saveNetworkTodoStatus = async (object: NetworkObject, status: string) => {
     if (changingRef) return;
     setChangingRef(object.ref);
     setError("");
     try {
-      await toggleTodoCompletion(object.id);
+      await saveTodoStatus(object.id, status);
       await refreshGraph();
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setChangingRef("");
     }
@@ -296,10 +294,10 @@ function ObjectNetworkExplorer({ initial, onClose }: {
           <NetworkCard
             object={graph?.focus ?? previewFocus}
             focus
-            onToggleComplete={graph?.focus.type === "todos.personal_task" && graph ? () => void toggleTodo(graph.focus) : undefined}
+            onSaveStatus={graph?.focus.type === "todos.personal_task" ? (status) => saveNetworkTodoStatus(graph.focus, status) : undefined}
             onEdit={graph && editableTypes.has(graph.focus.type) ? () => setEditingObject(graph.focus) : undefined}
             onDownload={graph?.focus.type === "files.file" && graph ? () => downloadFile(graph.focus) : undefined}
-            busy={loading || changingRef === (graph?.focus.ref ?? previewFocus.ref)}
+            busy={loading || Boolean(changingRef)}
           />
         </div>
         <button className="button button--quiet" type="button" onClick={onClose}>Close</button>
@@ -311,12 +309,12 @@ function ObjectNetworkExplorer({ initial, onClose }: {
           {graph.connections.map(({ object, removable }) => <NetworkCard
             key={object.ref}
             object={object}
-            onToggleComplete={object.type === "todos.personal_task" ? () => void toggleTodo(object) : undefined}
+            onSaveStatus={object.type === "todos.personal_task" ? (status) => saveNetworkTodoStatus(object, status) : undefined}
             onEdit={editableTypes.has(object.type) ? () => setEditingObject(object) : undefined}
             onDownload={object.type === "files.file" ? () => downloadFile(object) : undefined}
             onOpen={() => openObject(object)}
             onDisconnect={removable ? () => void changeConnection(object, false) : undefined}
-            busy={changingRef === object.ref}
+            busy={Boolean(changingRef)}
           />)}
           {graph.connections.length === 0 && <p className="network-empty">No connected objects.</p>}
         </div>

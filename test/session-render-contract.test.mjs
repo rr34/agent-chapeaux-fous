@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { normalizeCaptionRender, normalizeSessionRender } from "../video/src/session-render-worker.mjs";
-import { captionOverlayScale, defaultNarrationHighlight } from "../video/src/session-remotion/narration-settings.mjs";
+import { defaultNarrationHighlight } from "../video/src/session-remotion/narration-settings.mjs";
 import { recordedNarrationPhrases } from "../video/src/session-remotion/narration-timing.mjs";
 import { keyboardClockMapping, lastCueAt, sessionFrames } from "../video/src/session-timeline.mjs";
 import {
@@ -85,14 +85,12 @@ test("timed speech and reply captions show Markdown text without changing cue ti
   assert.equal(input.replies[0].speaker, "Codex");
 });
 
-test("Narration 2 overlays validate the highlight and render at twice the base dimensions", () => {
+test("Narration 2 overlays validate the highlight color", () => {
   const manifest = { captionStyle: "narration-2", durationMs: 1000, orientation: "landscape",
     captions: [{ startMs: 0, endMs: 750, text: "Word" }] };
   assert.equal(normalizeCaptionRender(manifest).highlightColor, defaultNarrationHighlight);
   assert.equal(normalizeCaptionRender({ ...manifest, highlightColor: "#22BBEE" }).highlightColor, "#22bbee");
   assert.throws(() => normalizeCaptionRender({ ...manifest, highlightColor: "gold" }), /highlight color/);
-  assert.equal(captionOverlayScale("narration-2"), 2);
-  assert.equal(captionOverlayScale("narration-1"), 1);
 });
 
 test("Narration 1 groups timed words into phrases and breaks at longer pauses", () => {

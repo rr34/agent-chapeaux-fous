@@ -146,6 +146,20 @@ test("a large text edit saves searchable text in the same transaction within the
   assert.deepEqual(calls, ["START TRANSACTION", "track", "search", "COMMIT"]);
 });
 
+test("speech punctuation status reads both decoded and serialized reports for the current revision", () => {
+  const report = { revision: 2, totalWords: 12, changedWords: 5, skippedBatches: 0 };
+  const row = { revision: "2", punctuation_revision: "2", punctuation_report: report };
+  const database = { prepare: () => ({ get: () => row }) };
+  const tracks = new DirectorTracks({ store: { requireReady: () => database } });
+  assert.deepEqual(tracks.speechPunctuationStatus(11, 5), { revision: 2, punctuated: true, report });
+  row.punctuation_report = JSON.stringify(report);
+  assert.deepEqual(tracks.speechPunctuationStatus(11, 5), { revision: 2, punctuated: true, report });
+  row.revision = "3";
+  assert.deepEqual(tracks.speechPunctuationStatus(11, 5), { revision: 3, punctuated: false, report: null });
+  row.punctuation_report = null;
+  assert.deepEqual(tracks.speechPunctuationStatus(11, 5), { revision: 3, punctuated: false, report: null });
+});
+
 test("saving speech punctuation fills only a null transcript on the current Library item", () => {
   const transcripts = new Map([[11, null], [12, null], [13, "Manually entered"], [14, ""]]);
   const events = [];

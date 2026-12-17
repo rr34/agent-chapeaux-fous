@@ -1045,6 +1045,7 @@ function publicContentClassification(row) {
 const publicContentColumns = `content.content_id, content.content_group_id, content.sequence, content.content_type,
   content.title, content.transcript, content.description, content.published_at_utc, content.content_host,
   content.content_status, content.content_url, content.primary_file_id, content.parent_content_id,
+  parent.title AS parent_title, parent.sequence AS parent_sequence,
   content.created_at_utc, content.updated_at_utc, ${libraryClassificationColumns}`;
 
 function publicContent(row) {
@@ -1066,6 +1067,7 @@ function publicContent(row) {
     contentUrl: row.content_url,
     primaryFileId: row.primary_file_id == null ? null : Number(row.primary_file_id),
     parentContentId: row.parent_content_id == null ? null : Number(row.parent_content_id),
+    ...(row.parent_title != null && { parentContentTitle: row.parent_title, parentContentSequence: row.parent_sequence }),
     createdAtUtc: row.created_at_utc,
     updatedAtUtc: row.updated_at_utc,
     version: row.updated_at_utc ?? row.created_at_utc,
@@ -3631,6 +3633,7 @@ export class OrganizerStore {
              content_group.archived_at_utc AS group_archived_at_utc
       FROM content_items AS content
       JOIN content_groups AS content_group USING (content_group_id)
+      LEFT JOIN content_items AS parent ON parent.content_id = content.parent_content_id
       WHERE ${conditions.join(" AND ")}
       ORDER BY content_group.sort_position, content_group.content_group_id,
                content.sequence IS NULL, content.sequence DESC, content.content_id DESC
@@ -3760,6 +3763,7 @@ export class OrganizerStore {
              content_group.archived_at_utc AS group_archived_at_utc
       FROM content_items AS content
       JOIN content_groups AS content_group USING (content_group_id)
+      LEFT JOIN content_items AS parent ON parent.content_id = content.parent_content_id
       WHERE content.content_id = ?
     `).get(id));
   }

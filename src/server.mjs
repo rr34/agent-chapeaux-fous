@@ -2128,9 +2128,10 @@ const server = http.createServer(async (request, response) => {
       if (download === "punctuation" && ["GET", "POST"].includes(request.method)) {
         let revision;
         let range;
+        let rerun;
         if (request.method === "POST") {
           requireRequestOrigin(request, new URL(config.publicUrl).origin);
-          ({ revision, range } = (await readJson(request, 4096)) ?? {});
+          ({ revision, range, rerun } = (await readJson(request, 4096)) ?? {});
           if (range != null && (![range.startMs, range.endMs].every(Number.isSafeInteger) || range.endMs <= range.startMs)) {
             throw Object.assign(new Error("Set a valid In and Out range for punctuation."), { statusCode: 400 });
           }
@@ -2139,7 +2140,7 @@ const server = http.createServer(async (request, response) => {
         const personId = currentPersonId();
         const key = `${personId}:${trackId}`;
         const existing = directorPunctuationJobs.get(key);
-        if (request.method === "GET" || existing?.status === "running" || (status.punctuated && !range)) {
+        if (request.method === "GET" || existing?.status === "running" || (status.punctuated && !range && rerun !== true)) {
           const job = existing?.status === "running" || existing?.revision === status.revision ? existing
             : report && { ...report, status: "complete" };
           sendJson(response, 200, { ...status, job });
@@ -2160,25 +2161,31 @@ const server = http.createServer(async (request, response) => {
           throw Object.assign(new Error("The transcript changed. Reload it before punctuating."), { statusCode: 409 });
         }
         const operationId = randomUUID();
-        const job = { status: "running", revision, processedWords: 0, totalWords: 0, skippedBatches: 0, failedBatches: 0, scoped: Boolean(range) };
+        const job = { status: "running", revision, processedWords: 0, totalWords: 0, skippedBatches: 0, failedBatches: 0,
+          scoped: Boolean(range), range, operationId, model: config.model };
         directorPunctuationJobs.set(key, job);
         sendJson(response, 202, { ...status, job });
         void runWithPerson(personId, async () => {
+          let saving = false;
           try {
             const result = await punctuateSpeech(track.data, (batch) => punctuateDirectorBatch({
               transport: modelTransport, model: config.model, ledger, contentId, trackId, operationId, batch,
             }), (progress) => Object.assign(job, progress), range);
             if (result.totalWords === 0) throw new Error(range ? "This transcript has no words in the selected range." : "This transcript has no words to punctuate.");
             const complete = status.punctuated || (!range && result.skippedBatches === 0);
+            Object.assign(job, result);
+            saving = true;
             const saved = directorTracks.saveSpeechPunctuation(contentId, track, { complete, changedWords: result.changedWords,
-              report: { ...result, processedWords: job.processedWords, scoped: job.scoped } });
-            Object.assign(job, result, { status: "complete", revision: saved.revision });
+              report: { ...result, processedWords: job.processedWords, scoped: job.scoped, range, operationId, model: config.model } });
+            Object.assign(job, { status: "complete", revision: saved.revision });
           } catch (error) {
             job.status = "error";
             job.error = error.statusCode === 409 ? "The transcript changed during punctuation. Run the pass again."
               : error.statusCode === 413 ? error.message
                 : error instanceof Error && error.message.startsWith("This transcript") ? error.message
+                  : saving ? "The punctuation pass finished, but saving the transcript failed. Try again."
                   : "Transcript punctuation could not finish. Try again.";
+            console.error(`[agent-slayer] Transcript punctuation failed operation=${operationId} track=${trackId} status=${error.statusCode ?? 500}`, error.name);
           } finally {
             setTimeout(() => {
               if (directorPunctuationJobs.get(key) === job) directorPunctuationJobs.delete(key);

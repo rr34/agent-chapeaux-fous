@@ -12,6 +12,7 @@ export interface ObjectCardProps {
   defaultExpanded?: boolean;
   controls?: ReactNode;
   titleAccessory?: ReactNode;
+  badgeAccessory?: ReactNode;
   focus?: boolean;
   className?: string;
   as?: ElementType;
@@ -25,7 +26,7 @@ export interface ObjectCardProps {
   leading?: ReactNode;
   actions?: FullObjectCardAction[];
   onEdit?: () => void;
-  onToggleComplete?: () => void;
+  onSaveStatus?: (status: string) => Promise<void>;
   onDownload?: () => void;
   busy?: boolean;
 }

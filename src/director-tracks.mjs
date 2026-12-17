@@ -663,7 +663,8 @@ export class DirectorTracks {
     `).get(trackId, contentId, contentId);
     if (!row) throw invalid("Speech transcript not found.", 404);
     const revision = Number(row.revision);
-    const report = row.punctuation_report ? JSON.parse(row.punctuation_report) : null;
+    // mysql2 can decode JSON expressions before returning the row.
+    const report = typeof row.punctuation_report === "string" ? JSON.parse(row.punctuation_report) : row.punctuation_report;
     return { revision, punctuated: Number(row.punctuation_revision) === revision,
       report: report?.revision === revision ? report : null };
   }

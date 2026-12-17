@@ -2,7 +2,7 @@ import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import {
   durationMinutes, formatDurationClock, parseDurationClock, updateEventTiming,
 } from "../../../public/event-date-time.js";
-import { api } from "../api";
+import { ApiError, api } from "../api";
 import { copyText } from "../clipboard";
 import { formatDisplayDate } from "../date-format";
 import { formatDirectorTime, normalizeDirectorTime, parseDirectorTime } from "../director-time";
@@ -1293,14 +1293,12 @@ function todoStatus(todo: Entity | LinkedTodo) {
   return String(todo.status || "todo");
 }
 
-export async function toggleTodoCompletion(id: number) {
-  const { todo: current } = await api<{ todo: Entity }>(`/api/todos/${id}`);
-  await api(`/api/todos/${id}`, {
+export async function saveTodoStatus(id: number, status: string, version?: unknown) {
+  const url = `/api/todos/${id}`;
+  const currentVersion = version ?? (await api<{ todo: Entity }>(url)).todo.version;
+  await api(url, {
     method: "PATCH",
-    body: JSON.stringify({
-      version: current.version,
-      status: current.status === "complete" ? "todo" : "complete",
-    }),
+    body: JSON.stringify({ version: currentVersion, status }),
   });
 }
 
@@ -1414,8 +1412,6 @@ export function TodoItem({
   onChanged?: Changed;
 }) {
   const [editing, setEditing] = useState(false);
-  const [updating, setUpdating] = useState(false);
-  const [error, setError] = useState("");
   const id = todoId(todo);
   const text = todoText(todo);
   const status = todoStatus(todo);
@@ -1433,18 +1429,14 @@ export function TodoItem({
   const contactName = relatedContactName ?? linkedContactName;
   const contactLabel = typeof contactName === "string" && contactName.trim() ? `For ${contactName}` : null;
 
-  const toggle = async () => {
-    if (!onChanged || !editable) return;
-    setUpdating(true);
-    setError("");
+  const saveStatus = async (nextStatus: string) => {
     try {
-      await toggleTodoCompletion(id);
-      await onChanged();
+      await saveTodoStatus(id, nextStatus, "version" in todo ? todo.version : undefined);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setUpdating(false);
+      if (caught instanceof ApiError && caught.status === 409) await onChanged?.();
+      throw caught;
     }
+    await onChanged?.();
   };
 
   const card = <TodoCard
@@ -1461,11 +1453,9 @@ export function TodoItem({
       ],
     }}
     leading={!editable ? <span className={`paper-checkbox ${complete ? "is-complete" : ""}`} aria-hidden="true">{complete ? "✓" : ""}</span> : undefined}
-    onToggleComplete={editable ? () => void toggle() : undefined}
+    onSaveStatus={editable ? saveStatus : undefined}
     onEdit={editable ? () => setEditing(true) : undefined}
-    busy={updating}
     controls={<><ObjectSelectionControls identity={todoIdentity(todo)} subject={`task ${text}`} />{cardControls}</>}
-    details={error ? <p className="inline-error todo-item-error" role="alert">{error}</p> : undefined}
   />;
   return <>
     {card}

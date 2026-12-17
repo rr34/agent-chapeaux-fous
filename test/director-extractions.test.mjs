@@ -476,6 +476,7 @@ test("short render uses saved analysis, takes corrected words from the selected 
   let receipt;
   let metadata = false;
   let legacyExport = false;
+  let captionDimensions = [1080, 1620];
   const measurementJobs = new Map();
   const submissions = [];
   const links = [];
@@ -503,8 +504,8 @@ test("short render uses saved analysis, takes corrected words from the selected 
           assert.deepEqual([durationMs, mimeType, width, height], [3000, "video/mp4", 1280, 720]);
           return { fileId: 24 };
         }
-        assert.deepEqual([durationMs, width, height], [3000, 1080, 1620]);
-        assert.equal(originalFilename, legacyExport ? "recording-short-8500-11500.mp4" : "recording-captions-8500-11500.mov");
+        assert.deepEqual([durationMs, width, height], [3000, ...captionDimensions]);
+        assert.equal(originalFilename, legacyExport ? "recording-short-8500-11500.mp4" : "recording-narration-2-captions-8500-11500.mov");
         assert.equal(mimeType, legacyExport ? "video/mp4" : "video/quicktime");
         return { fileId: 22 };
       },
@@ -572,7 +573,7 @@ test("short render uses saved analysis, takes corrected words from the selected 
   const readJob = service.row.bind(service);
   service.row = (id, kind, lock) => id === 18 ? service.audioAnalysisRows(42, id)[0] : readJob(id, kind, lock);
   const input = { requestId, contentId: 4, trackId: 8, trackRevision: 3, sourceFileId: 42, analysisJobId: 18,
-    startMs: 8500, endMs: 11_500, orientation: "portrait", outputFileIds: [50, 43] };
+    startMs: 8500, endMs: 11_500, orientation: "portrait", captionStyle: "narration-2", outputFileIds: [50, 43] };
   assert.equal((await service.createShort(input)).status, "rendering");
   assert.equal((await service.createShort(input)).id, 9);
   assert.equal(submissions.length, 1);
@@ -580,7 +581,8 @@ test("short render uses saved analysis, takes corrected words from the selected 
   assert.deepEqual(submissions[0].voice, { sourceUrl: "signed-file-50", offsetMs: 1000 });
   assert.deepEqual(submissions[0].clips.map(({ sourceFileId, kind, localStartMs }) => [sourceFileId, kind, localStartMs]),
     [[50, "audio", 7500], [43, "video", 8250]]);
-  assert.equal(submissions[0].captionStyle, "cartoonish");
+  assert.equal(submissions[0].captionStyle, "narration-2");
+  assert.deepEqual(JSON.parse(job.input_json).captionDimensions, { width: 1080, height: 1620 });
   assert.match(submissions[0].outputUrls.video, /\/captions\.mov$/u);
   assert.equal(submissions[0].sourceUrl, undefined);
   assert.equal(submissions[0].analysis.audioUrl, undefined);
@@ -590,25 +592,33 @@ test("short render uses saved analysis, takes corrected words from the selected 
     { startMs: 1500, endMs: 2500, text: "up" }, { startMs: 2500, endMs: 3000, text: "system" },
   ]);
   const artifact = { bytes: 1200, sha256: "a".repeat(64) };
-  receipt = Buffer.from(JSON.stringify({ version: 1, requestId, startMs: 8500, endMs: 11_500, format: "prores-4444-alpha",
+  const captionReceipt = { version: 1, requestId, startMs: 8500, endMs: 11_500, format: "prores-4444-alpha", highlightColor: "#ffbf57",
     durationMs: 3000, width: 1080, height: 1620, video: artifact, hasVoice: true, clips: [
       { ...artifact, sourceFileId: 50, durationMs: 3000 }, { ...artifact, sourceFileId: 43, durationMs: 3000, width: 1280, height: 720 },
-    ] }));
+    ] };
+  receipt = Buffer.from(JSON.stringify(captionReceipt));
   assert.equal((await service.status(9, "short")).outputFileId, 22);
   assert.equal((await service.status(9, "short")).status, "complete");
   assert.equal((await service.status(9, "short")).outputFormat, "prores-4444-alpha");
   assert.deepEqual((await service.status(9, "short")).clipOutputs.map(({ fileId, sourceFileId }) => [fileId, sourceFileId]), [[23, 50], [24, 43]]);
   assert.deepEqual(links, [[4, 22, "export"], [4, 23, "export"], [4, 24, "export"]]);
 
-  legacyExport = true;
   const legacyInput = JSON.parse(job.input_json);
+  delete legacyInput.captionDimensions;
+  captionDimensions = [2160, 3240];
+  job = { ...job, input_json: JSON.stringify(legacyInput), status: "rendering", output_file_id: null };
+  receipt = Buffer.from(JSON.stringify({ ...captionReceipt, width: 2160, height: 3240 }));
+  assert.equal((await service.status(9, "short")).outputFileId, 22);
+
+  legacyExport = true;
+  captionDimensions = [1080, 1620];
   delete legacyInput.outputFormat;
   delete legacyInput.voiceFileId;
   delete legacyInput.clipRequests;
   delete legacyInput.clipOutputs;
   legacyInput.keys.video = legacyInput.keys.video.replace(/captions\.mov$/u, "video.mp4");
   job = { ...job, input_json: JSON.stringify(legacyInput), status: "rendering", output_file_id: null };
-  const legacyReceipt = JSON.parse(receipt);
+  const legacyReceipt = { ...captionReceipt };
   delete legacyReceipt.format;
   receipt = Buffer.from(JSON.stringify(legacyReceipt));
   assert.equal((await service.status(9, "short")).outputFormat, "mp4");

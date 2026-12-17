@@ -26,18 +26,15 @@ test("timeline events use a reusable clickable editor with fresh versioned saves
   assert.match(server, /request\.method === "GET" && calendarMatch/);
 });
 
-test("one reusable to-do item keeps completion separate from click-to-edit", () => {
+test("one reusable to-do item uses the shared status cycle and a versioned save", () => {
   assert.match(items, /export function TodoItem/);
   assert.match(app, /<TodoItem[\s\S]*?todo=\{todo\}/);
   assert.match(dailyPaper, /<PrintableTodoCard todo=\{todo\}/);
   assert.doesNotMatch(items, /timeline-event-linked-todos|linkedTodos|variant="scheduled"/);
   assert.doesNotMatch(app, /<ScheduledTodos/);
-  assert.ok(todoCard.includes('className={`todo-check${complete ? "" : " todo-check--mark-complete"}`}'));
-  assert.match(items, /onToggleComplete=\{editable \? \(\) => void toggle\(\) : undefined\}/);
-  assert.ok(todoCard.includes('{complete ? "✓" : <><span>Mark</span><span>complete</span></>}'));
+  assert.match(todoCard, /<StatusCycle[^>]*status=\{status\} options=\{todoStatusOptions\} onSave=\{props\.onSaveStatus\}/);
+  assert.match(items, /onSaveStatus=\{editable \? saveStatus : undefined\}/);
   assert.match(items, /<ObjectSelectionControls identity=\{todoIdentity\(todo\)\}/);
-  assert.match(styles, /\.todo-check\.todo-check--mark-complete[^\{]*\{[^}]*width: 52px;[^}]*min-height: 46px;/);
-  assert.match(styles, /\.todo-check\.todo-check--mark-complete[^\{]*\{[^}]*place-content: center;[^}]*text-align: center;/);
   assert.match(styles, /\.paper-todos li \{[^}]*grid-template-columns: auto minmax\(0, 1fr\) auto;/);
   assert.match(items, /<TodoCard[\s\S]+type: "todos\.personal_task"/);
   assert.match(items, /const contactLabel = typeof contactName === "string" && contactName\.trim\(\) \? `For \$\{contactName\}` : null/);
@@ -49,8 +46,8 @@ test("one reusable to-do item keeps completion separate from click-to-edit", () 
   assert.doesNotMatch(items, /className=.*scheduled-todo-card|className=.*todo-object-card/);
   assert.match(todoCard, /withSequencedTitle\(normalizedObject\)/);
   assert.doesNotMatch(styles, /\.todo-row|\.todo-sequence/);
-  assert.match(items, /version: current\.version/);
-  assert.match(items, /status: current\.status === "complete" \? "todo" : "complete"/);
+  assert.match(items, /await saveTodoStatus\(id, nextStatus, "version" in todo \? todo\.version : undefined\)/);
+  assert.match(items, /body: JSON\.stringify\(\{ version: currentVersion, status \}\)/);
   assert.match(items, /label: "Completed", value: formatDisplayDate\(completedAtUtc\)/);
   assert.match(items, /label: "Last changed", value: formatDisplayDate\(updatedAtUtc\)/);
   assert.match(items, /version: todo\.version/);

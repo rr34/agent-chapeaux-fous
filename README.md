@@ -1655,6 +1655,12 @@ Video production uses `SLAYER_VIDEO_OUTPUT_ROOT`, `SLAYER_TTS_MODEL`,
 
 ### Content Library briefs, clips, and video review
 
+Click the status badge on a Library item or to-do to preview the next status.
+Choose **Save** beside the badge to apply the change. List filters and group
+counts use the saved status. Library statuses cycle through Draft, Unlisted,
+Published, Unused, and Obsolete, then return to Draft. Publishing to a video
+host happens separately.
+
 Edit tag changes the display name and brief. Renaming preserves the slug and
 assignments, and the new name resolves to the same tag. The description column
 stores a validated JSON brief as LONGTEXT. The fields are `description`,
@@ -2205,11 +2211,13 @@ updates search and subsequent caption renders. Transcript review, caption text,
 and the searchable text projection use those same working words. Director
 retries rejected long passages in smaller pieces and keeps previous text where
 it still cannot apply a validated edit. The saved report shows how many words
-changed and how many passages kept their previous text. A completed full pass
+changed and how many passages kept their previous text. **Punctuation
+diagnostics** shows the model request count and the first skipped passages
+with their recording times and reasons. A completed full pass
 fills the current Library item's **Transcript** field if that field is null.
 **Download transcript text** exports the working text after punctuation and
-manual corrections. A completed full pass is skipped when the same transcript
-revision is submitted again.
+manual corrections. Choose **Punctuate transcript again** to run another full
+pass on the same revision.
 
 Under **7. Generate short clips**, choose **Generate captions** or the planned
 **Livestream highlight reel**, which will use the whole current video.
@@ -2218,8 +2226,7 @@ recording audio over the chosen range. Place the MOV above the matching
 footage at the start of that range. **Narration 1** shows a whole
 phrase in white and highlights the active word in teal. **Narration 2** uses
 extruded Barlow Semi Condensed ExtraBold and an adjustable **Word highlight
-color**. Its transparent overlay renders at 3240 × 2160 in landscape or
-2160 × 3240 in portrait. **Cartoonish First Pass** shows
+color**. **Cartoonish First Pass** shows
 each timed word near the bottom of the frame. **Spinning Guitar String of
 Communication v1** sends the colored words onto a visible string at the
 lower left, then recedes toward the upper right. **v2** sweeps a rainbow
@@ -2232,8 +2239,12 @@ the letters recede. The words also roll slowly around the line. For v2,
 even intervals through pauses. **By speech timing** spaces words using the
 original gaps between spoken words.
 
-**Generated output orientation** sets the aspect ratio for generated captions
-and highlight reels. Matching source clips keep their original orientation.
+**Generated output orientation** sets the canvas for all caption styles to
+1080 × 1620 in portrait (2:3) or 1620 × 1080 in landscape (3:2). Scale the
+caption layer in your editor for higher-resolution footage.
+Matching MP4 clips use the source orientation and dimensions, rounding odd
+dimensions up to even pixels. The planned livestream highlight reel will
+also use the saved orientation.
 **Outputs** lists the caption MOV automatically when **Generate captions**
 is selected. **Add an output** selects attached video and audio files to
 cut into matching MP4 and WAV files using their recording clock offsets.

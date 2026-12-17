@@ -2328,7 +2328,7 @@ function LibraryScreen({ selectedTag, openDirector }: { selectedTag: string; ope
     contentParameters.set("minVideoMs", String(videoLength === "medium" ? videoLimits.mediumStartsMs : videoLimits.longStartsMs));
   }
   if (videoLength === "unknown") contentParameters.set("videoLength", "unknown");
-  const { data, error, loading, reload } = useApi<{ content: Entity[] }>(`/api/content-items?${contentParameters}`);
+  const { data, error, loading, reload, setData } = useApi<{ content: Entity[] }>(`/api/content-items?${contentParameters}`);
   const { data: tagData, error: tagError, reload: reloadTags } = useApi<{ tags: LibraryTag[] }>("/api/content-tags");
   const tagOptions = tagData?.tags ?? [];
   const tagSlugs = new Map(tagOptions.map(({ label, slug }) => [label, slug]));
@@ -2381,6 +2381,25 @@ function LibraryScreen({ selectedTag, openDirector }: { selectedTag: string; ope
     return filterQuery.trim() || filteringLibrary ? allGroups.filter((group) => group.items.length) : allGroups;
   }, [filterQuery, filteringLibrary, groupData?.groups, selectedGroupId, visibleContent]);
   const reloadLibrary = async () => { await Promise.all([reload(), reloadGroups(), reloadTags()]); };
+  async function saveContentStatus(id: number, version: string, contentStatus: string) {
+    const url = `/api/content-items/${id}`;
+    const replaceContent = ({ content: updated }: { content: Entity }) => {
+      setData((current) => current && {
+        ...current,
+        content: current.content.map((item) => Number(item.id) === id && item.version === version ? updated : item),
+      });
+    };
+    try {
+      replaceContent(await api<{ content: Entity }>(url, {
+        method: "PATCH", body: JSON.stringify({ version, contentStatus }),
+      }));
+    } catch (caught) {
+      if (caught instanceof ApiError && caught.status === 409) {
+        replaceContent(await api<{ content: Entity }>(url));
+      }
+      throw caught;
+    }
+  }
   const applyLengthLimits = (event: FormEvent) => {
     event.preventDefault();
     const limits = { mediumStartsMs: parseDirectorTime(mediumStarts), longStartsMs: parseDirectorTime(longStarts) };
@@ -2490,8 +2509,13 @@ function LibraryScreen({ selectedTag, openDirector }: { selectedTag: string; ope
             const entityId = entity.id || index;
             const title = textKey(entity, "title", "name") || `Item ${entityId}`;
             const isVideo = entity.medium === "video";
+            const status = textKey(entity, "contentStatus", "status");
+            const version = textKey(entity, "version");
+            const id = Number(entity.id);
             const duration = Number(entity.videoDurationMs);
             const fileId = Number(entity.primaryFileId);
+            const parentTitle = textKey(entity, "parentContentTitle");
+            const parentHref = isVideo && Number(entity.parentContentId) > 0 ? `#director/${entity.parentContentId}` : undefined;
             const transcript = textKey(entity, "transcript");
             const description = textKey(entity, "description", "summary", "contentText");
             const descriptionParts = isVideo ? directorDescription(description) : { body: description, links: [] };
@@ -2509,6 +2533,7 @@ function LibraryScreen({ selectedTag, openDirector }: { selectedTag: string; ope
                 attributes: [
                   ...(readKey(entity, "sequence") != null ? [{ label: "Sequence", value: `#${String(entity.sequence)}` }] : []),
                   ...(textKey(entity, "groupName") ? [{ label: "Group", value: textKey(entity, "groupName") }] : []),
+                  ...(parentTitle ? [{ label: "Parent", value: sequencedTitle(parentTitle, entity.parentContentSequence), href: parentHref }] : []),
                   ...(isVideo && duration > 0 ? [{ label: "Length", value: formatDirectorTime(duration) }] : []),
                   ...(textKey(entity, "contentHost") ? [{ label: "Host", value: textKey(entity, "contentHost") }] : []),
                   ...(textKey(entity, "publishedAtUtc") ? [{ label: "Published", value: formatDisplayDate(textKey(entity, "publishedAtUtc")) }] : []),
@@ -2516,12 +2541,14 @@ function LibraryScreen({ selectedTag, openDirector }: { selectedTag: string; ope
                 links: [
                   ...(textKey(entity, "contentUrl") ? [{ label: "Open content", href: textKey(entity, "contentUrl") }] : []),
                   ...(isVideo && fileId > 0 ? [{ label: "Download recording", href: `/api/files/${fileId}/download` }] : []),
-                  ...(isVideo && Number(entity.parentContentId) > 0 ? [{ label: "Original recording", href: `#director/${entity.parentContentId}` }] : []),
+                  ...(parentHref && !parentTitle ? [{ label: "Original recording", href: parentHref }] : []),
                 ],
-                badges: [textKey(entity, "medium"), textKey(entity, "contentStatus", "status").replaceAll("_", " "),
-                  ...tags.filter((label) => !tagSlugs.has(label))],
+                badges: [textKey(entity, "medium"), ...tags.filter((label) => !tagSlugs.has(label))],
                 badgeLinks,
               })}
+              status={status ? { status, options: libraryContentStatusLabels,
+                onSave: id > 0 && version
+                  ? (nextStatus) => saveContentStatus(id, version, nextStatus) : undefined } : undefined}
               onEdit={() => setEditingContent(entity)}
               actions={isVideo ? [{ key: "open-director", label: "Open in Director",
                 onClick: () => openDirector(Number(entity.id)) }] : undefined}

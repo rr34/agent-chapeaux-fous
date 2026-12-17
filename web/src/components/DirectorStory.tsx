@@ -7,6 +7,7 @@ import { copyText } from "../clipboard";
 import { useApi } from "../hooks";
 import { uploadDirectorSource } from "../r2-multipart";
 import { formatDirectorTime } from "../director-time";
+import { DirectorColorInput } from "./DirectorColorInput";
 import { DirectorTimeInput } from "./DirectorTimeInput";
 import type { TimelineFile } from "./DirectorCleanup";
 
@@ -400,10 +401,8 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
         onChange={(value) => { if (value != null) change("durationMs", value); }} /></label>
       <label>Cover time in script (ms) <input type="number" min={0} max={Math.max(0, settings.durationMs - 34)} step={1}
         value={settings.coverMs} disabled={busy} onChange={(event) => change("coverMs", Number(event.target.value))} /></label>
-      {lines.some(({ caption }) => caption === "narration-2") && <label>Narration 2 word highlight color
-        <input type="color" value={settings.narrationHighlightColor} disabled={busy}
-          onChange={(event) => change("narrationHighlightColor", event.target.value)} />
-      </label>}
+      {lines.some(({ caption }) => caption === "narration-2") && <DirectorColorInput label="Narration 2 word highlight color"
+        value={settings.narrationHighlightColor} disabled={busy} onChange={(color) => change("narrationHighlightColor", color)} />}
     </div>
     <fieldset>
       <legend>Cut pacing</legend>

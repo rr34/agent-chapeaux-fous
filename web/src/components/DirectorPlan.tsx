@@ -161,9 +161,13 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
             const orientation = event.target.value === "landscape" ? "landscape" : "portrait";
             setStudio((current) => ({ ...current, orientation }));
           }}>
-            <option value="portrait">Portrait (2:3)</option><option value="landscape">Landscape (3:2)</option>
+            <option value="portrait">Portrait (2:3) · 1080 × 1620</option>
+            <option value="landscape">Landscape (3:2) · 1620 × 1080</option>
           </select>
-          <span id={orientationHint}>Applies to generated captions and highlight reels. Matching clips keep their source orientation.</span>
+          <span id={orientationHint}>
+            All caption styles render at the listed resolution. Scale the caption layer in your editor for higher-resolution footage.
+            Matching MP4 clips use the source orientation and dimensions, rounding odd dimensions up to even pixels.
+          </span>
         </label>
         <label>Thumbnail hook<input value={studio.hook} disabled={!loaded || busy} maxLength={200}
           onChange={(event) => setStudio({ ...studio, hook: event.target.value })} /></label>

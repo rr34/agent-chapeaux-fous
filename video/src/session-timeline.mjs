@@ -1,3 +1,7 @@
+export function sessionDimensions(orientation) {
+  return orientation === "landscape" ? { width: 1620, height: 1080 } : { width: 1080, height: 1620 };
+}
+
 export function keyboardClockMapping(first, last) {
   const values = [first?.keyboardMs, first?.sourceMs, last?.keyboardMs, last?.sourceMs];
   if (!values.every(Number.isFinite) || last.keyboardMs <= first.keyboardMs

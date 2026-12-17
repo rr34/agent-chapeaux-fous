@@ -1,6 +1,6 @@
 import { captionCueText, captionMarkdown, captionSpans } from "./session-remotion/caption-markdown.mjs";
 import { isScrollingStoryCaption, storyCaptionStyles } from "./session-remotion/story-caption-spec.mjs";
-import { captionOverlayScale, normalizeNarrationHighlight } from "./session-remotion/narration-settings.mjs";
+import { normalizeNarrationHighlight } from "./session-remotion/narration-settings.mjs";
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -361,7 +361,6 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
 
     const usesWebGl = input.style === "speech-3d" && !["narration-1", "narration-2"].includes(input.captionStyle)
       || story && input.scenes.some(({ caption }) => caption === "guitar-string-v2");
-    const scale = captionsOnly ? captionOverlayScale(input.captionStyle) : 1;
     const renderOptions = usesWebGl
       ? { ...selection, chromiumOptions: { gl: "swangle" }, concurrency: 2 }
       : selection;
@@ -375,13 +374,7 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
     const frameRange = story && input.range ? [
       Math.round(input.range.startMs * fps / 1000), Math.round(input.range.endMs * fps / 1000) - 1,
     ] : undefined;
-    // Preserve the source PNG alpha precision and avoid spending the default
-    // ProRes bitrate on the mostly transparent 2× canvas.
-    const highResolutionCaptionEncoding = scale > 1 ? {
-      ffmpegOverride: ({ args }) => args.includes("prores_ks")
-        ? [...args.slice(0, -1), "-alpha_bits", "8", "-bits_per_mb", "192", args.at(-1)] : args,
-    } : {};
-    await renderMedia({ ...renderOptions, ...highResolutionCaptionEncoding, composition, frameRange, scale,
+    await renderMedia({ ...renderOptions, composition, frameRange,
       ...(captionsOnly ? { codec: "prores", proResProfile: "4444", pixelFormat: "yuva444p10le", imageFormat: "png", muted: true }
         : { codec: "h264", audioCodec: "aac" }),
       outputLocation: path.join(output, video),
@@ -394,7 +387,7 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
       },
     });
     return { ...media, ...(!captionsOnly && { cover: "cover.png" }), video, fps,
-      width: composition.width * scale, height: composition.height * scale, durationInFrames: frameRange ? frameRange[1] - frameRange[0] + 1 : composition.durationInFrames,
+      width: composition.width, height: composition.height, durationInFrames: frameRange ? frameRange[1] - frameRange[0] + 1 : composition.durationInFrames,
       ...(!story && { frames: sessionFrames(input, fps) }) };
   } finally {
     await fs.rm(working, { recursive: true, force: true });

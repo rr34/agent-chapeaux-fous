@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { useApi } from "../hooks";
+import { DirectorColorInput } from "./DirectorColorInput";
 import { DirectorHarmony, harmonyEndpoint, type Harmony, type useDirectorHarmonyJobs } from "./DirectorHarmony";
 import type { DirectorTrack } from "./DirectorMetadata";
 
@@ -312,12 +313,8 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
               heading?.scrollIntoView({ block: "start" });
             }}>Go to Storytelling</button>
           </div>}
-          {captionStyle === "narration-2" && <div className="director-actions">
-            <label>Word highlight color
-              <input type="color" value={highlightColor} onChange={(event) => setHighlightColor(event.target.value)} />
-            </label>
-            <span>{highlightColor.toUpperCase()}</span>
-          </div>}
+          {captionStyle === "narration-2" && <DirectorColorInput label="Word highlight color"
+            value={highlightColor} onChange={setHighlightColor} />}
           {captionStyle === "guitar-string-v2" && <div className="director-actions">
             <label>Guitar string font size · {guitarString.fontSizePercent}%
               <input type="range" min={50} max={150} step={5} value={guitarString.fontSizePercent}

@@ -3,7 +3,8 @@ import { captionCueText } from "../video/src/session-remotion/caption-markdown.m
 import { storyCaptionPresentation, storyMessagePresentation, storySpeechClock } from "../video/src/session-remotion/story-emphasis.mjs";
 import { resolveStoryAudioRanges, storyKeyboardEntries, storyKeyCues, storySpeechWords } from "./director-recorded-story.mjs";
 import { storyAgentRevealMs, storySpokenHighlights } from "../video/src/session-remotion/story-caption-spec.mjs";
-import { captionOverlayScale, normalizeNarrationHighlight } from "../video/src/session-remotion/narration-settings.mjs";
+import { normalizeNarrationHighlight } from "../video/src/session-remotion/narration-settings.mjs";
+import { sessionDimensions } from "../video/src/session-timeline.mjs";
 import { mainStoryTimeline, nextStoryBeatCuts, storyCaptionTiming, storyChatOverlays } from "./director-story.mjs";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -1154,7 +1155,8 @@ export class DirectorExtractions {
         url: metrics[index], frameDataOffset: artifacts[tool].frameDataOffset,
       }])),
     };
-    const input = { ...options, version: 1, outputFormat: captionFormat, ...(guitarStringSettings && { guitarString: guitarStringSettings }),
+    const input = { ...options, version: 1, outputFormat: captionFormat, captionDimensions: sessionDimensions(orientation),
+      ...(guitarStringSettings && { guitarString: guitarStringSettings }),
       voiceFileId: prepared.input.audioFileId, outputFileIds, clipRequests,
       sourceFilename: source.original_filename || `recording-${sourceFileId}.mp4`,
       captions, keys, providerEndpointId: worker.endpointId, requestedAtMs: this.now() };
@@ -2119,10 +2121,13 @@ export class DirectorExtractions {
           && /^[a-f0-9]{64}$/u.test(clip.sha256 ?? "")
           && (kind === "audio" || [clip.width, clip.height].every((size) => Number.isSafeInteger(size) && size > 0));
       });
-    const scale = captionsOnly ? captionOverlayScale(input.captionStyle) : 1;
-    const [expectedWidth, expectedHeight] = input.orientation === "portrait" ? [1080 * scale, 1620 * scale] : [1620 * scale, 1080 * scale];
+    const expected = input.captionDimensions ?? sessionDimensions(input.orientation);
+    // Narration 2 jobs submitted before the HD cap may finish on the previous worker image.
+    const legacyNarrationSize = captionsOnly && !input.captionDimensions && input.captionStyle === "narration-2"
+      && width === expected.width * 2 && height === expected.height * 2;
+    const dimensionsMatch = (width === expected.width && height === expected.height) || legacyNarrationSize;
     if (result?.version !== 1 || result.requestId !== input.requestId || result.startMs !== input.startMs || result.endMs !== input.endMs
-      || width !== expectedWidth || height !== expectedHeight || !Number.isSafeInteger(durationMs)
+      || !dimensionsMatch || !Number.isSafeInteger(durationMs)
       || Math.abs(durationMs - (input.endMs - input.startMs)) > (captionsOnly ? 34 : 150)
       || (captionsOnly && result.format !== captionFormat)
       || (input.highlightColor && result.highlightColor !== input.highlightColor)

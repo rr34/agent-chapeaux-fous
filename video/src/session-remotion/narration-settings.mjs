@@ -6,7 +6,3 @@ export function normalizeNarrationHighlight(color = defaultNarrationHighlight) {
   }
   return color.toLowerCase();
 }
-
-export function captionOverlayScale(style) {
-  return style === "narration-2" ? 2 : 1;
-}
