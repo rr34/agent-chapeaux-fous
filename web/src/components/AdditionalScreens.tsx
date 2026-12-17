@@ -509,7 +509,7 @@ function ProfileFacts() {
       ref: `agent-slayer://profile-facts/${fact.id}`, display: String(fact.text), label: "Profile fact",
       detail: `Profile fact: ${fact.text}\nReference code: profile_fact_id=${fact.id}`,
     };
-    return <ObjectCard key={String(fact.id)} object={{ id: Number(fact.id), type: "profile.fact", label: "Profile fact", display: String(fact.text), badges: [String(fact.factType)] }} controls={<ObjectSelectionControls identity={identity} subject={`profile fact ${fact.text}`} />} actions={[{ key: "archive", label: "Archive", onClick: async () => { await api(`/api/profile-facts/${fact.id}`, { method: "DELETE" }); await reload(); } }]} />;
+    return <ObjectCard key={String(fact.id)} object={{ id: Number(fact.id), type: "profile.fact", label: "Profile fact", display: String(fact.text), attributes: [{ label: "Kind", value: String(fact.factType) }] }} controls={<ObjectSelectionControls identity={identity} subject={`profile fact ${fact.text}`} />} actions={[{ key: "archive", label: "Archive", onClick: async () => { await api(`/api/profile-facts/${fact.id}`, { method: "DELETE" }); await reload(); } }]} />;
   })}</div></>;
 }
 

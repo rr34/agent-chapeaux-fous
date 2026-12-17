@@ -28,7 +28,7 @@ export function CompactObjectCard({ object, defaultExpanded = false, controls, c
     {topEdge && <div className="compact-object-top-edge">{topEdge}</div>}
     {leading && <div className="compact-object-leading">{leading}</div>}
     <div className="compact-object-identity">
-      <span>{object.label}</span>
+      {object.label && <span>{object.label}</span>}
       <div className="compact-object-heading">
         <strong>{object.display}</strong>
         {compactHeadingMeta && <span className="compact-object-heading-meta">{compactHeadingMeta}</span>}

@@ -52,7 +52,7 @@ export function FullObjectCard({
     {!stackEdges && topEdge && <div className="first-class-object-top-edge">{topEdge}</div>}
     {leading && <div className="first-class-object-leading">{leading}</div>}
     <div className="first-class-object-content">
-      <span className="first-class-object-label">{object.label}</span>
+      {object.label && <span className="first-class-object-label">{object.label}</span>}
       {titleAccessory ? <div className="first-class-object-title-row">
         <strong className="first-class-object-title">{object.display}</strong>
         {titleAccessory}

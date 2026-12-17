@@ -390,6 +390,10 @@ export async function assertMigrationSpecificIntegrity(
   connection, migration, databaseName, schemaVersion = migration.version,
 ) {
   if (schemaVersion >= 70 && migration.version < 70) return;
+  if (migration.version === 87) {
+    await assertShortPersonTablePrefixMigration(connection, databaseName, 87);
+    await connection.query("SELECT title, prompt_text, selected_objects_json, revision FROM saved_prompts LIMIT 0");
+  }
   if (migration.version === 86) {
     const [columns] = await connection.query(`
       SELECT DATA_TYPE, IS_NULLABLE FROM information_schema.COLUMNS

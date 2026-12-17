@@ -9,6 +9,7 @@ import { directorClipMarkers } from "./director-clip-markers.mjs";
 import { reviewSpeechData } from "./director-speech.mjs";
 import { punctuateDirectorBatch, punctuateSpeech } from "./director-punctuation.mjs";
 import { reviewDirectorVideo, videoReviewTranscript } from "./director-video-review.mjs";
+import { SavedPrompts } from "./saved-prompts.mjs";
 import { LibraryPassageSearch, reviewLibraryPassages } from "./library-passage-search.mjs";
 import { downloadableKeyboardTrack } from "./director-keyboard-privacy.mjs";
 import { directorActivity, matchKeyboardScreenText } from "./director-cleanup.mjs";
@@ -174,6 +175,7 @@ const printableReport = store.status.ready ? new PrintableReportService({
 }) : null;
 const videoScripts = store.status.ready ? new VideoScripts({ store, ledger }) : null;
 const videoContent = store.status.ready ? new VideoContent({ videoScripts, organizer }) : null;
+const savedPrompts = new SavedPrompts(store.requireReady());
 const libraryPassageSearch = store.status.ready ? new LibraryPassageSearch({ directorTracks, organizer }) : null;
 const videoContentReconciler = store.status.ready ? new VideoContentReconciler({
   ledger,
@@ -1772,6 +1774,30 @@ const server = http.createServer(async (request, response) => {
         }),
       });
       return;
+    }
+    const savedPromptRoute = /^\/api\/saved-prompts(?:\/([1-9]\d*))?$/u.exec(url.pathname);
+    if (savedPromptRoute) {
+      const id = savedPromptRoute[1];
+      if (request.method === "GET") {
+        sendJson(response, 200, id ? { prompt: savedPrompts.get(id) } : { prompts: savedPrompts.list() });
+        return;
+      }
+      requireRequestOrigin(request, new URL(config.publicUrl).origin);
+      if (!id && request.method === "POST") {
+        sendJson(response, 201, { prompt: savedPrompts.create(await readJson(request, 2 * 1024 * 1024)) });
+        return;
+      }
+      if (id && request.method === "PATCH") {
+        sendJson(response, 200, { prompt: savedPrompts.update(id, await readJson(request, 2 * 1024 * 1024)) });
+        return;
+      }
+      if (id && request.method === "DELETE") {
+        const input = await readJson(request, 1024);
+        savedPrompts.delete(id, input?.revision);
+        sendJson(response, 200, { deleted: true });
+        return;
+      }
+      throw Object.assign(new Error("Method not allowed for saved prompts."), { statusCode: 405 });
     }
     if (request.method === "GET" && url.pathname === "/api/content-tags") {
       sendJson(response, 200, { tags: organizer.listContentTags() });

@@ -11,7 +11,7 @@ import { TrackerSchedule } from "./components/TrackerSchedule";
 import { AccountScreen, CorrespondenceScreen, MusicScreen, useWebMusicPlayer } from "./components/AdditionalScreens";
 import AuthApp from "./AuthApp";
 import { SectionFilter } from "./components/SectionFilter";
-import { LibraryPassageSearch } from "./components/LibraryPassageSearch";
+import { SavedPromptsDialog, type SavedPrompt } from "./components/SavedPrompts";
 import { LibraryTagEditor, type LibraryTag } from "./components/LibraryTagEditor";
 import { formatDirectorTime, parseDirectorTime } from "./director-time";
 import { loadLibraryVideoLimits, saveLibraryVideoLimits, validLibraryVideoLimits, type LibraryVideoLength } from "./library-video-length";
@@ -780,6 +780,9 @@ function AgentComposer({
   const composer = useRef<HTMLFormElement>(null);
   const textArea = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const savedPromptsButton = useRef<HTMLButtonElement>(null);
+  const savedPromptCursor = useRef<ComposerTextSelection | null>(null);
+  const [savedPromptsOpen, setSavedPromptsOpen] = useState(false);
   const recordMeter = useRef<HTMLSpanElement>(null);
   const recorder = useRef<MediaRecorder | null>(null);
   const recordingStream = useRef<MediaStream | null>(null);
@@ -1228,6 +1231,40 @@ function AgentComposer({
     setAttachmentStatus("");
     if (fileInput.current) fileInput.current.value = "";
   };
+  function openSavedPrompts() {
+    const field = textArea.current;
+    savedPromptCursor.current = field ? { start: field.selectionStart, end: field.selectionEnd } : null;
+    setSavedPromptsOpen(true);
+  }
+
+  function insertSavedPrompt(prompt: SavedPrompt) {
+    const inserted = insertObjectMentions(text, [prompt.text], savedPromptCursor.current);
+    const retained = selections.filter(({ selectionOrigin, mention }) => selectionOrigin !== "mention" || inserted.value.includes(mention));
+    const references = new Map(retained.map((reference) => [objectSelectionKey(reference), reference]));
+    for (const reference of prompt.selectedObjectCandidates) {
+      const key = objectSelectionKey(reference);
+      if (references.has(key)) continue;
+      const label = / — (.+) #\d+$/u.exec(reference.mention)?.[1] ?? reference.type.split(".").at(-1)?.replaceAll("_", " ") ?? "Object";
+      references.set(key, {
+        ...reference, label,
+        selectionOrigin: inserted.value.includes(reference.mention) ? "mention" : "card",
+      });
+    }
+    if (references.size > maximumObjectReferences) {
+      throw new Error(`A request can reference up to ${maximumObjectReferences} objects.`);
+    }
+    setText(inserted.value);
+    setSelections([...references.values()]);
+    clearSelectionNotice();
+    setSubmitError(null);
+    setSavedPromptsOpen(false);
+    window.requestAnimationFrame(() => {
+      textArea.current?.focus();
+      textArea.current?.setSelectionRange(inserted.cursor, inserted.cursor);
+      onSelectionChange({ start: inserted.cursor, end: inserted.cursor });
+    });
+  }
+
   return <><form ref={composer} className={`composer${isRecording ? " recording" : ""}${composerExpanded ? " expanded" : ""}`} onSubmit={submit}>
     {selectionNotice && <div className="composer-feedback" role="status">{selectionNotice}</div>}
     {recordingStatus && <div className="composer-feedback recording-status" role="status">{recordingStatus}</div>}
@@ -1245,6 +1282,8 @@ function AgentComposer({
     {!isRecording && <div className="composer-toolbar">
       <div className="composer-run-limits">
         <div className="composer-toolbar-actions">
+          <button ref={savedPromptsButton} className="button button--quiet" type="button"
+            disabled={sending || recordingPhase !== "idle"} onClick={openSavedPrompts}>Saved prompts</button>
           <button className={`button button--quiet run-limits-button${pendingRunLimits ? " ready" : ""}`} type="button" onClick={openRunLimits}>Increase limits</button>
           <button className="button button--quiet run-limits-button" type="button" onClick={() => { setConversationResetMessage(""); setConfirmingConversationReset(true); }} disabled={resettingConversation || confirmingConversationReset}>
             {resettingConversation ? "Starting…" : "New conversation"}
@@ -1332,6 +1371,11 @@ function AgentComposer({
       >{sending ? "Sending…" : recordingPhase === "saving" ? "Saving…" : "Send"}</button>
     </div>
   </form>
+  {savedPromptsOpen && <SavedPromptsDialog draftText={text} draftSelections={selections} onInsert={insertSavedPrompt}
+    onClose={() => {
+      setSavedPromptsOpen(false);
+      window.requestAnimationFrame(() => savedPromptsButton.current?.focus());
+    }} />}
   {runLimitsOpen && <div className="run-limits-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setRunLimitsOpen(false); }}>
     <section className="run-limits-dialog" role="dialog" aria-modal="true" aria-labelledby="run-limits-heading">
       <form onSubmit={applyRunLimits}>
@@ -2319,8 +2363,6 @@ function LibraryScreen({ selectedTag, openDirector }: { selectedTag: string; ope
       </div>} />
     {tagEditor && <LibraryTagEditor mode={tagEditor} tags={tagOptions} selectedTag={selectedTag}
       onTagsChanged={async () => { await Promise.all([reloadTags(), reload()]); }} onClose={() => setTagEditor(null)} />}
-    <LibraryPassageSearch tags={tagOptions} groupId={selectedGroupId === "all" ? null : Number(selectedGroupId)}
-      groupName={libraryGroupOptions.find(({ value }) => value === selectedGroupId)?.label} />
     <div className="director-actions">
       <label>Video length<select aria-label="Video length" value={videoLength} onChange={(event) => setVideoLength(event.target.value as LibraryVideoLength)}>
         <option value="all">All lengths</option>

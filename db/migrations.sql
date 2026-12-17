@@ -16,6 +16,53 @@
 --   <schema and data SQL>
 --   -- end migration 0032
 
+-- migration 0087: saved-agent-prompts
+-- writer downtime: not required. Creates a new isolated table and scoped view.
+-- locking: brief metadata locks on the new schema objects.
+-- recovery: rerun the block. The starter prompt is inserted once for the initial owner.
+
+CREATE TABLE IF NOT EXISTS p_saved_prompts (
+  saved_prompt_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Stable ID of a saved composer prompt.',
+  person_id BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Account that owns this prompt.',
+  title VARCHAR(150) NOT NULL COMMENT 'Name shown in the composer prompt list.',
+  prompt_text LONGTEXT NOT NULL COMMENT 'Editable plain text inserted into an Agent request draft.',
+  selected_objects_json LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL
+    COMMENT 'JSON array of saved composer object references. Each reference is verified on request submission.',
+  revision INT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'Optimistic concurrency version.',
+  PRIMARY KEY (saved_prompt_id),
+  UNIQUE KEY saved_prompts_owner_id (person_id, saved_prompt_id),
+  UNIQUE KEY saved_prompts_owner_title (person_id, title),
+  CONSTRAINT saved_prompts_selected_objects CHECK (JSON_VALID(selected_objects_json) AND JSON_TYPE(selected_objects_json) = 'ARRAY')
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Account-owned reusable Agent composer drafts.';
+
+CREATE OR REPLACE TRIGGER t3_person_insert_saved_prompts BEFORE INSERT ON p_saved_prompts
+FOR EACH ROW SET NEW.person_id = timev3_current_person_id();
+
+CREATE OR REPLACE TRIGGER t3_person_update_saved_prompts BEFORE UPDATE ON p_saved_prompts
+FOR EACH ROW SET NEW.person_id = timev3_current_person_id();
+
+CREATE OR REPLACE ALGORITHM=MERGE SQL SECURITY INVOKER VIEW saved_prompts AS
+SELECT saved_prompt_id, title, prompt_text, selected_objects_json, revision FROM p_saved_prompts
+WHERE person_id = timev3_current_person_id() WITH CASCADED CHECK OPTION;
+
+SET @saved_prompts_previous_person_id = @timev3_person_id;
+SET @timev3_person_id = 1;
+INSERT INTO saved_prompts (title, prompt_text, selected_objects_json)
+SELECT 'Find transcript passages',
+  'Search recordings with source tag [any source tag] for matches to [the search words below] in [all Library groups].
+Search words: [none specified].
+Also consider these match tags: [none specified].
+
+Use Content Library transcript search. Brackets mark editable values. An @ followed by a tag ID refers to that exact Library tag. Use each match tag’s keywords for retrieval and its brief to judge the evidence. Try related search words when useful.
+Look for the strongest available payoff to each hook. If the payoff is partial or missing nearby, look later in the same recording. Explain what the payoff delivered and what remained unresolved. Give separated moments one suggestion with two labeled preview links. A useful hook can stand on its own when no payoff is found.
+Recommend up to three suggestions with a short reason to watch. Use the returned preview links with In and Out points, or a jump link when only the start is verified. If one suggestion fits several tag briefs, list it once and briefly explain each fit. Mention any material search limits.',
+  '[]'
+WHERE NOT EXISTS (SELECT 1 FROM saved_prompts WHERE title = 'Find transcript passages');
+SET @timev3_person_id = @saved_prompts_previous_person_id;
+SET @saved_prompts_previous_person_id = NULL;
+
+-- end migration 0087
+
 -- migration 0086: structured-library-tag-briefs
 -- writer downtime: required while widening the Library tag description column.
 -- locking: the table alteration can rebuild the tag table and takes a metadata lock.

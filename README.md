@@ -787,6 +787,13 @@ through the bounded native-object context view, and exposes the verified exact
 binding to execution. The orienter refers to selected objects only by their
 stable references. Selection identifies an object; it never authorizes a write.
 
+**Saved prompts** is an account-owned list in the Agent composer. It stores
+a title, editable request text, and optional composer object references.
+Insert a prompt at the cursor to prepare a draft without sending it. The
+usual request submission verifies the saved references alongside other
+selections. Saving, editing, and deleting prompts uses the current revision.
+Migration 87 adds **Find transcript passages** to the initial owner’s list.
+
 Calendar candidates have no future cutoff but expire from the selector one
 month after they end (or start when no end is stored). To-do candidates include
 only open `todo` and `ai_suggested` items; completed items never appear.
@@ -1601,20 +1608,15 @@ tags in the item editor and filter by tag and group together. Click a tag on a
 Library item to filter by that tag. Tag names are normalized for reuse within
 one account. The existing content batch update tool accepts specific tag
 additions and removals. Use **Add tag** beside the tag filter to create a
-reusable tag with an optional description. **Edit tag descriptions** opens the
+reusable tag with an optional description. **Edit tag** opens the
 selected tag when a tag filter is active.
 
-**Find transcript passages** searches the working text of timed speech
-tracks on original Library recordings. An editable match-tag description
-supplies search words and can serve as the brief for optional AI review.
-A source tag and the selected Library group can narrow the recordings.
-Director uses the existing transcript text index, then locates matches in
-the track's existing timed words and maps their passage starts onto the
-recording clock. Results open Director at that point. Search includes short
-terms such as AI and returns bounded candidates with neighboring text.
-The agent can include timed passages in `global_search` with the
-`transcripts` scope and optional tag and group filters. It can retrieve
-neighboring excerpts or search by tag alone with `video_transcript_search`.
+The composer’s **Saved prompts** includes a starter **Find transcript
+passages** prompt. It can use a Library match tag to search timed speech on
+original recordings, with a source tag and group to narrow the search. Director
+maps matches onto the recording clock and returns bounded excerpts with
+preview links. The Agent can also use the `transcripts` scope in
+`global_search` or the detailed `video_transcript_search` tool.
 
 Video length comes from the primary recording when available. An item can
 store a duration in milliseconds for external videos or override the
