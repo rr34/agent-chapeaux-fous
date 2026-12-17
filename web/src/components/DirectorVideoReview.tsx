@@ -30,9 +30,9 @@ function reviewPrompt(transcript: string, suggestions?: VideoSuggestions) {
   ].join("\n\n");
 }
 
-export function DirectorVideoReview({ contentId, onEditContent }: {
+export function DirectorVideoReview({ contentId, onSuggestions }: {
   contentId: number;
-  onEditContent: (suggestions: ContentSuggestions) => void;
+  onSuggestions: (suggestions: ContentSuggestions) => void;
 }) {
   const path = `/api/director/content/${contentId}/review`;
   const { data, error: sourceError, loading, reload } = useApi<{ transcript: string }>(path);
@@ -50,7 +50,10 @@ export function DirectorVideoReview({ contentId, onEditContent }: {
     setCopyStatus("");
     setCopyFallback("");
     try {
-      setReview(await api<{ transcript: string; suggestions: VideoSuggestions }>(path, { method: "POST" }));
+      const result = await api<{ transcript: string; suggestions: VideoSuggestions }>(path, { method: "POST" });
+      setReview(result);
+      const { title, description } = result.suggestions;
+      onSuggestions({ title, description });
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not generate video suggestions.");
     } finally { setBusy(false); }
@@ -74,10 +77,6 @@ export function DirectorVideoReview({ contentId, onEditContent }: {
       <button type="button" className="button" disabled={busy || !transcript} onClick={() => void generate()}>
         {busy ? "Generating suggestions…" : "Generate suggestions"}
       </button>
-      {suggestions && (suggestions.title || suggestions.description) &&
-        <button type="button" className="button button--quiet" onClick={() => {
-          onEditContent({ title: suggestions.title, description: suggestions.description });
-        }}>Open content editor</button>}
       <button type="button" className="button button--quiet" disabled={!transcript} onClick={() => void copyPrompt()}>
         Copy prompt
       </button>
@@ -90,6 +89,8 @@ export function DirectorVideoReview({ contentId, onEditContent }: {
     {error && <p className="inline-error" role="alert">{error}</p>}
     {copyStatus && <p role="status">{copyStatus}</p>}
     {copyFallback && <label className="director-prompt">Prompt<textarea rows={8} readOnly value={copyFallback} /></label>}
+    {(suggestions?.title || suggestions?.description) &&
+      <p className="director-status-note" role="status">Use Edit title &amp; description at the top of Director to apply these suggestions.</p>}
     {suggestions && <dl>
       {fields.map(({ key, label }) => {
         const value = suggestions[key];

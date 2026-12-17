@@ -250,9 +250,9 @@ function DirectorFileDelete({ label, master, onDelete }: { label: string; master
   </section>;
 }
 
-export function CodingSessionEditor({ content, initialPositionMs, initialEndMs, parentSource, onEditContent }: {
+export function CodingSessionEditor({ content, initialPositionMs, initialEndMs, parentSource, onSuggestions }: {
   content: DirectorContent; initialPositionMs?: number; initialEndMs?: number; parentSource?: ReactNode;
-  onEditContent: (suggestions: ContentSuggestions) => void;
+  onSuggestions: (suggestions: ContentSuggestions) => void;
 }) {
   const [uploadKind, setUploadKind] = useState<SourceUploadKind | null>(null);
   const uploadDialog = useRef<HTMLDialogElement>(null);
@@ -630,7 +630,7 @@ export function CodingSessionEditor({ content, initialPositionMs, initialEndMs, 
     <DirectorPlan gpuRunning={gpuRunning} contentId={contentId} recordingId={attachedId} tracks={tracks} files={attachedFiles} exportFiles={exportFiles}
       parentSource={parentSource} parentSourceVersion={content.parentSourceVersion} hasParent={Boolean(content.original)}
       videoReview={(content.hasTranscript || tracks.some(({ kind }) => kind === "speech")) &&
-        <DirectorVideoReview contentId={contentId} onEditContent={onEditContent} />}
+        <DirectorVideoReview contentId={contentId} onSuggestions={onSuggestions} />}
       initialPositionMs={attachedId === content.primaryFileId ? initialPositionMs : undefined}
       initialEndMs={attachedId === content.primaryFileId ? initialEndMs : undefined}
       keyboardSyncJobs={keyboardSyncJobs} screenOcrJobs={screenOcrJobs} videoActivity={videoActivity}

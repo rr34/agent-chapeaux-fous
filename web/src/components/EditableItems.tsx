@@ -295,29 +295,39 @@ function ContentSuggestion({ label, value, applyLabel, applied, onApply }: {
   applied: boolean;
   onApply: () => void;
 }) {
-  const [copyStatus, setCopyStatus] = useState("");
-
-  async function copy() {
-    try {
-      await copyText(value);
-      setCopyStatus("Copied.");
-    } catch {
-      setCopyStatus("Select the suggestion text to copy it.");
-    }
-  }
-
   return <div className="object-editor-note content-editor-suggestion">
     <strong>Suggested {label}</strong>
     <p>{value}</p>
     <div className="director-actions">
-      <button type="button" className="button button--quiet" onClick={() => void copy()}>Copy suggested {label}</button>
       <button type="button" className="button button--quiet" disabled={applied} onClick={onApply}>{applyLabel}</button>
-      <span role="status">{copyStatus}</span>
     </div>
   </div>;
 }
 
-export function LibraryContentEditor({ content, groups, initialGroupId, knownTags, suggestions, onClose, onChanged }: {
+function CopySavedContentField({ field, draft, saved }: {
+  field: "title" | "description";
+  draft: string;
+  saved: string;
+}) {
+  const [status, setStatus] = useState<{ value: string; message: string }>();
+  const canCopy = Boolean(saved) && draft === saved;
+
+  async function copy() {
+    try {
+      await copyText(saved);
+      setStatus({ value: saved, message: "Copied." });
+    } catch {
+      setStatus({ value: saved, message: "Select the saved text to copy it." });
+    }
+  }
+
+  return <div className="content-editor-copy-action">
+    <button className="button button--quiet" type="button" disabled={!canCopy} onClick={() => void copy()}>Copy {field}</button>
+    <span role="status">{canCopy && status?.value === saved ? status.message : ""}</span>
+  </div>;
+}
+
+export function LibraryContentEditor({ content: initialContent, groups, initialGroupId, knownTags, suggestions, onClose, onChanged }: {
   content?: Entity;
   groups: Entity[];
   initialGroupId?: number;
@@ -326,6 +336,7 @@ export function LibraryContentEditor({ content, groups, initialGroupId, knownTag
   onClose: () => void;
   onChanged: (content: Entity | null) => void | Promise<void>;
 }) {
+  const [content, setContent] = useState(initialContent);
   const creating = content == null;
   const [draft, setDraft] = useState(() => libraryContentDraft(content, groups, initialGroupId));
   const [newTag, setNewTag] = useState("");
@@ -333,6 +344,10 @@ export function LibraryContentEditor({ content, groups, initialGroupId, knownTag
   const [deleting, setDeleting] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
+  const savedTitle = content?.title ?? "";
+  const savedDescription = content?.description ?? "";
+  const hasUnsavedCopy = !creating && (draft.title !== savedTitle || draft.description !== savedDescription);
   const suggestedTitle = suggestions?.title;
   const suggestedDescription = suggestions?.description;
   const descriptionHasSuggestion = Boolean(suggestedDescription && (
@@ -359,7 +374,9 @@ export function LibraryContentEditor({ content, groups, initialGroupId, knownTag
 
   const save = async (submitEvent: FormEvent) => {
     submitEvent.preventDefault();
+    if (saving || deleting || confirmingDelete) return;
     setSaving(true);
+    setSaved(false);
     setError("");
     try {
       const duration = draft.medium === "video" && draft.videoDuration.trim() ? parseDirectorTime(draft.videoDuration) : null;
@@ -382,12 +399,18 @@ export function LibraryContentEditor({ content, groups, initialGroupId, knownTag
         contentStatus: draft.contentStatus,
         contentUrl: draft.contentUrl || null,
       };
-      const saved = await api<{ content: Entity }>(creating ? "/api/content-items" : `/api/content-items/${Number(content.id)}`, {
+      const result = await api<{ content: Entity }>(creating ? "/api/content-items" : `/api/content-items/${Number(content.id)}`, {
         method: creating ? "POST" : "PATCH",
         body: JSON.stringify(payload),
       });
-      await onChanged(saved.content);
-      onClose();
+      if (!creating) {
+        setContent(result.content);
+        setDraft(libraryContentDraft(result.content, groups));
+        setNewTag("");
+        setSaved(true);
+      }
+      await onChanged(result.content);
+      if (creating) onClose();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -413,60 +436,80 @@ export function LibraryContentEditor({ content, groups, initialGroupId, knownTag
     }
   };
 
-  return <EditorFrame title={creating ? "Add content" : "Edit content"} onClose={onClose}>
+  const close = () => { if (!saving && !deleting) onClose(); };
+
+  return <EditorFrame title={creating ? "Add content" : "Edit content"} onClose={close}>
     <form onSubmit={(submitEvent) => void save(submitEvent)}>
-      <header className="object-editor-heading"><div><p className="eyebrow">Library</p><h2>{creating ? "Add content" : "Edit content"}</h2></div><button className="button button--quiet" type="button" onClick={onClose}>Close</button></header>
-      <label>Title<input autoFocus required maxLength={10_000} value={draft.title} onChange={(change) => setDraft({ ...draft, title: change.target.value })} /></label>
-      {suggestedTitle && <ContentSuggestion label="title" value={suggestedTitle} applyLabel="Use suggested title"
-        applied={draft.title === suggestedTitle} onApply={() => setDraft((current) => ({ ...current, title: suggestedTitle }))} />}
-      <div className="object-editor-grid">
-        <label>Group<select required value={draft.groupId} onChange={(change) => setDraft({ ...draft, groupId: change.target.value })}>
-          {groups.map((group) => <option value={String(group.id)} key={String(group.id)}>{String(group.name || "Untitled group")}</option>)}
-        </select></label>
-        <label>Sequence<input type="number" min="1" step="1" value={draft.sequence} onChange={(change) => setDraft({ ...draft, sequence: change.target.value })} /><span className="field-hint">{selectedGroup?.usesSequence ? "Assigned the next unique number when left blank." : "Optional while automatic sequencing is disabled for this group."}</span></label>
-        <label>Medium<select value={draft.medium} onChange={(change) => setDraft({ ...draft, medium: change.target.value })}>
-          <option value="video">Video</option><option value="audio">Audio</option><option value="image">Image</option><option value="text">Text</option><option value="unknown">Unknown</option>
-        </select></label>
-        {draft.medium === "video" && <label>Video length<input type="text" value={draft.videoDuration} placeholder="0:00.000"
-          onChange={(event) => setDraft({ ...draft, videoDuration: event.target.value })}
-          onBlur={(event) => setDraft({ ...draft, videoDuration: normalizeDirectorTime(event.target.value) })} />
-          <span className="field-hint">{content?.videoDurationOverrideMs == null && content?.videoDurationMs != null
-            ? `Recording length ${formatDirectorTime(Number(content.videoDurationMs))}` : "Leave blank to use the recording length when available."}</span></label>}
-        <label>Status<select value={draft.contentStatus} onChange={(change) => setDraft({ ...draft, contentStatus: change.target.value })}>
-          <option value="draft">Draft</option><option value="unlisted">Unlisted</option><option value="published">Published</option><option value="unused">Unused</option><option value="obsolete">Obsolete</option>
-        </select></label>
-        <label>Host<select value={draft.contentHost} onChange={(change) => setDraft({ ...draft, contentHost: change.target.value })}>
-          <option value="youtube">YouTube</option><option value="vimeo">Vimeo</option><option value="spotify">Spotify</option><option value="mytlomdotcom">mytlom.com</option><option value="none">None</option>
-        </select></label>
-        <label>Published<input required type="datetime-local" step="60" value={draft.publishedAt} onChange={(change) => setDraft({ ...draft, publishedAt: change.target.value })} /></label>
-      </div>
-      <div className="director-actions">
-        {knownTags.length > 0 && <label>Add existing tag<select aria-label="Add existing tag" value=""
-          disabled={draft.tags.length >= 50 || !availableTags.length} onChange={(event) => addTag(event.target.value)}>
-          <option value="">Choose a tag</option>
-          {availableTags.map((tag) => <option key={tag} value={tag}>{tag}</option>)}
-        </select></label>}
-        <label>New tag<input value={newTag} maxLength={100} disabled={draft.tags.length >= 50 && !newTag}
-          onChange={(event) => setNewTag(event.target.value)} onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); addNewTag(); }
-          }} /></label>
-        <button className="button button--quiet" type="button" disabled={!pendingTag || draft.tags.length >= 50} onClick={addNewTag}>Add new tag</button>
-      </div>
-      {draft.tags.length > 0 && <div className="contact-tag-list">
-        {draft.tags.map((tag) => <button key={tag} className="button button--quiet" type="button" aria-label={`Remove tag ${tag}`}
-          onClick={() => setDraft({ ...draft, tags: draft.tags.filter((entry) => entry !== tag) })}>{tag} ×</button>)}
-      </div>}
-      <label>URL<input type="url" maxLength={2048} placeholder="https://…" value={draft.contentUrl} onChange={(change) => setDraft({ ...draft, contentUrl: change.target.value })} /></label>
-      <label>Description<textarea rows={5} value={draft.description} onChange={(change) => setDraft({ ...draft, description: change.target.value })} /></label>
-      {suggestedDescription && <ContentSuggestion label="description" value={suggestedDescription} applyLabel="Append to description"
-        applied={descriptionHasSuggestion} onApply={() => setDraft((current) => ({
-          ...current, description: [current.description, suggestedDescription].filter(Boolean).join("\n\n"),
-        }))} />}
-      <label>Transcript<textarea rows={10} value={draft.transcript} onChange={(change) => setDraft({ ...draft, transcript: change.target.value })} /></label>
-      {error && <p className="inline-error" role="alert">{error}</p>}
+      <header className="object-editor-heading"><div><p className="eyebrow">Library</p><h2>{creating ? "Add content" : "Edit content"}</h2></div><button className="button button--quiet" type="button" disabled={saving || deleting} onClick={close}>Close</button></header>
+      <fieldset className="content-editor-fields" disabled={saving || deleting}>
+        <div className="content-editor-copy-field">
+          <label>Title<input autoFocus required maxLength={10_000} value={draft.title} onChange={(change) => setDraft({ ...draft, title: change.target.value })} /></label>
+          {!creating && <CopySavedContentField field="title" draft={draft.title} saved={savedTitle} />}
+        </div>
+        {suggestedTitle && <ContentSuggestion label="title" value={suggestedTitle} applyLabel="Use suggested title"
+          applied={draft.title === suggestedTitle} onApply={() => setDraft((current) => ({ ...current, title: suggestedTitle }))} />}
+        <div className="content-editor-copy-field">
+          <label>Description<textarea rows={5} value={draft.description} onChange={(change) => setDraft({ ...draft, description: change.target.value })} /></label>
+          {!creating && <CopySavedContentField field="description" draft={draft.description} saved={savedDescription} />}
+        </div>
+        {suggestedDescription && <ContentSuggestion label="description" value={suggestedDescription} applyLabel="Append to description"
+          applied={descriptionHasSuggestion} onApply={() => setDraft((current) => ({
+            ...current, description: [current.description, suggestedDescription].filter(Boolean).join("\n\n"),
+          }))} />}
+        <div className="object-editor-grid">
+          <label>Group<select required value={draft.groupId} onChange={(change) => setDraft({ ...draft, groupId: change.target.value })}>
+            {groups.map((group) => <option value={String(group.id)} key={String(group.id)}>{String(group.name || "Untitled group")}</option>)}
+          </select></label>
+          <label>Sequence<input type="number" min="1" step="1" value={draft.sequence} onChange={(change) => setDraft({ ...draft, sequence: change.target.value })} /><span className="field-hint">{selectedGroup?.usesSequence ? "Assigned the next unique number when left blank." : "Optional while automatic sequencing is disabled for this group."}</span></label>
+          <label>Medium<select value={draft.medium} onChange={(change) => setDraft({ ...draft, medium: change.target.value })}>
+            <option value="video">Video</option><option value="audio">Audio</option><option value="image">Image</option><option value="text">Text</option><option value="unknown">Unknown</option>
+          </select></label>
+          {draft.medium === "video" && <label>Video length<input type="text" value={draft.videoDuration} placeholder="0:00.000"
+            onChange={(event) => setDraft({ ...draft, videoDuration: event.target.value })}
+            onBlur={(event) => setDraft({ ...draft, videoDuration: normalizeDirectorTime(event.target.value) })} />
+            <span className="field-hint">{content?.videoDurationOverrideMs == null && content?.videoDurationMs != null
+              ? `Recording length ${formatDirectorTime(Number(content.videoDurationMs))}` : "Leave blank to use the recording length when available."}</span></label>}
+          <label>Status<select value={draft.contentStatus} onChange={(change) => setDraft({ ...draft, contentStatus: change.target.value })}>
+            <option value="draft">Draft</option><option value="unlisted">Unlisted</option><option value="published">Published</option><option value="unused">Unused</option><option value="obsolete">Obsolete</option>
+          </select></label>
+          <label>Host<select value={draft.contentHost} onChange={(change) => setDraft({ ...draft, contentHost: change.target.value })}>
+            <option value="youtube">YouTube</option><option value="vimeo">Vimeo</option><option value="spotify">Spotify</option><option value="mytlomdotcom">mytlom.com</option><option value="none">None</option>
+          </select></label>
+          <label>Published<input required type="datetime-local" step="60" value={draft.publishedAt} onChange={(change) => setDraft({ ...draft, publishedAt: change.target.value })} /></label>
+        </div>
+        <div className="director-actions">
+          {knownTags.length > 0 && <label>Add existing tag<select aria-label="Add existing tag" value=""
+            disabled={draft.tags.length >= 50 || !availableTags.length} onChange={(event) => addTag(event.target.value)}>
+            <option value="">Choose a tag</option>
+            {availableTags.map((tag) => <option key={tag} value={tag}>{tag}</option>)}
+          </select></label>}
+          <label>New tag<input value={newTag} maxLength={100} disabled={draft.tags.length >= 50 && !newTag}
+            onChange={(event) => setNewTag(event.target.value)} onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); addNewTag(); }
+            }} /></label>
+          <button className="button button--quiet" type="button" disabled={!pendingTag || draft.tags.length >= 50} onClick={addNewTag}>Add new tag</button>
+        </div>
+        {draft.tags.length > 0 && <div className="contact-tag-list">
+          {draft.tags.map((tag) => <button key={tag} className="button button--quiet" type="button" aria-label={`Remove tag ${tag}`}
+            onClick={() => setDraft({ ...draft, tags: draft.tags.filter((entry) => entry !== tag) })}>{tag} ×</button>)}
+        </div>}
+        <label>URL<input type="url" maxLength={2048} placeholder="https://…" value={draft.contentUrl} onChange={(change) => setDraft({ ...draft, contentUrl: change.target.value })} /></label>
+        <label>Transcript<textarea rows={10} value={draft.transcript} onChange={(change) => setDraft({ ...draft, transcript: change.target.value })} /></label>
+      </fieldset>
       {!groups.length && <p className="inline-error" role="alert">Create a library group before adding content.</p>}
       {confirmingDelete && content && <section className="group-delete-confirmation" role="alertdialog" aria-label="Confirm content deletion"><p>Permanently delete {String(content.title || `content #${String(content.id)}`)}? This cannot be undone.</p><div><button className="button button--quiet" type="button" disabled={deleting} onClick={() => setConfirmingDelete(false)}>Cancel</button><button className="button button--danger" type="button" disabled={deleting} onClick={() => void deleteContent()}>{deleting ? "Deleting..." : "Delete permanently"}</button></div></section>}
-      <footer className="object-editor-actions">{!creating && !confirmingDelete && <button className="button button--danger" type="button" disabled={saving || deleting} onClick={() => { setError(""); setConfirmingDelete(true); }}>Delete permanently</button>}<button className="button button--quiet" type="button" disabled={deleting} onClick={onClose}>Cancel</button><button className="button" disabled={saving || deleting || confirmingDelete || !groups.length}>{saving ? "Saving..." : creating ? "Add content" : "Save content"}</button></footer>
+      <footer className="content-editor-footer">
+        {error && <p className="inline-error" role="alert">{error}</p>}
+        {(hasUnsavedCopy || saved) && <p className="field-hint" role="status">
+          {hasUnsavedCopy ? "Save your changes before copying the updated text." : "Content saved."}
+        </p>}
+        <div className="object-editor-actions">
+          {!creating && !confirmingDelete && <button className="button button--danger" type="button" disabled={saving || deleting}
+            onClick={() => { setError(""); setConfirmingDelete(true); }}>Delete permanently</button>}
+          <button className="button button--quiet" type="button" disabled={saving || deleting} onClick={close}>Cancel</button>
+          <button className="button" disabled={saving || deleting || confirmingDelete || !groups.length}>{saving ? "Saving..." : creating ? "Add content" : "Save content"}</button>
+        </div>
+      </footer>
     </form>
   </EditorFrame>;
 }

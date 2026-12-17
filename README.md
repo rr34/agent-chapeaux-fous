@@ -1691,10 +1691,11 @@ the video transcript.
 The user can generate coaching in Director or copy a prompt with the transcript,
 including any generated draft, for another AI. Review suggestions and preview
 marks require no changes to the Library item's saved metadata.
-**Open content editor** shows the suggested title and description beside the
-current Library fields. Copy either suggestion, use the suggested title, or
-append the suggested description to the draft. **Save content** applies edits
-to the Library item.
+**Edit title & description** stays visible in Director from the moment a
+Library video item exists. The editor shows available suggestions beside the
+current fields. Use the suggested title or append the suggested description,
+then choose **Save content**. The editor stays open so **Copy title** and
+**Copy description** can copy the saved text.
 
 Under **1. Gather sources**, **Identify parent source** lets you link a
 fresh upload to an existing Library video by searching or pasting a timed
@@ -1703,7 +1704,7 @@ Recording files, transcripts, and analysis stay with their own items.
 
 ### Agent Director storytelling
 
-Open a numbered video item in **Manage content** to see **6. Storytelling**.
+Choose **Open in Director** on a video item to see **6. Storytelling**.
 A Library video can have a story without a source
 recording. The item owns immutable script revisions. Rendering uses the saved
 revision and attaches its MP4 and PNG cover to that same Library item. Full
@@ -1894,7 +1895,7 @@ drafts** also lists them for promotion to numbered Library items.
 
 ### Coding-session render worker
 
-On a video card in Content Library, **Manage content** opens the full-width
+On a video card in Content Library, **Open in Director** opens the full-width
 Agent Director page for that item. The page URL uses the content item's
 primary key and loads its current group and sequence from the Library.
 The page opens with the recording and its parallel timeline lanes. The

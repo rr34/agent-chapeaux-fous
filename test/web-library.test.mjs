@@ -38,7 +38,7 @@ test("the React library creates, edits, and permanently deletes content from the
   assert.doesNotMatch(librarySource, /setDeletingContent/);
   assert.match(librarySource, /\{addingContent && <LibraryContentEditor/);
   assert.match(librarySource, /\{editingContent && <LibraryContentEditor content=\{editingContent\}/);
-  assert.match(libraryCardSource, /props\.onEdit[\s\S]*label: "Edit"/);
+  assert.match(libraryCardSource, /props\.onEdit[\s\S]*label: "Edit details"/);
   assert.match(editableItemsSource, /export function LibraryContentEditor/);
   assert.match(editableItemsSource, /creating \? "\/api\/content-items" : `\/api\/content-items\/\$\{Number\(content\.id\)\}`/);
   assert.match(editableItemsSource, /method: creating \? "POST" : "PATCH"/);

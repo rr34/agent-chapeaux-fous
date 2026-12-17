@@ -2523,7 +2523,7 @@ function LibraryScreen({ selectedTag, openDirector }: { selectedTag: string; ope
                 badgeLinks,
               })}
               onEdit={() => setEditingContent(entity)}
-              actions={isVideo ? [{ key: "manage-content", label: "Manage content",
+              actions={isVideo ? [{ key: "open-director", label: "Open in Director",
                 onClick: () => openDirector(Number(entity.id)) }] : undefined}
               details={descriptionParts.links.length || transcript ? <>
                 {descriptionParts.links.length > 0 && <ul aria-label="Source links from description">
@@ -3007,7 +3007,7 @@ function workspaceView() {
 
 function DirectorContentEditor({ contentId, suggestions, onClose, onChanged }: {
   contentId: number;
-  suggestions: ContentSuggestions;
+  suggestions?: ContentSuggestions;
   onClose: () => void;
   onChanged: (content: Entity | null) => void | Promise<void>;
 }) {
@@ -3038,7 +3038,9 @@ function DirectorScreen({ contentId, startMs, endMs, sourceId }: { contentId?: s
   const library = useApi<{ content: Entity[] }>(contentId ? null : "/api/content-items?limit=1000");
   const content = data?.content;
   const [showClipTools, setShowClipTools] = useState(false);
-  const [editingSuggestions, setEditingSuggestions] = useState<ContentSuggestions | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [suggestions, setSuggestions] = useState<ContentSuggestions>();
+  const editButton = useRef<HTMLButtonElement>(null);
   const original = content?.original;
   const description = directorDescription(content?.description ?? "");
   const parentSource = content && <DirectorParentSource content={content} onSaved={(updated) => setData({ content: updated })}
@@ -3048,8 +3050,13 @@ function DirectorScreen({ contentId, startMs, endMs, sourceId }: { contentId?: s
   const currentError = contentId ? error : library.error;
   return <>
     <PageHeading eyebrow={content ? "Content Library: Agent Director" : "Content Library"}
-      title={content ? `${content.groupName} · ${sequencedTitle(content.title, content.sequence)}` : "Agent Director"}
-      actions={<a className="button button--quiet" href="#content">Back to Content Library</a>} />
+      title={content ? `${content.groupName} · ${sequencedTitle(content.title, content.sequence)}` : "Agent Director"} />
+    <div className="director-content-actions">
+      {content && <button ref={editButton} type="button" className="button" onClick={() => setEditing(true)}>
+        Edit title &amp; description
+      </button>}
+      <a className="button button--quiet" href="#content">Back to Library</a>
+    </div>
     {(contentId ? loading : library.loading) && <Loading />}
     {currentError != null && <ErrorState error={currentError} retry={contentId ? reload : library.reload} />}
     {content && sourceId != null && sourceId !== content.primaryFileId &&
@@ -3072,11 +3079,14 @@ function DirectorScreen({ contentId, startMs, endMs, sourceId }: { contentId?: s
       {content?.compactClip && !showClipTools && <button type="button" className="button button--quiet" onClick={() => setShowClipTools(true)}>Open clip editing tools</button>}
     </section>}
     {content && (!content.compactClip || showClipTools) && <CodingSessionEditor key={content.id} content={content} parentSource={parentSource}
-      onEditContent={setEditingSuggestions}
+      onSuggestions={setSuggestions}
       initialPositionMs={sourceId === content.primaryFileId ? startMs : undefined}
       initialEndMs={sourceId === content.primaryFileId ? endMs : undefined} />}
-    {content && editingSuggestions && <DirectorContentEditor contentId={content.id} suggestions={editingSuggestions}
-      onClose={() => setEditingSuggestions(null)}
+    {content && editing && <DirectorContentEditor contentId={content.id} suggestions={suggestions}
+      onClose={() => {
+        setEditing(false);
+        editButton.current?.focus({ preventScroll: true });
+      }}
       onChanged={(updated) => {
         if (updated?.medium === "video") return reload();
         location.hash = "content";

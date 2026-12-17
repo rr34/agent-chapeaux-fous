@@ -500,6 +500,14 @@ button.editable-object-content:focus-visible, button.todo-item-content:focus-vis
 .object-editor form > label, .object-editor-grid label { display: grid; gap: 6px; color: var(--muted); font-size: 12px; font-weight: 700; }
 .object-editor-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
 .object-editor-heading h2 { margin: 3px 0 0; font: 600 28px/1.05 "Newsreader", Georgia, serif; }
+.content-editor-fields { display: grid; gap: 14px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.content-editor-fields > label, .content-editor-copy-field > label { display: grid; gap: 6px; min-width: 0; color: var(--muted); font-size: 12px; font-weight: 700; }
+.content-editor-copy-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px; }
+.content-editor-copy-action { display: grid; justify-items: end; gap: 4px; padding-top: 19px; max-width: 9rem; }
+.content-editor-copy-action span { font-size: 12px; text-align: right; }
+.content-editor-footer { position: sticky; bottom: 0; padding: 8px 0 2px; border-top: 1px solid var(--line); background: var(--paper); }
+.content-editor-footer > p { margin: 0 0 6px; font-size: 12px; }
+.content-editor-footer .object-editor-actions { flex-wrap: wrap; padding-top: 0; border-top: 0; }
 .saved-prompts { display: grid; gap: 14px; }
 .saved-prompt-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .saved-prompt-actions input[type="search"] { flex: 1 1 12rem; min-width: 0; }
@@ -524,7 +532,10 @@ button.editable-object-content:focus-visible, button.todo-item-content:focus-vis
 .content-editor-suggestion { display: grid; gap: 8px; min-width: 0; }
 .content-editor-suggestion p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .object-editor-actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
-.app-shell--director > .workspace { max-width: none; }
+.app-shell--director > .workspace { max-width: none; overflow: clip; }
+.director-content-actions { position: sticky; z-index: 4; top: var(--director-sidebar-height, 0px); display: flex; justify-content: flex-end; gap: 6px; padding: 4px 0; margin: -12px 0 12px; border-bottom: 1px solid var(--line); background: var(--page); }
+.director-content-actions .button { min-height: 30px; padding: 4px 8px; font-size: 12px; }
+#director-storytelling { scroll-margin-top: calc(var(--director-sidebar-height, 0px) + 44px); }
 .coding-session-list ul { display: grid; gap: 10px; padding-left: 22px; }
 .coding-session-fields, .coding-session-fields fieldset { display: grid; gap: 14px; }
 .coding-session-fields { padding-top: 14px; }
@@ -881,6 +892,8 @@ button.editable-object-content:focus-visible, button.todo-item-content:focus-vis
 
 @media (max-width: 980px) {
   .app-shell { grid-template-columns: 1fr; }
+  .app-shell--director { --director-sidebar-height: 52px; }
+  .app-shell--director > .sidebar { height: var(--director-sidebar-height); }
   .sidebar { position: sticky; height: auto; padding: 10px 14px; flex-direction: row; align-items: center; overflow: hidden; }
   .brand { margin: 0 14px 0 0; font-size: 0; }
   .brand img { width: 32px; height: 32px; }
