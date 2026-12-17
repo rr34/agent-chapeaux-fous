@@ -19,7 +19,8 @@ test("section filters require every query term while allowing terms in any field
 
 test("React sections share one consistent filter control", () => {
   assert.match(filterComponentSource, /placeholder="Type words in any order…"/);
-  assert.match(filterComponentSource, /<form className="section-filter surface"/);
+  assert.match(filterComponentSource, /<div className="section-filter surface">\s+<form className="section-filter-form"/);
+  assert.match(filterComponentSource, /<\/form>\s+\{footer && <div className="section-filter-footer">\{footer\}<\/div>\}\s+<\/div>/);
   assert.match(filterComponentSource, /onSubmit=\{\(event\) => \{ event\.preventDefault\(\); onSearch\(\); \}\}/);
   assert.match(filterComponentSource, /\{searching \? "Searching…" : "Search"\}[\s\S]*<\/button>/);
   for (const screen of ["AgentScreen", "GlobalSearchScreen", "CalendarScreen", "TodoScreen", "ContactsScreen", "LibraryScreen", "FilesScreen", "GenericScreen", "HatsScreen", "JournalScreen", "UsageScreen"]) {

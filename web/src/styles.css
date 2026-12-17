@@ -76,24 +76,29 @@ a { color: inherit; }
 .heading-group-button:hover { border-color: var(--olive-dark); background: var(--olive-soft); }
 .heading-group-button.is-active { color: white; border-color: var(--olive-dark); background: var(--olive-dark); }
 .heading-group-button:disabled { opacity: .5; cursor: wait; }
-.section-filter { display: flex; align-items: end; gap: 16px; margin: -12px 0 24px; padding: 14px 16px; }
+.section-filter { margin: -12px 0 24px; padding: 14px 16px; }
+.section-filter-form { display: flex; align-items: end; gap: 16px; }
 .section-filter-field { display: grid; flex: 1; gap: 6px; max-width: 680px; color: var(--muted); font-size: 12px; font-weight: 700; }
 .section-filter-search { flex: 0 0 auto; }
 .section-filter-controls { display: flex; align-items: end; gap: 12px; }
 .section-filter-count { margin-left: auto; padding-bottom: 10px; color: var(--muted); font-size: 12px; font-weight: 700; white-space: nowrap; }
-.section-filter:has(.library-filter-controls) {
+.section-filter-form:has(.library-filter-controls) {
   display: grid;
   grid-template-areas: "query search count" "controls controls controls";
   grid-template-columns: minmax(0, 1fr) auto auto;
 }
-.section-filter:has(.library-filter-controls) > .section-filter-field { grid-area: query; max-width: none; min-width: 0; }
-.section-filter:has(.library-filter-controls) > .section-filter-search { grid-area: search; }
-.section-filter:has(.library-filter-controls) > .section-filter-count { grid-area: count; }
-.section-filter:has(.library-filter-controls) > .section-filter-controls { grid-area: controls; }
+.section-filter-form:has(.library-filter-controls) > .section-filter-field { grid-area: query; max-width: none; min-width: 0; }
+.section-filter-form:has(.library-filter-controls) > .section-filter-search { grid-area: search; }
+.section-filter-form:has(.library-filter-controls) > .section-filter-count { grid-area: count; }
+.section-filter-form:has(.library-filter-controls) > .section-filter-controls { grid-area: controls; }
+.section-filter-footer { margin-top: 12px; }
 .library-filter-controls, .library-tag-actions { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; }
 .library-filter-controls .section-filter-field { flex: 1 1 10rem; min-width: 0; max-width: 15rem; }
 .library-filter-controls select { width: 100%; }
-.library-length-cutoffs { margin: -12px 0 16px; }
+.library-length-cutoffs summary { width: fit-content; cursor: pointer; }
+.library-length-cutoffs form { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-top: 8px; }
+.library-length-cutoffs label { flex: 1 1 9rem; min-width: 0; max-width: 12rem; }
+.library-length-cutoffs .inline-error { flex-basis: 100%; margin: 0; }
 
 .button { min-height: 40px; border: 1px solid var(--olive-dark); border-radius: 9px; padding: 9px 14px; background: var(--olive-dark); color: white; font-weight: 600; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: 7px; }
 .button:hover { background: var(--theme-button-hover); }
@@ -974,12 +979,13 @@ button.editable-object-content:focus-visible, button.todo-item-content:focus-vis
   .todo-group-card .first-class-object-details, .library-group-card .first-class-object-details, .journal-group-card .first-class-object-details, .physical-item-group-card .first-class-object-details { grid-column: 1 / -1; }
   .group-heading-title { flex-wrap: wrap; }
   .todo-group-meta { width: 100%; justify-content: space-between; }
-  .section-filter { align-items: stretch; flex-direction: column; margin-top: -8px; }
+  .section-filter { margin-top: -8px; }
+  .section-filter-form { align-items: stretch; flex-direction: column; }
   .section-filter-field { width: 100%; max-width: none; }
   .section-filter-search { width: 100%; }
   .section-filter-controls { align-items: stretch; flex-direction: column; width: 100%; }
   .section-filter-count { margin-left: 0; padding-bottom: 0; }
-  .section-filter:has(.library-filter-controls) {
+  .section-filter-form:has(.library-filter-controls) {
     grid-template-areas: "query" "search" "controls" "count";
     grid-template-columns: minmax(0, 1fr);
   }

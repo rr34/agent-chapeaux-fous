@@ -2482,18 +2482,18 @@ function LibraryScreen({ selectedTag, openDirector }: { selectedTag: string; ope
           <button className="button button--quiet" type="button" disabled={!tagOptions.length}
             onClick={() => setTagEditor("edit")}>Edit tag</button>
         </div>
-      </div>} />
+      </div>}
+      footer={<details className="library-length-cutoffs">
+        <summary>Adjust length cutoffs</summary>
+        <form onSubmit={applyLengthLimits}>
+          <label className="section-filter-field">Medium starts at<input required type="text" value={mediumStarts} onChange={(event) => setMediumStarts(event.target.value)} /></label>
+          <label className="section-filter-field">Long starts at<input required type="text" value={longStarts} onChange={(event) => setLongStarts(event.target.value)} /></label>
+          <button className="button button--quiet" type="submit">Apply cutoffs</button>
+          {lengthError && <p className="inline-error" role="alert">{lengthError}</p>}
+        </form>
+      </details>} />
     {tagEditor && <LibraryTagEditor mode={tagEditor} tags={tagOptions} selectedTag={selectedTag}
       onTagsChanged={async () => { await Promise.all([reloadTags(), reload()]); }} onClose={() => setTagEditor(null)} />}
-    <details className="library-length-cutoffs">
-      <summary>Adjust length cutoffs</summary>
-      <form className="director-actions" onSubmit={applyLengthLimits}>
-        <label>Medium starts at<input required type="text" value={mediumStarts} onChange={(event) => setMediumStarts(event.target.value)} /></label>
-        <label>Long starts at<input required type="text" value={longStarts} onChange={(event) => setLongStarts(event.target.value)} /></label>
-        <button className="button button--quiet" type="submit">Apply cutoffs</button>
-        {lengthError && <p className="inline-error" role="alert">{lengthError}</p>}
-      </form>
-    </details>
     {(loading || groupsLoading) && <Loading />}
     {error && <ErrorState error={error} retry={reloadLibrary} />}
     {groupError && <ErrorState error={groupError} retry={reloadLibrary} />}
