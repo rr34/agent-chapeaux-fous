@@ -384,10 +384,14 @@ export class DirectorTracks {
       WHERE ${inContent} AND track.track_kind = 'keyboard' AND (? IS NULL OR track.track_id = ?)
       ORDER BY track.track_id
     `).all(contentId, contentId, keyboardTrackId, keyboardTrackId);
-    return rows.flatMap((row) => (JSON.parse(row.windows_json ?? "null") ?? []).map((window) => ({
-      keyboardTrackId: Number(row.track_id), label: row.label, window,
-      windowKey: createHash("sha256").update(JSON.stringify([window.app, window.title])).digest("hex"),
-    })));
+    return rows.flatMap((row) => {
+      // mysql2 can decode JSON expressions before returning the row.
+      const windows = typeof row.windows_json === "string" ? JSON.parse(row.windows_json) : row.windows_json;
+      return (windows ?? []).map((window) => ({
+        keyboardTrackId: Number(row.track_id), label: row.label, window,
+        windowKey: createHash("sha256").update(JSON.stringify([window.app, window.title])).digest("hex"),
+      }));
+    });
   }
 
   transcriptFocus(contentId, kind, option) {

@@ -88,6 +88,7 @@ test("all Director text source types accept imports above the former 4 MiB limit
 
 test("transcripts save a window from their keyboard capture and preserve it across text edits", () => {
   const window = { app: "browser.exe", title: "Project chat" };
+  let windowsJson = [window];
   let saved;
   const database = {
     exec() {},
@@ -97,7 +98,7 @@ test("transcripts save a window from their keyboard capture and preserve it acro
           assert.match(sql, /track_kind = 'keyboard'/u);
           assert.equal(linkedContentId, contentId);
           return contentId === 11 && (keyboardId == null || keyboardId === 17)
-            ? [{ track_id: 17, label: "Recording capture", windows_json: JSON.stringify([window]) }] : [];
+            ? [{ track_id: 17, label: "Recording capture", windows_json: windowsJson }] : [];
         },
         get(...values) {
           if (sql.includes("FROM content_items")) return { content_id: 11 };
@@ -110,7 +111,13 @@ test("transcripts save a window from their keyboard capture and preserve it acro
     },
   };
   const tracks = new DirectorTracks({ store: { requireReady: () => database }, ledger: { append() {} } });
-  const [{ keyboardTrackId, windowKey }] = tracks.transcriptWindows(11);
+  const options = tracks.transcriptWindows(11);
+  windowsJson = JSON.stringify([window]);
+  assert.deepEqual(tracks.transcriptWindows(11), options);
+  windowsJson = null;
+  assert.deepEqual(tracks.transcriptWindows(11), []);
+  windowsJson = [window];
+  const [{ keyboardTrackId, windowKey }] = options;
   const windowOption = { keyboardTrackId, windowKey };
   const focus = { keyboardTrackId, window };
   assert.throws(() => tracks.importText(12, { kind: "chat", text: "Hello", windowOption }), { statusCode: 409 });
