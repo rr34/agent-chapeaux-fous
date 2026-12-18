@@ -447,7 +447,25 @@ test("speech anchors exclude words outside the selected window and inside keyboa
     [{ text: "Check", recordingMs: 1400 }, { text: "progress", recordingMs: 4100 }]);
 });
 
-test("an untimed terminal transcript matches command submissions in its selected window", async () => {
+test("a captured window group follows title changes and can filter by a shared title portion", () => {
+  const group = { app: "WindowsTerminal", title: "user@local: ~/code/time-v3", handle: 10, processId: 20 };
+  const alternate = { ...group, title: "user@local: ~/code/time-v3/awim" };
+  const events = [
+    { type: "window_initial", elapsedUs: 0, data: group },
+    { type: "window_title_change", elapsedUs: 1000, data: alternate },
+    { type: "window_title_change", elapsedUs: 2000, data: { ...alternate, title: "user@local: ~" } },
+    { type: "window_focus_change", elapsedUs: 3000, data: { ...group, handle: 11 } },
+    { type: "window_focus_change", elapsedUs: 4000, data: { ...group, processId: 21 } },
+    { type: "window_focus_change", elapsedUs: 5000, data: group },
+    { type: "session_end", elapsedUs: 6000 },
+  ];
+  const clock = { at: (us) => us };
+  assert.deepEqual(transcriptFocusIntervals(events, null, clock, group), [{ startMs: 0, endMs: 3 }, { startMs: 5, endMs: 6 }]);
+  assert.deepEqual(transcriptFocusIntervals(events, null, clock, { ...group, titleContains: "TIME-V3" }),
+    [{ startMs: 0, endMs: 2 }, { startMs: 5, endMs: 6 }]);
+});
+
+test("an untimed terminal transcript matches command submissions in its selected window or group", async () => {
   const selected = { app: "terminal.exe", title: "Remote shell" };
   const tracks = [
     { id: 1, revision: 1, kind: "keyboard", data: { textEntries: [
@@ -457,16 +475,27 @@ test("an untimed terminal transcript matches command submissions in its selected
     { id: 2, revision: 1, kind: "terminal", label: "Server log", data: { focus: { keyboardTrackId: 1, window: selected } },
       originalText: "$ git status\nWorking tree clean." },
   ];
-  const packet = await recordedStoryPacket({ id: 1, primaryFileId: 5 }, {
+  const group = { ...selected, title: "Shell", handle: 10, processId: 100, titleContains: "remote" };
+  const keyboardEvents = [
+    { type: "window_initial", elapsedUs: 0, data: { ...group, title: selected.title } },
+    { type: "window_focus_change", elapsedUs: 9000, data: { ...group, title: selected.title, handle: 11 } },
+    { type: "session_end", elapsedUs: 16000 },
+  ];
+  const services = {
     organizer: { directorFiles: () => [], getDirectorPlan: () => ({ plan: { studio: { keyboard: {
       trackId: 1, recordingFileId: 5, first: { sourceUs: 0, keyboardUs: 0 },
     } } } }) },
-    tracks: { recordingStoryTracks: () => tracks, read: (_, id) => tracks.find((track) => track.id === id), keyboardWorkingEvents: async () => [] },
+    tracks: { recordingStoryTracks: () => tracks, read: (_, id) => tracks.find((track) => track.id === id),
+      keyboardWorkingEvents: async () => keyboardEvents },
     entries: (kind) => cast[kind],
-  });
-  assert.deepEqual(packet.events.map(({ kind, source }) => [kind, source.ms]), [
-    ["typing", 1], ["terminal", null], ["typing", 10],
-  ]);
+  };
+  for (const window of [selected, group]) {
+    tracks[1].data.focus.window = window;
+    const packet = await recordedStoryPacket({ id: 1, primaryFileId: 5 }, services);
+    assert.deepEqual(packet.events.map(({ kind, source }) => [kind, source.ms]), [
+      ["typing", 1], ["terminal", null], ["typing", 10],
+    ]);
+  }
 });
 
 test("verbose drafts export one script without message, line-count or runtime truncation", () => {

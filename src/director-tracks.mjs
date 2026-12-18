@@ -6,6 +6,7 @@ import { applyKeyboardTextEdits, keyboardEntryEdit, keyboardWindowEvents, recons
 import { joinSpeechText, speechOriginalWords, speechSegmentText, speechWorkingWord } from "./director-speech.mjs";
 import { removeDirectorTrackReferences } from "./director-plan.mjs";
 import { readDirectorYouTubeChat } from "./director-youtube-chat.mjs";
+import { capturedWindowGroups, matchesTranscriptWindow, transcriptWindowIdentity } from "./director-transcript-focus.mjs";
 
 export const maxDirectorTextBytes = 12 * 1024 ** 2;
 const maxTrackBytes = 8 * 1024 ** 2;
@@ -76,7 +77,7 @@ function keyboardCapture(events, { derive = false, edited = false, privacy, timi
   return {
     version: 1, timebase: "keyboard_elapsed_us", startUs, endUs, lastUs, eventCount,
     ...(reconstructed && { ...reconstructed, textEntries: applyKeyboardTextEdits(reconstructed.textEntries, keyboardTextEdits),
-      activityRanges, windows: keyboardWindowOptions(events) }),
+      activityRanges, windows: keyboardWindowOptions(events), windowGroups: capturedWindowGroups(events) }),
     ...(keyboardTextEdits?.length && { keyboardTextEdits }),
     ...(privacy && { privacy }),
     ...(timingRevision != null && { timingRevision }),
@@ -377,36 +378,55 @@ export class DirectorTracks {
     }
   }
 
-  transcriptWindows(contentId, keyboardTrackId = null) {
+  async transcriptWindows(contentId, keyboardTrackId = null, { includeExact = false } = {}) {
     const rows = this.database.prepare(`
-      SELECT track_id, label, JSON_EXTRACT(track_json, '$.windows') AS windows_json
+      SELECT track_id, label, JSON_EXTRACT(track_json, '$.windows') AS windows_json,
+        JSON_EXTRACT(track_json, '$.windowGroups') AS groups_json
       FROM content_metadata_tracks AS track
       WHERE ${inContent} AND track.track_kind = 'keyboard' AND (? IS NULL OR track.track_id = ?)
       ORDER BY track.track_id
     `).all(contentId, contentId, keyboardTrackId, keyboardTrackId);
-    return rows.flatMap((row) => {
+    const options = [];
+    for (const row of rows) {
       // mysql2 can decode JSON expressions before returning the row.
       const windows = typeof row.windows_json === "string" ? JSON.parse(row.windows_json) : row.windows_json;
-      return (windows ?? []).map((window) => ({
-        keyboardTrackId: Number(row.track_id), label: row.label, window,
-        windowKey: createHash("sha256").update(JSON.stringify([window.app, window.title])).digest("hex"),
-      }));
-    });
+      let groups = typeof row.groups_json === "string" ? JSON.parse(row.groups_json) : row.groups_json;
+      const keyboardTrackId = Number(row.track_id);
+      if (groups == null) {
+        const track = this.read(contentId, keyboardTrackId);
+        groups = capturedWindowGroups(await this.keyboardWorkingEvents(track));
+      }
+      const available = new Map();
+      for (const { window, titles } of [...(includeExact ? (windows ?? []).map((window) => ({ window })) : []), ...groups]) {
+        const windowKey = createHash("sha256").update(JSON.stringify(transcriptWindowIdentity(window))).digest("hex");
+        available.set(windowKey, { keyboardTrackId, label: row.label, window, windowKey, ...(titles && { titles }) });
+      }
+      options.push(...available.values());
+    }
+    return options;
   }
 
-  transcriptFocus(contentId, kind, option) {
+  async transcriptFocus(contentId, kind, option) {
     if (option == null) return null;
     const { keyboardTrackId, windowKey } = option;
+    const titleContains = option.titleContains ?? "";
     if (!transcriptKind(kind) || !Number.isSafeInteger(keyboardTrackId) || keyboardTrackId < 1
-      || typeof windowKey !== "string" || !/^[0-9a-f]{64}$/u.test(windowKey)) {
+      || typeof windowKey !== "string" || !/^[0-9a-f]{64}$/u.test(windowKey)
+      || typeof titleContains !== "string" || titleContains.length > 1024 || !titleContains.isWellFormed()) {
       throw invalid("Choose a captured window for this transcript.");
     }
-    const match = this.transcriptWindows(contentId, keyboardTrackId).find((entry) => entry.windowKey === windowKey);
+    const options = await this.transcriptWindows(contentId, keyboardTrackId, { includeExact: true });
+    const match = options.find((entry) => entry.windowKey === windowKey);
     if (!match) throw invalid("This captured window is no longer available.", 409);
-    return { keyboardTrackId, window: match.window };
+    const filter = titleContains.trim();
+    const window = { ...match.window, ...(filter && { titleContains: filter }) };
+    if (filter && (window.handle == null || !match.titles.some((title) => matchesTranscriptWindow({ ...window, title }, window)))) {
+      throw invalid("Enter title text that matches a recorded title in this window group.");
+    }
+    return { keyboardTrackId, window };
   }
 
-  importText(contentId, { kind, filename = null, label, text, windowOption = null }) {
+  async importText(contentId, { kind, filename = null, label, text, windowOption = null }) {
     const defaultLabel = textKinds.get(kind);
     if (!defaultLabel) throw invalid("Choose a supported source type.");
     if (filename != null && (typeof filename !== "string" || filename.length > 255
@@ -417,7 +437,7 @@ export class DirectorTracks {
     const name = typeof label === "string" && label.trim() ? label.trim() : filename ?? defaultLabel;
     if (name.length > 255) throw invalid("The track label is too long.");
     const data = textTrack(kind, original, filename);
-    const focus = this.transcriptFocus(contentId, kind, windowOption);
+    const focus = await this.transcriptFocus(contentId, kind, windowOption);
     if (focus) data.focus = focus;
     const key = createHash("sha256").update(JSON.stringify([contentId, kind, filename, name, original])).digest("hex");
     const database = this.database;
@@ -646,11 +666,11 @@ export class DirectorTracks {
     return this.saveCorrection(contentId, trackId, input.revision, data, search, "corrected", "Metadata track corrected");
   }
 
-  setTranscriptWindow(contentId, trackId, { revision, windowOption }) {
+  async setTranscriptWindow(contentId, trackId, { revision, windowOption }) {
     const track = this.read(contentId, trackId);
     if (!transcriptKind(track.kind)) throw invalid("Choose a chat or terminal transcript.");
     if (track.revision !== revision) throw invalid("The track changed. Reopen it before saving.", 409);
-    const focus = this.transcriptFocus(contentId, track.kind, windowOption);
+    const focus = await this.transcriptFocus(contentId, track.kind, windowOption);
     const data = { ...track.data };
     if (focus) data.focus = focus;
     else delete data.focus;

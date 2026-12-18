@@ -1779,12 +1779,15 @@ references. Without an unambiguous alignment, chat and terminal transcripts
 use related backbone entries for placement, and their recording timestamps
 stay blank. The script timestamps describe playback order and duration.
 
-For an untimed transcript, choose the **Captured window** during upload
-or in **Review track**. Director prefers matching text submitted with
-Enter in that window and matches Whisper wording within the aligned
-window's focus intervals. Keyboard privacy exclusions apply to those
-intervals. Matching text and explicit markers place nearby entries in
-transcript order. Inferred replies retain blank recording timestamps.
+For an untimed transcript, choose the **Captured window group** during
+upload or in **Review track**. Director groups a window's changing titles
+by its process and window handle within the capture. Use **Title contains**
+to restrict a group to titles containing a site, project, or path. The
+picker previews matching recorded titles. Director prefers matching text
+submitted with Enter in the selected window and matches Whisper wording
+within its aligned focus intervals. Keyboard privacy exclusions apply to
+those intervals. Matching text and explicit markers place nearby entries
+in transcript order. Inferred replies retain blank recording timestamps.
 
 The export preserves long messages and a continuous story timeline.
 Open **Editing prompt** and select **Copy editing prompt** to copy the
@@ -1946,10 +1949,11 @@ Audio transcripts expand under their audio files. **Text metadata** lists
 **Keyboard capture**, **Chat transcripts**, **Terminal transcripts**, and
 **Plain text** in that order. Chat and terminal lanes have their own upload
 controls, accept files or pasted text, and show imported tracks by title.
-An optional captured window stores the keyboard track ID and captured
-app and title in the transcript's `track_json`. Editing transcript text
-preserves this selection. Existing transcripts can select a window in
-**Review track**.
+The transcript's `track_json.focus` stores the keyboard track ID and
+selected window. Group selections include the app, process ID, window
+handle, display title, and optional case-insensitive title substring.
+Existing app-and-title selections continue to match exactly. Editing
+transcript text preserves either selection.
 Select a track's title or pencil in the timeline to rename it. Renaming
 preserves the source text and timing.
 

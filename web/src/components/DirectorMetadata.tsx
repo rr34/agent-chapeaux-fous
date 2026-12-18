@@ -1,5 +1,5 @@
 import { formatDirectorTime, normalizeDirectorTime, parseDirectorTime } from "../director-time";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { api, ApiError } from "../api";
 import { useApi } from "../hooks";
 import { speechWordText, type SpeechSegment as TimedSpeechSegment } from "../director-speech-time";
@@ -19,9 +19,10 @@ export type DirectorTrack = {
 };
 export type DirectorTrackList = { tracks: DirectorTrack[]; hasMore: boolean };
 type KeyboardWindow = { app: string | null; title: string | null };
-type WindowReference = { keyboardTrackId: number; windowKey: string };
-type CapturedWindow = WindowReference & { label: string; window: KeyboardWindow };
-type TranscriptFocus = { keyboardTrackId: number; window: KeyboardWindow };
+type TranscriptWindow = KeyboardWindow & { handle?: number; processId?: number; titleContains?: string };
+type WindowReference = { keyboardTrackId: number; windowKey: string; titleContains?: string };
+type CapturedWindow = WindowReference & { label: string; window: TranscriptWindow; titles?: (string | null)[] };
+type TranscriptFocus = { keyboardTrackId: number; window: TranscriptWindow };
 type PrivacyRange = { startUs: number; endUs: number };
 type KeyboardPrivacy = { excludeMessaging: boolean; windows: KeyboardWindow[]; ranges: PrivacyRange[] };
 const emptyPrivacy: KeyboardPrivacy = { excludeMessaging: false, windows: [], ranges: [] };
@@ -121,22 +122,61 @@ export function DirectorTrackTitle({ endpoint, track, onRenamed, onConflict }: {
 }
 
 const windowOptionId = ({ keyboardTrackId, windowKey }: WindowReference) => `${keyboardTrackId}:${windowKey}`;
+const transcriptWindowKey = ({ app, title, processId, handle }: TranscriptWindow) =>
+  handle == null ? windowKey({ app, title }) : JSON.stringify([app, processId, handle]);
+const filteredTitles = (option: CapturedWindow | undefined, filter: string) =>
+  (option?.titles ?? []).filter((title) => (title ?? "").toLowerCase().includes(filter.trim().toLowerCase()));
 
-function CapturedWindowSelect({ options, value, onChange, disabled, unavailable, status }: {
+function capturedWindowName({ window, titles }: CapturedWindow) {
+  const hosts = new Set(titles?.flatMap((title) => title?.match(/^[^@ :]+@([^ :]+):/u)?.slice(1) ?? []));
+  if (window.app === "WindowsTerminal" && hosts.size === 1) return `Windows Terminal · ${[...hosts][0]}`;
+  const project = window.app === "Code" && window.title?.match(/ - (.+) - Visual Studio Code$/u)?.[1];
+  return project ? `Visual Studio Code · ${project}` : windowName(window);
+}
+
+function CapturedWindowSelect({ options, value, onChange, filter, onFilter, disabled, unavailable, status }: {
   options: CapturedWindow[]; value: string; onChange: (value: string) => void;
-  disabled: boolean; unavailable?: string; status?: string;
+  filter: string; onFilter: (value: string) => void; disabled: boolean; unavailable?: string; status?: string;
 }) {
+  const titleListId = useId();
   const multipleCaptures = new Set(options.map(({ keyboardTrackId }) => keyboardTrackId)).size > 1;
-  return <label>Captured window (optional)
-    <select value={value} onChange={(event) => onChange(event.target.value)} disabled={disabled}>
-      <option value="">No window selected</option>
-      {unavailable && <option value="unavailable" disabled>{unavailable} (unavailable)</option>}
-      {options.map((option) => <option key={windowOptionId(option)} value={windowOptionId(option)}>
-        {windowName(option.window)}{multipleCaptures ? ` · ${option.label} (#${option.keyboardTrackId})` : ""}
-      </option>)}
-    </select>
-    {status && <small role="status">{status}</small>}
-  </label>;
+  const selected = options.find((option) => windowOptionId(option) === value);
+  const matching = filteredTitles(selected, filter);
+  const changing = options.filter((option) => (option.titles?.length ?? 0) > 1);
+  const other = options.filter((option) => (option.titles?.length ?? 0) <= 1);
+  const renderOption = (option: CapturedWindow) => <option key={windowOptionId(option)} value={windowOptionId(option)}>
+    {capturedWindowName(option)}{option.titles && option.titles.length > 1 ? ` · ${option.titles.length} titles` : ""}
+    {multipleCaptures ? ` · ${option.label} (#${option.keyboardTrackId})` : ""}
+  </option>;
+  const suggestions = new Set(selected?.titles?.flatMap((title) => {
+    if (!title) return [];
+    const prefix = title.split(" - ", 1)[0];
+    const path = title.match(/^[^@ :]+@[^ :]+: ((?:~?\/).*)$/u)?.[1];
+    if (path) return [path, title];
+    return prefix === title ? [title] : [prefix, title];
+  }));
+  return <div className="director-captured-window">
+    <label>Captured window group (optional)
+      <select value={value} onChange={(event) => onChange(event.target.value)} disabled={disabled}>
+        <option value="">No window selected</option>
+        {unavailable && <option value="unavailable" disabled>{unavailable}</option>}
+        {changing.length > 0 && <optgroup label="Windows with changing titles">{changing.map(renderOption)}</optgroup>}
+        {other.length > 0 && <optgroup label="Windows with one title">{other.map(renderOption)}</optgroup>}
+      </select>
+      {status && <small role="status">{status}</small>}
+    </label>
+    {selected?.window.handle != null && <>
+      <label>Title contains (optional)
+        <input value={filter} onChange={(event) => onFilter(event.target.value)} list={titleListId}
+          maxLength={1024} disabled={disabled} />
+      </label>
+      <datalist id={titleListId}>{[...suggestions].map((title) => <option key={title} value={title} />)}</datalist>
+      {matching.length > 0 ? <details>
+        <summary>{matching.length === 1 ? "1 matching title" : `${matching.length} matching titles`}</summary>
+        <ul>{matching.map((title, index) => <li key={index}>{title || "Untitled window"}</li>)}</ul>
+      </details> : <small role="status">No recorded titles match.</small>}
+    </>}
+  </div>;
 }
 
 function useCapturedWindows(endpoint: string | null) {
@@ -152,6 +192,7 @@ export function DirectorTextImport({ endpoint, onSaved, sourceKind: kind }: {
   const transcript = kind === "chat" || kind === "terminal";
   const { options, status } = useCapturedWindows(transcript ? endpoint : null);
   const [windowOption, setWindowOption] = useState("");
+  const [titleFilter, setTitleFilter] = useState("");
   const [filename, setFilename] = useState<File | null>(null);
   const [label, setLabel] = useState("");
   const [paste, setPaste] = useState("");
@@ -159,9 +200,11 @@ export function DirectorTextImport({ endpoint, onSaved, sourceKind: kind }: {
   const [failure, setFailure] = useState("");
   const [saved, setSaved] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
+  const selected = options.find((option) => windowOptionId(option) === windowOption);
+  const invalidWindow = Boolean(windowOption && (!selected || (titleFilter.trim() && !filteredTitles(selected, titleFilter).length)));
 
   async function save() {
-    if (busy) return;
+    if (busy || invalidWindow) return;
     if (!filename && !paste.trim()) {
       setFailure("Paste text or choose a text file to save this source.");
       return;
@@ -169,10 +212,10 @@ export function DirectorTextImport({ endpoint, onSaved, sourceKind: kind }: {
     const params = new URLSearchParams({ kind });
     if (filename) params.set("filename", filename.name);
     if (label.trim()) params.set("label", label.trim());
-    const selected = options.find((option) => windowOptionId(option) === windowOption);
     if (selected) {
       params.set("windowKey", selected.windowKey);
       params.set("keyboardTrackId", String(selected.keyboardTrackId));
+      if (titleFilter.trim()) params.set("titleContains", titleFilter.trim());
     }
     setBusy(true);
     setFailure("");
@@ -186,6 +229,7 @@ export function DirectorTextImport({ endpoint, onSaved, sourceKind: kind }: {
       setPaste("");
       setLabel("");
       setWindowOption("");
+      setTitleFilter("");
       setSaved(`Saved ${trackKinds[track.kind].toLowerCase()} “${track.label}” as track #${track.id}.`);
       void onSaved().catch((error) => setFailure(errorMessage(error)));
     } catch (error) { setFailure(errorMessage(error)); }
@@ -194,7 +238,7 @@ export function DirectorTextImport({ endpoint, onSaved, sourceKind: kind }: {
 
   return <form className="director-text-import" onSubmit={(event) => { event.preventDefault(); void save(); }}>
       <header>
-        <button type="submit" className="button" disabled={busy}>
+        <button type="submit" className="button" disabled={busy || invalidWindow}>
           {busy ? "Saving…" : `Save ${textSourceKinds[kind].toLowerCase()}`}
         </button>
       </header>
@@ -202,7 +246,8 @@ export function DirectorTextImport({ endpoint, onSaved, sourceKind: kind }: {
       {failure && <p className="inline-error" role="alert">{failure}</p>}
       <div className="object-editor-grid">
         <label>Name (optional)<input value={label} onChange={(event) => setLabel(event.target.value)} maxLength={255} disabled={busy} /></label>
-        {transcript && <CapturedWindowSelect options={options} value={windowOption} onChange={setWindowOption}
+        {transcript && <CapturedWindowSelect options={options} value={windowOption}
+          onChange={(value) => { setWindowOption(value); setTitleFilter(""); }} filter={titleFilter} onFilter={setTitleFilter}
           disabled={busy || !options.length} status={status} />}
         <label>{kind === "chat" ? "Import text or YouTube live chat (.live_chat.json)" : "Import text file"}
           <input ref={fileInput} type="file" accept=".txt,.log,.json,.jsonl,.ndjson"
@@ -328,16 +373,22 @@ function CapturedWindowReview({ endpoint, focus, busy, save }: {
 }) {
   const { options, status } = useCapturedWindows(endpoint);
   const [choice, setChoice] = useState<string | null>(null);
+  const currentFilter = focus?.window.titleContains ?? "";
+  const [titleFilter, setTitleFilter] = useState(currentFilter);
   const stored = focus && options.find((option) => option.keyboardTrackId === focus.keyboardTrackId
-    && windowKey(option.window) === windowKey(focus.window));
+    && transcriptWindowKey(option.window) === transcriptWindowKey(focus.window));
   const current = stored ? windowOptionId(stored) : focus ? "unavailable" : "";
   const selection = choice ?? current;
   const option = options.find((entry) => windowOptionId(entry) === selection);
   return <div className="director-actions">
-    <CapturedWindowSelect options={options} value={selection} onChange={setChoice} disabled={busy || (!options.length && !focus)}
-      unavailable={focus && !stored ? windowName(focus.window) : undefined} status={status} />
-    <button type="button" className="button button--quiet" disabled={busy || selection === current || (selection !== "" && !option)}
-      onClick={() => void save({ windowOption: option ? { keyboardTrackId: option.keyboardTrackId, windowKey: option.windowKey } : null })}>
+    <CapturedWindowSelect options={options} value={selection}
+      onChange={(value) => { setChoice(value); setTitleFilter(value === current ? currentFilter : ""); }}
+      filter={titleFilter} onFilter={setTitleFilter} disabled={busy || (!options.length && !focus)}
+      unavailable={focus && !stored ? `Saved: ${windowName(focus.window)}` : undefined} status={status} />
+    <button type="button" className="button button--quiet" disabled={busy || (selection === current && titleFilter.trim() === currentFilter)
+      || (selection !== "" && !option) || Boolean(titleFilter.trim() && !filteredTitles(option, titleFilter).length)}
+      onClick={() => void save({ windowOption: option
+        ? { keyboardTrackId: option.keyboardTrackId, windowKey: option.windowKey, titleContains: titleFilter.trim() } : null })}>
       Save captured window
     </button>
   </div>;

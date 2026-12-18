@@ -30,7 +30,7 @@ test("renaming a transcript preserves its content revision and rejects stale tit
   assert.deepEqual(writes, [5]);
 });
 
-test("terminal tracks preserve pasted text and imported log filenames", () => {
+test("terminal tracks preserve pasted text and imported log filenames", async () => {
   const inserts = [];
   const database = {
     exec() {},
@@ -46,22 +46,22 @@ test("terminal tracks preserve pasted text and imported log filenames", () => {
   };
   const tracks = new DirectorTracks({ store: { requireReady: () => database }, ledger: { append() {} } });
   const text = "$ pwd\r\n/home/nate\r\n";
-  const pasted = tracks.importText(11, { kind: "terminal", text });
+  const pasted = await tracks.importText(11, { kind: "terminal", text });
   assert.equal(pasted.label, "Terminal transcript");
   assert.equal(pasted.originalFilename, null);
-  const uploaded = tracks.importText(11, { kind: "terminal", filename: "terminal.log", text });
+  const uploaded = await tracks.importText(11, { kind: "terminal", filename: "terminal.log", text });
   assert.equal(uploaded.kind, "terminal");
   assert.equal(uploaded.originalFilename, "terminal.log");
   const replay = [0, 1200].map((videoOffsetTimeMsec) => JSON.stringify({
     replayChatItemAction: { videoOffsetTimeMsec: String(videoOffsetTimeMsec), actions: [] },
   })).join("\n");
-  const chat = tracks.importText(11, { kind: "chat", filename: "stream.live_chat.json", text: replay });
+  const chat = await tracks.importText(11, { kind: "chat", filename: "stream.live_chat.json", text: replay });
   assert.equal(chat.originalFilename, "stream.live_chat.json");
-  assert.throws(() => tracks.importText(11, { kind: "chat", filename: "bad.live_chat.json", text: "{}" }), /valid YouTube/u);
+  await assert.rejects(tracks.importText(11, { kind: "chat", filename: "bad.live_chat.json", text: "{}" }), /valid YouTube/u);
   assert.deepEqual(inserts.map((values) => values[4]), [text, text, replay]);
 });
 
-test("all Director text source types accept imports above the former 4 MiB limit", () => {
+test("all Director text source types accept imports above the former 4 MiB limit", async () => {
   const originalBytes = [];
   const database = {
     exec() {},
@@ -78,17 +78,19 @@ test("all Director text source types accept imports above the former 4 MiB limit
   const tracks = new DirectorTracks({ store: { requireReady: () => database }, ledger: { append() {} } });
   const text = "é".repeat(3 * 1024 ** 2);
   for (const kind of ["text", "chat", "terminal"]) {
-    assert.equal(tracks.importText(11, { kind, text }).kind, kind);
+    assert.equal((await tracks.importText(11, { kind, text })).kind, kind);
   }
   const capture = JSON.stringify({ type: "session_start", elapsedUs: 0, data: { note: text } });
-  assert.equal(tracks.importText(11, { kind: "keyboard", filename: "capture.jsonl", text: capture }).kind, "keyboard");
+  assert.equal((await tracks.importText(11, { kind: "keyboard", filename: "capture.jsonl", text: capture })).kind, "keyboard");
   assert.deepEqual(originalBytes, [6 * 1024 ** 2, 6 * 1024 ** 2, 6 * 1024 ** 2, Buffer.byteLength(capture)]);
-  assert.throws(() => tracks.importText(11, { kind: "text", text: "é".repeat(maxDirectorTextBytes / 2 + 1) }), { statusCode: 413 });
+  await assert.rejects(tracks.importText(11, { kind: "text", text: "é".repeat(maxDirectorTextBytes / 2 + 1) }), { statusCode: 413 });
 });
 
-test("transcripts save a window from their keyboard capture and preserve it across text edits", () => {
-  const window = { app: "browser.exe", title: "Project chat" };
-  let windowsJson = [window];
+test("transcripts save a window from their keyboard capture and preserve it across text edits", async () => {
+  const window = { app: "browser.exe", title: "Project chat", handle: 31, processId: 19 };
+  const titleContains = "PROJECT";
+  const group = { window, titles: [window.title, "Project settings", "New tab"] };
+  let groupsJson = [group];
   let saved;
   const database = {
     exec() {},
@@ -98,7 +100,7 @@ test("transcripts save a window from their keyboard capture and preserve it acro
           assert.match(sql, /track_kind = 'keyboard'/u);
           assert.equal(linkedContentId, contentId);
           return contentId === 11 && (keyboardId == null || keyboardId === 17)
-            ? [{ track_id: 17, label: "Recording capture", windows_json: windowsJson }] : [];
+            ? [{ track_id: 17, label: "Recording capture", groups_json: groupsJson, windows_json: [{ app: window.app, title: window.title }] }] : [];
         },
         get(...values) {
           if (sql.includes("FROM content_items")) return { content_id: 11 };
@@ -111,17 +113,27 @@ test("transcripts save a window from their keyboard capture and preserve it acro
     },
   };
   const tracks = new DirectorTracks({ store: { requireReady: () => database }, ledger: { append() {} } });
-  const options = tracks.transcriptWindows(11);
-  windowsJson = JSON.stringify([window]);
-  assert.deepEqual(tracks.transcriptWindows(11), options);
-  windowsJson = null;
-  assert.deepEqual(tracks.transcriptWindows(11), []);
-  windowsJson = [window];
+  const options = await tracks.transcriptWindows(11);
+  groupsJson = JSON.stringify([group]);
+  assert.deepEqual(await tracks.transcriptWindows(11), options);
+  groupsJson = [];
+  assert.deepEqual(await tracks.transcriptWindows(11), []);
+  groupsJson = null;
+  tracks.read = () => ({ originalText: group.titles.map((title, elapsedUs) => JSON.stringify({
+    elapsedUs, type: "window_title_change", data: { ...window, title },
+  })).join("\n"), data: {} });
+  assert.deepEqual(await tracks.transcriptWindows(11), options);
+  const [legacy] = (await tracks.transcriptWindows(11, 17, { includeExact: true })).filter(({ window }) => window.handle == null);
+  assert.deepEqual(await tracks.transcriptFocus(11, "chat", legacy),
+    { keyboardTrackId: 17, window: { app: window.app, title: window.title } });
+  groupsJson = [group];
   const [{ keyboardTrackId, windowKey }] = options;
-  const windowOption = { keyboardTrackId, windowKey };
-  const focus = { keyboardTrackId, window };
-  assert.throws(() => tracks.importText(12, { kind: "chat", text: "Hello", windowOption }), { statusCode: 409 });
-  tracks.importText(11, { kind: "chat", text: "Hello", windowOption });
+  const windowOption = { keyboardTrackId, windowKey, titleContains };
+  const focus = { keyboardTrackId, window: { ...window, titleContains } };
+  await assert.rejects(tracks.importText(11, { kind: "chat", text: "Hello",
+    windowOption: { ...windowOption, titleContains: "missing" } }), { statusCode: 400 });
+  await assert.rejects(tracks.importText(12, { kind: "chat", text: "Hello", windowOption }), { statusCode: 409 });
+  await tracks.importText(11, { kind: "chat", text: "Hello", windowOption });
   assert.deepEqual(saved.data.focus, focus);
   tracks.read = () => saved;
   tracks.saveCorrection = (_contentId, _id, revision, data) => {
@@ -129,9 +141,9 @@ test("transcripts save a window from their keyboard capture and preserve it acro
     return saved;
   };
   assert.deepEqual(tracks.edit(11, 1, { revision: 1, text: "Hello again" }).data.focus, focus);
-  assert.throws(() => tracks.setTranscriptWindow(11, 1, { revision: 1, windowOption: null }), { statusCode: 409 });
-  assert.equal(tracks.setTranscriptWindow(11, 1, { revision: 2, windowOption: null }).data.focus, undefined);
-  assert.deepEqual(tracks.setTranscriptWindow(11, 1, { revision: 3, windowOption }).data,
+  await assert.rejects(tracks.setTranscriptWindow(11, 1, { revision: 1, windowOption: null }), { statusCode: 409 });
+  assert.equal((await tracks.setTranscriptWindow(11, 1, { revision: 2, windowOption: null })).data.focus, undefined);
+  assert.deepEqual((await tracks.setTranscriptWindow(11, 1, { revision: 3, windowOption })).data,
     { version: 1, text: "Hello again", focus });
 });
 

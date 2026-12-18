@@ -2,9 +2,41 @@ import { filterKeyboardEvents } from "./director-keyboard-privacy.mjs";
 import { keyboardWindowEvents } from "./director-keyboard-text.mjs";
 import { speechOriginalWords, speechSegmentText, speechWorkingWord } from "./director-speech.mjs";
 
+const windowPart = (value) => typeof value === "string" ? value.slice(0, 1024).toWellFormed() : null;
+
+export function transcriptWindowIdentity({ app, title, handle, processId }) {
+  return handle == null ? [app, title] : [app, processId, handle];
+}
+
+export function capturedWindowGroups(events) {
+  const groups = new Map();
+  for (const { type, data } of events) {
+    if (!keyboardWindowEvents.has(type)) continue;
+    const app = windowPart(data?.app);
+    const title = windowPart(data?.title);
+    const { handle, processId } = data ?? {};
+    const identified = Number.isSafeInteger(handle) && handle > 0 && Number.isSafeInteger(processId) && processId > 0;
+    if (!app && !title) continue;
+    const window = { app, title, ...(identified && { handle, processId }) };
+    const key = JSON.stringify(transcriptWindowIdentity(window));
+    if (!groups.has(key) && groups.size < 200) groups.set(key, { window, titles: new Map() });
+    const group = groups.get(key);
+    if (group && (group.titles.has(title) || group.titles.size < 200)) {
+      group.titles.set(title, (group.titles.get(title) ?? 0) + 1);
+    }
+  }
+  return [...groups.values()].map(({ window, titles }) => {
+    const ordered = [...titles].sort((left, right) => right[1] - left[1]).map(([title]) => title);
+    return { window: { ...window, title: ordered.find(Boolean) ?? null }, titles: ordered };
+  });
+}
+
 export function matchesTranscriptWindow(window, selected) {
-  const part = (value) => typeof value === "string" ? value.slice(0, 1024).toWellFormed() : null;
-  return selected.app === part(window?.app) && selected.title === part(window?.title);
+  if (selected.app !== windowPart(window?.app)) return false;
+  const title = windowPart(window?.title);
+  if (selected.handle == null) return selected.title === title;
+  return selected.handle === window?.handle && selected.processId === window?.processId
+    && (!selected.titleContains || (title ?? "").toLowerCase().includes(selected.titleContains.toLowerCase()));
 }
 
 export function transcriptFocusIntervals(events, privacy, clock, window) {

@@ -588,6 +588,9 @@ button.editable-object-content:focus-visible, button.todo-item-content:focus-vis
 .director-prompt { display: grid; gap: 6px; min-width: 0; }
 .director-prompt textarea { width: 100%; resize: vertical; }
 .director-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.director-captured-window { display: grid; gap: 8px; min-width: 0; }
+.director-captured-window select { width: 100%; }
+.director-captured-window details ul { margin-block: 4px 0; padding-inline-start: 22px; }
 .director-color-field { display: grid; gap: 6px; justify-items: start; }
 .director-color-controls { display: flex; align-items: center; gap: 8px; }
 .director-color-controls input[type="color"] { width: 44px; height: 36px; padding: 3px; }

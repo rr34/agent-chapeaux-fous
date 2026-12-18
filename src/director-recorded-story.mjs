@@ -1,7 +1,7 @@
 import { escapeStoryMarkup, storyCaptionPresentation, storyMessagePresentation } from "../video/src/session-remotion/story-emphasis.mjs";
 import { alignTimedWordsToDisplay } from "../video/src/word-timing.mjs";
 import { directorTerminalPrompt, indexDirectorText, scoreDirectorText, splitDirectorTranscript } from "./director-cleanup.mjs";
-import { focusedSpeechAnchors, matchesTranscriptWindow, transcriptFocusIntervals } from "./director-transcript-focus.mjs";
+import { focusedSpeechAnchors, matchesTranscriptWindow, transcriptFocusIntervals, transcriptWindowIdentity } from "./director-transcript-focus.mjs";
 import { keyboardClock } from "./director-keyboard-clock.mjs";
 import { filterKeyboardEvents } from "./director-keyboard-privacy.mjs";
 import { applyKeyboardTextEdits, reconstructKeyboardText } from "./director-keyboard-text.mjs";
@@ -485,7 +485,8 @@ export async function recordedStoryPacket(content, story, { fromMs = 0, toMs = n
           continue;
         }
         if (Number.isSafeInteger(submittedMs) && entry.window) {
-          submittedPrompts.push({ text: entry.text.trim(), recordingMs: submittedMs, submitted: true, window: entry.window });
+          submittedPrompts.push({ text: entry.text.trim(), recordingMs: submittedMs, submitted: true, window: entry.window,
+            keyboardTrackId: id, startMs: clock.at(entry.startUs) / 1000, endMs: clock.at(entry.endUs) / 1000 });
         }
         const aligned = clock && Math.round(clock.at(entry.startUs) / 1000);
         const recordingMs = aligned != null && aligned >= 0 ? aligned : null;
@@ -532,12 +533,14 @@ export async function recordedStoryPacket(content, story, { fromMs = 0, toMs = n
     if (focusEligible(entry)) {
       if (focus.keyboardTrackId === keyboardSource?.track.id) {
         const { window } = focus;
-        const key = JSON.stringify([window.app, window.title]);
+        const key = JSON.stringify([transcriptWindowIdentity(window), window.titleContains]);
         if (!windows.has(key)) {
           const intervals = keyboardEvents
             ? transcriptFocusIntervals(keyboardEvents, keyboardSource.track.data.privacy, keyboardSource.clock, window) : [];
           const anchors = [
-            ...submittedPrompts.filter((prompt) => matchesTranscriptWindow(prompt.window, window)),
+            ...submittedPrompts.filter((prompt) => prompt.keyboardTrackId === focus.keyboardTrackId
+              && (window.handle == null ? matchesTranscriptWindow(prompt.window, window)
+                : intervals.some(({ startMs, endMs }) => startMs <= prompt.startMs && prompt.endMs <= endMs))),
             ...speechSources.flatMap(({ segments, offset }) => focusedSpeechAnchors(segments, offset, intervals)),
           ].filter(({ recordingMs }) => withinRecording(recordingMs));
           windows.set(key, anchors);
