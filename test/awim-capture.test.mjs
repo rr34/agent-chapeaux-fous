@@ -1,0 +1,55 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { awimRoute, callAwim, reviewAwimImage } from "../src/awim-capture.mjs";
+
+test("the AWIM proxy allows the capture contract and attaches the server identity and credential", async () => {
+  assert.equal(awimRoute("/shoots/winter/photos/13", "PATCH"), "write");
+  assert.equal(awimRoute("/shoots/winter/photos/13/finalize", "POST"), "finalize");
+  assert.equal(awimRoute("/shoots/../locations", "GET"), null);
+  assert.equal(awimRoute("/shoots/winter", "DELETE"), null);
+  const result = await callAwim({
+    path: "/shoots/winter/photos", method: "POST", owner: 42, token: "test-only",
+    body: { requestId: "same-on-retry", lastFrameId: "00385" },
+    fetchImpl: async (url, request) => {
+      assert.equal(url, "https://awim.timev3tech.com/v1/shoots/winter/photos");
+      assert.equal(request.headers["X-AWIM-Owner"], "42");
+      assert.equal(request.headers.Authorization, "Bearer test-only");
+      assert.equal(request.redirect, "error");
+      assert.deepEqual(JSON.parse(request.body), { requestId: "same-on-retry", lastFrameId: "00385" });
+      return Response.json({ photoId: 13 });
+    },
+  });
+  assert.deepEqual(result, { photoId: 13 });
+});
+
+test("AWIM review matches the owned stored filename and finalizes with the original bytes", async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "agent-awim-test-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const localFile = path.join(directory, "object-bytes");
+  const bytes = Buffer.from([0xff, 0xd8, 0xff]);
+  await writeFile(localFile, bytes);
+  const stored = { original_filename: "_NL16381-HDR.JPG", byte_size: bytes.length, media_kind: "image" };
+  const ledger = { file: (id) => id === 7 ? stored : null };
+  const fileStorage = { withFile: (file, use) => {
+    assert.equal(file, stored);
+    return use(localFile);
+  } };
+  const dependencies = { ledger, fileStorage };
+  await assert.rejects(reviewAwimImage({ ...dependencies, action: "match", input: { fileId: 9 } }), { statusCode: 404 });
+  await reviewAwimImage({ ...dependencies, action: "match", input: { fileId: 7, filename: "ignored.jpg" }, call: (body) => {
+    assert.deepEqual(body, { filename: "_NL16381-HDR.JPG" });
+  } });
+  await reviewAwimImage({ ...dependencies, action: "finalize", input: {
+    fileId: 7, confirmMatch: true, cameraCaptureUtc: "2026-12-18T21:04:12Z",
+  }, call: async (form) => {
+    const image = form.get("image");
+    assert.equal(image.name, "_NL16381-HDR.JPG");
+    assert.equal(image.type, "image/jpeg");
+    assert.deepEqual(Buffer.from(await image.arrayBuffer()), bytes);
+    assert.equal(form.get("confirm_match"), "true");
+    assert.equal(form.get("camera_capture_utc"), "2026-12-18T21:04:12Z");
+  } });
+});

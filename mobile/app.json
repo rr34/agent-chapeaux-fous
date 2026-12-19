@@ -11,7 +11,8 @@
       "supportsTablet": false,
       "bundleIdentifier": "com.timev3.technologyagent",
       "infoPlist": {
-        "NSMicrophoneUsageDescription": "Time V3 Technology Agent records voice requests that you explicitly submit to your agent."
+        "NSMicrophoneUsageDescription": "Time V3 Technology Agent records voice requests that you explicitly submit to your agent.",
+        "NSLocationWhenInUseUsageDescription": "AWIM records your position when you choose to attach phone GPS coordinates to a photo."
       }
     },
     "android": {
@@ -22,6 +23,8 @@
       },
       "permissions": [
         "android.permission.RECORD_AUDIO",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_FINE_LOCATION",
         "android.permission.READ_CONTACTS",
         "android.permission.READ_CALL_LOG",
         "android.permission.READ_SMS"
@@ -38,6 +41,7 @@
           "enableBackgroundPlayback": true
         }
       ],
+      ["expo-sensors", { "motionPermission": "AWIM measures camera direction and tilt when you use the phone as an angle finder." }],
       "expo-asset",
       "expo-status-bar"
     ]

@@ -601,6 +601,18 @@ separate file record and stored copy. Web and node uploads are normalized to
 mono 16 kHz Ogg/Opus and the server independently enforces the duration limit.
 
 
+### AWIM field capture and review
+
+The phone records one AWIM entry per exposure or HDR bracket. Its request ID
+and phone timestamp survive a retry. AWIM owns shoots, photo measurements,
+filename matching, and tag finalization. Agent derives the owner from the
+authenticated person and sends `AWIM_CAPTURE_TOKEN` and `X-AWIM-Owner` to the
+AWIM service from the backend. The browser uploads finished PNG and JPEG
+images to Agent's private R2 file storage using the original filename. Matching
+and finalization use the exact file owned by the signed-in person. The web
+reviewer confirms ambiguous matches before finalization. Public clock publishing
+is a separate workflow.
+
 ## Hats and the user manual
 
 Users may make one or more roles explicit with the convention:

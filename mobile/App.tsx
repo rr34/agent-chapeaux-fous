@@ -53,6 +53,7 @@ import {
 import { colors } from './src/theme';
 import type { AgentRequest, ConnectionSettings, Health } from './src/types';
 import { ContactsModal } from './src/ContactsModal';
+import { AwimModal } from './src/AwimModal';
 import { MusicPlayerModal } from './src/MusicPlayerModal';
 
 const voiceRecordingOptions = {
@@ -737,6 +738,7 @@ function AgentScreen() {
   const [showCorrespondenceSync, setShowCorrespondenceSync] = useState(false);
   const [showContacts, setShowContacts] = useState(false);
   const [showMusic, setShowMusic] = useState(false);
+  const [showAwim, setShowAwim] = useState(false);
   const list = useRef<FlatList<AgentRequest>>(null);
   const listPositioned = useRef(false);
   const listNearEnd = useRef(true);
@@ -915,6 +917,7 @@ function AgentScreen() {
         }}
       />
       <MessageDraftModal visible={showDraft} initialRecipient={draftRecipient} initialBody={draftBody} onClose={() => setShowDraft(false)} />
+      {settings && showAwim && <AwimModal key={settings.deviceCredential} settings={settings} onClose={() => setShowAwim(false)} />}
       {settings && <ContactsModal
         visible={showContacts}
         settings={settings}
@@ -948,6 +951,10 @@ function AgentScreen() {
           </View>
         </View>
         <View style={styles.headerActions}>
+          <Pressable accessibilityLabel="Open AWIM" disabled={!settings} onPress={() => setShowAwim(true)}
+            style={[styles.headerButton, !settings && styles.disabled]}>
+            <Text style={styles.headerButtonText}>AWIM</Text>
+          </Pressable>
           <Pressable
             accessibilityLabel="Open Agent contacts"
             disabled={!settings}

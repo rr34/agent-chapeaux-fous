@@ -1,0 +1,82 @@
+import { openAsBlob } from "node:fs";
+
+export const maximumAwimImageBytes = 100 * 1024 ** 2;
+
+const shootPath = /^\/shoots(?:\/[a-z0-9][a-z0-9-]{0,99})?$/u;
+const photoPath = /^\/shoots\/[a-z0-9][a-z0-9-]{0,99}\/photos(?:\/[1-9][0-9]*)?$/u;
+const reviewPath = /^\/shoots\/[a-z0-9][a-z0-9-]{0,99}\/(match|photos\/[1-9][0-9]*\/finalize)$/u;
+
+function inputError(message, statusCode) {
+  return Object.assign(new Error(message), { statusCode });
+}
+
+export function awimRoute(path, method) {
+  if (method === "GET" && (shootPath.test(path) || path === "/locations")) return "read";
+  if (method === "PUT" && shootPath.test(path) && path !== "/shoots") return "write";
+  if (method === "PATCH" && (shootPath.test(path) && path !== "/shoots"
+    || photoPath.test(path) && !path.endsWith("/photos"))) return "write";
+  if (method === "POST" && photoPath.test(path) && path.endsWith("/photos")) return "write";
+  if (method === "POST" && reviewPath.test(path)) return path.endsWith("/match") ? "match" : "finalize";
+  return null;
+}
+
+export async function callAwim({ path, method, owner, token, body, fetchImpl = fetch }) {
+  if (!token) throw inputError("AWIM capture is not configured on Agent.", 503);
+  const headers = { Authorization: `Bearer ${token}`, "X-AWIM-Owner": String(owner), Accept: "application/json" };
+  let payload = body;
+  if (body !== undefined && !(body instanceof FormData)) {
+    headers["Content-Type"] = "application/json";
+    payload = JSON.stringify(body);
+  }
+  let response;
+  let result;
+  try {
+    response = await fetchImpl(`https://awim.timev3tech.com/v1${path}`, {
+      method, headers, body: payload, redirect: "error",
+      signal: AbortSignal.timeout(path.endsWith("/finalize") ? 180_000 : 15_000),
+    });
+    result = await response.json();
+  } catch {
+    throw inputError("AWIM could not respond. Try again.", 502);
+  }
+  if (!response.ok) {
+    const detail = result?.detail;
+    const message = typeof detail === "string" ? detail : Array.isArray(detail)
+      ? detail.map((entry) => `${entry.loc?.slice(1).join(".") || "Input"}: ${entry.msg}`).join("; ")
+      : "AWIM rejected the request.";
+    throw inputError(response.status === 401 ? "AWIM service authentication failed." : message,
+      response.status === 401 ? 502 : response.status);
+  }
+  return result;
+}
+
+export async function reviewAwimImage({ action, input, ledger, fileStorage, call }) {
+  if (!Number.isSafeInteger(input?.fileId) || input.fileId < 1) {
+    throw inputError("Choose a stored PNG or JPEG.", 400);
+  }
+  const file = ledger.file(input.fileId);
+  if (!file || file.purged_at_utc) throw inputError("Stored image was not found.", 404);
+  const filename = file.original_filename;
+  const match = /\.(png|jpe?g)$/iu.exec(filename || "");
+  if (file.media_kind !== "image" || !match || /[\\/\u0000-\u001f\u007f]/u.test(filename)) {
+    throw inputError("Choose a stored PNG or JPEG.", 415);
+  }
+  if (Number(file.byte_size) > maximumAwimImageBytes) throw inputError("Image exceeds 100 MiB.", 413);
+  if (action === "match") return call({ filename });
+
+  if (input.cameraCaptureUtc != null && (typeof input.cameraCaptureUtc !== "string"
+    || !/(?:Z|[+-][0-9]{2}:[0-9]{2})$/u.test(input.cameraCaptureUtc)
+    || !Number.isFinite(Date.parse(input.cameraCaptureUtc)))) {
+    throw inputError("Enter a camera capture time with a UTC offset.", 400);
+  }
+  return fileStorage.withFile(file, async (localFilename) => {
+    const form = new FormData();
+    const image = await openAsBlob(localFilename, { type: match[1].toLowerCase() === "png" ? "image/png" : "image/jpeg" });
+    if (image.size > maximumAwimImageBytes) throw inputError("Image exceeds 100 MiB.", 413);
+    if (!image.size) throw inputError("Stored image is empty.", 422);
+    form.set("image", image, filename);
+    if (input.confirmMatch === true) form.set("confirm_match", "true");
+    if (input.cameraCaptureUtc) form.set("camera_capture_utc", input.cameraCaptureUtc);
+    return call(form);
+  });
+}

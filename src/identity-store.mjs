@@ -704,7 +704,7 @@ export class IdentityStore {
     if (!token) return null;
     const row = this.database.prepare(`
       SELECT d.node_device_id, d.person_id, d.device_name, d.hardware_identifier,
-             p.display_name AS person_display_name, p.managed_by_person_id, p.person_status,
+             p.display_name AS person_display_name, p.managed_by_person_id, p.person_status, p.experience,
              p.weekly_ai_token_limit
         FROM node_devices d JOIN people p ON p.person_id = d.person_id
        WHERE d.token_hash = ? AND d.device_status = 'active' AND p.person_status = 'active'

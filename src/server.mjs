@@ -46,6 +46,7 @@ import { receiveRequestAttachment } from "./request-attachments.mjs";
 import { FileStorage, r2FromEnvironment, registerStoredFile } from "./file-storage.mjs";
 import { byteRange, writeStoredFile } from "./stored-file-http.mjs";
 import { DirectFileUploads } from "./direct-file-uploads.mjs";
+import { awimRoute, callAwim, reviewAwimImage } from "./awim-capture.mjs";
 import { createRunpodExtractionClient, DirectorExtractions } from "./director-extractions.mjs";
 import { DirectorTracks, maxDirectorTextBytes, transcriptText } from "./director-tracks.mjs";
 import { musicLibraryEntry, parseMusicMetadataDescription } from "./music-metadata.mjs";
@@ -972,6 +973,26 @@ const server = http.createServer(async (request, response) => {
       if (!lightRoute) {
         throw Object.assign(new Error("This light account does not include that part of Agent."), { statusCode: 403 });
       }
+    }
+    if (url.pathname.startsWith("/api/awim/")) {
+      const awimPath = url.pathname.slice("/api/awim".length);
+      const action = awimRoute(awimPath, request.method);
+      if (!action) throw Object.assign(new Error("AWIM action was not found."), { statusCode: 404 });
+      if (authenticatedPerson.experience !== "full" || (!request.timev3Auth && (action === "match" || action === "finalize"))) {
+        throw Object.assign(new Error("This AWIM action requires a full account in the appropriate app."), { statusCode: 403 });
+      }
+      if (request.timev3Auth && request.method !== "GET") requireRequestOrigin(request, config.publicUrl);
+      const token = process.env.AWIM_CAPTURE_TOKEN?.trim();
+      if (!token) throw Object.assign(new Error("AWIM capture is not configured on Agent."), { statusCode: 503 });
+      const call = (body) => callAwim({
+        path: awimPath, method: request.method, owner: authenticatedPerson.personId, token, body,
+      });
+      const input = request.method === "GET" ? undefined : await readJson(request);
+      const result = action === "match" || action === "finalize"
+        ? await reviewAwimImage({ action, input, ledger, fileStorage, call })
+        : await call(input);
+      sendJson(response, 200, result);
+      return;
     }
     if (request.timev3Auth?.account && request.method === "GET" && url.pathname === "/api/account/people") {
       sendJson(response, 200, {
@@ -2097,7 +2118,7 @@ const server = http.createServer(async (request, response) => {
         return;
       }
       const preview = fileDownloadMatch[2] === "preview";
-      if (preview && !["video/mp4", "audio/wav", "audio/x-wav", "audio/mpeg", "audio/mp3", "audio/mp4", "audio/x-m4a"].includes(file.mime_type)) {
+      if (preview && !["image/png", "image/jpeg", "video/mp4", "audio/wav", "audio/x-wav", "audio/mpeg", "audio/mp3", "audio/mp4", "audio/x-m4a"].includes(file.mime_type)) {
         sendJson(response, 404, { error: "This file has no media preview." });
         return;
       }

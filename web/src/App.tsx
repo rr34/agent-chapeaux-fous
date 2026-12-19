@@ -11,6 +11,7 @@ import {
 import { CalendarEventEditor, ContactEditor, EditorFrame, JournalEntryEditor, JournalTrackerEditor, LibraryContentEditor, PhysicalItemEditor, TodoEditor, TodoItem, type ContentSuggestions } from "./components/EditableItems";
 import { TrackerSchedule } from "./components/TrackerSchedule";
 import { AccountScreen, CorrespondenceScreen, MusicScreen, useWebMusicPlayer } from "./components/AdditionalScreens";
+import { AwimScreen } from "./components/AwimScreen";
 import AuthApp from "./AuthApp";
 import { SectionFilter } from "./components/SectionFilter";
 import { SavedPromptsDialog, type SavedPrompt } from "./components/SavedPrompts";
@@ -61,7 +62,7 @@ import hatOutlineUrl from "./assets/logo-outline-hat.svg";
 const navigation = [
   ["agent", "Agent"], ["search", "Search"], ["hats", "Hats"], ["routine", "Routine"], ["calendar", "Calendar"],
   ["journal", "Journal"], ["contacts", "Contacts"], ["correspondence", "Correspondence"], ["things", "Things"], ["todos", "To do"],
-  ["files", "Files"], ["music", "Music"], ["content", "Content Library"], ["account", "Account"],
+  ["files", "Files"], ["awim", "AWIM"], ["music", "Music"], ["content", "Content Library"], ["account", "Account"],
 ] as const;
 
 const calendarMonthOptions = Array.from({ length: 12 }, (_, index) => ({
@@ -96,6 +97,7 @@ function libraryGroupStatusAttributes(items: Entity[]) {
 type NavigationItem = typeof navigation[number];
 
 const navigationSvgIcons: Partial<Record<NavigationItem[0], ReactNode>> = {
+  awim: <><rect x="3" y="7" width="18" height="13" rx="2" /><path d="m8 7 2-3h4l2 3" /><circle cx="12" cy="13.5" r="3" /></>,
   search: <>
     <circle cx="11" cy="11" r="7" />
     <path d="m16 16 5 5" />
@@ -3282,6 +3284,7 @@ function Workspace() {
   else if (view === "account") screen = <AccountScreen usage={<UsageScreen />} />;
   else if (libraryTag !== null) screen = <LibraryScreen selectedTag={libraryTag} openDirector={(id) => go(id === undefined ? "director" : `director/${id}`)} />;
   else if (director) screen = <DirectorScreen key={view} {...director} />;
+  else if (view === "awim") screen = <AwimScreen />;
   else if (view === "files") screen = <FilesScreen />;
   else if (view === "music") screen = <MusicScreen player={musicPlayer} />;
   else if (view === "correspondence") screen = <CorrespondenceScreen />;

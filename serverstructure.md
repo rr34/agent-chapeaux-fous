@@ -89,8 +89,12 @@ provider before assuming cached answers have expired.
 
 `tlom2`, `time-v3-astroclock4`, and `keystone-tools` remain active paths.
 Their cleanup was deliberately deferred until the domain migration settles.
-The old `/srv/awim/` checkout and pre-monorepo unit backup may still exist as
-rollback artifacts; they are not active.
+The live Time V3 monorepo checkout is `/srv/time-v3-astroclock4/`. On
+2026-12-18 it was fast-forwarded to `v5.0.0` (`c0b3e56`). The Clock
+site and AWIM OpenAPI endpoint both returned HTTP 200 after the update.
+PM2 and systemd both point into this checkout. The former standalone
+checkout was renamed from `/srv/awim/` to `/srv/awim-retired/` on
+2026-12-18. The live AWIM OpenAPI endpoint returned HTTP 200 after the rename.
 
 ## Time v3 Agent
 
@@ -180,14 +184,11 @@ Combined PM2 logs are under `/srv/logs/<pm2-app-name>.log`.
 - Listener: port 5011
 - Domain: `https://awim.timev3tech.com`
 
-Nightly cache units:
-
-- `/etc/systemd/system/awim-nightly-cache.service`
-- `/etc/systemd/system/awim-nightly-cache.timer`
-
-The intended schedule is daily at `08:00 UTC`, deliberately fixed UTC-8
-midnight rather than daylight-saving local time. Cache logs are under
-`/srv/time-v3-astroclock4/awim/cache_logs/`.
+The intended nightly cache schedule is daily at `08:00 UTC` (midnight
+at fixed UTC-8). On 2026-12-18, systemd reported
+`awim-nightly-cache.timer` as `not-found` and `inactive`. The status of
+`awim-nightly-cache.service` and any other scheduler was unverified.
+The runner writes logs under `/srv/time-v3-astroclock4/awim/cache_logs/`.
 
 ## Listener inventory
 

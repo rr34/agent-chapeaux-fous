@@ -9,11 +9,19 @@ export async function uploadDirectorSource(file: File, kind: "recording" | "keyb
   onProgress: (uploadedBytes: number, totalBytes: number) => void;
   signal: AbortSignal;
 }) {
+  return uploadStoredSource(file, kind, options);
+}
+
+export async function uploadStoredSource(file: File, kind: "recording" | "keyboard" | "audio" | "icon" | "awim-photo", options: {
+  onProgress: (uploadedBytes: number, totalBytes: number) => void;
+  signal: AbortSignal;
+}) {
   const sampleBytes = 1024 * 1024;
   const sample = new Blob([file.slice(0, sampleBytes), file.slice(Math.max(sampleBytes, file.size - sampleBytes))]);
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await sample.arrayBuffer()));
   const fingerprint = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
-  const key = `director-r2:${kind}:${file.name}:${file.size}:${file.lastModified}:${fingerprint}`;
+  const namespace = kind === "awim-photo" ? "awim-r2" : "director-r2";
+  const key = `${namespace}:${kind}:${file.name}:${file.size}:${file.lastModified}:${fingerprint}`;
   const request = <T>(action: string, body: object) => api<T>(`/api/files/r2-uploads/${action}`, {
     method: "POST", body: JSON.stringify(body), signal: options.signal,
   });

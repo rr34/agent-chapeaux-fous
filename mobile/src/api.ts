@@ -88,7 +88,7 @@ export function normalizeBaseUrl(value: string): string {
   return parsed.toString().replace(/\/+$/, '');
 }
 
-async function requestJson<T>(
+export async function requestJson<T>(
   settings: ConnectionSettings,
   path: string,
   init: RequestInit = {},

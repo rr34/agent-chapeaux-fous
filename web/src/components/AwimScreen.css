@@ -1,0 +1,26 @@
+.awim-screen, .awim-stack { display: grid; gap: 14px; min-width: 0; }
+.awim-screen .page-heading { margin-bottom: 4px; }
+.awim-review { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+.awim-review > :first-child { grid-column: 1 / -1; }
+.awim-panel { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); padding: clamp(14px, 2vw, 24px); align-content: start; }
+.awim-panel h2, .awim-panel p { margin: 0; }
+.awim-actions { display: flex; align-items: end; flex-wrap: wrap; gap: 10px; }
+.awim-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.awim-screen label { display: grid; gap: 5px; font-size: .9rem; font-weight: 650; min-width: 0; }
+.awim-screen select, .awim-screen input:not([type="checkbox"]), .awim-screen textarea, .awim-screen output {
+  min-width: 0; width: 100%; min-height: 38px; border: 1px solid var(--theme-border); border-radius: 7px;
+  padding: 7px 9px; background: var(--paper); color: var(--ink); font-weight: 400;
+}
+.awim-screen button { min-height: 38px; border: 1px solid var(--theme-border); border-radius: 7px; padding: 7px 12px; color: var(--ink); background: var(--paper); }
+.awim-screen button.awim-primary, .awim-screen button[aria-pressed="true"] { color: white; background: var(--accent); border-color: var(--accent); }
+.awim-screen button:disabled { opacity: .62; cursor: default; }
+.awim-screen .awim-check { display: flex; align-items: center; gap: 8px; }
+.awim-screen .awim-muted { color: var(--muted); }
+.awim-screen .awim-error { color: #982c34; overflow-wrap: anywhere; }
+.awim-uploads { display: grid; list-style: none; padding: 0; margin: 0; gap: 6px; }
+.awim-uploads li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.awim-uploads button, .awim-panel strong { overflow-wrap: anywhere; }
+.awim-preview { display: block; width: 100%; max-height: 300px; object-fit: contain; background: var(--surface); border-radius: 8px; }
+.awim-finalize { border-top: 1px solid var(--line); padding-top: 14px; }
+.awim-screen details > :not(summary) { margin-top: 10px; }
+@media (max-width: 900px) { .awim-review { grid-template-columns: minmax(0, 1fr); } }
