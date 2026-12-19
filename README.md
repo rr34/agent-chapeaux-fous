@@ -2267,10 +2267,15 @@ word fades as it leaves the foreground.
 **Credits Scrolling Landscape** aligns roles and names across a narrow gap
 and centers both sides vertically when either wraps.
 **Credits Scrolling Portrait** centers the role above its larger name, with
-more space between pairs. Both render a silent MOV with white lettering over
-black. Enter one plain-text `Role:Name` pair per line in **Credits**. Several
-pairs are visible when playback starts. Set **In** and **Out** to
-choose the duration, or leave both unset for a duration based on the text.
+more space between pairs. Both export white lettering on a transparent,
+silent MOV. Enter one plain-text `Role:Name` pair per line in **Credits**.
+Several pairs are visible when playback starts.
+On a Library item with a recording, use **Render credits clip** below
+**Outputs** to make a separate MOV with a duration based on the text.
+It can run without a speech transcript or audio analysis. The clip
+appears as **Download credits MOV** when ready. To set a custom duration,
+select a credits style in the main **Caption style** dropdown, set **In**
+and **Out**, and use **Render outputs**.
 The API sends this plain text as `creditsText`. Speech caption jobs send
 timed `captions` entries with `text`, `startMs`, and `endMs`.
 

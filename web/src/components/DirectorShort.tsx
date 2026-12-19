@@ -13,6 +13,7 @@ import type { DirectorTrack } from "./DirectorMetadata";
 export type ShortRange = [number | null, number | null];
 export type SetSelectionPoint = (edge: 0 | 1, time?: number | null) => void;
 export type DirectorVideoType = "captions" | "highlight-reel";
+const creditsStyles = Object.entries(exportCaptionStyles).filter(([style]) => isScrollingCreditsCaption(style));
 const storytellingCaptions = Object.entries(storyCaptionStyles)
   .filter(([style]) => !Object.hasOwn(exportCaptionStyles, style));
 type GuitarStringSettings = { fontSizePercent: number; spacing: "fixed" | "time" };
@@ -74,6 +75,7 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
   const jobs = data?.jobs ?? [];
   const active = jobs.find(pending);
   const update = useApi<{ job: ShortJob }>(active ? `${endpoint}/${active.id}` : null, 5000);
+  const [selectedCreditsStyle, setSelectedCreditsStyle] = useState<string | null>(null);
   const [highlightColor, setHighlightColor] = useState(defaultNarrationHighlight);
   const [guitarString, setGuitarString] = useState<GuitarStringSettings>({ fontSizePercent: 100, spacing: "fixed" });
   const [trackId, setTrackId] = useState(0);
@@ -93,6 +95,11 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
   const creditsSelected = isScrollingCreditsCaption(captionStyle);
   const credits = creditsText.trim();
   const validCredits = creditsRows(credits).length > 0;
+  const creditsStyle = selectedCreditsStyle ?? (creditsSelected ? captionStyle
+    : orientation === "portrait" ? "credits-scrolling-portrait" : "credits-scrolling");
+  const creditsEndMs = creditsDurationMs(credits, creditsStyle);
+  const canSubmit = videoType === "captions" && !active && !busy && !settingsBusy && data?.configured;
+  const canRenderCredits = validCredits && canSubmit;
   const unsetRange = range[0] == null && range[1] == null;
   const automaticCredits = creditsSelected && unsetRange;
   const fullRecording = !creditsSelected && unsetRange && duration >= second && duration <= 480 * second;
@@ -104,8 +111,7 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
     && (end <= duration || (automaticCredits && !outputFileIds.length));
   const renderable = validRange && end - start >= second && end - start <= 480 * second;
   const storyCaptionSelected = !Object.hasOwn(exportCaptionStyles, captionStyle);
-  const canRender = !storyCaptionSelected && videoType === "captions" && renderable
-    && (creditsSelected ? validCredits : track && renderAnalysis) && !active && !busy && !settingsBusy && data?.configured;
+  const canRender = canSubmit && !storyCaptionSelected && renderable && (creditsSelected ? validCredits : track && renderAnalysis);
   const previousRender = renderable && jobs.find((job) => job.status === "complete" && job.outputFileId != null
     && job.sourceFileId === recordingId && job.startMs === Math.round(start / 1000) && job.endMs === Math.round(end / 1000)
     && job.orientation === orientation && job.captionStyle === captionStyle
@@ -205,15 +211,18 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
     finally { setComparing(false); }
   }
 
-  async function render() {
-    if (!canRender) return;
-    if (previousRender && !window.confirm(`Render #${previousRender.id} already has these outputs. Create another render?`)) return;
-    const input = { contentId, sourceFileId: recordingId,
-      startMs: Math.round(start / 1000), endMs: Math.round(end / 1000), orientation, captionStyle, outputFileIds,
+  async function render(creditsOnly = false) {
+    if (creditsOnly ? !canRenderCredits : !canRender) return;
+    if (!creditsOnly && previousRender && !window.confirm(`Render #${previousRender.id} already has these outputs. Create another render?`)) return;
+    const output = creditsOnly ? {
+      startMs: 0, endMs: creditsEndMs, captionStyle: creditsStyle, creditsText: credits, outputFileIds: [],
+    } : {
+      startMs: Math.round((start ?? 0) / 1000), endMs: Math.round((end ?? 0) / 1000), captionStyle, outputFileIds,
       ...(creditsSelected ? { creditsText: credits }
         : { trackId: track?.id, trackRevision: track?.revision, analysisJobId: renderAnalysis?.id }),
       ...(captionStyle === "guitar-string-v2" && { guitarString }),
       ...(captionStyle === "narration-2" && { highlightColor }) };
+    const input = { ...output, contentId, sourceFileId: recordingId, orientation };
     const key = JSON.stringify(input);
     if (request.current?.key !== key) request.current = { key, requestId: crypto.randomUUID() };
     setFailure("");
@@ -358,6 +367,22 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
           </button>
         </div>
         {videoType === "captions" && <>
+          <fieldset>
+            <legend>Separate credits output</legend>
+            <div className="director-actions">
+              <label>Credits layout
+                <select value={creditsStyle} onChange={(event) => setSelectedCreditsStyle(event.target.value)}>
+                  {creditsStyles.map(([style, label]) => <option key={style} value={style}>{label}</option>)}
+                </select>
+              </label>
+              <button type="button" className="button" disabled={!canRenderCredits} onClick={() => void render(true)}>
+                Render credits clip
+              </button>
+            </div>
+            <p className="object-editor-note">{validCredits
+              ? `Transparent MOV · ${formatDirectorTime(creditsEndMs)} based on the credits text`
+              : "Enter text in Credits above to render a transparent MOV."}</p>
+          </fieldset>
           {(failure || error != null || update.error != null) && <p className="inline-error" role="alert">{failure || String(error ?? update.error)}
             {error != null && <button className="button button--quiet" type="button" onClick={() => void reload()}>Reload render jobs</button>}</p>}
           {jobs.length > 0 && <ul className="director-jobs" aria-label="Caption renders" aria-live="polite">{jobs.map((job) => <li key={job.id}>
@@ -370,7 +395,7 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
               {job.sourceFileId === recordingId && <button type="button" className="button button--quiet"
                 onClick={() => setRange([job.startMs * 1000, job.endMs * 1000])}>Use In/Out points</button>}
               {job.outputFileId != null && (job.outputFormat === "prores-4444-alpha"
-                ? <a href={`/api/files/${job.outputFileId}/download`}>Download caption MOV</a> : <>
+                ? <a href={`/api/files/${job.outputFileId}/download`}>{isScrollingCreditsCaption(job.captionStyle) ? "Download credits MOV" : "Download caption MOV"}</a> : <>
                 <button className="button button--quiet" type="button" aria-expanded={preview === job.id}
                   onClick={() => setPreview(preview === job.id ? null : job.id)}>{preview === job.id ? "Hide short" : "Preview short"}</button>
                 <a href={`/api/files/${job.outputFileId}/download`}>Download MP4</a>

@@ -98,7 +98,7 @@ function StoryScene({ scene, generatedVoice, highlightColor, keyboardClick, paci
     activity[caption] = <GuitarStringCaptionV2 rgbPop={caption === "rgb-pop"}
       input={{ captions: scene.speech, guitarString: { fontSizePercent: 100, spacing: voiceClips ? "time" : "fixed" } }} />;
   }
-  return <AbsoluteFill style={{ background: "linear-gradient(145deg, #102b2d, #101722 64%, #201a35)", color: palette.paper,
+  return <AbsoluteFill style={{ background: scrollingCredits ? "#000" : "linear-gradient(145deg, #102b2d, #101722 64%, #201a35)", color: palette.paper,
     fontFamily: "sans-serif", justifyContent: "center", alignItems: "center", padding: "8%", textAlign: "center", gap: 40 }}>
     {voice && <Sequence from={storyFrame(scene.voiceStartMs ?? 0, fps)}><Audio src={staticFile(voice)} /></Sequence>}
     {voiceClips?.map((clip) => <Sequence key={clip.file} from={storyFrame(clip.atMs, fps)}

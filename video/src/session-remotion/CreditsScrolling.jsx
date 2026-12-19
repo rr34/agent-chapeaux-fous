@@ -20,7 +20,7 @@ export function CreditsScrolling({ text, stacked = false }) {
     ? { display: "grid", justifyItems: "center", textAlign: "center", gap: 5 }
     : { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", alignItems: "center", columnGap: wide ? 34 : 20 };
 
-  return <AbsoluteFill style={{ background: "#000", color: "#fff", overflow: "hidden" }}>
+  return <AbsoluteFill style={{ color: "#fff", overflow: "hidden" }}>
     <div style={{ position: "absolute", left: stacked ? "10%" : "5%", right: stacked ? "10%" : "5%",
       top: 0, transform: `translateY(calc(${top}px - ${progress * 100}%))`,
       display: "grid", gap: rowSpacing, gridTemplateColumns: "minmax(0, 1fr)",

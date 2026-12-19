@@ -186,10 +186,10 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
           onChange={(event) => setStudio({ ...studio, hook: event.target.value })} /></label>
         <label>Opening text<textarea rows={2} value={studio.opening} disabled={!loaded || busy} maxLength={300}
           onChange={(event) => setStudio({ ...studio, opening: event.target.value })} /></label>
-        <label>Credits<textarea rows={creditsSelected ? 8 : 2} value={studio.credits} disabled={!loaded || busy} maxLength={1200}
-          placeholder={creditsSelected ? exampleCredits : undefined}
+        <label>Credits<textarea rows={5} value={studio.credits} disabled={!loaded || busy} maxLength={1200}
+          placeholder={exampleCredits}
           onChange={(event) => setStudio({ ...studio, credits: event.target.value })} />
-          {creditsSelected && <span className="object-editor-note">Enter one Role:Name pair per line.</span>}
+          <span className="object-editor-note">Enter one Role:Name pair per line.</span>
         </label>
       </div>
       <fieldset>
@@ -209,7 +209,7 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
         {(includesCaptions || selectedOutputs.length > 0) && <ul className="director-analysis-options" aria-label="Output files and tracks">
           {includesCaptions && <li>
             <strong>{creditsSelected ? exportCaptionStyles[captionStyle] : "Caption overlay"}</strong>
-            <span>{creditsSelected ? "Silent ProRes 4444 MOV with a black background" : "Transparent ProRes 4444 MOV with recorded audio"}</span>
+            <span>{creditsSelected ? "Transparent ProRes 4444 MOV" : "Transparent ProRes 4444 MOV with recorded audio"}</span>
           </li>}
           {selectedOutputs.map((option) => <li key={option.key}>
             <span>{option.kind} · {option.label} · #{option.id}</span>

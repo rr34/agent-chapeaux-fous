@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Modal, ScrollView, StyleSheet, Text, TextInput, View, type KeyboardTypeOptions } from 'react-native';
+import { Keyboard, KeyboardAvoidingView, Modal, Platform, ScrollView, StyleSheet, Text, TextInput, View, type KeyboardTypeOptions } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { requireOptionalNativeModule } from 'expo';
 import * as SecureStore from 'expo-secure-store';
@@ -17,23 +17,63 @@ type Photo = {
   locationId: number | null;
 };
 type ShootListItem = { slug: string; name: string };
-type Shoot = ShootListItem & {
-  filenamePrefix: string; filenameSuffix: string; frameDigits: number; defaultBracketSize: number;
-  nextLastFrameId: string | null; photos: Photo[];
+type ShootSettings = {
+  name: string; filenamePrefix: string; filenameSuffix: string; frameDigits: number;
+  defaultBracketSize: number; CamTimeError: number | null; TZOffset: number | null;
+};
+type Shoot = ShootListItem & Omit<ShootSettings, 'TZOffset'> & {
+  TZOffset: number | string | null;
+  photos: Photo[];
 };
 type Capture = {
   requestId: string;
   recordedAtUtc: string;
   firstFrameId?: string;
   lastFrameId: string;
+  bracketSize?: number;
   measurements: Fields;
   locationId?: number;
 };
-type Pending = { slug: string; capture: Capture };
+type Pending = { slug: string; frameDigits?: number; capture: Capture };
 const blankSetup = { name: '', prefix: '', suffix: '', digits: '4', size: '', clock: '', zone: '' };
+type ShootDraft = typeof blankSetup;
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const valueOf = (value: unknown) => value === null || value === undefined ? '' : String(value);
 const numeric = (value: string) => value.trim() === '' ? null : Number(value);
+const bracketKey = (key: string, slug: string) => `${key}.bracket.${slug}`;
+
+function shootValues(draft: ShootDraft): ShootSettings {
+  const name = draft.name.trim();
+  const frameDigits = Number(draft.digits);
+  const defaultBracketSize = numeric(draft.size) ?? 1;
+  const CamTimeError = numeric(draft.clock);
+  const TZOffset = numeric(draft.zone);
+  if (!name || !Number.isInteger(frameDigits) || frameDigits < 1 || frameDigits > 12
+    || !Number.isInteger(defaultBracketSize) || defaultBracketSize < 1 || defaultBracketSize > 999
+    || (CamTimeError !== null && (!Number.isInteger(CamTimeError) || CamTimeError < -2147483648 || CamTimeError > 2147483647))
+    || (TZOffset !== null && (!Number.isFinite(TZOffset) || Math.abs(TZOffset) > 14))) {
+    throw new Error('Enter a name, a digit count from 1 to 12, and valid bracket and clock settings.');
+  }
+  const filenamePrefix = draft.prefix.trim();
+  const filenameSuffix = draft.suffix.trim();
+  if (/[\\/]/u.test(filenamePrefix + filenameSuffix)) throw new Error('Use a filename prefix and suffix without slashes.');
+  return { name, filenamePrefix, filenameSuffix, frameDigits, defaultBracketSize, CamTimeError, TZOffset };
+}
+
+function shootDraft(shoot: Shoot, bracketSize = shoot.defaultBracketSize): ShootDraft {
+  return {
+    name: shoot.name, prefix: shoot.filenamePrefix, suffix: shoot.filenameSuffix,
+    digits: String(shoot.frameDigits), size: String(bracketSize),
+    clock: valueOf(shoot.CamTimeError), zone: valueOf(shoot.TZOffset),
+  };
+}
+
+function nextFrame(shoot: Shoot, bracketSize: number) {
+  const previous = shoot.photos.at(-1)?.cameraReference.lastFrameId;
+  if (previous === undefined) return '';
+  const next = Number(previous) + bracketSize;
+  return next < 10 ** shoot.frameDigits ? String(next).padStart(shoot.frameDigits, '0') : '';
+}
 
 function rangeText(first: string, last: string) {
   if (!last) return 'Frames';
@@ -53,39 +93,57 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
   const [shoots, setShoots] = useState<ShootListItem[]>([]);
   const [townCenters, setTownCenters] = useState<Set<number>>(() => new Set());
   const [shoot, setShoot] = useState<Shoot | null>(null);
-  const [setup, setSetup] = useState<typeof blankSetup | null>(null);
+  const [bracketSize, setBracketSize] = useState(1);
+  const [editShoot, setEditShoot] = useState<{ slug: string; original: ShootSettings } | null>(null);
+  const [setup, setSetup] = useState<ShootDraft | null>(null);
   const createSlug = useRef('');
   const [key, setKey] = useState('');
   const [pending, setPending] = useState<Pending | null>(null);
   const [busy, setBusy] = useState(false);
   const working = useRef(false);
   const [notice, setNotice] = useState('');
+  const [settingsStatus, setSettingsStatus] = useState('');
   const [saved, setSaved] = useState('');
   const [last, setLast] = useState('');
   const [first, setFirst] = useState('');
   const [site, setSite] = useState('');
   const [point, setPoint] = useState('');
-  const [reference, setReference] = useState('');
+  const [reference, setReference] = useState('0');
   const [azimuth, setAzimuth] = useState<AzimuthReading | null>(null);
   const [artifae, setArtifae] = useState('');
   const [coordinates, setCoordinates] = useState<{ Latitude: number; Longitude: number } | null>(null);
   const [gpsBusy, setGpsBusy] = useState(false);
   const [measurementKey, setMeasurementKey] = useState(0);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+
+  useEffect(() => {
+    const show = Keyboard.addListener('keyboardDidShow', ({ endCoordinates }) => setKeyboardHeight(endCoordinates.height));
+    const hide = Keyboard.addListener('keyboardDidHide', () => setKeyboardHeight(0));
+    return () => { show.remove(); hide.remove(); };
+  }, []);
 
   const api = <T,>(path: string, method = 'GET', body?: object) =>
     requestJson<T>(settings, `/api/awim${path}`, body
       ? { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : { method });
 
-  const openShoot = (next: Shoot) => {
+  const captureBracketSize = async (next: Shoot) => {
+    const stored = Number(await SecureStore.getItemAsync(bracketKey(key, next.slug)));
+    return Number.isInteger(stored) && stored >= 1 && stored <= 999 ? stored : next.defaultBracketSize;
+  };
+
+  const openShoot = async (next: Shoot) => {
+    const size = await captureBracketSize(next);
     const recent = next.photos.at(-1)?.measurements;
+    Keyboard.dismiss();
     setShoot(next);
     setSetup(null);
-    setLast(next.nextLastFrameId ?? '');
+    setBracketSize(size);
+    setLast(nextFrame(next, size));
     setFirst('');
     setSite(valueOf(recent?.SiteName));
     setPoint(valueOf(recent?.PointName));
     setReference(valueOf([...next.photos].reverse().find((photo) => photo.measurements.AzRefObj_OneSideActualAz != null)
-      ?.measurements.AzRefObj_OneSideActualAz));
+      ?.measurements.AzRefObj_OneSideActualAz ?? 0));
     setAzimuth(null);
     setArtifae('');
     setSaved('');
@@ -121,35 +179,55 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
     working.current = true;
     setBusy(true);
     setNotice('');
+    setSettingsStatus('');
     try { await action(); } catch (error) { setNotice(message(error)); }
     finally { working.current = false; setBusy(false); }
   };
 
-  const create = () => void run(async () => {
+  const saveShoot = () => void run(async () => {
     if (!setup) return;
-    const Crypto = await import('expo-crypto');
-    const name = setup.name.trim();
-    const frameDigits = Number(setup.digits);
-    const defaultBracketSize = numeric(setup.size) ?? 1;
-    const CamTimeError = numeric(setup.clock);
-    const TZOffset = numeric(setup.zone);
-    if (!name || !Number.isInteger(frameDigits) || frameDigits < 1 || frameDigits > 12
-      || !Number.isInteger(defaultBracketSize) || defaultBracketSize < 1 || defaultBracketSize > 999
-      || (CamTimeError !== null && (!Number.isInteger(CamTimeError) || CamTimeError < -2147483648 || CamTimeError > 2147483647))
-      || (TZOffset !== null && (!Number.isFinite(TZOffset) || Math.abs(TZOffset) > 14))) {
-      throw new Error('Enter a name, a digit count from 1 to 12, and valid bracket and clock settings.');
+    const values = shootValues(setup);
+    if (editShoot) {
+      const changed = (Object.keys(values) as Array<keyof ShootSettings>)
+        .filter((field) => values[field] !== editShoot.original[field]);
+      if (changed.length) {
+        const input = Object.fromEntries(changed.map((field) => [field, values[field]]));
+        try {
+          const updated = await api<Shoot>(`/shoots/${editShoot.slug}`, 'PATCH', input);
+          const actual = shootValues(shootDraft(updated));
+          if (changed.some((field) => actual[field] !== values[field])) {
+            throw new Error('AWIM did not return the requested settings. Reopen the shoot to check which changes were saved.');
+          }
+          if (changed.includes('defaultBracketSize')) await SecureStore.deleteItemAsync(bracketKey(key, editShoot.slug));
+          setShoots((items) => items.map((item) => item.slug === updated.slug ? updated : item));
+          setSettingsStatus('Shoot settings saved.');
+        } catch (error) {
+          const unsupported = error instanceof ApiError && error.status === 422
+            && /(?:name|filenamePrefix|filenameSuffix|frameDigits|defaultBracketSize): Extra inputs are not permitted/u.test(error.message);
+          if (unsupported && changed.length === 1 && changed[0] === 'defaultBracketSize') {
+            await SecureStore.setItemAsync(bracketKey(key, editShoot.slug), String(values.defaultBracketSize));
+            setSettingsStatus('Bracket count saved for this phone.');
+          } else if (unsupported) {
+            throw new Error('AWIM needs an API update to save the shoot name, filename format, or shared bracket count. Your edits are still here.');
+          } else {
+            throw error;
+          }
+        }
+      }
+      Keyboard.dismiss();
+      setSetup(null);
+      setEditShoot(null);
+      return;
     }
+    const Crypto = await import('expo-crypto');
     if (!createSlug.current) {
-      const prefix = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 70) || 'shoot';
+      const prefix = values.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 70) || 'shoot';
       createSlug.current = `${prefix}-${Crypto.randomUUID().slice(0, 8)}`;
     }
     const slug = createSlug.current;
-    const next = await api<Shoot>(`/shoots/${slug}`, 'PUT', {
-      name, slug, frameDigits, defaultBracketSize, CamTimeError, TZOffset,
-      filenamePrefix: setup.prefix, filenameSuffix: setup.suffix,
-    });
+    const next = await api<Shoot>(`/shoots/${slug}`, 'PUT', { ...values, slug });
     setShoots((items) => items.some((item) => item.slug === slug) ? items : [next, ...items]);
-    openShoot(next);
+    await openShoot(next);
   });
 
   const send = async (record: Pending) => {
@@ -165,18 +243,19 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
       throw error;
     }
     const reopened = shoot?.slug === record.slug ? shoot : await api<Shoot>(`/shoots/${record.slug}`);
+    const size = reopened === shoot ? bracketSize : await captureBracketSize(reopened);
     await SecureStore.deleteItemAsync(key);
     setPending(null);
-    const nextNumber = Number(photo.cameraReference.lastFrameId) + reopened.defaultBracketSize;
-    const suggestion = nextNumber < 10 ** reopened.frameDigits ? String(nextNumber).padStart(reopened.frameDigits, '0') : '';
     const photos = reopened.photos.some((item) => item.photoId === photo.photoId) ? reopened.photos : [...reopened.photos, photo];
-    setShoot({ ...reopened, photos });
+    const updated = { ...reopened, photos };
+    setShoot(updated);
+    setBracketSize(size);
     setSetup(null);
     setSite(valueOf(photo.measurements.SiteName));
     setPoint(valueOf(photo.measurements.PointName));
-    if (reopened !== shoot) setReference(valueOf(photo.measurements.AzRefObj_OneSideActualAz));
+    if (reopened !== shoot) setReference(valueOf(photo.measurements.AzRefObj_OneSideActualAz ?? 0));
     setSaved(`Saved ${rangeText(photo.cameraReference.firstFrameId, photo.cameraReference.lastFrameId).toLowerCase()}.`);
-    setLast(reopened !== shoot ? reopened.nextLastFrameId ?? '' : suggestion);
+    setLast(nextFrame(updated, size));
     setFirst('');
     setAzimuth(null);
     setArtifae('');
@@ -192,7 +271,7 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
       if (!/^\d+$/u.test(last) || last.length > shoot.frameDigits || (first && (!/^\d+$/u.test(first) || first.length > shoot.frameDigits))) {
         throw new Error(`Enter a frame ID with up to ${shoot.frameDigits} digits.`);
       }
-      const start = first ? Number(first) : Number(last) - shoot.defaultBracketSize + 1;
+      const start = first ? Number(first) : Number(last) - bracketSize + 1;
       if (start < 0 || start > Number(last)) throw new Error('Enter a valid first frame for this bracket.');
       const altitude = numeric(artifae);
       if (altitude !== null && (!Number.isFinite(altitude) || Math.abs(altitude) > 90)) {
@@ -205,6 +284,7 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
         requestId: Crypto.randomUUID(),
         recordedAtUtc,
         lastFrameId: last,
+        bracketSize,
         ...(first ? { firstFrameId: first } : {}),
         ...(locationId != null && townCenters.has(locationId) ? { locationId } : {}),
         measurements: {
@@ -215,8 +295,9 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
           ...coordinates,
         },
       };
-      const attempt = { slug: shoot.slug, capture };
+      const attempt = { slug: shoot.slug, frameDigits: shoot.frameDigits, capture };
       await SecureStore.setItemAsync(key, JSON.stringify(attempt));
+      Keyboard.dismiss();
       setPending(attempt);
       await send(attempt);
     });
@@ -238,56 +319,86 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
     finally { setGpsBusy(false); }
   };
 
-  const firstNumber = first ? Number(first) : Number(last) - (shoot?.defaultBracketSize ?? 1) + 1;
+  const firstNumber = Number(last) - bracketSize + 1;
   const width = shoot?.frameDigits ?? 1;
   const firstShown = last && Number.isInteger(firstNumber) && firstNumber >= 0 && firstNumber <= Number(last) ? String(firstNumber).padStart(width, '0') : '';
   const updateSetup = (field: keyof typeof blankSetup) => (value: string) => setSetup((current) => current && { ...current, [field]: value });
   const previewDigits = Math.min(12, Math.max(1, Number(setup?.digits) || 1));
-  const pendingFirst = pending?.capture.firstFrameId ?? (shoot && pending
-    ? String(Number(pending.capture.lastFrameId) - shoot.defaultBracketSize + 1).padStart(width, '0') : '');
+  const pendingWidth = pending?.frameDigits ?? shoot?.frameDigits ?? 1;
+  const pendingBracket = pending?.capture.bracketSize ?? shoot?.defaultBracketSize;
+  const pendingFirst = pending?.capture.firstFrameId ?? (pending && pendingBracket
+    ? String(Number(pending.capture.lastFrameId) - pendingBracket + 1) : '');
   return <SafeAreaView style={styles.page}>
     <View style={styles.header}><Text style={styles.title}>AWIM</Text><Button title="Close" disabled={busy} onPress={onClose} /></View>
-    <ScrollView contentContainerStyle={styles.form} keyboardShouldPersistTaps="handled">
-      {!!notice && <Text accessibilityRole="alert" style={styles.error}>{notice}</Text>}
-      {pending ? <>
-        <Text style={styles.heading}>{rangeText(pendingFirst, pending.capture.lastFrameId.padStart(width, '0'))}</Text>
-        <Text style={styles.hint}>Waiting for confirmation from AWIM. Retry this capture before recording another.</Text>
-        <Button title={busy ? 'Saving…' : 'Retry save'} primary disabled={busy || !key} onPress={recordNow} />
-      </> : setup ? <>
-        <Text style={styles.heading}>New shoot</Text>
-        <Field label="Shoot name" value={setup.name} onChange={updateSetup('name')} maxLength={256} />
-        <Field label="Filename prefix" value={setup.prefix} onChange={updateSetup('prefix')} maxLength={100} />
-        <Field label="Frame digits" value={setup.digits} onChange={updateSetup('digits')} keyboardType="number-pad" maxLength={2} />
-        <Field label="Filename suffix" value={setup.suffix} onChange={updateSetup('suffix')} maxLength={100} />
-        <Text style={styles.hint}>Filename preview · {setup.prefix}{'1'.padStart(previewDigits, '0')}{setup.suffix}</Text>
-        <Field label="Bracket size (optional, defaults to 1)" value={setup.size} onChange={updateSetup('size')} keyboardType="number-pad" maxLength={3} />
-        <Field label="Camera time error (seconds)" value={setup.clock} onChange={updateSetup('clock')} keyboardType="numbers-and-punctuation" />
-        <Field label="UTC offset (hours)" value={setup.zone} onChange={updateSetup('zone')} keyboardType="numbers-and-punctuation" />
-        <Button title="Start shoot" primary disabled={busy} onPress={create} />
-        <Button title="Back to shoots" disabled={busy} onPress={() => setSetup(null)} />
-      </> : shoot ? <>
-        <Text style={styles.hint}>{shoot.name}</Text>
-        <Text style={styles.heading}>{rangeText(firstShown, last ? last.padStart(width, '0') : '')}</Text>
-        {!!saved && <Text style={styles.success}>{saved}</Text>}
-        <Field label="Last frame" value={last} onChange={setLast} keyboardType="number-pad" maxLength={width} />
-        <Field label="First frame override" value={first} onChange={setFirst} keyboardType="number-pad" maxLength={width} />
-        <Field label="Site name" value={site} onChange={setSite} maxLength={100} />
-        <Field label="Point name" value={point} onChange={setPoint} maxLength={100} />
-        <AwimMeasurements key={measurementKey} reference={reference} setReference={setReference} azimuth={azimuth}
-          setAzimuth={setAzimuth} artifae={artifae} setArtifae={setArtifae} />
-        <Button title={gpsBusy ? 'Getting coordinates…' : 'Use phone GPS'} disabled={gpsBusy || busy} onPress={() => void useGps()} />
-        {coordinates && <View style={styles.field}><Text style={styles.hint}>{coordinates.Latitude}, {coordinates.Longitude}</Text>
-          <Button title="Clear coordinates" onPress={() => setCoordinates(null)} /></View>}
-        <Button title={busy ? 'Saving…' : 'Record photo'} primary disabled={busy || gpsBusy || !last} onPress={recordNow} />
-        <Button title="Back to shoots" disabled={busy || gpsBusy} onPress={() => { setShoot(null); setNotice(''); }} />
-      </> : <>
-        <Button title="New shoot" primary disabled={busy || !key} onPress={() => { createSlug.current = ''; setSetup(blankSetup); setNotice(''); }} />
-        {shoots.map((item) => <Button key={item.slug} title={item.name} disabled={busy}
-          onPress={() => void run(async () => openShoot(await api<Shoot>(`/shoots/${item.slug}`)))} />)}
-        {!shoots.length && busy && <Text style={styles.hint}>Loading shoots…</Text>}
-        {!!notice && !!key && <Button title="Reload shoots" disabled={busy} onPress={() => void run(async () => setShoots(await api('/shoots')))} />}
-      </>}
-    </ScrollView>
+    <KeyboardAvoidingView style={styles.body} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <ScrollView key={pending ? 'pending' : editShoot ? 'settings' : setup ? 'new' : shoot ? 'capture' : 'shoots'}
+        contentContainerStyle={[styles.form, { paddingBottom: keyboardHeight ? keyboardHeight + 40 : 40 }]}
+        keyboardShouldPersistTaps="handled">
+        {!!notice && <Text accessibilityRole="alert" style={styles.error}>{notice}</Text>}
+        {!!settingsStatus && <Text style={styles.success}>{settingsStatus}</Text>}
+        {pending ? <>
+          <Text style={styles.heading}>{rangeText(pendingFirst ? pendingFirst.padStart(pendingWidth, '0') : '',
+            pending.capture.lastFrameId.padStart(pendingWidth, '0'))}</Text>
+          <Text style={styles.hint}>Waiting for confirmation from AWIM. Retry this capture before recording another.</Text>
+          <Button title={busy ? 'Saving…' : 'Retry save'} primary disabled={busy || !key} onPress={recordNow} />
+        </> : setup ? <>
+          <Text style={styles.heading}>{editShoot ? 'Shoot settings' : 'New shoot'}</Text>
+          <Field label="Shoot name" value={setup.name} onChange={updateSetup('name')} maxLength={256} />
+          <Field label="Filename prefix" value={setup.prefix} onChange={updateSetup('prefix')} maxLength={100} />
+          <Field label="Frame digits" value={setup.digits} onChange={updateSetup('digits')} keyboardType="number-pad" maxLength={2} />
+          <Field label="Filename suffix" value={setup.suffix} onChange={updateSetup('suffix')} maxLength={100} />
+          <Text style={styles.hint}>Filename preview · {setup.prefix}{'1'.padStart(previewDigits, '0')}{setup.suffix}</Text>
+          <Field label="Bracket size (optional, defaults to 1)" value={setup.size} onChange={updateSetup('size')} keyboardType="number-pad" maxLength={3} />
+          <Field label="Camera time error (seconds)" value={setup.clock} onChange={updateSetup('clock')} keyboardType="numbers-and-punctuation" />
+          <Field label="UTC offset (hours)" value={setup.zone} onChange={updateSetup('zone')} keyboardType="numbers-and-punctuation" />
+          {editShoot && <Text style={styles.hint}>Clock changes also apply to photos already recorded in this shoot.</Text>}
+          <Button title={editShoot ? 'Save settings' : 'Start shoot'} primary disabled={busy} onPress={saveShoot} />
+          <Button title="Back to shoots" disabled={busy} onPress={() => {
+            Keyboard.dismiss();
+            setSetup(null);
+            setEditShoot(null);
+            setNotice('');
+          }} />
+        </> : shoot ? <>
+          <View style={styles.shootHeading}>
+            <Text style={styles.heading}>{shoot.name}</Text>
+            <View style={styles.bracketRow}>
+              <Text style={styles.label}>Bracket range</Text>
+              <TextInput accessibilityLabel="First frame" value={first} placeholder={firstShown || 'First'}
+                placeholderTextColor={firstShown ? colors.ink : colors.dim} style={styles.frameInput} keyboardType="number-pad"
+                maxLength={width} onChangeText={setFirst} />
+              <Text style={styles.label}>–</Text>
+              <TextInput accessibilityLabel="Last frame" value={last} placeholder="Last" placeholderTextColor={colors.dim}
+                style={styles.frameInput} keyboardType="number-pad" maxLength={width} onChangeText={setLast} />
+            </View>
+          </View>
+          {!!saved && <Text style={styles.success}>{saved}</Text>}
+          <Field label="Site name" value={site} onChange={setSite} maxLength={100} />
+          <Field label="Point name" value={point} onChange={setPoint} maxLength={100} />
+          <AwimMeasurements key={measurementKey} reference={reference} setReference={setReference} azimuth={azimuth}
+            setAzimuth={setAzimuth} artifae={artifae} setArtifae={setArtifae} />
+          <Button title={gpsBusy ? 'Getting coordinates…' : 'Use phone GPS'} disabled={gpsBusy || busy} onPress={() => void useGps()} />
+          {coordinates && <View style={styles.field}><Text style={styles.hint}>{coordinates.Latitude}, {coordinates.Longitude}</Text>
+            <Button title="Clear coordinates" onPress={() => setCoordinates(null)} /></View>}
+          <Button title={busy ? 'Saving…' : 'Record photo'} primary disabled={busy || gpsBusy || !last} onPress={recordNow} />
+          <Button title="Back to shoots" disabled={busy || gpsBusy} onPress={() => { Keyboard.dismiss(); setShoot(null); setNotice(''); }} />
+        </> : <>
+          <Button title="New shoot" primary disabled={busy || !key} onPress={() => { createSlug.current = ''; setSetup(blankSetup); setNotice(''); }} />
+          {shoots.map((item) => <View key={item.slug} style={styles.shootRow}>
+            <View style={styles.shootButton}><Button title={item.name} disabled={busy}
+              onPress={() => void run(async () => openShoot(await api<Shoot>(`/shoots/${item.slug}`)))} /></View>
+            <Button title="Settings" accessibilityLabel={`Settings for ${item.name}`} disabled={busy} onPress={() => void run(async () => {
+              const selected = await api<Shoot>(`/shoots/${item.slug}`);
+              const draft = shootDraft(selected, await captureBracketSize(selected));
+              setEditShoot({ slug: selected.slug, original: shootValues(draft) });
+              setSetup(draft);
+            })} />
+          </View>)}
+          {!shoots.length && busy && <Text style={styles.hint}>Loading shoots…</Text>}
+          {!!notice && !!key && <Button title="Reload shoots" disabled={busy} onPress={() => void run(async () => setShoots(await api('/shoots')))} />}
+        </>}
+      </ScrollView>
+    </KeyboardAvoidingView>
   </SafeAreaView>;
 }
 
@@ -297,10 +408,17 @@ export function AwimModal({ settings, onClose }: { settings: ConnectionSettings;
 
 const styles = StyleSheet.create({
   page: { flex: 1, backgroundColor: colors.background },
+  body: { flex: 1 },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 16, borderBottomWidth: 1, borderColor: colors.border },
   title: { color: colors.ink, fontSize: 24, fontWeight: '800' },
   form: { padding: 16, gap: 14 },
   heading: { color: colors.ink, fontSize: 29, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  shootHeading: { gap: 4 },
+  bracketRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  frameInput: { flex: 1, minWidth: 0, color: colors.ink, borderWidth: 1, borderColor: colors.border,
+    borderRadius: 7, paddingHorizontal: 4, paddingVertical: 0, minHeight: 40, textAlign: 'center', fontVariant: ['tabular-nums'] },
+  shootRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
+  shootButton: { flex: 1, minWidth: 0 },
   field: { gap: 5 },
   label: { color: colors.ink, fontWeight: '600' },
   input: { color: colors.ink, borderWidth: 1, borderColor: colors.border, borderRadius: 8, paddingHorizontal: 10, minHeight: 45 },
