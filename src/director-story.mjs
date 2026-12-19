@@ -1,6 +1,7 @@
 import { captionMarkdown } from "../video/src/session-remotion/caption-markdown.mjs";
 import { escapeStoryMarkup, storyCaptionPresentation, storyMessagePresentation, validateStoryAudioRanges } from "../video/src/session-remotion/story-emphasis.mjs";
-import { defaultStoryPacing, hasInteractionCard, isScrollingStoryCaption, storyAgentRevealMs, storyCaptionStyles, storyCardMs, storyOverlayChannel, storyScrollTiming } from "../video/src/session-remotion/story-caption-spec.mjs";
+import { creditsDurationMs, isScrollingCreditsCaption } from "../video/src/session-remotion/credits-scroll.mjs";
+import { defaultStoryPacing, isTimedGuitarCaption, hasInteractionCard, isScrollingStoryCaption, storyAgentRevealMs, storyCaptionStyles, storyCardMs, storyOverlayChannel, storyScrollTiming } from "../video/src/session-remotion/story-caption-spec.mjs";
 import { normalizeNarrationHighlight } from "../video/src/session-remotion/narration-settings.mjs";
 import { alignTimedWordsToDisplay } from "../video/src/word-timing.mjs";
 
@@ -123,7 +124,8 @@ export function storyInteractionCardMs(story, caption, identityText) {
 }
 
 export function storySceneMinimumMs(story, line, caption = storyPlaybackCaption(story, line), identityText = storyDisplayNames()(line)) {
-  if (!story.pacing && !["agent-stream", "livestream-chat"].includes(caption)) return 0;
+  const scrollingCredits = isScrollingCreditsCaption(caption);
+  if (!story.pacing && !scrollingCredits && !["agent-stream", "livestream-chat"].includes(caption)) return 0;
   const { minimumCutMs, slowCps, readingWpm } = story.pacing ?? defaultStoryPacing;
   const { message, highlights } = storyCaptionPresentation(line, caption);
   const width = story.orientation === "portrait" ? 1080 : 1620;
@@ -131,6 +133,7 @@ export function storySceneMinimumMs(story, line, caption = storyPlaybackCaption(
     ? storyScrollTiming(message, highlights, caption, width, story.pacing, line.textPace).minimumMs
     : caption === "agent-stream" ? storyAgentRevealMs(message) + 350
     : caption === "livestream-chat" ? chatTravelMs(message)
+    : scrollingCredits ? creditsDurationMs(message, caption)
     : readingWpm && ["interaction", "opening", "credits"].includes(caption)
       ? staticReadingMs(caption === "interaction" ? identityText + " " + message : message, readingWpm)
     : ["message", "interaction", "opening", "credits"].includes(caption)
@@ -300,7 +303,7 @@ export function validateStory(input) {
   const sources = new Map(provenance.map(({ timestamp, source }) => [timestamp, source]));
   for (const line of lines) {
     const source = sources.get(line.timestamp);
-    const recordedSpeech = captionFor(line) === "guitar-string-v2" && Boolean(source?.trackId)
+    const recordedSpeech = isTimedGuitarCaption(captionFor(line)) && Boolean(source?.trackId)
       && source.ms != null && source.endMs != null;
     if (!recordedSpeech && line.audioRanges === undefined) continue;
     if (!recordedSpeech) throw storyError("Audio ranges apply to a recorded speech line with timed evidence.");

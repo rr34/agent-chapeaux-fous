@@ -1,3 +1,4 @@
+import { isScrollingCreditsCaption } from "./credits-scroll.mjs";
 import { captionMarkdown, captionSpans } from "./caption-markdown.mjs";
 
 // Text offsets use JavaScript UTF-16 indices. Line numbers are one-based and
@@ -95,7 +96,7 @@ export function storyMessagePresentation(line, { recordedSpeech = false } = {}) 
 
 export function storyCaptionPresentation(line, caption = line.caption) {
   const source = storyMessagePresentation(line);
-  const projection = captionMarkdown(source.message, { literal: caption === "code-rain" || caption === "terminal-output" });
+  const projection = captionMarkdown(source.message, { literal: isScrollingCreditsCaption(caption) || ["code-rain", "terminal-output"].includes(caption) });
   return { ...projection, highlights: captionSpans(projection.offsets, source.highlights) };
 }
 

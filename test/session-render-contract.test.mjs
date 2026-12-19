@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { normalizeCaptionRender, normalizeSessionRender } from "../video/src/session-render-worker.mjs";
+import { creditsRows } from "../video/src/session-remotion/credits-scroll.mjs";
+import { storyCaptionPresentation } from "../video/src/session-remotion/story-emphasis.mjs";
 import { defaultNarrationHighlight } from "../video/src/session-remotion/narration-settings.mjs";
 import { recordedNarrationPhrases } from "../video/src/session-remotion/narration-timing.mjs";
 import { keyboardClockMapping, lastCueAt, sessionFrames } from "../video/src/session-timeline.mjs";
@@ -70,6 +72,27 @@ test("caption overlays start at zero and cover the selection without production 
   assert.throws(() => normalizeCaptionRender({ ...v2, guitarString: { spacing: "unknown" } }), /fixed spacing/);
   assert.throws(() => normalizeCaptionRender({ ...manifest, durationMs: 480_001 }), /480000/);
   assert.throws(() => normalizeCaptionRender({ ...manifest, captionStyle: "future" }), /Unknown caption style/);
+});
+
+test("RGB Pop uses timed speech and Credits Scrolling accepts multiline text without cues", () => {
+  const render = { durationMs: 11_000, orientation: "portrait" };
+  const creditsText = "Human Coder:Nathan Ruffing\r\nStorage:Cloudflare R2\r\nLink:https://example.test";
+  for (const captionStyle of ["credits-scrolling", "credits-scrolling-portrait"]) {
+    const credits = normalizeCaptionRender({ ...render, captionStyle, creditsText });
+    assert.equal(credits.creditsText, creditsText.replaceAll("\r", ""));
+    assert.deepEqual(credits.captions, []);
+    assert.deepEqual(creditsRows(credits.creditsText), [
+      { left: "Human Coder", right: "Nathan Ruffing" },
+      { left: "Storage", right: "Cloudflare R2" },
+      { left: "Link", right: "https://example.test" },
+    ]);
+    assert.deepEqual(creditsRows(storyCaptionPresentation({ M: creditsText, caption: captionStyle }).message),
+      creditsRows(credits.creditsText));
+    assert.throws(() => normalizeCaptionRender({ ...render, captionStyle, creditsText: ":" }), /credits text/);
+  }
+  assert.throws(() => normalizeCaptionRender({ ...render, captionStyle: "rgb-pop" }), /no timed words/);
+  assert.equal(normalizeCaptionRender({ ...render, captionStyle: "rgb-pop",
+    captions: [{ startMs: 0, endMs: 500, text: "Pop" }] }).captions[0].text, "Pop");
 });
 
 test("timed speech and reply captions show Markdown text without changing cue times", () => {

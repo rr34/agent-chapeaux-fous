@@ -2,7 +2,8 @@ import { alignTimedWordsToDisplay } from "../video/src/word-timing.mjs";
 import { captionCueText } from "../video/src/session-remotion/caption-markdown.mjs";
 import { storyCaptionPresentation, storyMessagePresentation, storySpeechClock } from "../video/src/session-remotion/story-emphasis.mjs";
 import { resolveStoryAudioRanges, storyKeyboardEntries, storyKeyCues, storySpeechWords } from "./director-recorded-story.mjs";
-import { storyAgentRevealMs, storySpokenHighlights } from "../video/src/session-remotion/story-caption-spec.mjs";
+import { isScrollingCreditsCaption, normalizeCreditsText } from "../video/src/session-remotion/credits-scroll.mjs";
+import { exportCaptionStyles, isTimedGuitarCaption, storyAgentRevealMs, storySpokenHighlights } from "../video/src/session-remotion/story-caption-spec.mjs";
 import { normalizeNarrationHighlight } from "../video/src/session-remotion/narration-settings.mjs";
 import { sessionDimensions } from "../video/src/session-timeline.mjs";
 import { mainStoryTimeline, nextStoryBeatCuts, storyCaptionTiming, storyChatOverlays } from "./director-story.mjs";
@@ -196,7 +197,8 @@ function publicJob(row, includeActivityRanges = true) {
   if (row.template === shortTemplate) return { ...common, startMs: input.startMs, endMs: input.endMs,
     orientation: input.orientation, trackId: input.trackId, trackRevision: input.trackRevision, outputFileId: outputId,
     analysisJobId: input.analysisJobId ?? null, outputFormat: input.outputFormat ?? "mp4", captionStyle: input.captionStyle ?? "cartoonish",
-    clipOutputs: input.clipOutputs ?? [], ...(input.highlightColor && { highlightColor: input.highlightColor }), ...(input.guitarString && { guitarString: input.guitarString }) };
+    clipOutputs: input.clipOutputs ?? [], ...(input.creditsText && { creditsText: input.creditsText }),
+    ...(input.highlightColor && { highlightColor: input.highlightColor }), ...(input.guitarString && { guitarString: input.guitarString }) };
   if (row.template === screenOcrTemplate) return { ...common, screenFileId: input.screenFileId, sourceOffsetMs: input.sourceOffsetMs,
     result: input.ocr ? { snapshots: input.ocr.snapshots, pages: input.ocr.pages } : null, runpod: input.runpod ?? null };
   if (row.template === harmonyTemplate) return { ...common, startMs: input.startMs, endMs: input.endMs,
@@ -1039,15 +1041,69 @@ export class DirectorExtractions {
     });
   }
 
-  async createShort({ requestId, contentId, sourceFileId, trackId, trackRevision, analysisJobId, startMs, endMs, orientation,
-    captionStyle = "cartoonish", outputFileIds = [], guitarString, highlightColor } = {}) {
-    if (!requestIdPattern.test(requestId ?? "") || ![contentId, sourceFileId, trackId, trackRevision].every((id) => Number.isSafeInteger(id) && id > 0)
-      || !Number.isSafeInteger(startMs) || !Number.isSafeInteger(endMs) || startMs < 0 || endMs > ttlMs
-      || !Number.isSafeInteger(analysisJobId) || analysisJobId < 1
-      || endMs - startMs < 1000 || endMs - startMs > 480_000 || !["portrait", "landscape"].includes(orientation)) {
-      throw inputError("Choose a timed speech track and a segment from 1 second to 8 minutes.");
+  prepareCaptionAnalysis(sourceFileId, analysisJobId, startMs, endMs) {
+    const prepared = this.analysisFiles(this.audioAnalysisRows(sourceFileId, analysisJobId)[0]);
+    if (!prepared) throw inputError("Complete audio analysis for this recording before rendering a short.", 409);
+    const { audioStartMs, audioDurationMs } = prepared.input.timing;
+    const { grid, artifacts, storage } = prepared.input.analysis;
+    const reports = new Map(Object.keys(artifacts).map((tool) => [tool, prepared]));
+    if (reports.size < analysisTools.length && storage === "metadata") {
+      for (const row of this.audioAnalysisRows(sourceFileId)) {
+        const saved = this.analysisFiles(row);
+        if (!saved || saved.input.audioFileId !== prepared.input.audioFileId || saved.input.analysis.storage !== storage
+          || saved.input.timing.audioStartMs !== audioStartMs || saved.input.timing.audioDurationMs !== audioDurationMs
+          || Object.keys(grid).some((key) => saved.input.analysis.grid[key] !== grid[key])) continue;
+        for (const tool of analysisTools) {
+          if (!reports.has(tool) && saved.input.analysis.artifacts[tool]) reports.set(tool, saved);
+        }
+      }
     }
-    if (!["cartoonish", "guitar-string", "guitar-string-v2", "narration-1", "narration-2"].includes(captionStyle)) throw inputError("Choose a supported caption style.");
+    if (analysisTools.some((tool) => !reports.has(tool))) {
+      throw inputError("Save all four audio measurements before rendering a short.", 409);
+    }
+    if (endMs <= audioStartMs || startMs >= audioStartMs + audioDurationMs) throw inputError("Choose a range with analyzed audio.");
+    return { prepared, reports };
+  }
+
+  async captionVoice({ prepared, reports }, startMs, endMs, expiresInSeconds) {
+    const { audioStartMs } = prepared.input.timing;
+    const { grid, artifacts, storage } = prepared.input.analysis;
+    const [sourceUrl, ...metrics] = await Promise.all([
+      this.r2.signDownload(prepared.files.audio.storage_path, { expiresInSeconds }),
+      ...(storage === "metadata" ? []
+        : analysisTools.map((tool) => this.r2.signDownload(prepared.files[tool].storage_path, { expiresInSeconds }))),
+    ]);
+    const first = Math.max(0, Math.floor((startMs - audioStartMs) / grid.hopMs) - 1);
+    const stop = Math.min(grid.frameCount, Math.ceil((endMs - audioStartMs) / grid.hopMs) + 1);
+    const renderMetrics = storage === "metadata" ? {
+      firstFrame: first,
+      measurements: Object.fromEntries(analysisTools.map((tool) => {
+        const saved = reports.get(tool);
+        return [tool, audioMeasurementRows(this.database, saved.id, tool, saved.input.analysis.artifacts[tool], first, stop)];
+      })),
+    } : {
+      artifacts: Object.fromEntries(analysisTools.map((tool, index) => [tool, {
+        url: metrics[index], frameDataOffset: artifacts[tool].frameDataOffset,
+      }])),
+    };
+    return { voice: { sourceUrl, offsetMs: audioStartMs }, analysis: { ...grid, audioStartMs, ...renderMetrics } };
+  }
+
+  async createShort({ requestId, contentId, sourceFileId, trackId, trackRevision, analysisJobId, startMs, endMs, orientation,
+    captionStyle = "cartoonish", outputFileIds = [], guitarString, highlightColor, creditsText } = {}) {
+    if (typeof captionStyle !== "string" || !Object.hasOwn(exportCaptionStyles, captionStyle)) throw inputError("Choose a supported caption style.");
+    const untimed = isScrollingCreditsCaption(captionStyle);
+    if (!requestIdPattern.test(requestId ?? "") || ![contentId, sourceFileId].every((id) => Number.isSafeInteger(id) && id > 0)
+      || !Number.isSafeInteger(startMs) || !Number.isSafeInteger(endMs) || startMs < 0 || endMs > ttlMs
+      || endMs - startMs < 1000 || endMs - startMs > 480_000 || !["portrait", "landscape"].includes(orientation)) {
+      throw inputError("Choose a caption duration from 1 second to 8 minutes.");
+    }
+    if (untimed) {
+      try { creditsText = normalizeCreditsText(creditsText); }
+      catch (error) { throw inputError(error.message); }
+    } else if (![trackId, trackRevision, analysisJobId].every((id) => Number.isSafeInteger(id) && id > 0)) {
+      throw inputError("Choose a timed speech track and saved audio analysis.");
+    }
     if (highlightColor !== undefined && captionStyle !== "narration-2") throw inputError("The highlight color applies to Narration 2.");
     let narrationColor;
     if (captionStyle === "narration-2") {
@@ -1065,7 +1121,8 @@ export class DirectorExtractions {
     }
     if (!Array.isArray(outputFileIds) || outputFileIds.length > 200 || new Set(outputFileIds).size !== outputFileIds.length
       || !outputFileIds.every((id) => Number.isSafeInteger(id) && id > 0)) throw inputError("Choose valid audio and video outputs.");
-    const options = { requestId, sourceFileId, trackId, trackRevision, analysisJobId, startMs, endMs, orientation, captionStyle,
+    const options = { requestId, sourceFileId, startMs, endMs, orientation, captionStyle,
+      ...(untimed ? { creditsText } : { trackId, trackRevision, analysisJobId }),
       ...(narrationColor && { highlightColor: narrationColor }) };
     const find = () => this.database.prepare(`
       SELECT * FROM video_jobs WHERE renderer = 'remotion' AND template = ? AND content_id = ?
@@ -1090,34 +1147,18 @@ export class DirectorExtractions {
       || source.storage_provider !== "r2" || source.storage_bucket !== this.r2.bucket) {
       throw inputError("Choose an uploaded MP4 recording in R2.", 404);
     }
-    if (source.duration_ms != null && endMs > Number(source.duration_ms)) throw inputError("The short must end within the recording.");
-    const prepared = this.analysisFiles(this.audioAnalysisRows(sourceFileId, analysisJobId)[0]);
-    if (!prepared) throw inputError("Complete audio analysis for this recording before rendering a short.", 409);
-    const { audioStartMs, audioDurationMs } = prepared.input.timing;
-    const { grid, artifacts, storage } = prepared.input.analysis;
-    const reports = new Map(Object.keys(artifacts).map((tool) => [tool, prepared]));
-    if (reports.size < analysisTools.length && storage === "metadata") {
-      for (const row of this.audioAnalysisRows(sourceFileId)) {
-        const saved = this.analysisFiles(row);
-        if (!saved || saved.input.audioFileId !== prepared.input.audioFileId || saved.input.analysis.storage !== storage
-          || saved.input.timing.audioStartMs !== audioStartMs || saved.input.timing.audioDurationMs !== audioDurationMs
-          || Object.keys(grid).some((key) => saved.input.analysis.grid[key] !== grid[key])) continue;
-        for (const tool of analysisTools) {
-          if (!reports.has(tool) && saved.input.analysis.artifacts[tool]) reports.set(tool, saved);
-        }
+    if ((!untimed || outputFileIds.length) && source.duration_ms != null && endMs > Number(source.duration_ms)) throw inputError("The short must end within the recording.");
+    const preparedAnalysis = untimed ? null : this.prepareCaptionAnalysis(sourceFileId, analysisJobId, startMs, endMs);
+    let captions;
+    if (!untimed) {
+      const track = this.tracks.read(contentId, trackId);
+      if (track.kind !== "speech" || track.data.recording?.fileId !== sourceFileId || track.revision !== trackRevision) {
+        throw inputError("Choose a current speech transcript aligned to this recording.", 409);
       }
+      captions = speechWordsInRange(track.data, startMs, endMs);
+      if (!captions.length) throw inputError("No timed speech was found in this range.");
+      if (captions.length > 8000 || captions.some(({ text }) => text.length > 200)) throw inputError("The selected captions exceed the short render limit.");
     }
-    if (analysisTools.some((tool) => !reports.has(tool))) {
-      throw inputError("Save all four audio measurements before rendering a short.", 409);
-    }
-    if (endMs <= audioStartMs || startMs >= audioStartMs + audioDurationMs) throw inputError("Choose a range with analyzed audio.");
-    const track = this.tracks.read(contentId, trackId);
-    if (track.kind !== "speech" || track.data.recording?.fileId !== sourceFileId || track.revision !== trackRevision) {
-      throw inputError("Choose a current speech transcript aligned to this recording.", 409);
-    }
-    const captions = speechWordsInRange(track.data, startMs, endMs);
-    if (!captions.length) throw inputError("No timed speech was found in this range.");
-    if (captions.length > 8000 || captions.some(({ text }) => text.length > 200)) throw inputError("The selected captions exceed the short render limit.");
     const prefix = `director/${currentPersonId()}/${contentId}/shorts/${requestId}`;
     const keys = { video: `${prefix}/captions.mov`, receipt: `${prefix}/result.json` };
     const expiresInSeconds = 36 * 60 * 60;
@@ -1128,10 +1169,9 @@ export class DirectorExtractions {
     const clipRequests = clips.map(({ storagePath, ...clip }) => ({
       ...clip, key: `${prefix}/clip-${clip.sourceFileId}.${clip.kind === "audio" ? "wav" : "mp4"}`,
     }));
-    const [video, receipt, voiceUrl, signedClips, ...metrics] = await Promise.all([
+    const [video, receipt, signedClips, audio] = await Promise.all([
       this.r2.signUpload(keys.video, { contentType: captionMime, expiresInSeconds }),
       this.r2.signUpload(keys.receipt, { contentType: "application/json", expiresInSeconds }),
-      this.r2.signDownload(prepared.files.audio.storage_path, { expiresInSeconds }),
       Promise.all(clipRequests.map(async ({ sourceFileId: fileId, kind, localStartMs, key }, index) => {
         const [sourceUrl, output] = await Promise.all([
           this.r2.signDownload(clips[index].storagePath, { expiresInSeconds }),
@@ -1139,27 +1179,14 @@ export class DirectorExtractions {
         ]);
         return { sourceFileId: fileId, kind, localStartMs, sourceUrl, outputUrl: output.url };
       })),
-      ...(prepared.input.analysis.storage === "metadata" ? []
-        : analysisTools.map((tool) => this.r2.signDownload(prepared.files[tool].storage_path, { expiresInSeconds }))),
+      preparedAnalysis && this.captionVoice(preparedAnalysis, startMs, endMs, expiresInSeconds),
     ]);
-    const first = Math.max(0, Math.floor((startMs - audioStartMs) / grid.hopMs) - 1);
-    const stop = Math.min(grid.frameCount, Math.ceil((endMs - audioStartMs) / grid.hopMs) + 1);
-    const renderMetrics = storage === "metadata" ? {
-      firstFrame: first,
-      measurements: Object.fromEntries(analysisTools.map((tool) => {
-        const saved = reports.get(tool);
-        return [tool, audioMeasurementRows(this.database, saved.id, tool, saved.input.analysis.artifacts[tool], first, stop)];
-      })),
-    } : {
-      artifacts: Object.fromEntries(analysisTools.map((tool, index) => [tool, {
-        url: metrics[index], frameDataOffset: artifacts[tool].frameDataOffset,
-      }])),
-    };
     const input = { ...options, version: 1, outputFormat: captionFormat, captionDimensions: sessionDimensions(orientation),
       ...(guitarStringSettings && { guitarString: guitarStringSettings }),
-      voiceFileId: prepared.input.audioFileId, outputFileIds, clipRequests,
+      ...(preparedAnalysis && { voiceFileId: preparedAnalysis.prepared.input.audioFileId, captions }),
+      outputFileIds, clipRequests,
       sourceFilename: source.original_filename || `recording-${sourceFileId}.mp4`,
-      captions, keys, providerEndpointId: worker.endpointId, requestedAtMs: this.now() };
+      keys, providerEndpointId: worker.endpointId, requestedAtMs: this.now() };
     const now = new Date(input.requestedAtMs).toISOString();
     let id;
     database.exec("START TRANSACTION");
@@ -1169,13 +1196,15 @@ export class DirectorExtractions {
       if (clips.length && JSON.stringify(clips) !== JSON.stringify(this.captionClipSources(
         contentId, sourceFileId, outputFileIds, startMs, endMs, JSON.parse(locked.director_json ?? "null"),
       ))) throw inputError("An output source changed. Reload Director and try again.", 409);
-      if (locked.parent_content_id != null) {
+      if ((!untimed || clips.length) && locked.parent_content_id != null) {
         const range = JSON.parse(locked.director_json ?? "null")?.source;
         if (range && (startMs < range.startMs || endMs > range.endMs)) throw inputError("Choose a range within this clip.");
       }
-      const lockedAnalysis = this.row(analysisJobId, analysisTemplate, true);
-      if (data(lockedAnalysis).analysis.storage !== storage) {
-        throw inputError("Audio measurements moved to metadata. Try rendering again.", 409);
+      if (preparedAnalysis) {
+        const lockedAnalysis = this.row(analysisJobId, analysisTemplate, true);
+        if (data(lockedAnalysis).analysis.storage !== preparedAnalysis.prepared.input.analysis.storage) {
+          throw inputError("Audio measurements moved to metadata. Try rendering again.", 409);
+        }
       }
       const replayed = find();
       if (replayed) {
@@ -1197,11 +1226,10 @@ export class DirectorExtractions {
       throw error;
     }
     return this.submit(id, input, { version: 1, task: "session.render-caption-outputs", requestId,
-      startMs, endMs, orientation, captionStyle, captions, outputUrls: { video: video.url, receipt: receipt.url },
+      startMs, endMs, orientation, captionStyle, ...(untimed ? { creditsText } : { captions }), outputUrls: { video: video.url, receipt: receipt.url },
       ...(guitarStringSettings && { guitarString: guitarStringSettings }),
       ...(narrationColor && { highlightColor: narrationColor }),
-      voice: { sourceUrl: voiceUrl, offsetMs: audioStartMs }, clips: signedClips,
-      analysis: { ...grid, audioStartMs, ...renderMetrics },
+      ...audio, clips: signedClips,
     }, shortTemplate, now, worker);
   }
 
@@ -1916,9 +1944,9 @@ export class DirectorExtractions {
         const { line, caption, sender, receiver, channel, language } = scene;
         const visual = (entry) => ({ name: entry.name, icon: files.get(entry.iconFileId) ?? null });
         const source = evidence.get(line.timestamp);
-        const track = source?.trackId && ["rgb-typing", "guitar-string-v2"].includes(caption)
+        const track = source?.trackId && (caption === "rgb-typing" || isTimedGuitarCaption(caption))
           ? this.tracks.read(input.contentId, source.trackId) : null;
-        const recordedSpeech = caption === "guitar-string-v2" && track?.kind === "speech" && source.endMs != null;
+        const recordedSpeech = isTimedGuitarCaption(caption) && track?.kind === "speech" && source.endMs != null;
         const { message: sourceText, highlights: sourceHighlights, audioRanges: requestedAudio } = storyMessagePresentation(line, { recordedSpeech });
         const projection = storyCaptionPresentation(line, caption);
         const { message, highlights } = projection;
@@ -1938,7 +1966,7 @@ export class DirectorExtractions {
           if (track.fileId !== source.fileId || !audio || audio.media_kind !== "audio" || audio.storage_provider !== "r2"
             || audio.storage_bucket !== this.r2.bucket || audio.purged_at_utc) throw inputError("The original speech audio is unavailable.");
           const captions = storySpeechWords(track, source.ms, source.endMs, sourceText);
-          if (!captions.length) throw inputError("No timed speech was found for the guitar string caption.");
+          if (!captions.length) throw inputError("No timed speech was found for the selected caption.");
           const file = `voice-${index}.wav`;
           const durationMs = source.endMs - source.ms;
           const audioRanges = resolveStoryAudioRanges(sourceText, captions, requestedAudio);
@@ -2111,7 +2139,8 @@ export class DirectorExtractions {
     const { width, height, durationMs, video } = result ?? {};
     const captionsOnly = input.outputFormat === captionFormat;
     const requestedClips = input.clipRequests ?? [];
-    const clips = input.voiceFileId ? result?.clips : [];
+    const scrollingCredits = isScrollingCreditsCaption(input.captionStyle);
+    const clips = input.voiceFileId || scrollingCredits ? result?.clips : [];
     const clipReceiptsMatch = Array.isArray(clips) && clips.length === requestedClips.length
       && requestedClips.every(({ sourceFileId, kind }, index) => {
         const clip = clips[index];
@@ -2121,11 +2150,8 @@ export class DirectorExtractions {
           && /^[a-f0-9]{64}$/u.test(clip.sha256 ?? "")
           && (kind === "audio" || [clip.width, clip.height].every((size) => Number.isSafeInteger(size) && size > 0));
       });
-    const expected = input.captionDimensions ?? sessionDimensions(input.orientation);
-    // Narration 2 jobs submitted before the HD cap may finish on the previous worker image.
-    const legacyNarrationSize = captionsOnly && !input.captionDimensions && input.captionStyle === "narration-2"
-      && width === expected.width * 2 && height === expected.height * 2;
-    const dimensionsMatch = (width === expected.width && height === expected.height) || legacyNarrationSize;
+    const expected = sessionDimensions(input.orientation);
+    const dimensionsMatch = width === expected.width && height === expected.height;
     if (result?.version !== 1 || result.requestId !== input.requestId || result.startMs !== input.startMs || result.endMs !== input.endMs
       || !dimensionsMatch || !Number.isSafeInteger(durationMs)
       || Math.abs(durationMs - (input.endMs - input.startMs)) > (captionsOnly ? 34 : 150)
@@ -2133,7 +2159,8 @@ export class DirectorExtractions {
       || (input.highlightColor && result.highlightColor !== input.highlightColor)
       || (input.guitarString && (result.guitarString?.fontSizePercent !== input.guitarString.fontSizePercent
         || result.guitarString?.spacing !== input.guitarString.spacing))
-      || (input.voiceFileId && result.hasVoice !== true) || !clipReceiptsMatch
+      || (input.voiceFileId && result.hasVoice !== true)
+      || (scrollingCredits && result.hasVoice !== false) || !clipReceiptsMatch
       || !Number.isSafeInteger(video?.bytes) || video.bytes < 1
       || video.bytes > (captionsOnly ? maxCaptionBytes : 512 * 1024 ** 2 - 1)
       || !/^[a-f0-9]{64}$/u.test(video.sha256 ?? "")) {
@@ -2155,9 +2182,7 @@ export class DirectorExtractions {
       const row = this.row(id, shortTemplate, true);
       if (!terminal.has(row.status)) {
         const stem = input.sourceFilename.replace(/\.mp4$/iu, "").slice(0, 175) || "recording";
-        const outputName = input.captionStyle === "guitar-string-v2" ? "guitar-string-v2-captions"
-          : input.captionStyle === "guitar-string" ? "guitar-string-captions"
-            : ["narration-1", "narration-2"].includes(input.captionStyle) ? `${input.captionStyle}-captions` : "captions";
+        const outputName = input.captionStyle && input.captionStyle !== "cartoonish" ? `${input.captionStyle}-captions` : "captions";
         const suffix = captionsOnly ? `${outputName}-${input.startMs}-${input.endMs}.mov` : `short-${input.startMs}-${input.endMs}.mp4`;
         const file = this.ledger.r2FileByKey(this.r2.bucket, input.keys.video) ?? this.ledger.registerFile({
           storagePath: input.keys.video, storageProvider: "r2", storageBucket: this.r2.bucket,

@@ -9,7 +9,7 @@ import { speechSegmentText, speechWordsInRange } from "./director-speech.mjs";
 import { directorSyncMarker, directorSyncMarkerLabel, directorTranscriptSync } from "./director-transcript-sync.mjs";
 import { readDirectorYouTubeChat } from "./director-youtube-chat.mjs";
 import { livestreamChatChannel, spokenAudioChannel, storyDisplayNames, storyError, storyInteractionCardMs, storyPlaybackCaption, storySceneMinimumMs, validateStory } from "./director-story.mjs";
-import { storyAgentRevealMs, storyOverlayChannel, storySpokenHighlights } from "../video/src/session-remotion/story-caption-spec.mjs";
+import { isTimedGuitarCaption, storyAgentRevealMs, storyOverlayChannel, storySpokenHighlights } from "../video/src/session-remotion/story-caption-spec.mjs";
 
 const normalize = (name) => name.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 const agentLabels = /^(?:assistant|codex|chatgpt|claude)(?: said)?$/iu;
@@ -25,7 +25,7 @@ const clippedText = (text, size) => text.trim().slice(0, size).toWellFormed();
 
 function estimateSceneMs(text, caption, speechMs = 0) {
   const words = text.trim().split(/\s+/u).length;
-  return 800 + Math.max(1500, caption === "guitar-string-v2" ? speechMs + 230
+  return 800 + Math.max(1500, isTimedGuitarCaption(caption) ? speechMs + 230
     : ["narration-1", "narration-2"].includes(caption) ? words * 460 + 600 : Math.min(5000, text.length * 40));
 }
 
@@ -676,14 +676,14 @@ export function prepareStoryEdit(contentId, tracks, { script, orientation, music
   for (const [index, line] of draft.lines.entries()) {
     const caption = storyPlaybackCaption(draft, line);
     const source = sourceBySlot.get(line.timestamp);
-    const recordedSpeech = caption === "guitar-string-v2";
+    const recordedSpeech = isTimedGuitarCaption(caption);
     const { message: sourceText, audioRanges } = storyMessagePresentation(line, { recordedSpeech });
     const { message, highlights } = storyCaptionPresentation(line, caption);
     let speechMs = 0;
     const concurrent = draft.concurrentChannels?.includes(storyOverlayChannel(line));
     if (recordedSpeech && !concurrent) {
       if (!source?.trackId || source.ms == null || source.endMs == null) {
-        throw storyError("Keep the original timed speech evidence for each guitar string line.");
+        throw storyError("Keep the original timed speech evidence for each timed caption line.");
       }
       if (!speechTracks.has(source.trackId)) speechTracks.set(source.trackId, tracks.read(contentId, source.trackId));
       const track = speechTracks.get(source.trackId);
@@ -691,7 +691,7 @@ export function prepareStoryEdit(contentId, tracks, { script, orientation, music
         throw storyError("A timed speech source changed. Regenerate the chronology before preparing the edit.", 409);
       }
       const words = storySpeechWords(track, source.ms, source.endMs, sourceText);
-      if (!words.length) throw storyError("No timed speech was found for a guitar string line in the edit.");
+      if (!words.length) throw storyError("No timed speech was found for a timed caption line in the edit.");
       const ranges = resolveStoryAudioRanges(sourceText, words, audioRanges);
       speechMs = ranges?.reduce((total, range) => total + range.endMs - range.startMs, 0) ?? source.endMs - source.ms;
     }

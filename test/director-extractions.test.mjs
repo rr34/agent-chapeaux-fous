@@ -476,7 +476,6 @@ test("short render uses saved analysis, takes corrected words from the selected 
   let receipt;
   let metadata = false;
   let legacyExport = false;
-  let captionDimensions = [1080, 1620];
   const measurementJobs = new Map();
   const submissions = [];
   const links = [];
@@ -504,7 +503,7 @@ test("short render uses saved analysis, takes corrected words from the selected 
           assert.deepEqual([durationMs, mimeType, width, height], [3000, "video/mp4", 1280, 720]);
           return { fileId: 24 };
         }
-        assert.deepEqual([durationMs, width, height], [3000, ...captionDimensions]);
+        assert.deepEqual([durationMs, width, height], [3000, 1080, 1620]);
         assert.equal(originalFilename, legacyExport ? "recording-short-8500-11500.mp4" : "recording-narration-2-captions-8500-11500.mov");
         assert.equal(mimeType, legacyExport ? "video/mp4" : "video/quicktime");
         return { fileId: 22 };
@@ -548,6 +547,7 @@ test("short render uses saved analysis, takes corrected words from the selected 
             if (sql.includes("'$.clipOutputs'")) {
               job.input_json = JSON.stringify({ ...JSON.parse(job.input_json), clipOutputs: JSON.parse(values[0]) });
             } else if (sql.includes("SET input_json")) Object.assign(job, { input_json: values[0], status: "rendering" });
+            if (sql.includes("SET status = 'error'")) Object.assign(job, { error_text: values[0], status: "error" });
             if (sql.includes("SET status = 'complete'")) Object.assign(job, { output_file_id: values[0], status: "complete" });
             if (sql.includes("INSERT INTO content_files_join")) links.push(values);
             return { changes: 1 };
@@ -605,13 +605,15 @@ test("short render uses saved analysis, takes corrected words from the selected 
 
   const legacyInput = JSON.parse(job.input_json);
   delete legacyInput.captionDimensions;
-  captionDimensions = [2160, 3240];
-  job = { ...job, input_json: JSON.stringify(legacyInput), status: "rendering", output_file_id: null };
   receipt = Buffer.from(JSON.stringify({ ...captionReceipt, width: 2160, height: 3240 }));
-  assert.equal((await service.status(9, "short")).outputFileId, 22);
+  for (const captionDimensions of [undefined, { width: 2160, height: 3240 }]) {
+    job = { ...job, input_json: JSON.stringify({ ...legacyInput, captionDimensions }), status: "rendering", output_file_id: null };
+    const rejected = await service.status(9, "short");
+    assert.equal(rejected.status, "error");
+    assert.equal(rejected.outputFileId, null);
+  }
 
   legacyExport = true;
-  captionDimensions = [1080, 1620];
   delete legacyInput.outputFormat;
   delete legacyInput.voiceFileId;
   delete legacyInput.clipRequests;
@@ -648,6 +650,28 @@ test("short render uses saved analysis, takes corrected words from the selected 
   await assert.rejects(service.createShort({ ...v2, guitarString: { fontSizePercent: 151 } }), /word size from 50% to 150%/);
   assert.equal(submissions[2].endMs - submissions[2].startMs, 480_000);
   await assert.rejects(service.createShort(longSelection), { statusCode: 409 });
+
+  job = null;
+  const credits = { requestId, contentId: 4, sourceFileId: 42, startMs: 8500, endMs: 11_500,
+    orientation: "landscape", captionStyle: "credits-scrolling", creditsText: "Coder:Nathan Ruffing\r\nAgent:Codex" };
+  const creditsJob = await service.createShort(credits);
+  assert.equal(creditsJob.creditsText, "Coder:Nathan Ruffing\nAgent:Codex");
+  assert.equal((await service.createShort(credits)).id, creditsJob.id);
+  const [creditsSpec] = submissions.slice(3);
+  assert.equal(submissions.length, 4);
+  assert.equal(creditsSpec.creditsText, creditsJob.creditsText);
+  assert.equal(creditsSpec.captions, undefined);
+  assert.equal(creditsSpec.analysis, undefined);
+  assert.equal(creditsSpec.voice, undefined);
+  assert.deepEqual(JSON.parse(job.input_json).captionDimensions, { width: 1620, height: 1080 });
+  await assert.rejects(service.createShort({ ...credits, creditsText: "Coder:Someone else" }), { statusCode: 409 });
+
+  job = null;
+  const portrait = await service.createShort({ ...credits, orientation: "portrait", captionStyle: "credits-scrolling-portrait" });
+  assert.equal(portrait.creditsText, creditsJob.creditsText);
+  assert.equal(submissions.at(-1).captionStyle, "credits-scrolling-portrait");
+  assert.equal(submissions.at(-1).voice, undefined);
+  assert.deepEqual(JSON.parse(job.input_json).captionDimensions, { width: 1080, height: 1620 });
 });
 
 test("new jobs route to CPU or GPU and persist the endpoint selected at submission", async () => {

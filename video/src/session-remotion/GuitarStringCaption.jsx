@@ -82,14 +82,14 @@ function configureRainbowSurface(mesh) {
   mesh.userData.wave = wave;
 }
 
-function createScene(canvas, width, height, wordsOnly) {
+function createScene(canvas, width, height, wordsOnly, rgbPop) {
   const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
   renderer.setSize(width, height, false);
   renderer.setClearColor(0, 0);
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(39, width / height, 0.1, 120);
   camera.position.z = 20;
-  scene.add(new THREE.HemisphereLight(0xffffff, 0x72809c, 2.1));
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x72809c, rgbPop ? 1.25 : 2.1));
   const light = new THREE.DirectionalLight(0xffffff, 2.5);
   light.position.set(-3, 5, 7);
   scene.add(light);
@@ -166,9 +166,10 @@ function createScene(canvas, width, height, wordsOnly) {
     const size = baseSize * (wordsOnly ? THREE.MathUtils.lerp(1, fontScale, mix) : 1);
     target.scale.setScalar(wordsOnly && fontScale > 1 && mix > 0
       ? Math.min(size, Math.max(widthLimit, 2 * (0.95 - Math.abs(x)) * projectedWidth)) : size);
+    const yaw = rgbPop ? -0.72 + 0.22 * pop + 0.14 * Math.sin(word.ageMs / 110) : -0.24 + 0.3 * pop;
     target.rotation.set(
-      0.11 + mix * (0.21 * Math.sin(progressPhase) + 0.11 * pitch),
-      -0.24 + 0.3 * pop + mix * (0.39 + 0.22 * brightness) * Math.cos(progressPhase),
+      (rgbPop ? 0.19 : 0.11) + mix * (0.21 * Math.sin(progressPhase) + 0.11 * pitch),
+      yaw + mix * (0.39 + 0.22 * brightness) * Math.cos(progressPhase),
       mix * ((wordsOnly ? 0.22 : 0) + (0.15 + 0.20 * energy) * Math.sin(progressPhase * 1.3)),
     );
     if (wordsOnly && mix > 0) alignWordWithPath(target, word, energy, progressPhase);
@@ -236,7 +237,7 @@ function createScene(canvas, width, height, wordsOnly) {
       let mesh = meshes.get(word.index);
       if (!mesh || mesh.userData.text !== word.text) {
         if (mesh) removeWord(word.index, mesh);
-        mesh = new THREE.Mesh(createSpeechWordGeometry(word.text),
+        mesh = new THREE.Mesh(createSpeechWordGeometry(word.text, rgbPop ? 0.68 : 0.25),
           new THREE.MeshStandardMaterial({ roughness: 0.43, metalness: 0.12, transparent: true }));
         if (wordsOnly) configureRainbowSurface(mesh);
         mesh.userData.text = word.text;
@@ -250,7 +251,7 @@ function createScene(canvas, width, height, wordsOnly) {
       if (wordsOnly) {
         const { wave } = mesh.userData;
         wave.phase.value = timeMs / 1600 + word.index * 0.09;
-        wave.trail.value = mix;
+        wave.trail.value = rgbPop ? 0 : mix;
         wave.motion.value.set(...guitarStringSurfaceMotion(word, timeMs, audio));
         if (highlighted(word.index)) color.setHex(0xffd778);
         else color.copy(white);
@@ -260,9 +261,10 @@ function createScene(canvas, width, height, wordsOnly) {
       mesh.material.color.copy(color);
       mesh.material.emissive.copy(color);
       mesh.material.emissiveIntensity = wordsOnly ? 0.028 + 0.20 * mix : 0.12 + 0.18 * mix + 0.12 * onset;
-      mesh.material.opacity = word.opacity;
+      mesh.material.opacity = rgbPop ? word.opacity * (1 - mix) : word.opacity;
     }
-    if (wordsOnly) drawSurfaceShards(words, audioAt, wordAt, fixedSpacing, fontScale);
+    if (rgbPop) shards.count = 0;
+    else if (wordsOnly) drawSurfaceShards(words, audioAt, wordAt, fixedSpacing, fontScale);
     else drawArrivalShards(shards, transform, words, audioAt, positionOnScreen);
     renderer.render(scene, camera);
   }
@@ -283,7 +285,7 @@ function createScene(canvas, width, height, wordsOnly) {
   };
 }
 
-export function GuitarStringWords({ input, frame, width, height, fps, wordsOnly = false }) {
+export function GuitarStringWords({ input, frame, width, height, fps, wordsOnly = false, rgbPop = false }) {
   const canvas = useRef(null);
   const scene = useRef(null);
   const { captions, audioFeatures, guitarString } = input;
@@ -293,14 +295,15 @@ export function GuitarStringWords({ input, frame, width, height, fps, wordsOnly 
   useLayoutEffect(() => {
     scene.current = createScene(canvas.current, width, height, wordsOnly);
     return () => scene.current.dispose();
-  }, [width, height, wordsOnly]);
+  }, [width, height, wordsOnly, rgbPop]);
   useLayoutEffect(() => {
     const timeMs = frame * 1000 / fps;
-    scene.current.draw(guitarStringWordsAt(captions, timeMs, landings), timeMs,
+    const words = guitarStringWordsAt(captions, timeMs, landings);
+    scene.current.draw(rgbPop ? words.filter(({ mix }) => mix < 1) : words, timeMs,
       (at) => captionAudioAt(audioFeatures, at, fps),
       (index, at) => guitarStringWordAt(captions, index, at, landings), fixedSpacing, fontScale,
       (index) => captions[index]?.emphasized);
-  }, [captions, audioFeatures, frame, width, height, fps, wordsOnly, landings, fixedSpacing, fontScale]);
+  }, [captions, audioFeatures, frame, width, height, fps, wordsOnly, rgbPop, landings, fixedSpacing, fontScale]);
   return <canvas ref={canvas} style={{ display: "block", width: "100%", height: "100%" }} />;
 }
 
@@ -310,8 +313,8 @@ export function GuitarStringCaption({ input }) {
   return <GuitarStringWords input={input} frame={frame} width={width} height={height} fps={fps} />;
 }
 
-export function GuitarStringCaptionV2({ input }) {
+export function GuitarStringCaptionV2({ input, rgbPop = false }) {
   const frame = useCurrentFrame();
   const { width, height, fps } = useVideoConfig();
-  return <GuitarStringWords input={input} frame={frame} width={width} height={height} fps={fps} wordsOnly />;
+  return <GuitarStringWords input={input} frame={frame} width={width} height={height} fps={fps} wordsOnly rgbPop={rgbPop} />;
 }

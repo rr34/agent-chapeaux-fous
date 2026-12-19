@@ -6,6 +6,8 @@ import { useApi } from "../hooks";
 import type { DirectorTrack } from "./DirectorMetadata";
 import type { VideoActivity } from "./DirectorExtraction";
 import type { useDirectorScreenOcrJobs } from "./DirectorScreenOcr";
+import { isScrollingCreditsCaption } from "../../../video/src/session-remotion/credits-scroll.mjs";
+import { exportCaptionStyles } from "../../../video/src/session-remotion/story-caption-spec.mjs";
 import type { DirectorVideoType } from "./DirectorShort";
 
 import { DirectorCleanup, type CleanupState, type TimelineFile, type KeyboardSyncJobs, type TimelineSources } from "./DirectorCleanup";
@@ -16,6 +18,14 @@ type Studio = {
 type OutputOption = { id: number; label: string; kind: "Video" | "Audio" | "Metadata"; field: "outputFileIds" | "trackIds" };
 type Plan = { plan: { clips?: ClipDraft[]; studio?: Studio } | null; version: string };
 const empty: Studio = { orientation: "landscape", opening: "", credits: "", hook: "", trackIds: [] };
+
+const exampleCredits = `Human Coder:Nathan Ruffing
+Coding Agent:Codex
+Server:HostWinds
+Object Based Storage:Cloudflare R2
+High-Performance Computing:RunPod CPU/CPU
+Math:Python
+UI:Vite React`;
 
 export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files, exportFiles, keyboardSyncJobs, screenOcrJobs, videoActivity, syncTrackId, sources, extraction, gpu, videoReview, onTracksSaved, deletedTrackId, detachedSource, sourceRevision, initialPositionMs, initialEndMs, parentSource, parentSourceVersion, hasParent }: {
   gpuRunning: boolean; contentId: number; recordingId: number | null; tracks: DirectorTrack[]; files: TimelineFile[];
@@ -43,7 +53,9 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
   const [shortHost, setShortHost] = useState<HTMLDivElement | null>(null);
   const [renderHost, setRenderHost] = useState<HTMLDivElement | null>(null);
   const [videoType, setVideoType] = useState<DirectorVideoType>("captions");
-  const includesCaptions = recordingId != null && videoType === "captions";
+  const [captionStyle, setCaptionStyle] = useState("cartoonish");
+  const includesCaptions = recordingId != null && videoType === "captions" && Object.hasOwn(exportCaptionStyles, captionStyle);
+  const creditsSelected = includesCaptions && isScrollingCreditsCaption(captionStyle);
   const orientationHint = useId();
   useEffect(() => { if (sourceRevision) void reload(); }, [sourceRevision, reload]);
   const previousParentSource = useRef(parentSourceVersion);
@@ -128,6 +140,7 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
       initialPositionMs={initialPositionMs} initialEndMs={initialEndMs} allowPromotion={!hasParent}
       files={files} tracks={tracks} jobList={keyboardSyncJobs} screenOcrJobs={screenOcrJobs} videoActivity={videoActivity} timelineHost={timelineHost}
       shortHost={shortHost} renderHost={renderHost} videoType={videoType} setVideoType={setVideoType}
+      captionStyle={captionStyle} setCaptionStyle={setCaptionStyle} creditsText={studio.credits}
       orientation={studio.orientation} outputFileIds={outputFileIds} settingsBusy={!loaded || busy}
       sources={sources} extraction={extraction} gpu={gpu}
       keyboardId={syncTrackId} saved={data.plan?.studio}
@@ -173,8 +186,11 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
           onChange={(event) => setStudio({ ...studio, hook: event.target.value })} /></label>
         <label>Opening text<textarea rows={2} value={studio.opening} disabled={!loaded || busy} maxLength={300}
           onChange={(event) => setStudio({ ...studio, opening: event.target.value })} /></label>
-        <label>Credits<textarea rows={2} value={studio.credits} disabled={!loaded || busy} maxLength={1200}
-          onChange={(event) => setStudio({ ...studio, credits: event.target.value })} /></label>
+        <label>Credits<textarea rows={creditsSelected ? 8 : 2} value={studio.credits} disabled={!loaded || busy} maxLength={1200}
+          placeholder={creditsSelected ? exampleCredits : undefined}
+          onChange={(event) => setStudio({ ...studio, credits: event.target.value })} />
+          {creditsSelected && <span className="object-editor-note">Enter one Role:Name pair per line.</span>}
+        </label>
       </div>
       <fieldset>
         <legend>Outputs</legend>
@@ -192,8 +208,8 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
         </div>
         {(includesCaptions || selectedOutputs.length > 0) && <ul className="director-analysis-options" aria-label="Output files and tracks">
           {includesCaptions && <li>
-            <strong>Caption overlay</strong>
-            <span>Transparent ProRes 4444 MOV with recorded audio</span>
+            <strong>{creditsSelected ? exportCaptionStyles[captionStyle] : "Caption overlay"}</strong>
+            <span>{creditsSelected ? "Silent ProRes 4444 MOV with a black background" : "Transparent ProRes 4444 MOV with recorded audio"}</span>
           </li>}
           {selectedOutputs.map((option) => <li key={option.key}>
             <span>{option.kind} · {option.label} · #{option.id}</span>

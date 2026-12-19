@@ -778,7 +778,7 @@ def clip_audio_features(analysis, start, duration):
     return frames
 
 
-def short_render_request(spec):
+def short_render_request(spec, untimed=False):
     request_id = spec.get("requestId")
     start, end = spec.get("startMs"), spec.get("endMs")
     orientation = spec.get("orientation")
@@ -786,7 +786,7 @@ def short_render_request(spec):
     if (spec.get("version") != 1 or not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9-]{36}", request_id)
             or type(start) is not int or type(end) is not int or not 0 <= start < end <= 86_400_000
             or not 1000 <= end - start <= 480_000 or orientation not in ("portrait", "landscape")
-            or not isinstance(words, list) or not 1 <= len(words) <= 8000):
+            or (not untimed and (not isinstance(words, list) or not 1 <= len(words) <= 8000))):
         raise ExtractionError("Invalid short render request.")
     return request_id, start, end, orientation, words
 
@@ -851,13 +851,13 @@ def mux_caption_voice(silent, voice, output):
     ], check=True, capture_output=True, timeout=10 * 60)
 
 
-def caption_output_sources(spec):
+def caption_output_sources(spec, untimed):
     voice = spec.get("voice")
     clips = spec.get("clips")
-    if (not isinstance(voice, dict) or type(voice.get("offsetMs")) is not int or abs(voice["offsetMs"]) > 86_400_000
+    if (not untimed and (not isinstance(voice, dict) or type(voice.get("offsetMs")) is not int or abs(voice["offsetMs"]) > 86_400_000)
             or not isinstance(clips, list) or len(clips) > 200):
         raise ExtractionError("Invalid caption export sources.")
-    voice_url = r2_url(voice.get("sourceUrl"))
+    voice_url = None if untimed else r2_url(voice.get("sourceUrl"))
     for clip in clips:
         if (not isinstance(clip, dict) or type(clip.get("sourceFileId")) is not int or clip["sourceFileId"] < 1
                 or clip.get("kind") not in ("audio", "video") or type(clip.get("localStartMs")) is not int
@@ -867,7 +867,7 @@ def caption_output_sources(spec):
         r2_url(clip.get("outputUrl"))
     if len({clip["sourceFileId"] for clip in clips}) != len(clips):
         raise ExtractionError("Matching clip sources must be unique.")
-    return voice_url, voice["offsetMs"], clips
+    return voice_url, None if untimed else voice["offsetMs"], clips
 
 
 def publish_matching_clips(clips, root, duration):
@@ -895,27 +895,36 @@ def publish_matching_clips(clips, root, duration):
 
 
 def render_caption_overlay(spec):
-    request_id, start, end, orientation, words = short_render_request(spec)
     style = spec.get("captionStyle")
-    if style not in ("cartoonish", "guitar-string", "guitar-string-v2", "narration-1", "narration-2"):
+    untimed = style in ("credits-scrolling", "credits-scrolling-portrait")
+    if not untimed and style not in ("cartoonish", "guitar-string", "guitar-string-v2", "narration-1", "narration-2", "rgb-pop"):
         raise ExtractionError("Unknown caption style.")
+    request_id, start, end, orientation, words = short_render_request(spec, untimed)
     output = spec.get("outputUrls") or {}
     video_url, receipt_url = (r2_url(output.get(key)) for key in ("video", "receipt"))
     duration = end - start
     with_media = spec.get("task") == "session.render-caption-outputs"
+    has_voice = with_media and not untimed
     if with_media:
-        voice_url, voice_offset, clip_specs = caption_output_sources(spec)
-    captions = short_render_captions(words, duration, duration)
-    try:
-        features = clip_audio_features(spec["analysis"], start, duration)
-    except (OSError, ValueError, KeyError, TypeError, ArithmeticError):
-        raise ExtractionError("The saved audio analysis could not be loaded for this range.") from None
+        voice_url, voice_offset, clip_specs = caption_output_sources(spec, untimed)
+    if untimed:
+        credits = spec.get("creditsText")
+        if not isinstance(credits, str) or not credits.strip() or len(credits) > 6000:
+            raise ExtractionError("Enter credits text up to 6,000 characters.")
+        style_input = {"creditsText": credits}
+    else:
+        captions = short_render_captions(words, duration, duration)
+        try:
+            features = clip_audio_features(spec["analysis"], start, duration)
+        except (OSError, ValueError, KeyError, TypeError, ArithmeticError):
+            raise ExtractionError("The saved audio analysis could not be loaded for this range.") from None
+        style_input = {"captions": captions, "audioFeatures": features}
     with TemporaryDirectory(prefix="director-captions-") as directory:
         root = Path(directory)
         staged, rendered = root / "input", root / "output"
         staged.mkdir()
         rendered.mkdir()
-        if with_media:
+        if has_voice:
             voice = root / "voice.wav"
             try:
                 with seekable_recording(voice_url) as source:
@@ -924,7 +933,7 @@ def render_caption_overlay(spec):
                 raise ExtractionError("Could not cut the recorded voice for the caption MOV.") from None
         manifest = {
             "version": 1, "task": "session.render-captions", "captionStyle": style,
-            "orientation": orientation, "durationMs": duration, "captions": captions, "audioFeatures": features,
+            "orientation": orientation, "durationMs": duration, **style_input,
         }
         if style == "guitar-string-v2" and "guitarString" in spec:
             manifest["guitarString"] = spec["guitarString"]
@@ -935,7 +944,7 @@ def render_caption_overlay(spec):
             manifest["highlightColor"] = color.lower()
         run_session_renderer(staged, rendered, manifest)
         export = rendered / "captions.mov"
-        if with_media:
+        if has_voice:
             silent = export
             export = rendered / "captions-with-voice.mov"
             try:
@@ -944,7 +953,9 @@ def render_caption_overlay(spec):
                 raise ExtractionError("Could not add recorded voice to the caption MOV.") from None
             silent.unlink()
         picture, sound, rendered_duration, _ = media_probe(export)
-        if (not picture or bool(sound) != with_media or picture.get("codec_name") != "prores" or picture.get("codec_tag_string") != "ap4h"
+        expected_size = (1080, 1620) if orientation == "portrait" else (1620, 1080)
+        if (not picture or (picture.get("width"), picture.get("height")) != expected_size
+                or bool(sound) != has_voice or picture.get("codec_name") != "prores" or picture.get("codec_tag_string") != "ap4h"
                 or not re.fullmatch(r"yuva444p(?:10|12|16)le", picture.get("pix_fmt", ""))):
             raise ExtractionError("The caption render did not match the ProRes 4444 alpha and audio settings.")
         report = {
@@ -956,7 +967,7 @@ def render_caption_overlay(spec):
         if "highlightColor" in manifest:
             report["highlightColor"] = manifest["highlightColor"]
         if with_media:
-            report.update({"hasVoice": True, "clips": publish_matching_clips(clip_specs, root, duration)})
+            report.update({"hasVoice": has_voice, "clips": publish_matching_clips(clip_specs, root, duration)})
         return publish_short(export, video_url, receipt_url, "video/quicktime", report)
 
 

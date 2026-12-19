@@ -2648,7 +2648,7 @@ const server = http.createServer(async (request, response) => {
           action: `director_${label}`, subject: String(currentPersonId()), maximum: 12, windowSeconds: 3600,
         });
         if (!rate.allowed) throw Object.assign(new Error(`Too many ${jobType} started. Try again later.`), { statusCode: 429 });
-        const input = (await readJson(request, 8192)) ?? {};
+        const input = (await readJson(request, transcription === "short" ? 48 * 1024 : 8192)) ?? {};
         if (transcription) organizer.directorContent(input.contentId);
         const job = await (transcription === "story" ? directorExtractions.createStory(input, {
           story: directorStory, speech, transcriber,

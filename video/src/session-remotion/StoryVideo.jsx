@@ -1,9 +1,11 @@
 import React, { useLayoutEffect, useMemo, useRef } from "react";
 import { AbsoluteFill, Audio, Img, Sequence, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
+import { isScrollingCreditsCaption } from "./credits-scroll.mjs";
+import { CreditsScrolling } from "./CreditsScrolling.jsx";
 import { GuitarStringCaptionV2 } from "./GuitarStringCaption.jsx";
 import { CodeRain, HumanTyping, LinuxTerminal, MarkedStoryText } from "./StoryActivityCaptions.jsx";
 import { messageStyle, StoryNarration } from "./NarrationCaption.jsx";
-import { storyAgentRevealMs } from "./story-caption-spec.mjs";
+import { isTimedGuitarCaption, storyAgentRevealMs } from "./story-caption-spec.mjs";
 
 const palette = { ink: "#101722", teal: "#7bebc2", paper: "#ffffff" };
 export const storyFrame = (ms, fps) => Math.round(ms * fps / 1000);
@@ -83,16 +85,19 @@ function StoryScene({ scene, generatedVoice, highlightColor, keyboardClick, paci
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const { caption, message, sender, receiver, channel, language, introduction, voice, voiceClips, words, highlights, senderLabel } = scene;
+  const scrollingCredits = isScrollingCreditsCaption(caption);
   const activity = {
     "agent-stream": <AgentResponse message={message} highlights={highlights} elapsedMs={frame * 1000 / fps} sender={sender.name} />,
     "livestream-chat": <FlyingChat message={message} highlights={highlights} name={sender.name} />,
     "code-rain": <CodeRain message={message} highlights={highlights} pacing={pacing} textPace={scene.textPace} />,
     "rgb-typing": <HumanTyping message={message} keyCues={scene.keyCues} click={keyboardClick} highlights={highlights} />,
     "terminal-output": <LinuxTerminal message={message} highlights={highlights} title={senderLabel} pacing={pacing} textPace={scene.textPace} />,
-    "guitar-string-v2": scene.speech?.length
-      ? <GuitarStringCaptionV2 input={{ captions: scene.speech, guitarString: { fontSizePercent: 100, spacing: voiceClips ? "time" : "fixed" } }} />
-      : <div style={messageStyle(message)}><MarkedStoryText text={message} spans={highlights} /></div>,
   };
+  if (scrollingCredits) activity[caption] = <CreditsScrolling text={message} stacked={caption === "credits-scrolling-portrait"} />;
+  if (isTimedGuitarCaption(caption) && scene.speech?.length) {
+    activity[caption] = <GuitarStringCaptionV2 rgbPop={caption === "rgb-pop"}
+      input={{ captions: scene.speech, guitarString: { fontSizePercent: 100, spacing: voiceClips ? "time" : "fixed" } }} />;
+  }
   return <AbsoluteFill style={{ background: "linear-gradient(145deg, #102b2d, #101722 64%, #201a35)", color: palette.paper,
     fontFamily: "sans-serif", justifyContent: "center", alignItems: "center", padding: "8%", textAlign: "center", gap: 40 }}>
     {voice && <Sequence from={storyFrame(scene.voiceStartMs ?? 0, fps)}><Audio src={staticFile(voice)} /></Sequence>}
@@ -113,10 +118,11 @@ function StoryScene({ scene, generatedVoice, highlightColor, keyboardClick, paci
     {["narration-1", "narration-2"].includes(caption) ? <StoryNarration message={message} words={words} elapsedMs={frame * 1000 / fps}
       dimensional={caption === "narration-2"} highlightColor={highlightColor} highlights={highlights} />
       : activity[caption] ?? <div style={messageStyle(message)}><MarkedStoryText text={message} spans={highlights} /></div>}
-    {senderLabel && !introduction && !["terminal-output", "livestream-chat", "agent-stream", "interaction"].includes(caption) &&
+    {senderLabel && !introduction && !scrollingCredits && !["terminal-output", "livestream-chat", "agent-stream", "interaction"].includes(caption) &&
       <div style={{ position: "absolute", top: "4%", left: "8%", right: "8%", fontSize: 28, fontWeight: 700,
         color: palette.teal, overflowWrap: "anywhere" }}>{senderLabel}</div>}
-    {generatedVoice && caption === "credits" && <div style={{ fontSize: 25 }}>Includes AI-generated narration</div>}
+    {generatedVoice && (caption === "credits" || scrollingCredits) && <div style={scrollingCredits
+      ? { position: "absolute", bottom: "4%", fontSize: 25, background: "#000" } : { fontSize: 25 }}>Includes AI-generated narration</div>}
     {voice && scene.voiceGenerated !== false && <div style={{ position: "absolute", right: "5%", bottom: "5%", fontSize: 20 }}>AI-generated narration</div>}
   </AbsoluteFill>;
 }

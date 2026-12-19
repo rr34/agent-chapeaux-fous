@@ -1,5 +1,6 @@
 import { captionCueText, captionMarkdown, captionSpans } from "./session-remotion/caption-markdown.mjs";
-import { isScrollingStoryCaption, storyCaptionStyles } from "./session-remotion/story-caption-spec.mjs";
+import { isScrollingCreditsCaption, normalizeCreditsText } from "./session-remotion/credits-scroll.mjs";
+import { exportCaptionStyles, isScrollingStoryCaption, isTimedGuitarCaption, storyCaptionStyles } from "./session-remotion/story-caption-spec.mjs";
 import { normalizeNarrationHighlight } from "./session-remotion/narration-settings.mjs";
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
@@ -161,14 +162,16 @@ async function speechLevels(source, input, ffmpeg) {
 }
 
 export function normalizeCaptionRender(manifest) {
-  if (!["cartoonish", "guitar-string", "guitar-string-v2", "narration-1", "narration-2"].includes(manifest.captionStyle)) throw new Error("Unknown caption style.");
+  if (typeof manifest.captionStyle !== "string" || !Object.hasOwn(exportCaptionStyles, manifest.captionStyle)) throw new Error("Unknown caption style.");
   const durationMs = millisecond(manifest.durationMs, "Caption duration", 1000, 480_000);
+  const untimed = isScrollingCreditsCaption(manifest.captionStyle);
   const input = normalizeSessionRender({
     title: "Captions", style: "speech-3d", orientation: manifest.orientation,
     openingMs: 0, creditsMs: 0, captions: manifest.captions, audioFeatures: manifest.audioFeatures,
   }, durationMs);
-  if (!input.captions.length) throw new Error("The selected range has no timed words.");
+  if (!untimed && !input.captions.length) throw new Error("The selected range has no timed words.");
   return { ...input, captionStyle: manifest.captionStyle,
+    ...(untimed && { creditsText: normalizeCreditsText(manifest.creditsText) }),
     ...(manifest.captionStyle === "narration-2" && { highlightColor: normalizeNarrationHighlight(manifest.highlightColor) }),
     ...(manifest.captionStyle === "guitar-string-v2" && { guitarString: normalizeGuitarStringSettings(manifest.guitarString) }) };
 }
@@ -239,7 +242,7 @@ async function storyRenderInput(manifest, root) {
   const input = render.captionTextPrepared ? render : {
     ...render,
     scenes: scenes.map((scene) => {
-      const projection = captionMarkdown(scene.message, { literal: ["code-rain", "terminal-output"].includes(scene.caption) });
+      const projection = captionMarkdown(scene.message, { literal: isScrollingStoryCaption(scene.caption) || isScrollingCreditsCaption(scene.caption) });
       const { message, offsets } = projection;
       return {
         ...scene, message, highlights: captionSpans(offsets, scene.highlights ?? []),
@@ -360,14 +363,15 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
     }
 
     const usesWebGl = input.style === "speech-3d" && !["narration-1", "narration-2"].includes(input.captionStyle)
-      || story && input.scenes.some(({ caption }) => caption === "guitar-string-v2");
+      && !isScrollingCreditsCaption(input.captionStyle)
+      || story && input.scenes.some(({ caption }) => isTimedGuitarCaption(caption));
     const renderOptions = usesWebGl
       ? { ...selection, chromiumOptions: { gl: "swangle" }, concurrency: 2 }
       : selection;
     const composition = await selectComposition({ ...renderOptions, id: story ? "director-story" : captionsOnly ? "session-captions" : "session-video" });
     if (story) {
       const frame = Math.min(composition.durationInFrames - 1, Math.round((input.coverMs ?? 0) * fps / 1000));
-      await renderStill({ ...selection, composition, frame, output: path.join(output, "cover.png") });
+      await renderStill({ ...renderOptions, composition, frame, output: path.join(output, "cover.png") });
     }
     const video = captionsOnly ? "captions.mov" : "video.mp4";
     let lastProgress = -1;

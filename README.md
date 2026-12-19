@@ -1756,8 +1756,11 @@ source file's own clock. Source timestamps and music timestamps retain their
 original clocks independently of story cuts.
 
 The chronology labels transcribed speech from the recording with the
-**Spoken audio** channel (`C: "spoken_audio"`). Its caption can still use
-`guitar-string-v2` to play the original audio with timed words.
+**Spoken audio** channel (`C: "spoken_audio"`). Set `caption` to
+`guitar-string-v2` or `rgb-pop` to play the original audio with timed words.
+For `credits-scrolling` (Landscape) or `credits-scrolling-portrait`, put
+newline-separated `Role:Name` pairs in the scene's `M` field. The scene uses a single timestamp, and Director calculates
+a reading duration when it sets the cuts.
 
 Under **6. Storytelling**, **Generate and download chronology** builds a
 portable JSON document from the current sources. **Regenerate and download chronology**
@@ -2240,9 +2243,10 @@ pass on the same revision.
 
 Under **7. Generate short clips**, choose **Generate captions** or the planned
 **Livestream highlight reel**, which will use the whole current video.
-Caption styles render a ProRes 4444 MOV layer with alpha and normalized
+Speech caption styles render a ProRes 4444 MOV layer with alpha and normalized
 recording audio over the chosen range. Place the MOV above the matching
-footage at the start of that range. **Narration 1** shows a whole
+footage at the start of that range. The dropdown also lists styles that use
+the Storytelling scene editor. **Narration 1** shows a whole
 phrase in white and highlights the active word in teal. **Narration 2** uses
 extruded Barlow Semi Condensed ExtraBold and an adjustable **Word highlight
 color**. **Cartoonish First Pass** shows
@@ -2256,11 +2260,24 @@ the letters recede. The words also roll slowly around the line. For v2,
 **Guitar string font size** scales words on the line from 50% to 150%.
 **Guitar string word spacing** defaults to **Fixed distance**, which holds
 even intervals through pauses. **By speech timing** spaces words using the
-original gaps between spoken words.
+original gaps between spoken words. **RGB Pop** keeps v2's rainbow entrance
+and gives the letters thicker beveled sides and more visible rotation. Each
+word fades as it leaves the foreground.
+
+**Credits Scrolling Landscape** aligns roles and names across a narrow gap
+and centers both sides vertically when either wraps.
+**Credits Scrolling Portrait** centers the role above its larger name, with
+more space between pairs. Both render a silent MOV with white lettering over
+black. Enter one plain-text `Role:Name` pair per line in **Credits**. Several
+pairs are visible when playback starts. Set **In** and **Out** to
+choose the duration, or leave both unset for a duration based on the text.
+The API sends this plain text as `creditsText`. Speech caption jobs send
+timed `captions` entries with `text`, `startMs`, and `endMs`.
 
 **Generated output orientation** sets the canvas for all caption styles to
-1080 × 1620 in portrait (2:3) or 1620 × 1080 in landscape (3:2). Scale the
-caption layer in your editor for higher-resolution footage.
+1080 × 1620 in portrait (2:3) or 1620 × 1080 in landscape (3:2).
+Director requires these exact caption dimensions when accepting a render.
+Scale the caption layer in your editor for higher-resolution footage.
 Matching MP4 clips use the source orientation and dimensions, rounding odd
 dimensions up to even pixels. The planned livestream highlight reel will
 also use the saved orientation.
@@ -2273,7 +2290,7 @@ exports are planned.
 **Save output settings** stores that list, the orientation, and production text
 on the Library item. **Render outputs** submits the available caption render.
 
-For the caption render, save all four audio measurements and choose a speech
+For speech captions, save all four audio measurements and choose a speech
 transcript aligned to that recording. With both **In** and **Out** unset,
 Director uses the whole recording if it runs from 1 second to 8 minutes.
 Set both points to render a timeline segment within the same duration limits.

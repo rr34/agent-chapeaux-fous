@@ -112,12 +112,13 @@ const timelineTime = (value: number) => formatDirectorTime(value / 1000);
 const failureMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 type PlaybackFocus = Pick<HTMLAttributes<HTMLElement>, "onFocus" | "onBlur" | "onKeyDown">;
 
-export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tracks, saved, jobList, screenOcrJobs, videoActivity, timelineHost, shortHost, renderHost, videoType, setVideoType, orientation, outputFileIds, settingsBusy, sources, extraction, gpu, keyboardId, onReload, onTracksSaved, initialPositionMs, initialEndMs, allowPromotion }: {
+export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tracks, saved, jobList, screenOcrJobs, videoActivity, timelineHost, shortHost, renderHost, videoType, setVideoType, captionStyle, setCaptionStyle, creditsText, orientation, outputFileIds, settingsBusy, sources, extraction, gpu, keyboardId, onReload, onTracksSaved, initialPositionMs, initialEndMs, allowPromotion }: {
   gpuRunning: boolean; contentId: number; recordingId: number | null; files: TimelineFile[]; tracks: DirectorTrack[]; saved?: CleanupState;
   jobList: KeyboardSyncJobs; keyboardId: number | null;
   videoActivity: VideoActivity[];
   timelineHost: HTMLElement | null; shortHost: HTMLDivElement | null; renderHost: HTMLDivElement | null;
   videoType: DirectorVideoType; setVideoType: (value: DirectorVideoType) => void;
+  captionStyle: string; setCaptionStyle: (style: string) => void; creditsText: string;
   orientation: "portrait" | "landscape"; settingsBusy: boolean;
   outputFileIds: number[];
   sources: TimelineSources; extraction: (runHost: HTMLDivElement | null) => ReactNode;
@@ -587,7 +588,8 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
           <DirectorShort key={recordingId} contentId={contentId} recordingId={recordingId} duration={duration} position={position}
             range={shortRange} setRange={setShortRange} seek={seek} onSaved={onTracksSaved}
             analysisList={analysisList} harmonyList={harmonyList} runHost={analysisRunHost} controlsHost={shortHost} renderHost={renderHost}
-            videoType={videoType} setVideoType={setVideoType} orientation={orientation} outputFileIds={outputFileIds} settingsBusy={settingsBusy}
+            videoType={videoType} setVideoType={setVideoType} captionStyle={captionStyle} setCaptionStyle={setCaptionStyle}
+            creditsText={creditsText} orientation={orientation} outputFileIds={outputFileIds} settingsBusy={settingsBusy}
             gpuRunning={gpuRunning}
             tracks={speechTracks.map(({ track }) => track).filter(({ id, revision }) =>
               activities[id]?.revision === revision && activities[id].recording?.fileId === recordingId)} />

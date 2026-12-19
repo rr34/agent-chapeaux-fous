@@ -4,6 +4,7 @@ import {
   interpolate, registerRoot, staticFile, useCurrentFrame, useVideoConfig,
 } from "remotion";
 import { lastCueAt, sessionDimensions, sessionFrames } from "../session-timeline.mjs";
+import { CreditsScrolling } from "./CreditsScrolling.jsx";
 import { NarrationCaption } from "./NarrationCaption.jsx";
 import { StoryVideo, storyFrame } from "./StoryVideo.jsx";
 import { SpeechWords } from "./SpeechWords.jsx";
@@ -142,6 +143,9 @@ const captionStyles = {
   cartoonish: CartoonishCaption,
   "guitar-string": GuitarStringCaption,
   "guitar-string-v2": GuitarStringCaptionV2,
+  "rgb-pop": ({ input }) => <GuitarStringCaptionV2 input={input} rgbPop />,
+  "credits-scrolling": ({ input }) => <CreditsScrolling text={input.creditsText} />,
+  "credits-scrolling-portrait": ({ input }) => <CreditsScrolling text={input.creditsText} stacked />,
   "narration-1": NarrationCaption,
   "narration-2": NarrationCaption,
 };

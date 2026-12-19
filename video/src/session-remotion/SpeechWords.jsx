@@ -9,8 +9,8 @@ const points = 100;
 const wordHeight = 1.4;
 const accents = [0x68dec6, 0x86cafa, 0xffbd7e];
 
-export function createSpeechWordGeometry(word) {
-  const geometry = new TextGeometry(word, { font, size: wordHeight, depth: 0.25,
+export function createSpeechWordGeometry(word, depth = 0.25) {
+  const geometry = new TextGeometry(word, { font, size: wordHeight, depth,
     curveSegments: 5, bevelEnabled: true, bevelThickness: 0.04, bevelSize: 0.035, bevelSegments: 2 });
   return geometry.center();
 }

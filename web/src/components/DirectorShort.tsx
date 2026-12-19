@@ -1,4 +1,5 @@
-import { storyCaptionStyles } from "../../../video/src/session-remotion/story-caption-spec.mjs";
+import { creditsDurationMs, creditsRows, isScrollingCreditsCaption } from "../../../video/src/session-remotion/credits-scroll.mjs";
+import { exportCaptionStyles, storyCaptionStyles } from "../../../video/src/session-remotion/story-caption-spec.mjs";
 import { defaultNarrationHighlight } from "../../../video/src/session-remotion/narration-settings.mjs";
 import { formatDirectorTime } from "../director-time";
 import { createPortal } from "react-dom";
@@ -12,23 +13,16 @@ import type { DirectorTrack } from "./DirectorMetadata";
 export type ShortRange = [number | null, number | null];
 export type SetSelectionPoint = (edge: 0 | 1, time?: number | null) => void;
 export type DirectorVideoType = "captions" | "highlight-reel";
-const captionStyles = {
-  cartoonish: "Cartoonish First Pass",
-  "narration-1": "Narration 1",
-  "narration-2": "Narration 2",
-  "guitar-string": "Spinning Guitar String of Communication v1",
-  "guitar-string-v2": "Spinning Guitar String of Communication v2",
-};
-type CaptionStyle = keyof typeof captionStyles;
-const activityCaptions = ["code-rain", "rgb-typing", "terminal-output"] as const;
-type ActivityCaption = typeof activityCaptions[number];
+const storytellingCaptions = Object.entries(storyCaptionStyles)
+  .filter(([style]) => !Object.hasOwn(exportCaptionStyles, style));
 type GuitarStringSettings = { fontSizePercent: number; spacing: "fixed" | "time" };
 type ShortJob = {
   id: number; sourceFileId: number; startMs: number; endMs: number; outputFileId: number | null;
-  trackId: number; trackRevision: number; orientation: "portrait" | "landscape"; analysisJobId: number | null;
+  trackId?: number; trackRevision?: number; orientation: "portrait" | "landscape"; analysisJobId: number | null;
   status: "preparing" | "rendering" | "complete" | "error" | "cancelled"; error: string | null;
   outputFormat: "mp4" | "prores-4444-alpha";
-  captionStyle: CaptionStyle;
+  captionStyle: string;
+  creditsText?: string;
   guitarString?: GuitarStringSettings;
   highlightColor?: string;
   clipOutputs?: { fileId: number; sourceFileId: number; kind: "audio" | "video"; filename: string }[];
@@ -52,13 +46,14 @@ export function useDirectorAudioAnalysisJobs(contentId: number, enabled: boolean
   return useApi<{ configured: boolean; jobs: AnalysisJob[] }>(enabled ? `${analysisEndpoint}?contentId=${contentId}` : null);
 }
 
-export function DirectorShort({ contentId, recordingId, duration, position, range, setRange, tracks, seek, onSaved, analysisList, harmonyList, runHost, controlsHost, renderHost, videoType, setVideoType, orientation, outputFileIds, settingsBusy, gpuRunning }: {
+export function DirectorShort({ contentId, recordingId, duration, position, range, setRange, tracks, seek, onSaved, analysisList, harmonyList, runHost, controlsHost, renderHost, videoType, setVideoType, captionStyle, setCaptionStyle, creditsText, orientation, outputFileIds, settingsBusy, gpuRunning }: {
   contentId: number; recordingId: number; duration: number; position: number; range: ShortRange;
   setRange: (range: ShortRange) => void;
   tracks: DirectorTrack[];
   seek: (microseconds: number) => void; onSaved: () => Promise<void>;
   runHost: HTMLDivElement | null; controlsHost: HTMLDivElement | null; renderHost: HTMLDivElement | null;
   videoType: DirectorVideoType; setVideoType: (value: DirectorVideoType) => void;
+  captionStyle: string; setCaptionStyle: (style: string) => void; creditsText: string;
   orientation: "portrait" | "landscape"; settingsBusy: boolean;
   outputFileIds: number[];
   gpuRunning: boolean;
@@ -79,7 +74,6 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
   const jobs = data?.jobs ?? [];
   const active = jobs.find(pending);
   const update = useApi<{ job: ShortJob }>(active ? `${endpoint}/${active.id}` : null, 5000);
-  const [captionStyle, setCaptionStyle] = useState<CaptionStyle | ActivityCaption>("cartoonish");
   const [highlightColor, setHighlightColor] = useState(defaultNarrationHighlight);
   const [guitarString, setGuitarString] = useState<GuitarStringSettings>({ fontSizePercent: 100, spacing: "fixed" });
   const [trackId, setTrackId] = useState(0);
@@ -96,16 +90,27 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
   const analysisRequest = useRef<{ key: string; requestId: string } | null>(null);
   const harmonyRequest = useRef<{ key: string; requestId: string } | null>(null);
   const track = tracks.find(({ id }) => id === trackId) ?? tracks[0];
-  const fullRecording = range[0] == null && range[1] == null && duration >= second && duration <= 480 * second;
-  const [start, end] = fullRecording ? [0, duration] : range;
-  const validRange = start != null && end != null && start >= 0 && end > start && end <= duration;
+  const creditsSelected = isScrollingCreditsCaption(captionStyle);
+  const credits = creditsText.trim();
+  const validCredits = creditsRows(credits).length > 0;
+  const unsetRange = range[0] == null && range[1] == null;
+  const automaticCredits = creditsSelected && unsetRange;
+  const fullRecording = !creditsSelected && unsetRange && duration >= second && duration <= 480 * second;
+  const suggestedCreditsDuration = creditsDurationMs(credits, captionStyle) * 1000;
+  const [start, end] = automaticCredits
+    ? [0, outputFileIds.length ? Math.min(duration, suggestedCreditsDuration) : suggestedCreditsDuration]
+    : fullRecording ? [0, duration] : range;
+  const validRange = start != null && end != null && start >= 0 && end > start
+    && (end <= duration || (automaticCredits && !outputFileIds.length));
   const renderable = validRange && end - start >= second && end - start <= 480 * second;
-  const storyCaptionSelected = activityCaptions.some((style) => style === captionStyle);
-  const canRender = !storyCaptionSelected && videoType === "captions" && renderable && track && renderAnalysis && !active && !busy && !settingsBusy && data?.configured;
+  const storyCaptionSelected = !Object.hasOwn(exportCaptionStyles, captionStyle);
+  const canRender = !storyCaptionSelected && videoType === "captions" && renderable
+    && (creditsSelected ? validCredits : track && renderAnalysis) && !active && !busy && !settingsBusy && data?.configured;
   const previousRender = renderable && jobs.find((job) => job.status === "complete" && job.outputFileId != null
     && job.sourceFileId === recordingId && job.startMs === Math.round(start / 1000) && job.endMs === Math.round(end / 1000)
-    && job.trackId === track?.id && job.trackRevision === track.revision && job.orientation === orientation
-    && job.analysisJobId === renderAnalysis?.id && job.captionStyle === captionStyle
+    && job.orientation === orientation && job.captionStyle === captionStyle
+    && (creditsSelected ? job.creditsText === credits : track && job.trackId === track.id && job.trackRevision === track.revision
+      && job.analysisJobId === renderAnalysis?.id)
     && (captionStyle !== "guitar-string-v2" || (job.guitarString?.fontSizePercent === guitarString.fontSizePercent
       && job.guitarString?.spacing === guitarString.spacing))
     && (captionStyle !== "narration-2" || job.highlightColor === highlightColor)
@@ -203,9 +208,11 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
   async function render() {
     if (!canRender) return;
     if (previousRender && !window.confirm(`Render #${previousRender.id} already has these outputs. Create another render?`)) return;
-    const input = { contentId, sourceFileId: recordingId, trackId: track.id, trackRevision: track.revision,
+    const input = { contentId, sourceFileId: recordingId,
       startMs: Math.round(start / 1000), endMs: Math.round(end / 1000), orientation, captionStyle, outputFileIds,
-      analysisJobId: renderAnalysis.id, ...(captionStyle === "guitar-string-v2" && { guitarString }),
+      ...(creditsSelected ? { creditsText: credits }
+        : { trackId: track?.id, trackRevision: track?.revision, analysisJobId: renderAnalysis?.id }),
+      ...(captionStyle === "guitar-string-v2" && { guitarString }),
       ...(captionStyle === "narration-2" && { highlightColor }) };
     const key = JSON.stringify(input);
     if (request.current?.key !== key) request.current = { key, requestId: crypto.randomUUID() };
@@ -295,10 +302,10 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
             <option value="highlight-reel">Livestream highlight reel · Planned</option>
           </select></label>
           {videoType === "captions" && <label>Caption style<select value={captionStyle} onChange={(event) =>
-            setCaptionStyle(event.target.value as CaptionStyle | ActivityCaption)}>
-            {Object.entries(captionStyles).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            setCaptionStyle(event.target.value)}>
+            {Object.entries(exportCaptionStyles).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             <optgroup label="Storytelling captions">
-              {activityCaptions.map((id) => <option key={id} value={id}>{storyCaptionStyles[id]}</option>)}
+              {storytellingCaptions.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
             </optgroup>
           </select></label>}
         </div>
@@ -306,7 +313,7 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
           Uses the entire current video to assemble a sequence of short highlight clips.
         </p> : <>
           {storyCaptionSelected && <div className="director-actions">
-            <span>Use this caption on a script line with the matching recording evidence.</span>
+            <span>Apply this caption to a script line in Storytelling.</span>
             <button type="button" className="button button--quiet" onClick={() => {
               const heading = document.getElementById("director-storytelling");
               heading?.focus({ preventScroll: true });
@@ -329,16 +336,17 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
               </select>
             </label>
           </div>}
-          {tracks.length > 0 && <div className="director-actions">
+          {!creditsSelected && !storyCaptionSelected && tracks.length > 0 && <div className="director-actions">
             <label>Speech transcript<select value={track?.id ?? ""} onChange={(event) => setTrackId(Number(event.target.value))}>
               {tracks.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
             </select></label>
           </div>}
-          <p className="object-editor-note">{renderable
-            ? `${fullRecording ? "Full recording" : "Timeline selection"} · ${formatDirectorTime(start / 1000)}–${formatDirectorTime(end / 1000)}`
-            : "Set In and Out on the timeline to select a segment from 1 second to 8 minutes."}</p>
-          {!storyCaptionSelected && tracks.length === 0 && <p className="object-editor-note">Transcribe this recording’s extracted audio to render timed speech.</p>}
-          {!storyCaptionSelected && !renderAnalysis && <p className="object-editor-note">Save all four audio measurements to render captions.</p>}
+          {!storyCaptionSelected && <p className="object-editor-note">{renderable
+            ? automaticCredits ? `Automatic credits duration · ${formatDirectorTime((end - start) / 1000)}`
+              : `${fullRecording ? "Full recording" : "Timeline selection"} · ${formatDirectorTime(start / 1000)}–${formatDirectorTime(end / 1000)}`
+            : "Set In and Out on the timeline to select a segment from 1 second to 8 minutes."}</p>}
+          {!creditsSelected && !storyCaptionSelected && tracks.length === 0 && <p className="object-editor-note">Transcribe this recording’s extracted audio to render timed speech.</p>}
+          {!creditsSelected && !storyCaptionSelected && !renderAnalysis && <p className="object-editor-note">Save all four audio measurements to render captions.</p>}
           {data?.configured === false && <p className="object-editor-note">Configure the RunPod CPU endpoint to render captions.</p>}
         </>}
     </>, controlsHost)}
@@ -354,7 +362,7 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
             {error != null && <button className="button button--quiet" type="button" onClick={() => void reload()}>Reload render jobs</button>}</p>}
           {jobs.length > 0 && <ul className="director-jobs" aria-label="Caption renders" aria-live="polite">{jobs.map((job) => <li key={job.id}>
             <div className="director-actions">
-              <strong>{captionStyles[job.captionStyle] ?? captionStyles.cartoonish} · {formatDirectorTime(job.startMs)}–{formatDirectorTime(job.endMs)}</strong>
+              <strong>{exportCaptionStyles[job.captionStyle] ?? exportCaptionStyles.cartoonish} · {formatDirectorTime(job.startMs)}–{formatDirectorTime(job.endMs)}</strong>
               {job.highlightColor && <span>Highlight {job.highlightColor.toUpperCase()}</span>}
               {job.guitarString && <span>{job.guitarString.fontSizePercent}% · {job.guitarString.spacing === "fixed" ? "Fixed distance" : "By speech timing"}</span>}
               <span>{labels[job.status]}</span>

@@ -1,3 +1,4 @@
+import { isScrollingCreditsCaption } from "./credits-scroll.mjs";
 import { storyCodeRows } from "./story-emphasis.mjs";
 
 export const storyCaptionStyles = {
@@ -5,15 +6,33 @@ export const storyCaptionStyles = {
   message: "Message",
   opening: "Opening",
   credits: "Credits",
+  "credits-scrolling": "Credits Scrolling Landscape",
+  "credits-scrolling-portrait": "Credits Scrolling Portrait",
   "narration-1": "Narration 1",
   "narration-2": "Narration 2",
   "agent-stream": "Agent Response",
   "livestream-chat": "Livestream Chat",
   "guitar-string-v2": "Spinning Guitar String of Communication v2",
+  "rgb-pop": "RGB Pop",
   "code-rain": "Code Rain",
   "rgb-typing": "Human Typing · RGB",
   "terminal-output": "Linux Terminal",
 };
+export const exportCaptionStyles = {
+  cartoonish: "Cartoonish First Pass",
+  "narration-1": storyCaptionStyles["narration-1"],
+  "narration-2": storyCaptionStyles["narration-2"],
+  "guitar-string": "Spinning Guitar String of Communication v1",
+  "guitar-string-v2": storyCaptionStyles["guitar-string-v2"],
+  "rgb-pop": storyCaptionStyles["rgb-pop"],
+  "credits-scrolling": storyCaptionStyles["credits-scrolling"],
+  "credits-scrolling-portrait": storyCaptionStyles["credits-scrolling-portrait"],
+};
+
+export function isTimedGuitarCaption(caption) {
+  return caption === "guitar-string-v2" || caption === "rgb-pop";
+}
+
 export const storyCardMs = 800;
 export const defaultStoryPacing = { minimumCutMs: 1000, fastCps: 180, slowCps: 28, readingWpm: 200 };
 
@@ -61,5 +80,5 @@ export function storyScrollTiming(message, highlights, caption, width, pacing, t
 }
 
 export function hasInteractionCard(alternating, caption) {
-  return alternating && !["opening", "credits", "interaction", "livestream-chat"].includes(caption);
+  return alternating && !isScrollingCreditsCaption(caption) && !["opening", "credits", "interaction", "livestream-chat"].includes(caption);
 }
