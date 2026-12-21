@@ -631,8 +631,8 @@ for a photo that already has a published image.
 Set `AWIM_ADMIN_PERSON_ID` in Agent to the integer
 `timev3_identity.people.person_id` authorized for both services. Set
 `AWIM_ADMIN_TOKEN` in Agent and AWIM, and `CLOCK_API_ADMIN_TOKEN` in Agent and
-the Time V3 clock API. Use a separate 64-character lowercase hexadecimal
-token for each service. Clock publishing and AWIM image review require a
+the Time V3 clock API. Use a separate token of 48–128 ASCII letters and digits
+for each service. Tokens match case exactly. Clock publishing and AWIM image review require a
 browser session. The authorized person's linked devices can use AWIM capture.
 Publication also uses the existing Agent origin check. Time v3 must
 listen on `127.0.0.1:5001` on the Agent host. Follow `api/CLOCK_ADMIN.md` in the

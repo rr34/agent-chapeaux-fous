@@ -9,12 +9,18 @@ import { awimAdminAccess } from "../src/awim-capture.mjs";
 const token = "a".repeat(64);
 
 test("AWIM and clock administration share a person ID and use independent credentials", () => {
-  const awimToken = "b".repeat(64);
+  const awimToken = "Ab7".repeat(16);
   const environment = { AWIM_ADMIN_PERSON_ID: "42", AWIM_ADMIN_TOKEN: awimToken, CLOCK_API_ADMIN_TOKEN: token };
   const person = { personId: 42, experience: "full" };
   assert.deepEqual(awimAdminAccess(person, "clock", environment), { status: 200, token });
   assert.deepEqual(awimAdminAccess(person, "awim", environment), { status: 200, token: awimToken });
   for (const service of ["awim", "clock"]) {
+    const name = service === "clock" ? "CLOCK_API_ADMIN_TOKEN" : "AWIM_ADMIN_TOKEN";
+    const longest = "Ab7D".repeat(32);
+    assert.deepEqual(awimAdminAccess(person, service, { ...environment, [name]: longest }), { status: 200, token: longest });
+    for (const invalid of ["Ab7".repeat(15), `${longest}x`, `${awimToken}\n`, `${awimToken}é`]) {
+      assert.equal(awimAdminAccess(person, service, { ...environment, [name]: invalid }).status, 503);
+    }
     assert.equal(awimAdminAccess(null, service, environment).status, 401);
     assert.equal(awimAdminAccess({ ...person, personId: 7 }, service, environment).status, 403);
     assert.equal(awimAdminAccess({ ...person, personId: "42" }, service, environment).status, 403);

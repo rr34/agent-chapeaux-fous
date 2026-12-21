@@ -17,7 +17,7 @@ export function awimAdminAccess(person, service, environment = process.env) {
   const personId = Number(configuredId);
   const token = service === "clock" ? environment.CLOCK_API_ADMIN_TOKEN : environment.AWIM_ADMIN_TOKEN;
   if (!/^[1-9][0-9]*$/u.test(configuredId ?? "") || !Number.isSafeInteger(personId)
-    || !/^[0-9a-f]{64}$/u.test(token ?? "")) {
+    || !/^[A-Za-z0-9]{48,128}$/u.test(token ?? "")) {
     return { status: 503, error: service === "clock" ? "Clock administration is disabled on Agent."
       : "AWIM administration is disabled on Agent." };
   }
