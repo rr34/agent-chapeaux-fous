@@ -46,8 +46,8 @@ import { receiveRequestAttachment } from "./request-attachments.mjs";
 import { FileStorage, r2FromEnvironment, registerStoredFile } from "./file-storage.mjs";
 import { byteRange, writeStoredFile } from "./stored-file-http.mjs";
 import { DirectFileUploads } from "./direct-file-uploads.mjs";
-import { awimRoute, callAwim, reviewAwimImage } from "./awim-capture.mjs";
-import { callClockAdmin, clockAdminAccess, clockAdminRoute, publishClockImage } from "./clock-admin.mjs";
+import { awimAdminAccess, awimRoute, callAwim, reviewAwimImage } from "./awim-capture.mjs";
+import { callClockAdmin, clockAdminRoute, publishClockImage } from "./clock-admin.mjs";
 import { createRunpodExtractionClient, DirectorExtractions } from "./director-extractions.mjs";
 import { DirectorTracks, maxDirectorTextBytes, transcriptText } from "./director-tracks.mjs";
 import { musicLibraryEntry, parseMusicMetadataDescription } from "./music-metadata.mjs";
@@ -634,7 +634,11 @@ async function handlePublicAuthRoute(request, response, url) {
       sendJson(response, 401, { error: "No active Time v3 session" });
       return true;
     }
-    sendJson(response, 200, { ...session, clockAdminEnabled: !authHost && clockAdminAccess(session).status === 200 });
+    sendJson(response, 200, {
+      ...session,
+      awimAdminEnabled: !authHost && awimAdminAccess(session.person, "awim").status === 200,
+      clockAdminEnabled: !authHost && awimAdminAccess(session.person, "clock").status === 200,
+    });
     return true;
   }
   if (request.method === "POST" && url.pathname === "/api/auth/register") {
@@ -952,7 +956,7 @@ const server = http.createServer(async (request, response) => {
     if (await serveStatic(request, response)) return;
     if (url.pathname.startsWith("/api/clock-admin/")) {
       authorizeBrowser(request);
-      const access = clockAdminAccess(request.timev3Auth);
+      const access = awimAdminAccess(request.timev3Auth?.person, "clock");
       if (access.status !== 200) {
         sendJson(response, access.status, { error: access.error });
         return;
@@ -1011,14 +1015,17 @@ const server = http.createServer(async (request, response) => {
       const action = awimRoute(awimPath, request.method);
       if (!action) throw Object.assign(new Error("AWIM action was not found."), { statusCode: 404 });
       const usesStoredImage = ["match", "finalize", "calibrate"].includes(action);
-      if (authenticatedPerson.experience !== "full" || (!request.timev3Auth && usesStoredImage)) {
-        throw Object.assign(new Error("This AWIM action requires a full account in the appropriate app."), { statusCode: 403 });
+      if (!request.timev3Auth && usesStoredImage) {
+        throw Object.assign(new Error("This AWIM action requires an Agent browser session."), { statusCode: 403 });
+      }
+      const access = awimAdminAccess(authenticatedPerson, "awim");
+      if (access.status !== 200) {
+        sendJson(response, access.status, { error: access.error });
+        return;
       }
       if (request.timev3Auth && request.method !== "GET") requireRequestOrigin(request, config.publicUrl);
-      const token = process.env.AWIM_CAPTURE_TOKEN?.trim();
-      if (!token) throw Object.assign(new Error("AWIM capture is not configured on Agent."), { statusCode: 503 });
       const call = (body) => callAwim({
-        path: awimPath, method: request.method, owner: authenticatedPerson.personId, token, body,
+        path: awimPath, method: request.method, owner: authenticatedPerson.personId, token: access.token, body,
       });
       const input = request.method === "GET" ? undefined : await readJson(request, action === "calibrate" ? 1024 * 1024 : undefined);
       const result = usesStoredImage

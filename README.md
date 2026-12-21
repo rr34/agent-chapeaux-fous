@@ -605,9 +605,8 @@ mono 16 kHz Ogg/Opus and the server independently enforces the duration limit.
 
 The phone records one AWIM entry per exposure or HDR bracket. Its request ID
 and phone timestamp survive a retry. AWIM owns shoots, photo measurements,
-filename matching, and tag finalization. Agent derives the owner from the
-authenticated person and sends `AWIM_CAPTURE_TOKEN` and `X-AWIM-Owner` to the
-AWIM service from the backend. The browser uploads finished PNG and JPEG
+filename matching, and tag finalization. Agent calls AWIM directly using
+`AWIM_ADMIN_TOKEN` and sends the authenticated person's ID as `X-AWIM-Owner`. The browser uploads finished PNG and JPEG
 images to Agent's private R2 file storage using the original filename. Matching
 and finalization use the exact file owned by the signed-in person. The web
 reviewer confirms ambiguous matches before finalization.
@@ -629,11 +628,13 @@ publishes it, and links it to the destination. The same PNG can be retried or
 linked to another group. Time v3 rejects attempts to publish different bytes
 for a photo that already has a published image.
 
-Configure `CLOCK_ADMIN_ACCOUNT_ID` with `account.accountId` from Agent's
-`GET /api/account/people`. Set `CLOCK_ADMIN_TOKEN` to the same dedicated
-64-character lowercase hexadecimal token in Agent and Time v3. Agent checks the
-browser session's account ID for both UI visibility and every management
-request. Publication also uses the existing Agent origin check. Time v3 must
+Set `AWIM_ADMIN_PERSON_ID` in Agent to the integer
+`timev3_identity.people.person_id` authorized for both services. Set
+`AWIM_ADMIN_TOKEN` in Agent and AWIM, and `CLOCK_API_ADMIN_TOKEN` in Agent and
+the Time V3 clock API. Use a separate 64-character lowercase hexadecimal
+token for each service. Clock publishing and AWIM image review require a
+browser session. The authorized person's linked devices can use AWIM capture.
+Publication also uses the existing Agent origin check. Time v3 must
 listen on `127.0.0.1:5001` on the Agent host. Follow `api/CLOCK_ADMIN.md` in the
 Time v3 repository for its migration, public nginx blocks, and clock media
 delivery and storage settings.

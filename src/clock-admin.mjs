@@ -9,23 +9,6 @@ function clockError(message, statusCode) {
   return Object.assign(new Error(message), { statusCode });
 }
 
-export function clockAdminAccess(session, environment = process.env) {
-  if (!session?.account) return { status: 401, error: "Sign in to Time v3 Agent to manage the clock." };
-  const configuredId = environment.CLOCK_ADMIN_ACCOUNT_ID?.trim();
-  const accountId = Number(configuredId);
-  if (!/^[1-9][0-9]*$/u.test(configuredId ?? "") || !Number.isSafeInteger(accountId)) {
-    return { status: 503, error: "Clock management is disabled on Agent." };
-  }
-  if (session.account.accountId !== accountId) {
-    return { status: 403, error: "This account cannot manage the clock." };
-  }
-  const token = environment.CLOCK_ADMIN_TOKEN;
-  if (token?.length !== 64 || !/^[0-9a-f]{64}$/u.test(token)) {
-    return { status: 503, error: "Clock management is disabled on Agent." };
-  }
-  return { status: 200, token };
-}
-
 export function clockAdminRoute(path, method) {
   if (method === "GET") {
     if (path === "/groups" || path === "/photos") return "list";

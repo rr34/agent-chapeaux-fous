@@ -397,13 +397,13 @@ function AwimCapture({ openClock }: { openClock?: (selection: ClockPhotoSelectio
   </div>;
 }
 
-export function AwimScreen({ clockAdminEnabled }: { clockAdminEnabled: boolean }) {
+export function AwimScreen({ captureEnabled, clockAdminEnabled }: { captureEnabled: boolean; clockAdminEnabled: boolean }) {
   const [view, setView] = useState<"capture" | "clock">("capture");
   const [clockOpened, setClockOpened] = useState(false);
   const [clockBusy, setClockBusy] = useState(false);
   const [selection, setSelection] = useState<ClockPhotoSelection | null>(null);
   const [selectionVersion, setSelectionVersion] = useState(0);
-  const clockVisible = clockAdminEnabled && view === "clock";
+  const clockVisible = clockAdminEnabled && (!captureEnabled || view === "clock");
   const clockSection = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -421,12 +421,12 @@ export function AwimScreen({ clockAdminEnabled }: { clockAdminEnabled: boolean }
 
   return <div className="awim-screen">
     <header className="page-heading"><div className="page-heading-copy"><h1>AWIM / Astronomical Clock</h1></div></header>
-    {clockAdminEnabled && <div className="awim-actions" role="group" aria-label="AWIM and clock views">
+    {captureEnabled && clockAdminEnabled && <div className="awim-actions" role="group" aria-label="AWIM and clock views">
       <button type="button" aria-pressed={!clockVisible} disabled={clockBusy} onClick={() => setView("capture")}>AWIM capture</button>
       <button type="button" aria-pressed={clockVisible} onClick={() => openClock()}>Astronomical Clock</button>
     </div>}
-    <div hidden={clockVisible}><AwimCapture openClock={clockAdminEnabled ? openClock : undefined} /></div>
-    {clockAdminEnabled && clockOpened && <div ref={clockSection} tabIndex={-1} hidden={!clockVisible}>
+    {captureEnabled && <div hidden={clockVisible}><AwimCapture openClock={clockAdminEnabled ? openClock : undefined} /></div>}
+    {clockAdminEnabled && (clockOpened || clockVisible) && <div ref={clockSection} tabIndex={-1} hidden={!clockVisible}>
       <ClockAdmin key={selectionVersion} initial={selection} onBusyChange={setClockBusy} />
     </div>}
   </div>;

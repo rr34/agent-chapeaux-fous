@@ -3147,6 +3147,7 @@ function Workspace() {
   const contactTag = contactTagRoute(view);
   const activeSection = contactTag === null ? view : "contacts";
   const [experience, setExperience] = useState<"full" | "light" | null>(null);
+  const [awimAdminEnabled, setAwimAdminEnabled] = useState(false);
   const [clockAdminEnabled, setClockAdminEnabled] = useState(false);
   const musicPlayer = useWebMusicPlayer(view === "music");
   const [calendarGenerationNotice, setCalendarGenerationNotice] = useState<string | null>(null);
@@ -3169,10 +3170,11 @@ function Workspace() {
     let active = true;
     void fetch("/api/auth/session", { cache: "no-store" }).then(async (response) => {
       if (!response.ok) throw new Error("Token mode");
-      return response.json() as Promise<{ person?: { experience?: "full" | "light" }; clockAdminEnabled?: boolean }>;
+      return response.json() as Promise<{ person?: { experience?: "full" | "light" }; awimAdminEnabled?: boolean; clockAdminEnabled?: boolean }>;
     }).then((session) => {
       if (active) {
         setExperience(session.person?.experience || "full");
+        setAwimAdminEnabled(session.awimAdminEnabled === true);
         setClockAdminEnabled(session.clockAdminEnabled === true);
       }
     })
@@ -3181,7 +3183,7 @@ function Workspace() {
   }, []);
   const visibleNavigation = experience === "light"
     ? navigation.filter(([id]) => id === "contacts" || id === "correspondence" || id === "account")
-    : navigation;
+    : navigation.filter(([id]) => id !== "awim" || awimAdminEnabled || clockAdminEnabled);
   useEffect(() => {
     if (experience === "light" && !visibleNavigation.some(([id]) => id === activeSection)) {
       setView("correspondence"); history.replaceState(null, "", "#correspondence");
@@ -3290,7 +3292,9 @@ function Workspace() {
   else if (view === "account") screen = <AccountScreen usage={<UsageScreen />} />;
   else if (libraryTag !== null) screen = <LibraryScreen selectedTag={libraryTag} openDirector={(id) => go(id === undefined ? "director" : `director/${id}`)} />;
   else if (director) screen = <DirectorScreen key={view} {...director} />;
-  else if (view === "awim") screen = <AwimScreen clockAdminEnabled={clockAdminEnabled} />;
+  else if (view === "awim") screen = awimAdminEnabled || clockAdminEnabled
+    ? <AwimScreen captureEnabled={awimAdminEnabled} clockAdminEnabled={clockAdminEnabled} />
+    : <Empty>{experience === null ? "Checking administration access…" : "AWIM and Clock Admin access is unavailable."}</Empty>;
   else if (view === "files") screen = <FilesScreen />;
   else if (view === "music") screen = <MusicScreen player={musicPlayer} />;
   else if (view === "correspondence") screen = <CorrespondenceScreen />;

@@ -3,22 +3,32 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { callClockAdmin, clockAdminAccess, clockAdminRoute, publishClockImage } from "../src/clock-admin.mjs";
+import { callClockAdmin, clockAdminRoute, publishClockImage } from "../src/clock-admin.mjs";
+import { awimAdminAccess } from "../src/awim-capture.mjs";
 
 const token = "a".repeat(64);
 
-test("clock management requires the configured browser session account and a valid token", () => {
-  const environment = { CLOCK_ADMIN_ACCOUNT_ID: "42", CLOCK_ADMIN_TOKEN: token };
-  const session = { account: { accountId: 42 }, person: { personId: 7 } };
-  assert.deepEqual(clockAdminAccess(session, environment), { status: 200, token });
-  assert.equal(clockAdminAccess(null, environment).status, 401);
-  assert.equal(clockAdminAccess({ node: { accountId: 42 } }, environment).status, 401);
-  assert.equal(clockAdminAccess({ account: { accountId: 7 }, person: { personId: 42 } }, environment).status, 403);
-  assert.equal(clockAdminAccess({ account: { accountId: "42" } }, environment).status, 403);
-  for (const invalid of ["", "0", "-42", "4.2e1", "9007199254740992"]) {
-    assert.equal(clockAdminAccess(session, { ...environment, CLOCK_ADMIN_ACCOUNT_ID: invalid }).status, 503);
+test("AWIM and clock administration share a person ID and use independent credentials", () => {
+  const awimToken = "b".repeat(64);
+  const environment = { AWIM_ADMIN_PERSON_ID: "42", AWIM_ADMIN_TOKEN: awimToken, CLOCK_API_ADMIN_TOKEN: token };
+  const person = { personId: 42, experience: "full" };
+  assert.deepEqual(awimAdminAccess(person, "clock", environment), { status: 200, token });
+  assert.deepEqual(awimAdminAccess(person, "awim", environment), { status: 200, token: awimToken });
+  for (const service of ["awim", "clock"]) {
+    assert.equal(awimAdminAccess(null, service, environment).status, 401);
+    assert.equal(awimAdminAccess({ ...person, personId: 7 }, service, environment).status, 403);
+    assert.equal(awimAdminAccess({ ...person, personId: "42" }, service, environment).status, 403);
+    assert.equal(awimAdminAccess({ ...person, experience: "light" }, service, environment).status, 403);
+    for (const invalid of ["", "0", "-42", "4.2e1", "9007199254740992"]) {
+      assert.equal(awimAdminAccess(person, service, { ...environment, AWIM_ADMIN_PERSON_ID: invalid }).status, 503);
+    }
   }
-  assert.equal(clockAdminAccess(session, { ...environment, CLOCK_ADMIN_TOKEN: "invalid" }).status, 503);
+  const awimOnly = { ...environment, CLOCK_API_ADMIN_TOKEN: "" };
+  assert.equal(awimAdminAccess(person, "awim", awimOnly).status, 200);
+  assert.equal(awimAdminAccess(person, "clock", awimOnly).status, 503);
+  const clockOnly = { ...environment, AWIM_ADMIN_TOKEN: "" };
+  assert.equal(awimAdminAccess(person, "clock", clockOnly).status, 200);
+  assert.equal(awimAdminAccess(person, "awim", clockOnly).status, 503);
 });
 
 test("the clock adapter relays supported reads to loopback and preserves pagination", async () => {

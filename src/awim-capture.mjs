@@ -11,6 +11,22 @@ function inputError(message, statusCode) {
   return Object.assign(new Error(message), { statusCode });
 }
 
+export function awimAdminAccess(person, service, environment = process.env) {
+  if (!person) return { status: 401, error: "Sign in to Time v3 Agent." };
+  const configuredId = environment.AWIM_ADMIN_PERSON_ID?.trim();
+  const personId = Number(configuredId);
+  const token = service === "clock" ? environment.CLOCK_API_ADMIN_TOKEN : environment.AWIM_ADMIN_TOKEN;
+  if (!/^[1-9][0-9]*$/u.test(configuredId ?? "") || !Number.isSafeInteger(personId)
+    || !/^[0-9a-f]{64}$/u.test(token ?? "")) {
+    return { status: 503, error: service === "clock" ? "Clock administration is disabled on Agent."
+      : "AWIM administration is disabled on Agent." };
+  }
+  if (person.personId !== personId || person.experience !== "full") {
+    return { status: 403, error: "This person does not have AWIM or clock administration access." };
+  }
+  return { status: 200, token };
+}
+
 export function awimRoute(path, method) {
   if (method === "GET" && (shootPath.test(path) || path === "/locations" || path === "/calibrations")) return "read";
   if ((method === "POST" && path === "/calibrations/fit") || (method === "PUT" && calibrationSavePath.test(path))) return "calibrate";
