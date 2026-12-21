@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Keyboard, KeyboardAvoidingView, Modal, Platform, ScrollView, StyleSheet, Text, TextInput, View, type KeyboardTypeOptions } from 'react-native';
+import { Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type KeyboardTypeOptions } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { requireOptionalNativeModule } from 'expo';
 import * as SecureStore from 'expo-secure-store';
@@ -9,16 +9,17 @@ import { colors } from './theme';
 import type { ConnectionSettings } from './types';
 
 type Fields = Record<string, string | number | null>;
+type FilenameFormat = { filenamePrefix: string; filenameSuffix: string; frameDigits: number };
 type Photo = {
   photoId: number;
   requestId: string;
-  cameraReference: { firstFrameId: string; lastFrameId: string };
+  cameraReference: { firstFrameId: string; lastFrameId: string; filenameFormat?: FilenameFormat };
   measurements: Fields;
   locationId: number | null;
 };
 type ShootListItem = { slug: string; name: string };
-type ShootSettings = {
-  name: string; filenamePrefix: string; filenameSuffix: string; frameDigits: number;
+type ShootSettings = FilenameFormat & {
+  name: string;
   defaultBracketSize: number; CamTimeError: number | null; TZOffset: number | null;
 };
 type Shoot = ShootListItem & Omit<ShootSettings, 'TZOffset'> & {
@@ -34,7 +35,7 @@ type Capture = {
   measurements: Fields;
   locationId?: number;
 };
-type Pending = { slug: string; frameDigits?: number; capture: Capture };
+type Pending = { slug: string; frameDigits?: number; filename?: string; capture: Capture };
 const blankSetup = { name: '', prefix: '', suffix: '', digits: '4', size: '', clock: '', zone: '' };
 type ShootDraft = typeof blankSetup;
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -80,6 +81,31 @@ function rangeText(first: string, last: string) {
   return `Frames ${first && first !== last ? `${first}–${last}` : last}`;
 }
 
+function cameraFilename(format: FilenameFormat, frame: string) {
+  return `${format.filenamePrefix}${frame.padStart(format.frameDigits, '0')}${format.filenameSuffix}`;
+}
+
+async function phoneCoordinates() {
+  if (!requireOptionalNativeModule('ExpoLocation')) {
+    throw new Error('Install a new phone build to use AWIM GPS.');
+  }
+  const Location = await import('expo-location');
+  const access = await Location.requestForegroundPermissionsAsync();
+  if (!access.granted) throw new Error('Allow location access to record GPS coordinates.');
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const { coords } = await Promise.race([
+      Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High }),
+      new Promise<never>((_, reject) => {
+        timeout = setTimeout(() => reject(new Error('The phone could not get a GPS fix in time.')), 20000);
+      }),
+    ]);
+    return { Latitude: Number(coords.latitude.toFixed(6)), Longitude: Number(coords.longitude.toFixed(6)) };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 function Field({ label, value, onChange, keyboardType = 'default', maxLength }: {
   label: string; value: string; onChange: (value: string) => void; keyboardType?: KeyboardTypeOptions; maxLength?: number;
 }) {
@@ -103,17 +129,18 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
   const working = useRef(false);
   const [notice, setNotice] = useState('');
   const [settingsStatus, setSettingsStatus] = useState('');
-  const [saved, setSaved] = useState('');
+  const [savingFilename, setSavingFilename] = useState('');
+  const [gettingGps, setGettingGps] = useState(false);
   const [last, setLast] = useState('');
   const [first, setFirst] = useState('');
   const [site, setSite] = useState('');
   const [point, setPoint] = useState('');
+  const [referenceName, setReferenceName] = useState('');
   const [reference, setReference] = useState('0');
   const [azimuth, setAzimuth] = useState<AzimuthReading | null>(null);
   const [artifae, setArtifae] = useState('');
-  const [coordinates, setCoordinates] = useState<{ Latitude: number; Longitude: number } | null>(null);
-  const [gpsBusy, setGpsBusy] = useState(false);
-  const [measurementKey, setMeasurementKey] = useState(0);
+  const [reverseArtifae, setReverseArtifae] = useState(false);
+  const [autoGps, setAutoGps] = useState(true);
   const [keyboardHeight, setKeyboardHeight] = useState(0);
 
   useEffect(() => {
@@ -142,12 +169,11 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
     setFirst('');
     setSite(valueOf(recent?.SiteName));
     setPoint(valueOf(recent?.PointName));
+    setReferenceName(valueOf(recent?.AzRefObj_Name));
     setReference(valueOf([...next.photos].reverse().find((photo) => photo.measurements.AzRefObj_OneSideActualAz != null)
       ?.measurements.AzRefObj_OneSideActualAz ?? 0));
     setAzimuth(null);
     setArtifae('');
-    setSaved('');
-    setCoordinates(null);
   };
 
   useEffect(() => {
@@ -181,7 +207,7 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
     setNotice('');
     setSettingsStatus('');
     try { await action(); } catch (error) { setNotice(message(error)); }
-    finally { working.current = false; setBusy(false); }
+    finally { working.current = false; setSavingFilename(''); setBusy(false); }
   };
 
   const saveShoot = () => void run(async () => {
@@ -230,7 +256,7 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
     await openShoot(next);
   });
 
-  const send = async (record: Pending) => {
+  const send = async (record: Pending, savingSince: number) => {
     let photo;
     try {
       photo = await api<Photo>(`/shoots/${record.slug}/photos`, 'POST', record.capture);
@@ -244,6 +270,8 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
     }
     const reopened = shoot?.slug === record.slug ? shoot : await api<Shoot>(`/shoots/${record.slug}`);
     const size = reopened === shoot ? bracketSize : await captureBracketSize(reopened);
+    const remaining = 2000 - (Date.now() - savingSince);
+    if (remaining > 0) await new Promise<void>((resolve) => setTimeout(resolve, remaining));
     await SecureStore.deleteItemAsync(key);
     setPending(null);
     const photos = reopened.photos.some((item) => item.photoId === photo.photoId) ? reopened.photos : [...reopened.photos, photo];
@@ -253,20 +281,19 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
     setSetup(null);
     setSite(valueOf(photo.measurements.SiteName));
     setPoint(valueOf(photo.measurements.PointName));
+    setReferenceName(valueOf(photo.measurements.AzRefObj_Name));
     if (reopened !== shoot) setReference(valueOf(photo.measurements.AzRefObj_OneSideActualAz ?? 0));
-    setSaved(`Saved ${rangeText(photo.cameraReference.firstFrameId, photo.cameraReference.lastFrameId).toLowerCase()}.`);
     setLast(nextFrame(updated, size));
     setFirst('');
     setAzimuth(null);
     setArtifae('');
-    setCoordinates(null);
-    setMeasurementKey((value) => value + 1);
   };
 
   const recordNow = () => {
-    const recordedAtUtc = new Date().toISOString();
+    const savingSince = Date.now();
+    const recordedAtUtc = new Date(savingSince).toISOString();
     void run(async () => {
-      if (pending) return send(pending);
+      if (pending) return send(pending, savingSince);
       if (!shoot || !key) return;
       if (!/^\d+$/u.test(last) || last.length > shoot.frameDigits || (first && (!/^\d+$/u.test(first) || first.length > shoot.frameDigits))) {
         throw new Error(`Enter a frame ID with up to ${shoot.frameDigits} digits.`);
@@ -276,6 +303,20 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
       const altitude = numeric(artifae);
       if (altitude !== null && (!Number.isFinite(altitude) || Math.abs(altitude) > 90)) {
         throw new Error('Artifae must be between −90° and 90°.');
+      }
+      const filename = cameraFilename(shoot, last);
+      Keyboard.dismiss();
+      setSavingFilename(filename);
+      let coordinates: Awaited<ReturnType<typeof phoneCoordinates>> | undefined;
+      if (autoGps) {
+        setGettingGps(true);
+        try {
+          coordinates = await phoneCoordinates();
+        } catch (error) {
+          throw new Error(`${message(error)} Uncheck Save phone GPS with each photo to record without coordinates.`);
+        } finally {
+          setGettingGps(false);
+        }
       }
       const centers = new Set(shoot.photos.map((photo) => photo.locationId));
       const locationId = centers.size === 1 ? shoot.photos[0]?.locationId : null;
@@ -290,33 +331,17 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
         measurements: {
           SiteName: site.trim() || null,
           PointName: point.trim() || null,
+          AzRefObj_Name: referenceName.trim() || null,
           ...azimuth,
           ...(altitude === null ? {} : { Artifae: altitude, ArtSource: 'direct from user' }),
           ...coordinates,
         },
       };
-      const attempt = { slug: shoot.slug, frameDigits: shoot.frameDigits, capture };
+      const attempt = { slug: shoot.slug, frameDigits: shoot.frameDigits, filename, capture };
       await SecureStore.setItemAsync(key, JSON.stringify(attempt));
-      Keyboard.dismiss();
       setPending(attempt);
-      await send(attempt);
+      await send(attempt, savingSince);
     });
-  };
-
-  const useGps = async () => {
-    setGpsBusy(true);
-    setNotice('');
-    try {
-      if (!requireOptionalNativeModule('ExpoLocation')) {
-        throw new Error('Install a new phone build to use AWIM GPS.');
-      }
-      const Location = await import('expo-location');
-      const access = await Location.requestForegroundPermissionsAsync();
-      if (!access.granted) throw new Error('Allow location access to record GPS coordinates.');
-      const { coords } = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
-      setCoordinates({ Latitude: Number(coords.latitude.toFixed(6)), Longitude: Number(coords.longitude.toFixed(6)) });
-    } catch (error) { setNotice(message(error)); }
-    finally { setGpsBusy(false); }
   };
 
   const firstNumber = Number(last) - bracketSize + 1;
@@ -328,19 +353,23 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
   const pendingBracket = pending?.capture.bracketSize ?? shoot?.defaultBracketSize;
   const pendingFirst = pending?.capture.firstFrameId ?? (pending && pendingBracket
     ? String(Number(pending.capture.lastFrameId) - pendingBracket + 1) : '');
+  const pendingFrames = pending && rangeText(pendingFirst ? pendingFirst.padStart(pendingWidth, '0') : '',
+    pending.capture.lastFrameId.padStart(pendingWidth, '0'));
+  const lastSaved = shoot?.photos.at(-1)?.cameraReference;
+  const showingSave = !!pending || !!savingFilename;
+  const nextFilename = shoot && /^\d+$/u.test(last) ? cameraFilename(shoot, last) : '';
   return <SafeAreaView style={styles.page}>
     <View style={styles.header}><Text style={styles.title}>AWIM</Text><Button title="Close" disabled={busy} onPress={onClose} /></View>
     <KeyboardAvoidingView style={styles.body} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <ScrollView key={pending ? 'pending' : editShoot ? 'settings' : setup ? 'new' : shoot ? 'capture' : 'shoots'}
+      <ScrollView key={showingSave ? 'pending' : editShoot ? 'settings' : setup ? 'new' : shoot ? 'capture' : 'shoots'}
         contentContainerStyle={[styles.form, { paddingBottom: keyboardHeight ? keyboardHeight + 40 : 40 }]}
         keyboardShouldPersistTaps="handled">
         {!!notice && <Text accessibilityRole="alert" style={styles.error}>{notice}</Text>}
         {!!settingsStatus && <Text style={styles.success}>{settingsStatus}</Text>}
-        {pending ? <>
-          <Text style={styles.heading}>{rangeText(pendingFirst ? pendingFirst.padStart(pendingWidth, '0') : '',
-            pending.capture.lastFrameId.padStart(pendingWidth, '0'))}</Text>
-          <Text style={styles.hint}>Waiting for confirmation from AWIM. Retry this capture before recording another.</Text>
-          <Button title={busy ? 'Saving…' : 'Retry save'} primary disabled={busy || !key} onPress={recordNow} />
+        {showingSave ? <>
+          <Text style={styles.label} accessibilityLiveRegion="polite">{gettingGps ? 'Getting phone GPS…' : busy ? 'Saving photo…' : 'Photo awaiting confirmation'}</Text>
+          <Text style={styles.heading}>{savingFilename || pending?.filename || pendingFrames}</Text>
+          {!busy && <Button title="Retry save" primary disabled={!key} onPress={recordNow} />}
         </> : setup ? <>
           <Text style={styles.heading}>{editShoot ? 'Shoot settings' : 'New shoot'}</Text>
           <Field label="Shoot name" value={setup.name} onChange={updateSetup('name')} maxLength={256} />
@@ -362,6 +391,15 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
         </> : shoot ? <>
           <View style={styles.shootHeading}>
             <Text style={styles.heading}>{shoot.name}</Text>
+          </View>
+          {lastSaved && <View style={styles.savedPhoto}>
+            <Text style={styles.success}>Last photo saved</Text>
+            <Text style={styles.heading}>{cameraFilename(lastSaved.filenameFormat ?? shoot, lastSaved.lastFrameId)}</Text>
+            {lastSaved.firstFrameId !== lastSaved.lastFrameId && <Text style={styles.hint}>{rangeText(lastSaved.firstFrameId, lastSaved.lastFrameId)}</Text>}
+          </View>}
+          <View style={styles.field}>
+            <Text style={styles.label}>Next photo</Text>
+            {!!nextFilename && <Text style={styles.nextFilename}>{nextFilename}</Text>}
             <View style={styles.bracketRow}>
               <Text style={styles.label}>Bracket range</Text>
               <TextInput accessibilityLabel="First frame" value={first} placeholder={firstShown || 'First'}
@@ -372,16 +410,21 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
                 style={styles.frameInput} keyboardType="number-pad" maxLength={width} onChangeText={setLast} />
             </View>
           </View>
-          {!!saved && <Text style={styles.success}>{saved}</Text>}
           <Field label="Site name" value={site} onChange={setSite} maxLength={100} />
           <Field label="Point name" value={point} onChange={setPoint} maxLength={100} />
-          <AwimMeasurements key={measurementKey} reference={reference} setReference={setReference} azimuth={azimuth}
-            setAzimuth={setAzimuth} artifae={artifae} setArtifae={setArtifae} />
-          <Button title={gpsBusy ? 'Getting coordinates…' : 'Use phone GPS'} disabled={gpsBusy || busy} onPress={() => void useGps()} />
-          {coordinates && <View style={styles.field}><Text style={styles.hint}>{coordinates.Latitude}, {coordinates.Longitude}</Text>
-            <Button title="Clear coordinates" onPress={() => setCoordinates(null)} /></View>}
-          <Button title={busy ? 'Saving…' : 'Record photo'} primary disabled={busy || gpsBusy || !last} onPress={recordNow} />
-          <Button title="Back to shoots" disabled={busy || gpsBusy} onPress={() => { Keyboard.dismiss(); setShoot(null); setNotice(''); }} />
+          <Field label="Reference object name" value={referenceName} onChange={setReferenceName} maxLength={100} />
+          <AwimMeasurements reference={reference} setReference={setReference} azimuth={azimuth}
+            setAzimuth={setAzimuth} artifae={artifae} setArtifae={setArtifae} reverseArtifae={reverseArtifae}
+            toggleArtifaeSign={() => setReverseArtifae((value) => !value)} />
+          <Pressable accessibilityRole="checkbox" accessibilityLabel="Save phone GPS with each photo"
+            accessibilityState={{ checked: autoGps }} style={styles.checkboxRow} onPress={() => setAutoGps((value) => !value)}>
+            <View style={[styles.checkbox, autoGps && styles.checkedBox]}>
+              {autoGps && <Text style={styles.checkmark}>✓</Text>}
+            </View>
+            <Text style={styles.label}>Save phone GPS with each photo</Text>
+          </Pressable>
+          <Button title="Record photo" primary disabled={busy || !last} onPress={recordNow} />
+          <Button title="Back to shoots" disabled={busy} onPress={() => { Keyboard.dismiss(); setShoot(null); setNotice(''); }} />
         </> : <>
           <Button title="New shoot" primary disabled={busy || !key} onPress={() => { createSlug.current = ''; setSetup(blankSetup); setNotice(''); }} />
           {shoots.map((item) => <View key={item.slug} style={styles.shootRow}>
@@ -413,13 +456,20 @@ const styles = StyleSheet.create({
   title: { color: colors.ink, fontSize: 24, fontWeight: '800' },
   form: { padding: 16, gap: 14 },
   heading: { color: colors.ink, fontSize: 29, fontWeight: '800', fontVariant: ['tabular-nums'] },
-  shootHeading: { gap: 4 },
+  shootHeading: { marginBottom: 2 },
+  savedPhoto: { backgroundColor: colors.surface, borderRadius: 8, padding: 12, gap: 4 },
+  nextFilename: { color: colors.ink, fontSize: 21, fontWeight: '700', fontVariant: ['tabular-nums'] },
   bracketRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   frameInput: { flex: 1, minWidth: 0, color: colors.ink, borderWidth: 1, borderColor: colors.border,
     borderRadius: 7, paddingHorizontal: 4, paddingVertical: 0, minHeight: 40, textAlign: 'center', fontVariant: ['tabular-nums'] },
   shootRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
   shootButton: { flex: 1, minWidth: 0 },
   field: { gap: 5 },
+  checkboxRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  checkbox: { width: 22, height: 22, borderRadius: 4, borderWidth: 1, borderColor: colors.accent,
+    alignItems: 'center', justifyContent: 'center' },
+  checkedBox: { backgroundColor: colors.accentPressed },
+  checkmark: { color: colors.ink, fontSize: 14, fontWeight: '800' },
   label: { color: colors.ink, fontWeight: '600' },
   input: { color: colors.ink, borderWidth: 1, borderColor: colors.border, borderRadius: 8, paddingHorizontal: 10, minHeight: 45 },
   hint: { color: colors.muted },

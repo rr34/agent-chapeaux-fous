@@ -18,7 +18,7 @@ const degrees = (radians: number) => radians * 180 / Math.PI;
 const normalize = (angle: number) => ((angle % 360) + 360) % 360;
 const round = (number: number) => Math.round(number * 100) / 100;
 const bearings = [0, 90, 180, 270] as const;
-const cardinal = ['N', 'E', 'S', 'W'] as const;
+const directions = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
 const ticks = Array.from({ length: 36 }, (_, index) => index * 10);
 const radians = (angle: number) => angle * Math.PI / 180;
 
@@ -29,49 +29,60 @@ function rosePosition(angle: number, radius: number): { left: DimensionValue; to
   };
 }
 
-function CompassRose({ reference, heading, canSnap, onSnap }: {
-  reference: number; heading: number | null; canSnap: boolean; onSnap: (bearing: number) => void;
+function CompassRose({ snapReference, heading, canSnap, canFreeze, onSnap, onFreeze }: {
+  snapReference: number | null;
+  heading: number | null;
+  canSnap: boolean;
+  canFreeze: boolean;
+  onSnap: (bearing: number) => void;
+  onFreeze: () => void;
 }) {
-  const hasReference = Number.isFinite(reference);
-  return <View style={styles.compass}>
-    <Text style={styles.heading} accessibilityLabel={heading === null ? 'Awaiting reference' : `Azimuth ${heading.toFixed(1)} degrees`}>
-      {heading === null ? '—' : `${normalize(Math.round(heading * 10) / 10).toFixed(1)}°`}
-    </Text>
-    <View style={styles.rose}>
-      <View pointerEvents="none" style={[StyleSheet.absoluteFill, { transform: [{ rotate: `${-(heading ?? 0)}deg` }] }]}>
-        <View style={styles.roseRing} />
-        {ticks.map((bearing) => <View key={bearing} style={[styles.tickPoint, rosePosition(bearing, 39),
-          { transform: [{ rotate: `${bearing}deg` }] }]}>
-          <View style={[styles.tick, bearing % 30 === 0 && styles.majorTick]} />
-        </View>)}
-      </View>
-      {bearings.map((cardinalBearing, index) => {
-        const bearing = hasReference ? normalize(reference + 90 * Math.round((cardinalBearing - reference) / 90)) : cardinalBearing;
-        const position = heading === null ? cardinalBearing : bearing - heading;
-        return <Pressable key={cardinalBearing} accessibilityRole="button"
-          accessibilityLabel={`Align ${cardinal[index]} at ${round(bearing)} degrees`}
-          disabled={!hasReference || !canSnap} onPress={() => onSnap(bearing)}
-          style={[styles.roseButton, rosePosition(position, 39), (!hasReference || !canSnap) && styles.roseButtonDisabled]}>
-          <Text style={styles.buttonText}>{cardinal[index]}</Text>
-          {hasReference && <Text style={styles.roseBearing}>{round(bearing)}°</Text>}
-        </Pressable>;
-      })}
+  const angle = heading === null ? null : normalize(Math.round(heading * 10) / 10).toFixed(1);
+  return <View style={styles.rose}>
+    <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+      <View style={styles.roseRing} />
+      {ticks.map((bearing) => <View key={bearing} style={[styles.tickPoint, rosePosition(bearing, 39),
+        { transform: [{ rotate: `${bearing}deg` }] }]}>
+        <View style={[styles.tick, bearing % 30 === 0 && styles.majorTick]} />
+      </View>)}
+      {directions.map((direction, index) => <View key={direction} style={[styles.roseDirection, rosePosition(index * 45, 45)]}>
+        <Text style={index % 2 === 0 ? styles.cardinal : styles.intercardinal}>{direction}</Text>
+      </View>)}
     </View>
+    {snapReference !== null && bearings.map((cardinalBearing) => {
+      const bearing = round(normalize(snapReference + 90 * Math.round((cardinalBearing - snapReference) / 90)));
+      return <Pressable key={cardinalBearing} accessibilityRole="button"
+        accessibilityLabel={`Snap to azimuth ${bearing} degrees`} accessibilityState={{ disabled: !canSnap }}
+        disabled={!canSnap} onPress={() => onSnap(bearing)}
+        style={[styles.roseButton, rosePosition(bearing, 30), !canSnap && styles.disabled]}>
+        <Text style={styles.snapLabel}>Snap to azimuth</Text>
+        <Text style={styles.roseBearing}>{bearing}°</Text>
+      </Pressable>;
+    })}
+    <Pressable accessibilityRole="button" accessibilityLabel={angle === null ? 'Freeze azimuth' : `Freeze azimuth at ${angle} degrees`}
+      accessibilityState={{ disabled: !canFreeze }} disabled={!canFreeze} onPress={onFreeze}
+      style={[styles.roseCenter, !canFreeze && styles.disabled]}>
+      <Text style={styles.roseReading} adjustsFontSizeToFit numberOfLines={1}>{angle === null ? '—' : `${angle}°`}</Text>
+      <Text style={styles.snapLabel}>Freeze azimuth</Text>
+    </Pressable>
   </View>;
 }
 
-export function AwimMeasurements({ reference, setReference, azimuth, setAzimuth, artifae, setArtifae }: {
+export function AwimMeasurements({ reference, setReference, azimuth, setAzimuth, artifae, setArtifae, reverseArtifae, toggleArtifaeSign }: {
   reference: string;
   setReference: (value: string) => void;
   azimuth: AzimuthReading | null;
   setAzimuth: (value: AzimuthReading | null) => void;
   artifae: string;
   setArtifae: (value: string) => void;
+  reverseArtifae: boolean;
+  toggleArtifaeSign: () => void;
 }) {
   const [mode, setMode] = useState<'azimuth' | 'artifae' | null>(null);
   const [notice, setNotice] = useState('');
   const [live, setLive] = useState<number | null>(null);
   const [flat, setFlat] = useState(false);
+  const [snapReference, setSnapReference] = useState<number | null>(null);
   const [anchor, setAnchor] = useState<{ actual: number; snapped: number } | null>(null);
   const anchorRef = useRef<typeof anchor>(null);
   const turn = useRef(0);
@@ -85,6 +96,7 @@ export function AwimMeasurements({ reference, setReference, azimuth, setAzimuth,
     turn.current = 0;
     flatRef.current = false;
     tilt.current = null;
+    setSnapReference(null);
     setAnchor(null);
     setFlat(false);
     setLive(null);
@@ -134,7 +146,7 @@ export function AwimMeasurements({ reference, setReference, azimuth, setAzimuth,
             anchorRef.current = null;
             setAnchor(null);
             setLive(null);
-            setNotice('The phone tilted. Lay it flat and tap a reference again.');
+            setNotice('The phone tilted. Lay it flat and snap to an azimuth again.');
           }
         } else {
           // Use the axis across the phone, 90° from the top-edge azimuth orientation.
@@ -157,7 +169,7 @@ export function AwimMeasurements({ reference, setReference, azimuth, setAzimuth,
             anchorRef.current = null;
             setAnchor(null);
             setLive(null);
-            setNotice('Motion readings paused. Align and tap a reference again.');
+            setNotice('Motion readings paused. Align and snap to an azimuth again.');
             return;
           }
           turn.current -= degrees((last.z + z) * 0.5 * elapsed);
@@ -171,8 +183,8 @@ export function AwimMeasurements({ reference, setReference, azimuth, setAzimuth,
   const offset = reference.trim() === '' ? NaN : Number(reference);
   const known = Math.abs(offset) < 360 ? normalize(round(offset)) : NaN;
   const snap = (snapped: number) => {
-    if (!Number.isFinite(known) || !flatRef.current || !previous.current) return;
-    const value = { actual: known, snapped };
+    if (snapReference === null || !flatRef.current || !previous.current) return;
+    const value = { actual: snapReference, snapped };
     anchorRef.current = value;
     turn.current = 0;
     setNotice('');
@@ -195,16 +207,29 @@ export function AwimMeasurements({ reference, setReference, azimuth, setAzimuth,
     changeMode(null);
   };
   const manualAngle = manual.trim() === '' ? NaN : Number(manual);
+  const measuredArtifae = live === null ? null : (reverseArtifae ? -live : live);
+  const switchArtifaeSign = () => {
+    toggleArtifaeSign();
+    if (mode !== 'artifae' && artifae.trim() !== '' && Number.isFinite(Number(artifae))) {
+      setArtifae(String(-Number(artifae)));
+    }
+  };
   return <View style={styles.section}>
     <Text style={styles.label}>Azimuth{azimuth ? ` · ${azimuth.Azimuth.toFixed(1)}°` : ''}</Text>
     <Text style={styles.hint}>Reference offset from north (°)</Text>
     <TextInput accessibilityLabel="Reference offset from north in degrees" placeholder="0" placeholderTextColor={colors.dim}
-      style={styles.input} keyboardType="numbers-and-punctuation" value={reference} editable={!anchor} onChangeText={setReference} />
+      style={styles.input} keyboardType="numbers-and-punctuation" value={reference} editable={!anchor}
+      onChangeText={(value) => { setReference(value); setSnapReference(null); }} />
     {mode !== 'azimuth' && <Button title="Measure azimuth" onPress={() => { Keyboard.dismiss(); changeMode('azimuth'); }} />}
     {mode === 'azimuth' && <>
-      <Text style={styles.hint}>{anchor ? 'Keep the phone flat and point its top edge in the direction to record.' : 'Lay the phone flat with its top edge pointing along the reference. Tap the direction you are facing.'}</Text>
-      <CompassRose reference={known} heading={live} canSnap={flat} onSnap={snap} />
-      <View style={styles.row}><Button title="Freeze azimuth" disabled={!anchor || !flat} onPress={freeze} /><Button title="Cancel" onPress={() => changeMode(null)} /></View>
+      <Button title="Set snap azimuths" disabled={!Number.isFinite(known) || snapReference === known}
+        onPress={() => { Keyboard.dismiss(); setSnapReference(known); }} />
+      {snapReference !== null && <Text style={styles.hint}>{anchor
+        ? 'Keep the phone flat and point its top edge where you want to measure. Tap the center reading to freeze it.'
+        : 'Lay the phone flat with its top edge along the reference. Snap to the azimuth you are facing.'}</Text>}
+      <CompassRose snapReference={snapReference} heading={live} canSnap={flat} canFreeze={!!anchor && flat}
+        onSnap={snap} onFreeze={freeze} />
+      <Button title="Cancel azimuth measurement" onPress={() => changeMode(null)} />
     </>}
     <View style={styles.row}>
       <TextInput accessibilityLabel="Manual azimuth" placeholder="Manual azimuth (°)" placeholderTextColor={colors.dim}
@@ -215,12 +240,16 @@ export function AwimMeasurements({ reference, setReference, azimuth, setAzimuth,
     <Text style={styles.label}>Artifae</Text>
     <TextInput accessibilityLabel="Artifae in degrees" placeholder="Angle above or below level (°)" placeholderTextColor={colors.dim}
       style={styles.input} keyboardType="numbers-and-punctuation" value={artifae} onChangeText={setArtifae} />
-    {mode !== 'artifae' ? <Button title="Measure artifae" onPress={() => { Keyboard.dismiss(); changeMode('artifae'); }} /> : <>
+    {mode !== 'artifae' ? <View style={styles.row}>
+      <Button title="Measure artifae" onPress={() => { Keyboard.dismiss(); changeMode('artifae'); }} />
+      <Button title="Switch sign" accessibilityLabel="Switch artifae sign" onPress={switchArtifaeSign} />
+    </View> : <>
       <Text style={styles.hint}>Hold the phone sideways against the camera with its right long edge toward the lens. Hold still to freeze.</Text>
-      <Text style={styles.heading}>{live === null ? '—' : `${live.toFixed(1)}°`}</Text>
+      <Text style={styles.heading}>{measuredArtifae === null ? '—' : `${measuredArtifae.toFixed(1)}°`}</Text>
       <View style={styles.row}>
-        <Button title="Freeze artifae" disabled={live === null} onPress={() => {
-          if (tilt.current !== null) { setArtifae(String(round(tilt.current))); changeMode(null); }
+        <Button title="Switch sign" accessibilityLabel="Switch artifae sign" onPress={switchArtifaeSign} />
+        <Button title="Freeze artifae" disabled={measuredArtifae === null} onPress={() => {
+          if (tilt.current !== null) { setArtifae(String(round(reverseArtifae ? -tilt.current : tilt.current))); changeMode(null); }
         }} />
         <Button title="Cancel" onPress={() => changeMode(null)} />
       </View>
@@ -247,16 +276,22 @@ const styles = StyleSheet.create({
   primary: { backgroundColor: colors.accentPressed },
   disabled: { opacity: 0.45 },
   buttonText: { color: colors.ink, fontWeight: '700' },
-  compass: { alignItems: 'center', gap: 4 },
-  rose: { width: '100%', aspectRatio: 1 },
+  rose: { width: '100%', aspectRatio: 1, alignItems: 'center', justifyContent: 'center' },
   roseRing: { position: 'absolute', top: '11%', left: '11%', right: '11%', bottom: '11%',
     borderRadius: 1000, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
   tickPoint: { position: 'absolute', width: 0, height: 0 },
   tick: { position: 'absolute', top: 0, left: -0.5, width: 1, height: 5, backgroundColor: colors.border },
   majorTick: { left: -1, width: 2, height: 10, backgroundColor: colors.muted },
-  roseButton: { position: 'absolute', width: 56, height: 52, marginLeft: -28, marginTop: -26, borderRadius: 12,
+  roseDirection: { position: 'absolute', width: 30, height: 24, marginLeft: -15, marginTop: -12,
+    alignItems: 'center', justifyContent: 'center' },
+  cardinal: { color: colors.ink, fontSize: 16, fontWeight: '800' },
+  intercardinal: { color: colors.muted, fontSize: 11, fontWeight: '700' },
+  roseButton: { position: 'absolute', width: 62, height: 44, marginLeft: -31, marginTop: -22, borderRadius: 10,
     borderWidth: 1, borderColor: colors.border, backgroundColor: colors.elevated, alignItems: 'center', justifyContent: 'center' },
-  roseButtonDisabled: { opacity: 0.65 },
-  roseBearing: { color: colors.gold, fontSize: 11, fontVariant: ['tabular-nums'] },
+  snapLabel: { color: colors.muted, fontSize: 10, lineHeight: 12, textAlign: 'center' },
+  roseBearing: { color: colors.gold, fontSize: 13, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  roseCenter: { width: 100, minHeight: 58, borderRadius: 10, backgroundColor: colors.elevated,
+    justifyContent: 'center', alignItems: 'center' },
+  roseReading: { color: colors.ink, fontSize: 27, fontWeight: '800', fontVariant: ['tabular-nums'] },
   heading: { color: colors.ink, fontSize: 21, fontVariant: ['tabular-nums'] },
 });

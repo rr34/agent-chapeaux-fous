@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { directorWordPattern } from "./director-text-search.mjs";
 
 const maxBytes = 48 * 1024 ** 2;
 const maxLineBytes = 1024 ** 2;
@@ -109,4 +110,22 @@ export function screenOcrPage(database, id, page, pages) {
   }
   const lines = screenOcrChunk(database, id, page).trimEnd().split("\n");
   return { page, pages, snapshots: lines.slice(page === 0 ? 1 : 0).map((line) => JSON.parse(line)) };
+}
+
+export function searchScreenOcrPages(database, id, pages, query) {
+  if (query.length > 200) throw Object.assign(new Error("Search text is too long."), { statusCode: 400 });
+  const pattern = directorWordPattern(query);
+  if (!pattern) return { pages: [] };
+  const read = database.prepare(`SELECT analysis_first_frame AS page, search_text FROM content_metadata_tracks
+    WHERE analysis_job_id = ? AND analysis_tool = 'screen_ocr' AND analysis_first_frame >= ? AND analysis_first_frame < ?
+    ORDER BY analysis_first_frame`);
+  const matching = [];
+  const batch = 12;
+  for (let start = 0; start < pages; start += batch) {
+    for (const { page, search_text: text } of read.all(id, start, Math.min(start + batch, pages))) {
+      pattern.lastIndex = 0;
+      if (pattern.test(text)) matching.push(Number(page));
+    }
+  }
+  return { pages: matching };
 }

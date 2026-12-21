@@ -261,10 +261,11 @@ export function matchingStoryKeyboard(track, studio, recordingId) {
     && (keyboard.trackRevision == null || keyboard.trackRevision === (track.timingRevision ?? track.revision)) ? keyboard : null;
 }
 
-export async function storyKeyboardEntries(tracks, track) {
+export async function storyKeyboardEntries(tracks, track, { includeReplay = false } = {}) {
   const events = await tracks.keyboardWorkingEvents(track);
   const visible = filterKeyboardEvents(events.map((event, index) => ({ ...event, line: index + 1 })), track.data.privacy);
-  return applyKeyboardTextEdits(reconstructKeyboardText(visible, { includeTiming: true }).textEntries, track.data.keyboardTextEdits);
+  return applyKeyboardTextEdits(reconstructKeyboardText(visible, { includeTiming: true, includeReplay }).textEntries,
+    track.data.keyboardTextEdits);
 }
 
 export function storyKeyCues(textEntries, entryId, expectedText, textOffset = null) {

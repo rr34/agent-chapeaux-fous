@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api } from "../api";
 import { copyText } from "../clipboard";
 import { uploadStoredSource } from "../r2-multipart";
+import { ClockAdmin, type ClockPhotoSelection } from "./ClockAdmin";
 import "./AwimScreen.css";
 
 type ShootName = { slug: string; name: string };
@@ -105,7 +106,9 @@ function PhotoEditor({ photo, busy, save, onDirty }: {
   </form>;
 }
 
-function ShootReview({ shoot: initial, centers }: { shoot: Shoot; centers: Center[] }) {
+function ShootReview({ shoot: initial, centers, openClock }: {
+  shoot: Shoot; centers: Center[]; openClock?: (selection: ClockPhotoSelection) => void;
+}) {
   const [shoot, setShoot] = useState(initial);
   const [uploads, setUploads] = useState<Upload[]>([]);
   const [uploadKey, setUploadKey] = useState("");
@@ -299,6 +302,11 @@ function ShootReview({ shoot: initial, centers }: { shoot: Shoot; centers: Cente
       </select></label>
       {photo && <>
         <p className="awim-muted">Phone recorded {new Date(photo.recordedAtUtc).toLocaleString()}{photo.uploadedFilename ? ` · ${photo.uploadedFilename}` : ""}</p>
+        {photo.basename && openClock && <button type="button" disabled={working} onClick={() => openClock({
+          photoId: photo.photoId,
+          png: current?.fileId && current.basename === photo.basename && /\.png$/iu.test(current.name)
+            ? { fileId: current.fileId, originalFilename: current.name } : undefined,
+        })}>Open in Astronomical Clock</button>}
         <PhotoEditor key={`${photo.photoId}:${detailsVersion}:${uploadKey}`} photo={photo} busy={working} onDirty={setDirty}
           save={(changes) => run(async () => {
             const updated = await service<Photo>(`${path}/photos/${photo.photoId}`, "PATCH", changes);
@@ -323,7 +331,7 @@ function ShootReview({ shoot: initial, centers }: { shoot: Shoot; centers: Cente
   </div>;
 }
 
-export function AwimScreen() {
+function AwimCapture({ openClock }: { openClock?: (selection: ClockPhotoSelection) => void }) {
   const [shoots, setShoots] = useState<ShootName[]>([]);
   const [centers, setCenters] = useState<Center[]>([]);
   const [selected, setSelected] = useState("");
@@ -351,8 +359,7 @@ export function AwimScreen() {
       .catch((failure) => { if (active) setError(errorText(failure)); });
     return () => { active = false; };
   }, [selected, reload]);
-  return <div className="awim-screen">
-    <header className="page-heading"><div className="page-heading-copy"><h1>AWIM</h1></div></header>
+  return <div className="awim-stack">
     <div className="awim-actions">
       <label>Shoot<select value={selected} disabled={loading || !shoots.length} onChange={(event) => { setError(""); setSelected(event.target.value); }}>
         <option value="">{loading ? "Loading shoots…" : "Select a shoot"}</option>
@@ -363,6 +370,41 @@ export function AwimScreen() {
     {error && <p role="alert" className="awim-error">{error}</p>}
     {!loading && !error && !shoots.length && <p>Start a shoot in AWIM on the phone.</p>}
     {selected && !shoot && !error && <p role="status">Opening shoot…</p>}
-    {shoot && shoot.slug === selected && <ShootReview key={shoot.slug} shoot={shoot} centers={centers} />}
+    {shoot && shoot.slug === selected && <ShootReview key={shoot.slug} shoot={shoot} centers={centers} openClock={openClock} />}
+  </div>;
+}
+
+export function AwimScreen({ clockAdminEnabled }: { clockAdminEnabled: boolean }) {
+  const [view, setView] = useState<"capture" | "clock">("capture");
+  const [clockOpened, setClockOpened] = useState(false);
+  const [clockBusy, setClockBusy] = useState(false);
+  const [selection, setSelection] = useState<ClockPhotoSelection | null>(null);
+  const [selectionVersion, setSelectionVersion] = useState(0);
+  const clockVisible = clockAdminEnabled && view === "clock";
+  const clockSection = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (clockVisible) clockSection.current?.focus();
+  }, [clockVisible]);
+
+  function openClock(photo?: ClockPhotoSelection) {
+    if (photo) {
+      setSelection(photo);
+      setSelectionVersion((version) => version + 1);
+    }
+    setClockOpened(true);
+    setView("clock");
+  }
+
+  return <div className="awim-screen">
+    <header className="page-heading"><div className="page-heading-copy"><h1>AWIM / Astronomical Clock</h1></div></header>
+    {clockAdminEnabled && <div className="awim-actions" role="group" aria-label="AWIM and clock views">
+      <button type="button" aria-pressed={!clockVisible} disabled={clockBusy} onClick={() => setView("capture")}>AWIM capture</button>
+      <button type="button" aria-pressed={clockVisible} onClick={() => openClock()}>Astronomical Clock</button>
+    </div>}
+    <div hidden={clockVisible}><AwimCapture openClock={clockAdminEnabled ? openClock : undefined} /></div>
+    {clockAdminEnabled && clockOpened && <div ref={clockSection} tabIndex={-1} hidden={!clockVisible}>
+      <ClockAdmin key={selectionVersion} initial={selection} onBusyChange={setClockBusy} />
+    </div>}
   </div>;
 }

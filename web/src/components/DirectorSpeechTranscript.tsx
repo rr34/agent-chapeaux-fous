@@ -6,6 +6,7 @@ import { buildSpeechClock, buildSpeechReview, findSpeechMatches, speechCursorAt,
   type SpeechCursor, type SpeechMatch, type SpeechSegment } from "../director-speech-time";
 import { useApi } from "../hooks";
 import type { DirectorTrack, TrackDetails } from "./DirectorMetadata";
+import type { TextReveal } from "../director-text-sources";
 
 type SpeechSource = { track: DirectorTrack; offsetMs: number };
 type EditedWord = { segment: number; word: number; value: string };
@@ -14,9 +15,10 @@ const maxEditedWords = 5;
 const passagesPerPage = 12;
 const emptySegments: SpeechSegment[] = [];
 
-export function DirectorSpeechTranscript({ contentId, sources, player, seek, onSaved }: {
+export function DirectorSpeechTranscript({ contentId, sources, player, seek, onSaved, reveal, clearReveal }: {
   contentId: number; sources: SpeechSource[]; player: RefObject<HTMLVideoElement | null>;
   seek: (microseconds: number) => void; onSaved: () => Promise<void>;
+  reveal?: TextReveal | null; clearReveal?: () => void;
 }) {
   const [selectedId, setSelectedId] = useState(() => sources.at(-1)!.track.id);
   const source = sources.find(({ track }) => track.id === selectedId) ?? sources.at(-1)!;
@@ -30,7 +32,8 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
   const [playing, setPlaying] = useState(false);
   const [browsePage, setBrowsePage] = useState<number | null>(null);
   const [query, setQuery] = useState("");
-  const matches = useMemo(() => findSpeechMatches(segments, query), [segments, query]);
+  const displayedQuery = reveal?.query ?? query;
+  const matches = useMemo(() => findSpeechMatches(segments, displayedQuery), [segments, displayedQuery]);
   const [searchSelection, setSearchSelection] = useState<{ matches: SpeechMatch[]; index: number } | null>(null);
   const matchIndex = searchSelection?.matches === matches ? searchSelection.index : null;
   const selectedMatch = matchIndex == null ? null : matches[matchIndex];
@@ -129,6 +132,20 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
       video.removeEventListener("seeked", seeked);
     };
   }, [clock, player, source.offsetMs]);
+
+  const seekMatch = useEffectEvent((match: SpeechMatch) => {
+    player.current?.pause();
+    seek((match.startMs + source.offsetMs) * 1000);
+  });
+  useEffect(() => {
+    if (reveal?.speechMatch == null || track?.revision !== reveal.revision) return;
+    const match = matches[reveal.speechMatch];
+    if (!match) return;
+    setQuery(reveal.query);
+    setBrowsePage(null);
+    setSearchSelection({ matches, index: reveal.speechMatch });
+    seekMatch(match);
+  }, [reveal, matches, track?.revision]);
 
   useLayoutEffect(() => {
     if (browsePage == null && !edit && !selectedMatch) showInTranscript(panel.current, activeWord.current);
@@ -276,8 +293,8 @@ export function DirectorSpeechTranscript({ contentId, sources, player, seek, onS
     {track && segments.length === 0 && <p>No speech was detected in this track.</p>}
     {segments.length > 0 && <>
       <div className="director-actions director-speech-search" role="search" aria-label="Find in speech transcript">
-        <label>Find in transcript<input type="search" value={query} placeholder="Search for a word" disabled={busy || Boolean(edit)}
-          onChange={(event) => { setQuery(event.target.value); setSearchSelection(null); }}
+        <label>Find in transcript<input type="search" value={displayedQuery} placeholder="Search for a word" disabled={busy || Boolean(edit)}
+          onChange={(event) => { clearReveal?.(); setQuery(event.target.value); setSearchSelection(null); }}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing || !["Enter", "ArrowUp", "ArrowDown"].includes(event.key)) return;
             event.preventDefault();

@@ -1,43 +1,62 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { directorWordPattern } from "../../../src/director-text-search.mjs";
 import { api } from "../api";
 import { useApi } from "../hooks";
 import { formatDirectorTime } from "../director-time";
 import { playbackTextIndex, showInTranscript } from "../director-text-playback";
-import { speechWordText } from "../director-speech-time";
+import { screenTextEntries, trackTextEntries, trackTextUrl, typingTextAt, type ScreenTextSource, type TextEntry, type TextReveal } from "../director-text-sources";
 import type { DirectorTrack, TrackDetails } from "./DirectorMetadata";
 import { screenSnapshotUrl, type Snapshots } from "./DirectorScreenOcr";
 
-type Entry = { text: string; sourceUs: number | null; context?: string };
-type Playback = { position: number; seek: (time: number) => void };
+type Playback = { position: number; seek: (time: number) => void; reveal: TextReveal | null;
+  query: string; clearReveal: () => void };
 const entriesPerPage = 24;
 
-function indexed(entries: Entry[]) {
+function indexed(entries: TextEntry[]) {
   return entries.flatMap(({ sourceUs }, index) => sourceUs == null ? [] : [{ time: sourceUs, index }])
     .sort((left, right) => left.time - right.time);
 }
 
-function TextPane({ entries, active, page, follow, seek }: {
-  entries: Entry[]; active: number; page: number; follow: boolean; seek: Playback["seek"];
+function TextPane({ entries, active, start, page, follow, showTyping, position, seek, reveal, query }: Omit<Playback, "clearReveal"> & {
+  entries: TextEntry[]; active: number; start: number; page: number; follow: boolean; showTyping?: boolean;
 }) {
   const panel = useRef<HTMLDivElement>(null);
   const current = useRef<HTMLElement>(null);
+  const selected = useRef<HTMLElement>(null);
+  const pattern = useMemo(() => directorWordPattern(query), [query]);
   useLayoutEffect(() => {
     if (panel.current) panel.current.scrollTop = 0;
   }, [page]);
   useLayoutEffect(() => {
-    if (follow) showInTranscript(panel.current, current.current);
-  }, [active, entries, follow, page]);
+    if (reveal || follow) showInTranscript(panel.current, reveal ? selected.current : current.current);
+  }, [active, entries, follow, reveal, page]);
 
   return <div ref={panel} className="director-speech-text director-preview-text" role="region" aria-label="Source text" tabIndex={0}>
-    {entries.map(({ text, sourceUs, context }, index) => <article key={index}
-      ref={index === active ? current : undefined} aria-current={index === active ? "true" : undefined}>
-      <header>
-        {sourceUs == null ? <small>Untimed</small> : <button type="button" className="director-preview-time"
-          onClick={() => seek(sourceUs)}>{formatDirectorTime(sourceUs / 1000)}</button>}
-        {context && <small>{context}</small>}
-      </header>
-      <p>{text}</p>
-    </article>)}
+    {entries.map((source, index) => {
+      const { text, sourceUs, context } = source;
+      const entry = start + index;
+      const isActive = entry === active;
+      const match = reveal?.entry === entry ? reveal : null;
+      const visible = showTyping && follow && source.keyTimes && sourceUs != null
+        ? (position < sourceUs ? "" : isActive ? typingTextAt(source, position) : text)
+        : text;
+      const runs: ReactNode[] = [];
+      let end = 0;
+      for (const found of pattern ? visible.matchAll(pattern) : []) {
+        const chosen = match?.from === found.index;
+        runs.push(visible.slice(end, found.index), <mark key={found.index} ref={chosen ? selected : undefined}
+          className={chosen ? "director-speech-match is-selected" : "director-speech-match"}>{found[0]}</mark>);
+        end = found.index + found[0].length;
+      }
+      return <article key={entry} ref={isActive ? current : undefined} aria-current={isActive ? "true" : undefined}>
+        {(sourceUs != null || context) && <header>
+          {sourceUs != null && <button type="button" className="director-preview-time"
+            onClick={() => seek(sourceUs)}>{formatDirectorTime(sourceUs / 1000)}</button>}
+          {context && <small>{context}</small>}
+        </header>}
+        <p>{runs}{visible.slice(end)}{!text && !showTyping && "No text detected."}</p>
+      </article>;
+    })}
   </div>;
 }
 
@@ -56,69 +75,106 @@ function PageControls({ page, pages, follow, timed, changePage, setFollow }: {
   </div>;
 }
 
-export function DirectorTrackTextPreview({ contentId, track, keyboardTime, position, seek }: Playback & {
+export function DirectorTrackTextPreview({ contentId, track, keyboardTime, alignedKeyboard,
+  player, hasRecording, ...playback }: Playback & {
   contentId: number; track: DirectorTrack; keyboardTime?: (time: number) => number;
+  alignedKeyboard?: DirectorTrack; player: RefObject<HTMLVideoElement | null>; hasRecording: boolean;
 }) {
-  const { data, loading, error, reload } = useApi<{ track: TrackDetails }>(
-    `/api/content-items/${contentId}/metadata-tracks/${track.id}?revision=${track.revision}`,
-  );
+  const { reveal, position, seek, clearReveal } = playback;
+  const path = trackTextUrl(contentId, track.id, track.revision);
+  const typing = track.kind === "keyboard" && Boolean(keyboardTime);
+  const { data, loading, error, reload } = useApi<{ track: TrackDetails }>(path);
+  const { data: timing, error: typingError } = useApi<{ track: TrackDetails }>(typing ? `${path}&typing=1` : null);
+  const { data: keyboard, loading: keyboardLoading } = useApi<{ track: TrackDetails }>(
+    alignedKeyboard && keyboardTime ? trackTextUrl(contentId, alignedKeyboard.id, alignedKeyboard.revision) : null);
   const [browse, setBrowse] = useState<number | null>(null);
   const details = data?.track.id === track.id && data.track.revision === track.revision ? data.track : null;
-  const entries = useMemo<Entry[]>(() => {
-    if (!details) return [];
-    if (details.kind === "keyboard") return (details.data.textEntries ?? []).map(({ startUs, text, window }) => ({
-      sourceUs: keyboardTime?.(startUs) ?? null, text, context: window?.title || window?.app || undefined,
-    }));
-    if (details.kind === "speech") return (details.data.segments ?? []).map((segment) => ({
-      sourceUs: null,
-      context: `Audio time ${formatDirectorTime(segment.startMs)}`,
-      text: segment.words.length ? segment.words.map((_, index) => speechWordText(segment, index)).join("") : segment.text,
-    }));
-    const text = details.data.text ?? details.originalText ?? "";
-    return text.trim() ? [{ text, sourceUs: null }] : [];
-  }, [details, keyboardTime]);
+  const timedDetails = timing?.track.id === track.id && timing.track.revision === track.revision ? timing.track : null;
+  const markerTrack = keyboard?.track.id === alignedKeyboard?.id && keyboard?.track.revision === alignedKeyboard?.revision
+    ? keyboard?.track : null;
+  const entries = useMemo(() => {
+    const source = timedDetails ?? details;
+    return source ? trackTextEntries(source, keyboardTime, markerTrack, hasRecording) : [];
+  }, [timedDetails, details, keyboardTime, markerTrack, hasRecording]);
   const clock = useMemo(() => indexed(entries), [entries]);
-  const active = playbackTextIndex(clock, position);
+  const follow = browse == null && !reveal;
+  const [typingPosition, setTypingPosition] = useState<number | null>(null);
+  useEffect(() => {
+    const video = player.current;
+    if (!video || !timedDetails || !follow) return;
+    let frame = 0;
+    const tick = () => {
+      setTypingPosition(Math.round(video.currentTime * 1_000_000));
+      if (!video.paused && !video.ended) frame = requestAnimationFrame(tick);
+    };
+    const sync = () => { cancelAnimationFrame(frame); tick(); };
+    const events = ["play", "pause", "seeking", "seeked", "ended"];
+    for (const event of events) video.addEventListener(event, sync);
+    sync();
+    return () => {
+      cancelAnimationFrame(frame);
+      for (const event of events) video.removeEventListener(event, sync);
+    };
+  }, [timedDetails, player, follow]);
+
+  const displayPosition = timedDetails && follow ? typingPosition ?? position : position;
+  const cursor = playbackTextIndex(clock, displayPosition);
+  const active = displayPosition > (entries[cursor]?.endUs ?? Infinity) ? -1 : cursor;
   const pages = Math.max(1, Math.ceil(entries.length / entriesPerPage));
-  const page = Math.min(pages - 1, browse ?? Math.floor(Math.max(0, active) / entriesPerPage));
+  const page = Math.min(pages - 1, reveal ? Math.floor(reveal.entry / entriesPerPage)
+    : browse ?? Math.floor(Math.max(0, cursor) / entriesPerPage));
   const start = page * entriesPerPage;
   const visible = useMemo(() => entries.slice(start, start + entriesPerPage), [entries, start]);
+  const seekResult = useEffectEvent((time: number) => seek(time));
+  const result = reveal ? entries[reveal.entry] : null;
+  const firstKey = reveal && result?.keyTimes?.[Array.from(result.text.slice(0, reveal.from)).length];
+  const target = result?.sourceUs == null || (typing && !timedDetails && typingError == null) ? null
+    : Math.max(result.sourceUs, firstKey == null ? result.sourceUs : firstKey - 750_000);
+  useEffect(() => {
+    if (!reveal) return;
+    setBrowse(null);
+    if (target != null) seekResult(target);
+  }, [reveal, target]);
 
   if (error != null) return <p className="inline-error" role="alert">
     Could not load source text. <button type="button" className="button button--quiet" onClick={() => void reload()}>Retry</button>
   </p>;
-  if (!details) return <p role="status">{loading ? "Loading text…" : "Waiting for the current text revision…"}</p>;
+  if (!details && !timedDetails) return <p role="status">{loading ? "Loading text…" : "Waiting for the current text revision…"}</p>;
   if (!entries.length) return <p className="director-status-note">
     {track.kind === "keyboard" ? "No reconstructed text in this keyboard capture." : "No text in this source."}
   </p>;
 
   return <>
     {!clock.length && (track.kind === "keyboard" || track.kind === "speech") && <p className="director-status-note">
-      {track.kind === "keyboard" ? "Awaiting keyboard alignment."
-        : "Awaiting audio alignment."}
+      {track.kind === "keyboard" ? "Awaiting keyboard alignment." : "Awaiting audio alignment."}
     </p>}
-    <PageControls page={page} pages={pages} follow={browse == null} timed={Boolean(clock.length)}
-      changePage={setBrowse} setFollow={(follow) => setBrowse(follow ? null : page)} />
-    <TextPane entries={visible} active={active >= start ? active - start : -1}
-      follow={browse == null} page={page} seek={seek} />
+    {!clock.length && !keyboardLoading && (track.kind === "chat" || track.kind === "terminal" || track.kind === "text") &&
+      <p className="director-status-note">Untimed text</p>}
+    {keyboardLoading && alignedKeyboard && !markerTrack && <small role="status">Loading keyboard sync markers…</small>}
+    {typingError != null && <small role="status">Character timing unavailable. Playback follows whole entries.</small>}
+    <PageControls page={page} pages={pages} follow={follow} timed={Boolean(clock.length)}
+      changePage={(page) => { clearReveal(); setBrowse(page); }}
+      setFollow={(enabled) => { clearReveal(); setBrowse(enabled ? null : page); }} />
+    <TextPane {...playback} position={displayPosition} entries={visible} start={start} active={active}
+      follow={follow} showTyping={typing} page={page} />
   </>;
 }
 
 type ScreenPage = { data: Snapshots; from: number; to: number };
 
-export function DirectorScreenTextPreview({ id, pages, savedOffsetMs, offsetMs, position, seek }: Playback & {
-  id: number; pages: number; savedOffsetMs: number; offsetMs: number | null;
-}) {
+export function DirectorScreenTextPreview({ source, ...playback }: Playback & { source: ScreenTextSource }) {
+  const { id, pages, savedOffsetMs, offsetMs } = source;
+  const { position, reveal, seek, clearReveal } = playback;
   const [page, setPage] = useState<ScreenPage | null>(null);
   const [browse, setBrowse] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const cache = useRef(new Map<number, Snapshots>());
   const deltaMs = (offsetMs ?? savedOffsetMs) - savedOffsetMs;
-  const follow = offsetMs != null && browse == null;
+  const follow = offsetMs != null && browse == null && !reveal;
   const time = position / 1000 - deltaMs;
   const playhead = useEffectEvent(() => time);
-  const requested = follow ? null : browse ?? 0;
+  const requested = reveal?.page ?? (follow ? null : browse ?? 0);
   const needsPage = !page || (requested == null ? time < page.from || time >= page.to : page.data.page !== requested);
 
   useEffect(() => {
@@ -164,22 +220,26 @@ export function DirectorScreenTextPreview({ id, pages, savedOffsetMs, offsetMs, 
     return () => controller.abort();
   }, [needsPage, page, id, pages, requested, retry]);
 
-  const entries = useMemo<Entry[]>(() => page?.data.snapshots.map(({ sourceMs, lines }) => ({
-    sourceUs: offsetMs == null ? null : (sourceMs + deltaMs) * 1000,
-    context: offsetMs == null ? `Screen video time ${formatDirectorTime(sourceMs - savedOffsetMs)}` : undefined,
-    text: lines.map(({ text }) => text).join("\n") || "No text detected.",
-  })) ?? [], [page, offsetMs, deltaMs, savedOffsetMs]);
+  const entries = useMemo(() => page ? screenTextEntries(page.data, { savedOffsetMs, offsetMs }) : [], [page, savedOffsetMs, offsetMs]);
   const clock = useMemo(() => indexed(entries), [entries]);
   const active = playbackTextIndex(clock, position);
+  const seekResult = useEffectEvent((time: number) => seek(time));
+  const target = reveal && !needsPage ? entries[reveal.entry]?.sourceUs : null;
+  useEffect(() => {
+    if (!reveal) return;
+    setBrowse(null);
+    if (target != null) seekResult(target);
+  }, [reveal, target]);
 
   return <>
     {offsetMs == null && <p className="director-status-note">Awaiting screen video alignment.</p>}
     <PageControls page={requested ?? page?.data.page ?? 0} pages={pages} follow={follow} timed={offsetMs != null && pages > 0}
-      changePage={setBrowse} setFollow={(enabled) => setBrowse(enabled ? null : page?.data.page ?? 0)} />
+      changePage={(page) => { clearReveal(); setBrowse(page); }}
+      setFollow={(enabled) => { clearReveal(); setBrowse(enabled ? null : page?.data.page ?? 0); }} />
     {failed ? <p className="inline-error" role="alert">Could not load screen text.{" "}
       <button type="button" className="button button--quiet" onClick={() => setRetry((attempt) => attempt + 1)}>Retry</button>
     </p> : needsPage && pages > 0 ? <p role="status">Loading screen text…</p> : !entries.length
       ? <p className="director-status-note">No screen text snapshots.</p>
-      : <TextPane entries={entries} active={active} page={page?.data.page ?? 0} follow={follow} seek={seek} />}
+      : <TextPane {...playback} entries={entries} start={0} active={active} page={page?.data.page ?? 0} follow={follow} />}
   </>;
 }

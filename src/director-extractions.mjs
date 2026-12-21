@@ -25,7 +25,7 @@ import { analysisTools, audioMeasurementDownload, audioMeasurementRows, saveAudi
 
 import { harmonyDownload, harmonyFilename, harmonyFrame, maxHarmonyMs, readHarmonyResult, saveHarmonyMetadata } from "./director-harmony.mjs";
 
-import { downloadScreenOcr, readScreenOcr, saveScreenOcr, screenOcrFilename, screenOcrPage } from "./director-screen-ocr.mjs";
+import { downloadScreenOcr, readScreenOcr, saveScreenOcr, screenOcrFilename, screenOcrPage, searchScreenOcrPages } from "./director-screen-ocr.mjs";
 
 const template = "director-extraction-v1";
 const transcriptTemplate = "director-transcription-v1";
@@ -894,6 +894,10 @@ export class DirectorExtractions {
 
   screenOcrPage(id, page) {
     return screenOcrPage(this.database, id, page, this.savedScreenOcr(id).ocr.pages);
+  }
+
+  searchScreenOcrPages(id, query) {
+    return searchScreenOcrPages(this.database, id, this.savedScreenOcr(id).ocr.pages, query);
   }
 
   screenAlignmentEvidence(contentId, files, durationMs) {

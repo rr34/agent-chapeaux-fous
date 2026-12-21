@@ -1315,6 +1315,10 @@ button.request-object-reference { display: inline; margin: 0; padding: 0; appear
 .director-screen-matches { display: grid; gap: 8px; margin: 0; padding-inline-start: 20px; overflow-wrap: anywhere; }
 .director-screen-matches p { margin-block: 0 4px; }
 .director-recording { display: grid; gap: 10px; min-width: 0; }
+.director-text-search { display: grid; gap: 6px; min-width: 0; }
+.director-text-search form { align-items: end; }
+.director-text-results { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; max-height: 16rem; overflow: auto; }
+.director-text-results button { display: grid; gap: 2px; width: 100%; text-align: start; overflow-wrap: anywhere; }
 .director-text-source-select {
   display: flex; flex-wrap: wrap; align-items: center; justify-self: end; gap: 6px 10px; max-width: 100%;
 }

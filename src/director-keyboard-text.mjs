@@ -37,12 +37,14 @@ export function applyKeyboardTextEdits(entries, edits = []) {
     const edit = byEntry.get(keyboardEntryKey(entry));
     if (edit && edit.sourceHash === keyboardEntryEdit(entry, "").sourceHash) {
       return { ...entry, text: edit.text, edited: true,
-        ...(entry.keyTimes && { keyTimes: correctedKeyTimes(entry, edit.text) }) };
+        ...(entry.keyTimes && { keyTimes: correctedKeyTimes(entry, edit.text) }),
+        ...(entry.replay && { replay: [] }) };
     }
     // Privacy and raw-event edits can split a corrected entry. Keep overlapping
     // text out of exports until the new reconstruction has been reviewed.
     if (edits.some(({ startUs, endUs }) => startUs === entry.startUs || startUs < entry.endUs && endUs > entry.startUs)) {
-      return { ...entry, text: "", edited: true, ...(entry.keyTimes && { keyTimes: [] }) };
+      return { ...entry, text: "", edited: true, ...(entry.keyTimes && { keyTimes: [] }),
+        ...(entry.replay && { replay: [] }) };
     }
     return entry;
   });
@@ -87,7 +89,7 @@ function terminalWindow(window) {
       && /^(windows terminal|windows powershell|command prompt|git bash)$/iu.test(window.title ?? ""));
 }
 
-export function reconstructKeyboardText(events, { includeTiming = false } = {}) {
+export function reconstructKeyboardText(events, { includeTiming = false, includeReplay = false } = {}) {
   // Clipboard reads may have reached disk after newer keys. Keep source order for ties.
   events.sort((left, right) => left.elapsedUs - right.elapsedUs || left.line - right.line);
   const entries = [];
@@ -105,6 +107,7 @@ export function reconstructKeyboardText(events, { includeTiming = false } = {}) 
   let entry = null;
   let text = [];
   let keyTimes = [];
+  let replay = [];
   let caret = 0;
   let incomplete = false;
   const has = (keys) => [...keys].some((key) => held.has(key));
@@ -125,13 +128,14 @@ export function reconstructKeyboardText(events, { includeTiming = false } = {}) 
         const { issues, ...data } = entry;
         entries.push({
           ...data, endUs: event ? Math.max(entry.endUs, event.elapsedUs) : entry.endUs,
-          text: value, ...(includeTiming && { keyTimes }), boundary, issues: [...issues],
+          text: value, ...(includeTiming && { keyTimes }), ...(includeReplay && { replay }), boundary, issues: [...issues],
         });
       }
     }
     entry = null;
     text = [];
     keyTimes = [];
+    replay = [];
     caret = 0;
   }
 
@@ -140,6 +144,7 @@ export function reconstructKeyboardText(events, { includeTiming = false } = {}) 
     if (inserted.length === 1) text.splice(caret, 0, inserted[0]);
     else text = text.slice(0, caret).concat(inserted, text.slice(caret));
     if (includeTiming) keyTimes = keyTimes.slice(0, caret).concat(inserted.map(() => elapsedUs), keyTimes.slice(caret));
+    if (includeReplay) replay.push([elapsedUs, caret, 0, value]);
     caret += inserted.length;
   }
 
@@ -255,9 +260,11 @@ export function reconstructKeyboardText(events, { includeTiming = false } = {}) 
       if (key === 0x08 && caret > 0) {
         text.splice(--caret, 1);
         if (includeTiming) keyTimes.splice(caret, 1);
+        if (includeReplay) replay.push([event.elapsedUs, caret, 1]);
       } else if (key === 0x2e && caret < text.length) {
         text.splice(caret, 1);
         if (includeTiming) keyTimes.splice(caret, 1);
+        if (includeReplay) replay.push([event.elapsedUs, caret, 1]);
       } else {
         entry.issues.add("edit_outside_capture");
       }

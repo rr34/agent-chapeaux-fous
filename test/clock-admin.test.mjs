@@ -1,0 +1,71 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { callClockAdmin, clockAdminAccess, clockAdminRoute, publishClockImage } from "../src/clock-admin.mjs";
+
+const token = "a".repeat(64);
+
+test("clock management requires the configured browser session account and a valid token", () => {
+  const environment = { CLOCK_ADMIN_ACCOUNT_ID: "42", CLOCK_ADMIN_TOKEN: token };
+  const session = { account: { accountId: 42 }, person: { personId: 7 } };
+  assert.deepEqual(clockAdminAccess(session, environment), { status: 200, token });
+  assert.equal(clockAdminAccess(null, environment).status, 401);
+  assert.equal(clockAdminAccess({ node: { accountId: 42 } }, environment).status, 401);
+  assert.equal(clockAdminAccess({ account: { accountId: 7 }, person: { personId: 42 } }, environment).status, 403);
+  assert.equal(clockAdminAccess({ account: { accountId: "42" } }, environment).status, 403);
+  for (const invalid of ["", "0", "-42", "4.2e1", "9007199254740992"]) {
+    assert.equal(clockAdminAccess(session, { ...environment, CLOCK_ADMIN_ACCOUNT_ID: invalid }).status, 503);
+  }
+  assert.equal(clockAdminAccess(session, { ...environment, CLOCK_ADMIN_TOKEN: "invalid" }).status, 503);
+});
+
+test("the clock adapter relays supported reads to loopback and preserves pagination", async () => {
+  assert.equal(clockAdminRoute("/groups", "GET"), "list");
+  assert.equal(clockAdminRoute("/photos", "GET"), "list");
+  assert.equal(clockAdminRoute("/photos/13", "GET"), "photo");
+  assert.equal(clockAdminRoute("/groups/3/photos/13", "PUT"), "publish");
+  assert.equal(clockAdminRoute("/groups/3/photos/13", "DELETE"), null);
+  assert.equal(clockAdminRoute("/photos/../groups", "GET"), null);
+  const body = { items: [{ photoId: 13, hasAwimTag: true }], nextAfterId: 13 };
+  const result = await callClockAdmin({
+    path: "/photos", method: "GET", token,
+    query: new URLSearchParams("afterId=12&limit=1&groupId=3&accountId=7"),
+    fetchImpl: async (url, request) => {
+      assert.equal(url.href, "http://127.0.0.1:5001/v1/clock-admin/photos?afterId=12&limit=1&groupId=3");
+      assert.equal(request.headers.Authorization, `Bearer ${token}`);
+      assert.equal(request.redirect, "error");
+      return Response.json(body);
+    },
+  });
+  assert.deepEqual(result, { status: 200, body, retryAfter: null });
+});
+
+test("clock publication resolves a catalog PNG and relays the raw bytes and retry information", async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "agent-clock-test-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const filename = path.join(directory, "object-bytes");
+  const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  await writeFile(filename, bytes);
+  const stored = { original_filename: "sky-mask.PNG", media_kind: "image", byte_size: bytes.length };
+  const ledger = { file: (id) => id === 7 ? stored : null };
+  const fileStorage = {
+    stat: async () => ({ size: bytes.length }),
+    withFile: (file, use) => { assert.equal(file, stored); return use(filename); },
+  };
+  await assert.rejects(publishClockImage({ fileId: 9, ledger, fileStorage }), { statusCode: 404 });
+  await assert.rejects(publishClockImage({ fileId: "7", ledger, fileStorage }), { statusCode: 400 });
+  const result = await publishClockImage({ fileId: 7, ledger, fileStorage, call: (png) => callClockAdmin({
+    path: "/groups/3/photos/13", method: "PUT", token, png,
+    fetchImpl: async (url, request) => {
+      assert.equal(url.href, "http://127.0.0.1:5001/v1/clock-admin/groups/3/photos/13");
+      assert.equal(request.headers["Content-Type"], "image/png");
+      assert.deepEqual(Buffer.from(await request.body.arrayBuffer()), bytes);
+      return Response.json({ error: "Another upload is in progress." }, { status: 503, headers: { "Retry-After": "3" } });
+    },
+  }) });
+  assert.deepEqual(result, { status: 503, body: { error: "Another upload is in progress." }, retryAfter: "3" });
+  stored.byte_size = 100_000_001;
+  await assert.rejects(publishClockImage({ fileId: 7, ledger, fileStorage }), { statusCode: 413 });
+});

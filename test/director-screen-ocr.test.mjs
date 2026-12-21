@@ -38,6 +38,11 @@ test("Director sends a saved screen crop to the GPU and imports timed searchable
     exec(sql) { if (sql === "COMMIT") committed = true; },
     prepare(sql) {
       return {
+        all(id, start, end) {
+          assert.match(sql, /SELECT analysis_first_frame AS page, search_text/u);
+          assert.equal(id, 9);
+          return chunks.slice(start, end).map((chunk) => ({ page: chunk[6], search_text: chunk[4] }));
+        },
         get(...args) {
           if (sql.includes("SELECT primary_file_id")) return { primary_file_id: 42 };
           if (sql.includes("SELECT original_text")) return { original_text: chunks[args[1]][2] };
@@ -101,6 +106,8 @@ test("Director sends a saved screen crop to the GPU and imports timed searchable
   const download = director.downloadScreenOcr(9);
   assert.equal(Buffer.from([...download.chunks].join("")).compare(bytes), 0);
   assert.deepEqual(director.screenOcrPage(9, 0).snapshots, events);
+  assert.deepEqual(director.searchScreenOcrPages(9, "RUN"), { pages: [0] });
+  assert.deepEqual(director.searchScreenOcrPages(9, "un"), { pages: [] });
   assert.deepEqual(director.screenAlignmentEvidence(4, [{ fileId: 51, screenCrop: true, sourceOffsetMs: 800 }], 5000), [{
     trackId: 13, trackRevision: 1, kind: "screen", sourceUs: 800_000, screenOffsetMs: 800, text: "npm run test",
   }]);

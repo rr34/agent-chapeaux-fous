@@ -1,4 +1,5 @@
 import { groupSpeechPositions, type SpeechPosition } from "../../src/director-speech-passages.mjs";
+import { directorWordPattern } from "../../src/director-text-search.mjs";
 
 export type SpeechWord = { word: string; corrected?: string; punctuated?: string; startMs: number; endMs: number; probability: number };
 export type SpeechSegment = { text: string; startMs: number; endMs: number; words: SpeechWord[]; displayWords?: string[] };
@@ -37,10 +38,8 @@ export function buildSpeechReview(segments: SpeechSegment[]) {
 }
 
 export function findSpeechMatches(segments: SpeechSegment[], query: string) {
-  const word = query.trim();
-  if (!word) return [];
-  const literal = word.replace(/[.*+?^\${}()|[\]\\]/gu, "\\$&");
-  const pattern = new RegExp(`(?<![\\p{L}\\p{M}\\p{N}_])${literal}(?![\\p{L}\\p{M}\\p{N}_])`, "giu");
+  const pattern = directorWordPattern(query);
+  if (!pattern) return [];
   const matches: SpeechMatch[] = [];
   const collect = (text: string, key: string, segment: number, word: number | null, startMs: number) => {
     for (const match of text.matchAll(pattern)) {

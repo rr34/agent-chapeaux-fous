@@ -62,7 +62,7 @@ import hatOutlineUrl from "./assets/logo-outline-hat.svg";
 const navigation = [
   ["agent", "Agent"], ["search", "Search"], ["hats", "Hats"], ["routine", "Routine"], ["calendar", "Calendar"],
   ["journal", "Journal"], ["contacts", "Contacts"], ["correspondence", "Correspondence"], ["things", "Things"], ["todos", "To do"],
-  ["files", "Files"], ["awim", "AWIM"], ["music", "Music"], ["content", "Content Library"], ["account", "Account"],
+  ["files", "Files"], ["awim", "AWIM / Astronomical Clock"], ["music", "Music"], ["content", "Content Library"], ["account", "Account"],
 ] as const;
 
 const calendarMonthOptions = Array.from({ length: 12 }, (_, index) => ({
@@ -3147,6 +3147,7 @@ function Workspace() {
   const contactTag = contactTagRoute(view);
   const activeSection = contactTag === null ? view : "contacts";
   const [experience, setExperience] = useState<"full" | "light" | null>(null);
+  const [clockAdminEnabled, setClockAdminEnabled] = useState(false);
   const musicPlayer = useWebMusicPlayer(view === "music");
   const [calendarGenerationNotice, setCalendarGenerationNotice] = useState<string | null>(null);
   const [agentDraft, setAgentDraft] = useState("");
@@ -3168,8 +3169,13 @@ function Workspace() {
     let active = true;
     void fetch("/api/auth/session", { cache: "no-store" }).then(async (response) => {
       if (!response.ok) throw new Error("Token mode");
-      return response.json() as Promise<{ person?: { experience?: "full" | "light" } }>;
-    }).then((session) => { if (active) setExperience(session.person?.experience || "full"); })
+      return response.json() as Promise<{ person?: { experience?: "full" | "light" }; clockAdminEnabled?: boolean }>;
+    }).then((session) => {
+      if (active) {
+        setExperience(session.person?.experience || "full");
+        setClockAdminEnabled(session.clockAdminEnabled === true);
+      }
+    })
       .catch(() => { if (active) setExperience("full"); });
     return () => { active = false; };
   }, []);
@@ -3284,7 +3290,7 @@ function Workspace() {
   else if (view === "account") screen = <AccountScreen usage={<UsageScreen />} />;
   else if (libraryTag !== null) screen = <LibraryScreen selectedTag={libraryTag} openDirector={(id) => go(id === undefined ? "director" : `director/${id}`)} />;
   else if (director) screen = <DirectorScreen key={view} {...director} />;
-  else if (view === "awim") screen = <AwimScreen />;
+  else if (view === "awim") screen = <AwimScreen clockAdminEnabled={clockAdminEnabled} />;
   else if (view === "files") screen = <FilesScreen />;
   else if (view === "music") screen = <MusicScreen player={musicPlayer} />;
   else if (view === "correspondence") screen = <CorrespondenceScreen />;

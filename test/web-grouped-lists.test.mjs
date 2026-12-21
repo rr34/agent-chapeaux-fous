@@ -180,7 +180,7 @@ test("persisted group headers expose the shared editor while synthetic groups do
 test("workspace sections use the intended navigation order", () => {
   assert.match(
     appSource,
-    /\["agent", "Agent"\], \["search", "Search"\], \["hats", "Hats"\], \["routine", "Routine"\], \["calendar", "Calendar"\],\s*\["journal", "Journal"\], \["contacts", "Contacts"\], \["correspondence", "Correspondence"\], \["things", "Things"\], \["todos", "To do"\],\s*\["files", "Files"\], \["awim", "AWIM"\], \["music", "Music"\], \["content", "Content Library"\], \["account", "Account"\]/,
+    /\["agent", "Agent"\], \["search", "Search"\], \["hats", "Hats"\], \["routine", "Routine"\], \["calendar", "Calendar"\],\s*\["journal", "Journal"\], \["contacts", "Contacts"\], \["correspondence", "Correspondence"\], \["things", "Things"\], \["todos", "To do"\],\s*\["files", "Files"\], \["awim", "AWIM \/ Astronomical Clock"\], \["music", "Music"\], \["content", "Content Library"\], \["account", "Account"\]/,
   );
 });
 

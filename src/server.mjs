@@ -1,4 +1,4 @@
-import { draftRecordedStory, prepareStoryEdit, recordedStoryPacket, storyEditorPrompt } from "./director-recorded-story.mjs";
+import { draftRecordedStory, prepareStoryEdit, recordedStoryPacket, storyEditorPrompt, storyKeyboardEntries } from "./director-recorded-story.mjs";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import fsp from "node:fs/promises";
 import http from "node:http";
@@ -47,6 +47,7 @@ import { FileStorage, r2FromEnvironment, registerStoredFile } from "./file-stora
 import { byteRange, writeStoredFile } from "./stored-file-http.mjs";
 import { DirectFileUploads } from "./direct-file-uploads.mjs";
 import { awimRoute, callAwim, reviewAwimImage } from "./awim-capture.mjs";
+import { callClockAdmin, clockAdminAccess, clockAdminRoute, publishClockImage } from "./clock-admin.mjs";
 import { createRunpodExtractionClient, DirectorExtractions } from "./director-extractions.mjs";
 import { DirectorTracks, maxDirectorTextBytes, transcriptText } from "./director-tracks.mjs";
 import { musicLibraryEntry, parseMusicMetadataDescription } from "./music-metadata.mjs";
@@ -522,13 +523,16 @@ function redirect(response, location, headers = {}) {
   response.end();
 }
 
-function authorized(request) {
+function authorizeBrowser(request) {
   const session = identityStore.session(cookies(request)[cookieName("agent")], "agent");
-  if (session) {
-    request.timev3Auth = session;
-    enterPersonContext(session.person.personId);
-    return true;
-  }
+  if (!session) return false;
+  request.timev3Auth = session;
+  enterPersonContext(session.person.personId);
+  return true;
+}
+
+function authorized(request) {
+  if (authorizeBrowser(request)) return true;
   const header = String(request.headers.authorization || "");
   const node = header.startsWith("Bearer ")
     ? identityStore.authenticateNode(header.slice(7))
@@ -630,7 +634,7 @@ async function handlePublicAuthRoute(request, response, url) {
       sendJson(response, 401, { error: "No active Time v3 session" });
       return true;
     }
-    sendJson(response, 200, session);
+    sendJson(response, 200, { ...session, clockAdminEnabled: !authHost && clockAdminAccess(session).status === 200 });
     return true;
   }
   if (request.method === "POST" && url.pathname === "/api/auth/register") {
@@ -946,6 +950,34 @@ const server = http.createServer(async (request, response) => {
       return;
     }
     if (await serveStatic(request, response)) return;
+    if (url.pathname.startsWith("/api/clock-admin/")) {
+      authorizeBrowser(request);
+      const access = clockAdminAccess(request.timev3Auth);
+      if (access.status !== 200) {
+        sendJson(response, access.status, { error: access.error });
+        return;
+      }
+      const clockPath = url.pathname.slice("/api/clock-admin".length);
+      const action = clockAdminRoute(clockPath, request.method);
+      if (!action) {
+        sendJson(response, 404, { error: "Clock management route was not found." });
+        return;
+      }
+      const call = (png) => callClockAdmin({
+        path: clockPath, method: request.method, query: url.searchParams, token: access.token, png,
+      });
+      let result;
+      if (action === "publish") {
+        requireRequestOrigin(request, config.publicUrl);
+        const input = await readJson(request, 8192);
+        result = await publishClockImage({ fileId: input?.fileId, ledger, fileStorage, call });
+      } else {
+        result = await call();
+      }
+      if (result.retryAfter) response.setHeader("Retry-After", result.retryAfter);
+      sendJson(response, result.status, result.body);
+      return;
+    }
     if (!requireAuthorization(request, response)) return;
     const nodeRestrictedRoute = url.pathname.startsWith("/api/account/")
       || url.pathname.startsWith("/api/integrations/")
@@ -2231,7 +2263,18 @@ const server = http.createServer(async (request, response) => {
         }
         const track = directorTracks.read(contentId, trackId);
         if (!download) {
-          sendJson(response, 200, { track: review(track) });
+          const reviewed = review(track);
+          if (track.kind === "keyboard" && url.searchParams.get("typing") === "1"
+            && url.searchParams.get("revision") === String(track.revision) && reviewed.data.textEntries?.length) {
+            const entries = await storyKeyboardEntries(directorTracks, track, { includeReplay: true });
+            const byId = new Map(entries.map((entry) => [entry.id, entry]));
+            reviewed.data.textEntries = reviewed.data.textEntries.map((entry) => {
+              const timing = byId.get(entry.id);
+              return timing?.text === entry.text && timing.startUs === entry.startUs && timing.endUs === entry.endUs
+                ? { ...entry, keyTimes: timing.keyTimes, replay: timing.replay } : entry;
+            });
+          }
+          sendJson(response, 200, { track: reviewed });
           return;
         }
         if (download === "events") {
@@ -2599,7 +2642,11 @@ const server = http.createServer(async (request, response) => {
         throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
       }
       if (!directorExtractions) throw Object.assign(new Error("Screen OCR is unavailable."), { statusCode: 503 });
-      sendJson(response, 200, directorExtractions.screenOcrPage(Number(screenOcrPage[1]), Number(url.searchParams.get("page") || 0)));
+      const id = Number(screenOcrPage[1]);
+      const query = url.searchParams.get("q");
+      sendJson(response, 200, query == null
+        ? directorExtractions.screenOcrPage(id, Number(url.searchParams.get("page") || 0))
+        : directorExtractions.searchScreenOcrPages(id, query));
       return;
     }
     const audioComparisonRoute = /^\/api\/director\/(audio-analysis|harmony)\/(\d+)\/frame$/u.exec(url.pathname);

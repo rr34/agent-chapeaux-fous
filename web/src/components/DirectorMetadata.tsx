@@ -37,7 +37,8 @@ export type TrackDetails = DirectorTrack & {
     windows?: KeyboardWindow[]; privacy?: KeyboardPrivacy;
     focus?: TranscriptFocus;
     textEntries?: { id: number; startUs: number; endUs: number; text: string; boundary: string;
-      issues: string[]; window: KeyboardWindow | null; edited?: boolean }[];
+      issues: string[]; window: KeyboardWindow | null; edited?: boolean; keyTimes?: number[];
+      replay?: [time: number, index: number, remove: number, insert?: string][] }[];
     terminalHistory?: { id: number; enterUs: number | null }[];
     segments?: TimedSpeechSegment[];
   };

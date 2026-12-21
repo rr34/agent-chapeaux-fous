@@ -292,6 +292,9 @@ test("keyboard source text corrections flow through exports and typing cues", as
   assert.ok(!JSON.stringify(exported).includes("axb"));
   const entries = await storyKeyboardEntries(service, { ...track, data: saved.data });
   assert.deepEqual(storyKeyCues(entries, entryId, "ab"), [{ text: "a", startMs: 0 }, { text: "b", startMs: 200 }]);
+  const replay = await storyKeyboardEntries(service, { ...track, data: saved.data }, { includeReplay: true });
+  assert.deepEqual(replay[0].replay, []);
+  assert.deepEqual(replay[0].keyTimes, [100_000, 300_000]);
   events[2].data.vk = 90;
   const changed = await storyKeyboardEntries(service, { ...track, data: saved.data });
   assert.equal(changed[0].text, "");
@@ -313,6 +316,18 @@ test("keyboard replay moves by words and lets recorded window changes handle Alt
   assert.equal(textEntries[0].text, "one xtwo .three");
   assert.equal(textEntries[0].boundary, "window_change");
   assert.deepEqual(textEntries[0].issues, []);
+});
+
+test("keyboard playback records backspaces, pastes, and cursor-relative insertion times", () => {
+  const events = [
+    ["clipboard_initial", { text: "🙂" }], ["key_down", { vk: 65 }], ["key_down", { vk: 88 }],
+    ["key_down", { vk: 8 }], ["key_down", { vk: 66 }], ["key_down", { vk: 37 }],
+    ["key_down", { vk: 17 }], ["key_down", { vk: 86 }], ["key_up", { vk: 17 }], ["key_down", { vk: 13 }],
+  ].map(([type, data], index) => ({ type, data, elapsedUs: index, line: index + 1 }));
+  const [entry] = reconstructKeyboardText(events, { includeTiming: true, includeReplay: true }).textEntries;
+  assert.equal(entry.text, "a🙂b");
+  assert.deepEqual(entry.keyTimes, [1, 7, 4]);
+  assert.deepEqual(entry.replay, [[1, 0, 0, "a"], [2, 1, 0, "x"], [3, 1, 1], [4, 1, 0, "b"], [7, 1, 0, "🙂"]]);
 });
 
 test("terminal history preserves navigation and Enter times without reconstructing commands", () => {
@@ -430,6 +445,8 @@ test("saved keyboard exclusions remove private typing, ranges, and clipboard car
   assert.equal(clean.privacy, undefined);
   assert.doesNotMatch(JSON.stringify(clean), /PRIVATE MESSAGE|Google Messages|Personal window/u);
   assert.deepEqual(clean.textEntries.filter(({ text }) => text).map(({ text }) => text), ["a", "b"]);
+  const replay = await storyKeyboardEntries(service, { ...track, data: result.data }, { includeReplay: true });
+  assert.deepEqual(replay.flatMap(({ replay }) => replay), [[1, 0, 0, "a"], [16, 0, 0, "b"]]);
   await assert.rejects(service.setKeyboardPrivacy(1, 9, { revision: 3, privacy: {} }), { statusCode: 409 });
 });
 

@@ -11,6 +11,8 @@ import type { VideoActivity } from "./DirectorExtraction";
 import { DirectorSpeechTranscript } from "./DirectorSpeechTranscript";
 import { DirectorPunctuation } from "./DirectorPunctuation";
 import { DirectorScreenTextPreview, DirectorTrackTextPreview } from "./DirectorTextPreview";
+import { DirectorTextSearch } from "./DirectorTextSearch";
+import type { ScreenTextSource, TextReveal } from "../director-text-sources";
 import { analyzers, DirectorShort, useDirectorAudioAnalysisJobs, type DirectorVideoType, type SetSelectionPoint, type ShortRange } from "./DirectorShort";
 import { useDirectorHarmonyJobs } from "./DirectorHarmony";
 import { DirectorClipPromotion } from "./DirectorClipDrafts";
@@ -150,6 +152,8 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   const [playbackError, setPlaybackError] = useState("");
   const [shortcutsActive, setShortcutsActive] = useState(false);
   const [textSource, setTextSource] = useState("");
+  const [textReveal, setTextReveal] = useState<TextReveal | null>(null);
+  const [textQuery, setTextQuery] = useState("");
   const textSourceLabel = useId();
   const pendingSeek = useRef<number | null>(null);
   const [activities, setActivities] = useState<Record<number, Activity>>({});
@@ -397,7 +401,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
       coverage: offset == null ? undefined : [scan.coverageMs[0] * 1000 + offset, scan.coverageMs[1] * 1000 + offset] });
     return [{ file, scan, stillRanges, offset }];
   });
-  const screenTextSources = [];
+  const screenTextSources: ScreenTextSource[] = [];
   for (const job of screenOcrJobs.data?.jobs ?? []) {
     if (job.status !== "complete" || !job.result) continue;
     const screen = files.find(({ fileId }) => fileId === job.screenFileId);
@@ -502,51 +506,69 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   const selectedScreenText = screenTextSources.find(({ id }) => textSource === `ocr:${id}`);
   const selectedSpeech = speechTracks.find(({ track }) => track.id === selectedTextTrack?.id);
   const previewingText = Boolean(selectedTextTrack || selectedScreenText);
+  const hasTextSources = textTracks.length > 0 || screenTextSources.length > 0;
+  const reveal = textReveal?.source === textSource && textReveal.revision === selectedTextTrack?.revision ? textReveal : null;
+  const previewPlayback = { position, seek, reveal, query: textQuery, clearReveal: () => setTextReveal(null) };
+  const imported = selectedTextTrack?.kind === "chat" || selectedTextTrack?.kind === "terminal" || selectedTextTrack?.kind === "text";
+  const markerTrack = imported ? keyboardTracks.find(({ id }) => id === currentAlignment?.trackId) : undefined;
 
   return <>
     {timelineHost && createPortal(<div className="director-recording">
-      {recordingId ? <>
-        {(textTracks.length > 0 || screenTextSources.length > 0) && <label className="director-text-source-select">
-          <span id={textSourceLabel}>Text beside video</span>
-          <select aria-labelledby={textSourceLabel} value={previewingText ? textSource : ""} onChange={(event) => setTextSource(event.target.value)}>
-            <option value="">None</option>
-            {textTracks.map(({ id, label }) => <option key={id} value={`track:${id}`}>{label} · #{id}</option>)}
-            {screenTextSources.map(({ id, label }) => <option key={id} value={`ocr:${id}`}>{label}</option>)}
-          </select>
-        </label>}
-        <div className="director-player-layout" data-text={previewingText}>
-          <video key={recordingId} ref={video} controls tabIndex={0} preload="metadata" aria-label="Main source video"
-            src={`/api/files/${recordingId}/preview`} {...playbackFocus}
-            onClick={(event) => event.currentTarget.focus({ preventScroll: true })}
-            onLoadedMetadata={(event) => {
-              const player = event.currentTarget;
-              if (Number.isFinite(player.duration)) setDetectedDuration(Math.round(player.duration * 1000));
-              const target = pendingSeek.current ?? initialSeek.current;
-              if (target != null) {
-                player.currentTime = Number.isFinite(player.duration) ? Math.min(player.duration, target) : target;
-                setPosition(Math.round(player.currentTime * usPerSecond));
-                pendingSeek.current = null;
-                initialSeek.current = null;
-              }
-            }}
-            onPause={stopRangePreview}
-            onTimeUpdate={(event) => {
-              const player = event.currentTarget;
-              finishRangePreview(player);
+      {hasTextSources && <DirectorTextSearch
+        key={JSON.stringify([textTracks.map(({ id, revision }) => [id, revision]), screenTextSources.map(({ id }) => id)])}
+        contentId={contentId} tracks={textTracks} screens={screenTextSources}
+        onClear={() => { setTextQuery(""); setTextReveal(null); }}
+        onOpen={(result) => {
+          video.current?.pause();
+          setTextSource(result.source);
+          setTextQuery(result.query);
+          setTextReveal({ ...result });
+          video.current?.scrollIntoView({ block: "nearest" });
+        }} />}
+      {hasTextSources && <label className="director-text-source-select">
+        <span id={textSourceLabel}>Text beside video</span>
+        <select aria-labelledby={textSourceLabel} value={previewingText ? textSource : ""} onChange={(event) => {
+          setTextReveal(null);
+          setTextSource(event.target.value);
+        }}>
+          <option value="">None</option>
+          {textTracks.map(({ id, label }) => <option key={id} value={`track:${id}`}>{label} · #{id}</option>)}
+          {screenTextSources.map(({ id, label }) => <option key={id} value={`ocr:${id}`}>{label}</option>)}
+        </select>
+      </label>}
+      <div className="director-player-layout" data-text={Boolean(recordingId && previewingText)}>
+        {recordingId && <video key={recordingId} ref={video} controls tabIndex={0} preload="metadata" aria-label="Main source video"
+          src={`/api/files/${recordingId}/preview`} {...playbackFocus}
+          onClick={(event) => event.currentTarget.focus({ preventScroll: true })}
+          onLoadedMetadata={(event) => {
+            const player = event.currentTarget;
+            if (Number.isFinite(player.duration)) setDetectedDuration(Math.round(player.duration * 1000));
+            const target = pendingSeek.current ?? initialSeek.current;
+            if (target != null) {
+              player.currentTime = Number.isFinite(player.duration) ? Math.min(player.duration, target) : target;
               setPosition(Math.round(player.currentTime * usPerSecond));
-            }} />
-          {previewingText && <section className="director-player-text" aria-label="Text beside video">
-            {selectedSpeech && <DirectorSpeechTranscript key={selectedSpeech.track.id} contentId={contentId} sources={[selectedSpeech]}
-              player={video} seek={seek} onSaved={onTracksSaved} />}
-            {selectedTextTrack && !selectedSpeech && <DirectorTrackTextPreview key={selectedTextTrack.id}
-              contentId={contentId} track={selectedTextTrack} position={position} seek={seek}
-              keyboardTime={currentAlignment?.trackId === selectedTextTrack.id ? savedClock?.at : undefined} />}
-            {selectedScreenText && <DirectorScreenTextPreview key={selectedScreenText.id} id={selectedScreenText.id}
-              pages={selectedScreenText.pages} savedOffsetMs={selectedScreenText.savedOffsetMs} offsetMs={selectedScreenText.offsetMs}
-              position={position} seek={seek} />}
-          </section>}
-        </div>
-      </> : <p className="object-editor-note">Attach a video source to establish the recording clock.</p>}
+              pendingSeek.current = null;
+              initialSeek.current = null;
+            }
+          }}
+          onPause={stopRangePreview} onPlay={() => setTextReveal(null)}
+          onTimeUpdate={(event) => {
+            const player = event.currentTarget;
+            finishRangePreview(player);
+            setPosition(Math.round(player.currentTime * usPerSecond));
+          }} />}
+        {previewingText && <section className="director-player-text" aria-label="Text beside video">
+          {selectedSpeech && <DirectorSpeechTranscript key={selectedSpeech.track.id} contentId={contentId} sources={[selectedSpeech]}
+            player={video} seek={seek} onSaved={onTracksSaved} reveal={reveal} clearReveal={previewPlayback.clearReveal} />}
+          {selectedTextTrack && !selectedSpeech && <DirectorTrackTextPreview key={selectedTextTrack.id}
+            {...previewPlayback} contentId={contentId} track={selectedTextTrack} player={video}
+            alignedKeyboard={markerTrack} hasRecording={recordingId != null}
+            keyboardTime={markerTrack || currentAlignment?.trackId === selectedTextTrack.id ? savedClock?.at : undefined} />}
+          {selectedScreenText && <DirectorScreenTextPreview key={selectedScreenText.id}
+            {...previewPlayback} source={selectedScreenText} />}
+        </section>}
+      </div>
+      {!recordingId && <p className="object-editor-note">Attach a video source to establish the recording clock.</p>}
       {playbackError && <p className="inline-error" role="alert">{playbackError}</p>}
       <Timeline duration={duration} position={position} groups={laneGroups} sources={sources} seek={seek}
         playbackFocus={playbackFocus} shortcutsActive={shortcutsActive}

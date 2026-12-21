@@ -23,4 +23,15 @@
 .awim-preview { display: block; width: 100%; max-height: 300px; object-fit: contain; background: var(--surface); border-radius: 8px; }
 .awim-finalize { border-top: 1px solid var(--line); padding-top: 14px; }
 .awim-screen details > :not(summary) { margin-top: 10px; }
+.awim-panel h3 { margin: 0; overflow-wrap: anywhere; }
+.clock-photo-list { max-height: 28rem; overflow-y: auto; }
+.clock-photo-list li { display: block; }
+.clock-photo-list button { width: 100%; text-align: left; }
+.clock-photo-list small { display: block; }
+.clock-photo-details { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; margin: 0; }
+.clock-photo-details dt { font-weight: 650; }
+.clock-photo-details dd { margin: 0; overflow-wrap: anywhere; }
+.awim-screen .clock-mask-preview {
+  background: repeating-conic-gradient(#b7b7b7 0 25%, #e5e5e5 0 50%) 0 0 / 20px 20px;
+}
 @media (max-width: 900px) { .awim-review { grid-template-columns: minmax(0, 1fr); } }
