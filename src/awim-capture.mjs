@@ -2,6 +2,7 @@ import { openAsBlob } from "node:fs";
 
 export const maximumAwimImageBytes = 100 * 1024 ** 2;
 
+const calibrationSavePath = /^\/calibrations\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const shootPath = /^\/shoots(?:\/[a-z0-9][a-z0-9-]{0,99})?$/u;
 const photoPath = /^\/shoots\/[a-z0-9][a-z0-9-]{0,99}\/photos(?:\/[1-9][0-9]*)?$/u;
 const reviewPath = /^\/shoots\/[a-z0-9][a-z0-9-]{0,99}\/(match|photos\/[1-9][0-9]*\/finalize)$/u;
@@ -11,7 +12,8 @@ function inputError(message, statusCode) {
 }
 
 export function awimRoute(path, method) {
-  if (method === "GET" && (shootPath.test(path) || path === "/locations")) return "read";
+  if (method === "GET" && (shootPath.test(path) || path === "/locations" || path === "/calibrations")) return "read";
+  if ((method === "POST" && path === "/calibrations/fit") || (method === "PUT" && calibrationSavePath.test(path))) return "calibrate";
   if (method === "PUT" && shootPath.test(path) && path !== "/shoots") return "write";
   if (method === "PATCH" && (shootPath.test(path) && path !== "/shoots"
     || photoPath.test(path) && !path.endsWith("/photos"))) return "write";
@@ -33,7 +35,7 @@ export async function callAwim({ path, method, owner, token, body, fetchImpl = f
   try {
     response = await fetchImpl(`https://awim.timev3tech.com/v1${path}`, {
       method, headers, body: payload, redirect: "error",
-      signal: AbortSignal.timeout(path.endsWith("/finalize") ? 180_000 : 15_000),
+      signal: AbortSignal.timeout((path.endsWith("/finalize") || path.startsWith("/calibrations/")) ? 180_000 : 15_000),
     });
     result = await response.json();
   } catch {
@@ -63,6 +65,12 @@ export async function reviewAwimImage({ action, input, ledger, fileStorage, call
   }
   if (Number(file.byte_size) > maximumAwimImageBytes) throw inputError("Image exceeds 100 MiB.", 413);
   if (action === "match") return call({ filename });
+  if (action === "calibrate" && (!/\.jpe?g$/iu.test(filename) || !input.measurements || typeof input.measurements !== "object")) {
+    throw inputError("Choose a JPG and mark the calibration grid.", 422);
+  }
+  if (input.calibrationId != null && (!Number.isSafeInteger(input.calibrationId) || input.calibrationId < 1)) {
+    throw inputError("Choose a valid camera calibration.", 400);
+  }
 
   if (input.cameraCaptureUtc != null && (typeof input.cameraCaptureUtc !== "string"
     || !/(?:Z|[+-][0-9]{2}:[0-9]{2})$/u.test(input.cameraCaptureUtc)
@@ -75,6 +83,11 @@ export async function reviewAwimImage({ action, input, ledger, fileStorage, call
     if (image.size > maximumAwimImageBytes) throw inputError("Image exceeds 100 MiB.", 413);
     if (!image.size) throw inputError("Stored image is empty.", 422);
     form.set("image", image, filename);
+    if (action === "calibrate") {
+      form.set("file_id", String(input.fileId));
+      form.set("measurements", JSON.stringify(input.measurements));
+    }
+    if (input.calibrationId) form.set("calibration_id", String(input.calibrationId));
     if (input.confirmMatch === true) form.set("confirm_match", "true");
     if (input.cameraCaptureUtc) form.set("camera_capture_utc", input.cameraCaptureUtc);
     return call(form);

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api } from "../api";
 import { copyText } from "../clipboard";
 import { uploadStoredSource } from "../r2-multipart";
+import { CameraCalibration, type SavedCalibration } from "./CameraCalibration";
 import { ClockAdmin, type ClockPhotoSelection } from "./ClockAdmin";
 import "./AwimScreen.css";
 
@@ -106,8 +107,8 @@ function PhotoEditor({ photo, busy, save, onDirty }: {
   </form>;
 }
 
-function ShootReview({ shoot: initial, centers, openClock }: {
-  shoot: Shoot; centers: Center[]; openClock?: (selection: ClockPhotoSelection) => void;
+function ShootReview({ shoot: initial, centers, openClock, calibrations }: {
+  shoot: Shoot; centers: Center[]; openClock?: (selection: ClockPhotoSelection) => void; calibrations: SavedCalibration[];
 }) {
   const [shoot, setShoot] = useState(initial);
   const [uploads, setUploads] = useState<Upload[]>([]);
@@ -115,6 +116,7 @@ function ShootReview({ shoot: initial, centers, openClock }: {
   const [photoId, setPhotoId] = useState<number | null>(initial.photos[0]?.photoId ?? null);
   const [confirmed, setConfirmed] = useState(false);
   const [reviewedTime, setReviewedTime] = useState("");
+  const [calibrationId, setCalibrationId] = useState("");
   const [working, setWorking] = useState(false);
   const lock = useRef(false);
   const [notice, setNotice] = useState("");
@@ -218,6 +220,7 @@ function ShootReview({ shoot: initial, centers, openClock }: {
     const result = await service<{ basename: string; uploadedFilename: string; awimTag: Record<string, unknown> }>(
       `${path}/photos/${photo.photoId}/finalize`, "POST", {
         fileId: current.fileId, confirmMatch: manual && confirmed,
+        ...(calibrationId ? { calibrationId: Number(calibrationId) } : {}),
         ...(reviewedTime.trim() ? { cameraCaptureUtc: reviewedTime.trim() } : {}),
       },
     );
@@ -322,6 +325,13 @@ function ShootReview({ shoot: initial, centers, openClock }: {
             <input value={reviewedTime} onChange={(event) => setReviewedTime(event.target.value)} placeholder="2026-12-18T21:04:12Z" />
           </label>
           {dirty && <p>Save the photo details before finalizing.</p>}
+          {!!calibrations.length && <label>Camera calibration<select value={calibrationId} disabled={working}
+            onChange={(event) => setCalibrationId(event.target.value)}>
+            <option value="">Default camera calibration</option>
+            {calibrations.map((calibration) => <option key={calibration.calibrationId} value={calibration.calibrationId}>
+              {calibration.cameraName} · {calibration.lensName} · {calibration.focalLengthMm} mm · {calibration.imageWidth} × {calibration.imageHeight}
+            </option>)}
+          </select></label>}
           <button type="button" className="awim-primary" disabled={working || dirty || (manual && !confirmed)} onClick={finalize}>
             {working ? "Working…" : "Finalize AWIM tag"}
           </button>
@@ -332,6 +342,17 @@ function ShootReview({ shoot: initial, centers, openClock }: {
 }
 
 function AwimCapture({ openClock }: { openClock?: (selection: ClockPhotoSelection) => void }) {
+  const [calibrations, setCalibrations] = useState<SavedCalibration[]>([]);
+  const [calibrationListError, setCalibrationListError] = useState("");
+  async function refreshCalibrations() {
+    try {
+      setCalibrations(await service<SavedCalibration[]>("/calibrations"));
+      setCalibrationListError("");
+    } catch (error) {
+      setCalibrationListError(errorText(error));
+    }
+  }
+  useEffect(() => { void refreshCalibrations(); }, []);
   const [shoots, setShoots] = useState<ShootName[]>([]);
   const [centers, setCenters] = useState<Center[]>([]);
   const [selected, setSelected] = useState("");
@@ -370,7 +391,9 @@ function AwimCapture({ openClock }: { openClock?: (selection: ClockPhotoSelectio
     {error && <p role="alert" className="awim-error">{error}</p>}
     {!loading && !error && !shoots.length && <p>Start a shoot in AWIM on the phone.</p>}
     {selected && !shoot && !error && <p role="status">Opening shoot…</p>}
-    {shoot && shoot.slug === selected && <ShootReview key={shoot.slug} shoot={shoot} centers={centers} openClock={openClock} />}
+    {shoot && shoot.slug === selected && <ShootReview key={shoot.slug} shoot={shoot} centers={centers} openClock={openClock} calibrations={calibrations} />}
+    <CameraCalibration onSaved={() => { void refreshCalibrations(); }} />
+    {calibrationListError && <p role="status">Saved calibrations are unavailable. {calibrationListError}</p>}
   </div>;
 }
 

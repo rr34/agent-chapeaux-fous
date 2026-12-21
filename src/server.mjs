@@ -1010,7 +1010,8 @@ const server = http.createServer(async (request, response) => {
       const awimPath = url.pathname.slice("/api/awim".length);
       const action = awimRoute(awimPath, request.method);
       if (!action) throw Object.assign(new Error("AWIM action was not found."), { statusCode: 404 });
-      if (authenticatedPerson.experience !== "full" || (!request.timev3Auth && (action === "match" || action === "finalize"))) {
+      const usesStoredImage = ["match", "finalize", "calibrate"].includes(action);
+      if (authenticatedPerson.experience !== "full" || (!request.timev3Auth && usesStoredImage)) {
         throw Object.assign(new Error("This AWIM action requires a full account in the appropriate app."), { statusCode: 403 });
       }
       if (request.timev3Auth && request.method !== "GET") requireRequestOrigin(request, config.publicUrl);
@@ -1019,8 +1020,8 @@ const server = http.createServer(async (request, response) => {
       const call = (body) => callAwim({
         path: awimPath, method: request.method, owner: authenticatedPerson.personId, token, body,
       });
-      const input = request.method === "GET" ? undefined : await readJson(request);
-      const result = action === "match" || action === "finalize"
+      const input = request.method === "GET" ? undefined : await readJson(request, action === "calibrate" ? 1024 * 1024 : undefined);
+      const result = usesStoredImage
         ? await reviewAwimImage({ action, input, ledger, fileStorage, call })
         : await call(input);
       sendJson(response, 200, result);

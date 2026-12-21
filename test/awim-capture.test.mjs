@@ -8,6 +8,10 @@ import { awimRoute, callAwim, reviewAwimImage } from "../src/awim-capture.mjs";
 test("the AWIM proxy allows the capture contract and attaches the server identity and credential", async () => {
   assert.equal(awimRoute("/shoots/winter/photos/13", "PATCH"), "write");
   assert.equal(awimRoute("/shoots/winter/photos/13/finalize", "POST"), "finalize");
+  assert.equal(awimRoute("/calibrations", "GET"), "read");
+  assert.equal(awimRoute("/calibrations/fit", "POST"), "calibrate");
+  assert.equal(awimRoute("/calibrations/4bf34cbd-5598-4bf9-ae95-f9a095067fb0", "PUT"), "calibrate");
+  assert.equal(awimRoute("/calibrations/invalid", "PUT"), null);
   assert.equal(awimRoute("/shoots/../locations", "GET"), null);
   assert.equal(awimRoute("/shoots/winter", "DELETE"), null);
   const result = await callAwim({
@@ -42,14 +46,25 @@ test("AWIM review matches the owned stored filename and finalizes with the origi
   await reviewAwimImage({ ...dependencies, action: "match", input: { fileId: 7, filename: "ignored.jpg" }, call: (body) => {
     assert.deepEqual(body, { filename: "_NL16381-HDR.JPG" });
   } });
+  const measurements = { version: 1, imageSize: [6000, 4000], targetPixel: [3000, 2000], points: [] };
+  await reviewAwimImage({ ...dependencies, action: "calibrate", input: { fileId: 7, measurements }, call: async (form) => {
+    assert.equal(form.get("file_id"), "7");
+    assert.deepEqual(JSON.parse(form.get("measurements")), measurements);
+    assert.deepEqual(Buffer.from(await form.get("image").arrayBuffer()), bytes);
+  } });
+  await assert.rejects(reviewAwimImage({
+    ...dependencies, action: "finalize", input: { fileId: 7, calibrationId: "4bf34cbd-5598-4bf9-ae95-f9a095067fb0" },
+  }), { statusCode: 400 });
+  const calibrationId = 42;
   await reviewAwimImage({ ...dependencies, action: "finalize", input: {
-    fileId: 7, confirmMatch: true, cameraCaptureUtc: "2026-12-18T21:04:12Z",
+    fileId: 7, confirmMatch: true, cameraCaptureUtc: "2026-12-18T21:04:12Z", calibrationId,
   }, call: async (form) => {
     const image = form.get("image");
     assert.equal(image.name, "_NL16381-HDR.JPG");
     assert.equal(image.type, "image/jpeg");
     assert.deepEqual(Buffer.from(await image.arrayBuffer()), bytes);
     assert.equal(form.get("confirm_match"), "true");
+    assert.equal(form.get("calibration_id"), String(calibrationId));
     assert.equal(form.get("camera_capture_utc"), "2026-12-18T21:04:12Z");
   } });
 });

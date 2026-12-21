@@ -35,3 +35,82 @@
   background: repeating-conic-gradient(#b7b7b7 0 25%, #e5e5e5 0 50%) 0 0 / 20px 20px;
 }
 @media (max-width: 900px) { .awim-review { grid-template-columns: minmax(0, 1fr); } }
+
+.awim-calibration-photo {
+  position: relative;
+  min-width: 0;
+}
+.awim-calibration-viewport {
+  overflow: auto;
+  max-height: 70vh;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  cursor: crosshair;
+}
+.awim-calibration-viewport.is-panning {
+  cursor: grab;
+  touch-action: none;
+}
+.awim-calibration-viewport.is-panning:active { cursor: grabbing; }
+.awim-calibration-stage {
+  position: relative;
+  overflow: hidden;
+}
+.awim-calibration-stage img {
+  display: block;
+  position: absolute;
+  inset: 0 auto auto 0;
+  width: 100%;
+  max-width: none;
+  user-select: none;
+}
+.awim-calibration-mark {
+  position: absolute;
+  z-index: 1;
+  width: 7px;
+  height: 7px;
+  border: 1px solid #1b2830;
+  border-radius: 50%;
+  background: #86e9ff;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.awim-calibration-mark.is-origin,
+.awim-calibration-mark.is-editing { background: #ffca68; }
+.awim-calibration-mark b {
+  position: absolute;
+  left: 8px;
+  top: -0.6em;
+  color: #fff;
+  background: #171b23;
+  border-radius: 3px;
+  padding: 0 4px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.awim-calibration-loupe {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 134px;
+  height: 134px;
+  z-index: 2;
+  border: 1px solid #171b23;
+  border-radius: 6px;
+  background-color: #171b23;
+  background-repeat: no-repeat;
+  box-shadow: 0 1px 6px #0008;
+  pointer-events: none;
+}
+.awim-calibration-loupe::after {
+  content: "+";
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: #86e9ff;
+  text-shadow: 0 0 2px #000, 0 0 3px #000;
+}
+
+.awim-calibration-mark.is-fit { background: transparent; border: 2px solid #ff9b42; width: 12px; height: 12px; }

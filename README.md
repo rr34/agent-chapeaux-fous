@@ -612,6 +612,12 @@ images to Agent's private R2 file storage using the original filename. Matching
 and finalization use the exact file owned by the signed-in person. The web
 reviewer confirms ambiguous matches before finalization.
 
+Camera Calibration appears below AWIM Capture. The browser keeps the original
+JPG in Agent's private Files catalog and records clicks in upright image pixel
+coordinates. AWIM fits and saves the camera calibration for the authenticated
+person. During photo finalization the person may select one of their saved
+calibrations.
+
 Time v3 owns the clock catalog and public publication. The Astronomical Clock
 view browses destinations and photos, including legacy and unpublished photos,
 and reads each photo's group memberships. Open a finalized photo from AWIM or
