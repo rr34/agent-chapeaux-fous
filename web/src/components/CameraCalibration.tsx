@@ -1,8 +1,12 @@
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { api } from "../api";
 import { uploadStoredSource } from "../r2-multipart";
 
 type Pair = [number, number];
+const arrowNudge = new Map<string, Pair>([
+  ["ArrowLeft", [-1, 0]], ["ArrowRight", [1, 0]], ["ArrowUp", [0, -1]], ["ArrowDown", [0, 1]],
+]);
+
 type Quadrant = "LB" | "LT" | "RB" | "RT";
 type Point = { boardCm: Pair; pixel: Pair | null };
 type Fit = { calibrationId: number | null; awimTag: Record<string, unknown>; projectedPoints: Array<Pair | null> };
@@ -52,6 +56,8 @@ export function CameraCalibration({ onSaved }: { onSaved: () => void }) {
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState(false);
   const [cursor, setCursor] = useState<Pair | null>(null);
+  const [aim, setAim] = useState<Pair | null>(null);
+  const keyboardHelpId = useId();
   const [fit, setFit] = useState<Fit | null>(null);
   const [showFit, setShowFit] = useState(true);
   const [busy, setBusy] = useState("");
@@ -85,6 +91,7 @@ export function CameraCalibration({ onSaved }: { onSaved: () => void }) {
   const coordinateReady = validDistance(column) && validDistance(row) && candidate.some(Boolean)
     && !points.some(({ boardCm }) => boardCm[0] === candidate[0] && boardCm[1] === candidate[1]);
   const current = typeof editing === "number" ? points[editing]?.boardCm : candidate;
+  const canRecord = !pan && !busy && validSpacing && (!target || editing !== null || coordinateReady);
   const measurements = imageSize && target && {
     version: 1, cameraName: cameraName.trim(), lensName: lensName.trim(), focalLengthMm: Number(focal),
     distanceCm: Number(cameraDistance), quadrant, imageSize, targetPixel: target, points,
@@ -118,6 +125,7 @@ export function CameraCalibration({ onSaved }: { onSaved: () => void }) {
     setZoom(1);
     setPan(false);
     setCursor(null);
+    setAim(null);
   }
 
   function pixelAt(event: PointerEvent): Pair | null {
@@ -130,7 +138,7 @@ export function CameraCalibration({ onSaved }: { onSaved: () => void }) {
   }
 
   function record(pixel: Pair | null) {
-    if (pan || busy || !validSpacing) return;
+    if (!canRecord) return;
     if (!target || editing === "target") {
       if (!pixel) return;
       if (!target) setColumn(spacingX);
@@ -138,11 +146,11 @@ export function CameraCalibration({ onSaved }: { onSaved: () => void }) {
     } else if (typeof editing === "number") {
       setPoints(points.map((point, index) => index === editing ? { ...point, pixel } : point));
     } else {
-      if (!coordinateReady) return;
       setPoints([...points, { boardCm: candidate, pixel }]);
       setColumn(String(distance(Number(column) + Number(spacingX))));
     }
     setEditing(null);
+    setAim(null);
     clearFit();
   }
 
@@ -207,6 +215,35 @@ export function CameraCalibration({ onSaved }: { onSaved: () => void }) {
     top: (y + 0.5 - top) / visibleHeight * 100 + "%",
   });
 
+  const loupePoint = aim ?? cursor;
+
+  function aimWithKeyboard(event: KeyboardEvent<HTMLDivElement>) {
+    if (!imageSize || pan || event.altKey || event.ctrlKey || event.metaKey) return;
+    const direction = arrowNudge.get(event.key);
+    if (direction) {
+      event.preventDefault();
+      if (!canRecord) return;
+      const previous = editing === "target" ? target : typeof editing === "number" ? points[editing]?.pixel : null;
+      const start = cursor ?? previous ?? [(left + right - 1) / 2, (top + bottom - 1) / 2];
+      const step = event.shiftKey ? 1 : 10;
+      setAim((currentAim) => {
+        const [x, y] = currentAim ?? start;
+        return [
+          Math.max(-0.5, Math.min(width - 0.5, Math.round((x + direction[0] * step) * 10) / 10)),
+          Math.max(-0.5, Math.min(height - 0.5, Math.round((y + direction[1] * step) * 10) / 10)),
+        ];
+      });
+    } else if (event.key === "Enter" && canRecord && loupePoint) {
+      event.preventDefault();
+      if (event.repeat) return;
+      record(loupePoint);
+      setCursor(null);
+    } else if (event.key === "Escape" && aim) {
+      event.preventDefault();
+      setAim(null);
+    }
+  }
+
   return <section className="awim-panel awim-stack" aria-busy={Boolean(busy)}>
     <h2>Camera Calibration</h2>
     <label>Calibration JPG<input type="file" accept=".jpg,.jpeg,image/jpeg" disabled={!!busy}
@@ -239,7 +276,7 @@ export function CameraCalibration({ onSaved }: { onSaved: () => void }) {
           <option value={1}>Fit</option><option value={1.5}>150%</option><option value={2}>200%</option>
           <option value={3}>300%</option><option value={4}>400%</option>
         </select></label>
-        <button type="button" aria-pressed={pan} onClick={() => { setPan(!pan); setCursor(null); }}>Pan</button>
+        <button type="button" aria-pressed={pan} onClick={() => { setPan(!pan); setCursor(null); setAim(null); }}>Pan</button>
       </div>
       {imageSize && <>
         <strong aria-live="polite">{!target || editing === "target" ? "Click the board center"
@@ -262,10 +299,24 @@ export function CameraCalibration({ onSaved }: { onSaved: () => void }) {
             onClick={() => { setColumn("0"); setRow(String(distance(Number(row) + Number(spacingY)))); }}>Next row</button>
         </div>}
       </>}
+      {imageSize && <p className="awim-muted" id={keyboardHelpId}>
+        Hover over the photo or Tab to it. Use arrow keys to nudge 10 image pixels, Shift + arrows for 1 pixel,
+        and Enter to mark the point. Esc returns to the mouse.
+      </p>}
       <div className="awim-calibration-photo">
         <div ref={viewport} className={"awim-calibration-viewport" + (pan ? " is-panning" : "")}
+          tabIndex={imageSize ? 0 : -1} role="group" aria-label="Calibration photo"
+          aria-describedby={imageSize ? keyboardHelpId : undefined}
+          onKeyDown={aimWithKeyboard}
+          onBlur={() => setAim(null)}
+          onPointerEnter={(event) => {
+            if (imageSize && !pan && event.pointerType === "mouse") event.currentTarget.focus({ preventScroll: true });
+          }}
           onPointerDown={(event) => {
-            if (!pan) return;
+            if (!pan) {
+              if (event.target === imageRef.current && event.button === 0) event.currentTarget.focus({ preventScroll: true });
+              return;
+            }
             const box = event.currentTarget;
             drag.current = { x: event.clientX, y: event.clientY, left: box.scrollLeft, top: box.scrollTop };
             box.setPointerCapture(event.pointerId);
@@ -300,11 +351,12 @@ export function CameraCalibration({ onSaved }: { onSaved: () => void }) {
             </span>)}
             {showFit && fit?.projectedPoints.map((pixel, index) => pixel && <span key={index}
               className="awim-calibration-mark is-fit" style={markPosition(pixel)} />)}
+            {aim && <span aria-hidden="true" className="awim-calibration-mark is-aim" style={markPosition(aim)} />}
           </div>
         </div>
-        {cursor && imageSize && <div className="awim-calibration-loupe" aria-hidden="true" style={{
+        {loupePoint && imageSize && <div className="awim-calibration-loupe" aria-hidden="true" style={{
           backgroundImage: 'url("' + url + '")', backgroundSize: width * 3 + "px " + height * 3 + "px",
-          backgroundPosition: (67 - (cursor[0] + 0.5) * 3) + "px " + (67 - (cursor[1] + 0.5) * 3) + "px",
+          backgroundPosition: (67 - (loupePoint[0] + 0.5) * 3) + "px " + (67 - (loupePoint[1] + 0.5) * 3) + "px",
         }} />}
       </div>
       {imageSize && <>

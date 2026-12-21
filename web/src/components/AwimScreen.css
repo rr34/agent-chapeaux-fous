@@ -77,6 +77,13 @@
 }
 .awim-calibration-mark.is-origin,
 .awim-calibration-mark.is-editing { background: #ffca68; }
+.awim-calibration-mark.is-aim {
+  background: transparent;
+  border: 2px solid #86e9ff;
+  box-shadow: 0 0 0 1px #1b2830;
+  width: 14px;
+  height: 14px;
+}
 .awim-calibration-mark b {
   position: absolute;
   left: 8px;
