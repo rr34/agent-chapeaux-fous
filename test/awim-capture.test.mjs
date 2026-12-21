@@ -18,7 +18,7 @@ test("the AWIM proxy allows the capture contract and attaches the server identit
     path: "/shoots/winter/photos", method: "POST", owner: 42, token: "test-only",
     body: { requestId: "same-on-retry", lastFrameId: "00385" },
     fetchImpl: async (url, request) => {
-      assert.equal(url, "https://awim.timev3tech.com/v1/shoots/winter/photos");
+      assert.equal(url, "http://127.0.0.1:5011/v1/shoots/winter/photos");
       assert.equal(request.headers["X-AWIM-Owner"], "42");
       assert.equal(request.headers.Authorization, "Bearer test-only");
       assert.equal(request.redirect, "error");

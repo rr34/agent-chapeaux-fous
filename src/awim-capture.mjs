@@ -49,7 +49,7 @@ export async function callAwim({ path, method, owner, token, body, fetchImpl = f
   let response;
   let result;
   try {
-    response = await fetchImpl(`https://awim.timev3tech.com/v1${path}`, {
+    response = await fetchImpl(`http://127.0.0.1:5011/v1${path}`, {
       method, headers, body: payload, redirect: "error",
       signal: AbortSignal.timeout((path.endsWith("/finalize") || path.startsWith("/calibrations/")) ? 180_000 : 15_000),
     });

@@ -605,8 +605,8 @@ mono 16 kHz Ogg/Opus and the server independently enforces the duration limit.
 
 The phone records one AWIM entry per exposure or HDR bracket. Its request ID
 and phone timestamp survive a retry. AWIM owns shoots, photo measurements,
-filename matching, and tag finalization. Agent calls AWIM directly using
-`AWIM_ADMIN_TOKEN` and sends the authenticated person's ID as `X-AWIM-Owner`. The browser uploads finished PNG and JPEG
+filename matching, and tag finalization. Agent calls AWIM directly at
+`http://127.0.0.1:5011` using `AWIM_ADMIN_TOKEN` and sends the authenticated person's ID as `X-AWIM-Owner`. The browser uploads finished PNG and JPEG
 images to Agent's private R2 file storage using the original filename. Matching
 and finalization use the exact file owned by the signed-in person. The web
 reviewer confirms ambiguous matches before finalization.
