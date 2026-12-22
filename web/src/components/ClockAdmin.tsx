@@ -21,7 +21,7 @@ type Catalog = { photos: Photo[]; groups: Group[]; locations: TownSquare[] };
 type Page<T> = { items: T[]; nextAfterId: number | null };
 type BatchMembership = { group: Group; photoIds: number[]; addedCount: number };
 type CreateKind = "clock" | "tag" | "location";
-export type ClockPhotoSelection = { photoId: number; fileId?: number };
+export type ClockPhotoSelection = { photoId: number; previewUrl?: string };
 type Edit = { selection: ClockPhotoSelection } | { kind: CreateKind };
 
 const groupTypes = [["clock", "Clocks"], ["tag", "Tags"], ["glockenspiel", "Glockenspiels"]] as const;
@@ -109,7 +109,7 @@ function PhotoMembershipEditor({ selection, groups, locations, onDismiss, onSave
   const moved = !!photo && photo.locationId !== locationId;
   const changed = moved || addGroupIds.length > 0 || removeGroupIds.length > 0;
   const previewUrl = photo?.imageVariants?.[0]?.url || photo?.imageUrl
-    || (selection.fileId ? `/api/files/${selection.fileId}/preview` : null);
+    || selection.previewUrl;
 
   async function save(event: FormEvent) {
     event.preventDefault();

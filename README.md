@@ -608,20 +608,15 @@ and phone timestamp survive a retry. AWIM owns shoots, photo measurements,
 filename matching, and tag finalization. Agent calls AWIM directly at
 `http://127.0.0.1:5011` using `AWIM_ADMIN_TOKEN` and sends the authenticated person's ID as `X-AWIM-Owner`. AWIM stores the clock transparency PNGs,
 original JPEGs, and saved calibration JPEGs in Time v3's private clock R2
-bucket. The capture
-review pairs one recorded capture with one image at the top. Uploading an
-image or choosing one from Files attaches it to the selected capture. The
-single image preview sits above the editable photo measurements. The image
-selection is saved independently of the batch calibration and AWIM tag.
-Finalization verifies the clock PNG and links it to the photo for its existing
-clock memberships. The temporary transfer controls move existing AWIM files
-from Agent storage and remove their Agent copies after verification when
-no other AWIM record needs the source.
+bucket. Upload a transparency to attach it to the selected capture above the
+editable photo measurements. The upload is saved independently of the batch
+calibration and AWIM tag. Finalization verifies the clock PNG and links it to
+the photo for its existing clock memberships.
+
 AWIM saves the transparency and any original JPEGs' embedded metadata in one
-flat `photos_awim.SourceImageMetadata` archive. The transparency is the
-image previewed and tagged. Original JPEGs are uploaded to Time v3’s private
-clock R2 bucket or copied there from Files. Their bucket and object key live
-in `photo_original_images`. Agent downloads them through AWIM.
+flat `photos_awim.SourceImageMetadata` archive. Originals can be attached
+before or after finalization. Their bucket and object key live in
+`photo_original_images`. Agent streams uploads and previews through AWIM.
 Tag finalization uses a reviewed time when supplied, then the first usable
 original JPEG time in attachment order, then the transparency's capture time.
 Embedded times must resolve to UTC. Re-scanning can refresh the selected file's

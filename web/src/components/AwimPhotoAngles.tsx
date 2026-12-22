@@ -11,7 +11,7 @@ const angleLabel = ([azimuth, artifae]: AzArt) =>
 
 export function AwimPhotoAngles({ photoPath, file, calibrationId, unavailable, finalized }: {
   photoPath: string;
-  file: { fileId?: number; filename: string; storageKey?: string };
+  file: { filename: string };
   calibrationId: number | null;
   unavailable: string;
   finalized: boolean;
@@ -22,15 +22,14 @@ export function AwimPhotoAngles({ photoPath, file, calibrationId, unavailable, f
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [imageLoaded, setImageLoaded] = useState(false);
-  const { fileId, storageKey } = file;
 
   useEffect(() => {
     if (!calibrationId || finalized) return;
     const request = new AbortController();
     setLoading(true);
     setError("");
-    void api<AnglePreview>(`/api/awim${photoPath}/${storageKey ? "transparency-angles" : "preview-angles"}`, {
-      method: "POST", signal: request.signal, body: JSON.stringify({ fileId, calibrationId }),
+    void api<AnglePreview>(`/api/awim${photoPath}/transparency-angles`, {
+      method: "POST", signal: request.signal, body: JSON.stringify({ calibrationId }),
     }).then((result) => {
       if (!request.signal.aborted) setPreview(result);
     }).catch((failure: unknown) => {
@@ -39,7 +38,7 @@ export function AwimPhotoAngles({ photoPath, file, calibrationId, unavailable, f
       if (!request.signal.aborted) setLoading(false);
     });
     return () => request.abort();
-  }, [calibrationId, fileId, storageKey, finalized, photoPath, retry]);
+  }, [calibrationId, finalized, photoPath, retry]);
 
   const visible = unavailable ? null : preview;
   const grid = showGrid ? visible?.grid : undefined;
@@ -49,7 +48,7 @@ export function AwimPhotoAngles({ photoPath, file, calibrationId, unavailable, f
       onChange={(event) => setShowGrid(event.target.checked)} /> Show azimuth and artifae grid</label>}
     <div className={grid ? "awim-photo-angle-viewport has-grid" : "awim-photo-angle-viewport"}>
       <div className="awim-photo-angle-frame">
-        <img src={storageKey ? `/api/awim${photoPath}/transparency` : `/api/files/${fileId}/preview`} alt={file.filename}
+        <img src={`/api/awim${photoPath}/transparency`} alt={file.filename}
           onLoad={() => setImageLoaded(true)} onError={() => setImageLoaded(false)} />
         {imageLoaded && <div className={grid ? "awim-photo-angle-overlay has-grid" : "awim-photo-angle-overlay"}>
           {grid?.map(({ x, y, azArt }, index) => (x !== 0.5 || y !== 0.5) &&
