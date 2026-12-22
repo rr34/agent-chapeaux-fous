@@ -331,7 +331,7 @@ function ShootReview({ shoot: initial, batchPicker, centers, openClock, calibrat
         <CaptureFileControls role="original" files={originalFiles} enabled={hasCapture && !working} loading={libraryLoading}
           upload={uploadOriginal} choose={chooseOriginal} />
         {photo?.originalImages?.map((original) => <div className="awim-actions" key={original.originalId}>
-          <a href={`/api/awim${path}/photos/${photo.photoId}/original-images/${original.originalId}`} download={original.filename}>{original.filename}</a>
+          <span>{original.filename}</span>
           <button type="button" disabled={working} aria-label={`Re-scan metadata for ${original.filename}`}
             onClick={() => scanMetadata(original.originalId)}>Re-scan original metadata</button>
           <button type="button" disabled={working} aria-label={`Remove ${original.filename}`}
