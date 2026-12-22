@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api } from "../api";
 import { copyText } from "../clipboard";
 import { uploadStoredSource } from "../r2-multipart";
@@ -29,7 +29,7 @@ type ScannedPhoto = Photo & {
   metadataScan: { captureTime: string | null; hasUtcOffset: boolean; replacedSourceMetadata: boolean };
 };
 const numericFields = [
-  ["Latitude", "Latitude"], ["Longitude", "Longitude"], ["TerrainElevation", "Terrain elevation (m)"],
+  ["TerrainElevation", "Terrain elevation (m)"],
   ["PhotoAGL", "Height above ground (m)"], ["PhotoMSL", "Elevation above sea level (m)"],
   ["Artifae", "Artifae (°)"],
 ] as const;
@@ -44,6 +44,17 @@ const frames = (photo: Photo) => {
 };
 const fileIsImage = (name: string) => /\.(png|jpe?g)$/iu.test(name);
 const fileIsJpeg = (name: string) => /\.jpe?g$/iu.test(name);
+const coordinateNumber = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/iu;
+
+function parseCoordinates(input: string): { Latitude: number | null; Longitude: number | null } | null {
+  if (!input.trim()) return { Latitude: null, Longitude: null };
+  const parts = input.split(",").map((part) => part.trim());
+  if (parts.length !== 2 || !parts.every((part) => coordinateNumber.test(part))) return null;
+  const [Latitude, Longitude] = parts.map(Number);
+  if (Math.abs(Latitude) > 90 || Math.abs(Longitude) > 180) return null;
+  return { Latitude, Longitude };
+}
+
 const metadataNotice = ({ captureTime, hasUtcOffset, replacedSourceMetadata }: ScannedPhoto["metadataScan"]) => {
   const result = captureTime ? `Found capture time ${captureTime}${hasUtcOffset ? "" : " (local time, UTC offset needed)"}.`
     : "No capture time found.";
@@ -55,11 +66,23 @@ function PhotoEditor({ photo, busy, save, onDirty }: {
 }) {
   const [draft, setDraft] = useState(photo.measurements);
   const [copied, setCopied] = useState("");
+  const { Latitude: savedLatitude, Longitude: savedLongitude } = photo.measurements;
+  const savedCoordinates = savedLatitude != null || savedLongitude != null ? `${savedLatitude ?? ""}, ${savedLongitude ?? ""}` : "";
+  const [coordinates, setCoordinates] = useState(savedCoordinates);
+  const coordinatesHintId = useId();
   const set = (key: string, value: string) => setDraft((previous) => ({ ...previous, [key]: value }));
   const disabled = busy || Boolean(photo.basename);
-  const coordinatePair = draft.Latitude != null && draft.Longitude != null && String(draft.Latitude).trim()
-    && String(draft.Longitude).trim() ? `${draft.Latitude}, ${draft.Longitude}` : "";
+  const parsedCoordinates = parseCoordinates(coordinates);
+  const invalidCoordinates = coordinates !== savedCoordinates && parsedCoordinates === null;
+  const coordinatePair = parsedCoordinates?.Latitude != null && parsedCoordinates.Longitude != null
+    ? `${parsedCoordinates.Latitude}, ${parsedCoordinates.Longitude}` : "";
   const changes: Record<string, unknown> = {};
+  if (parsedCoordinates && (
+    parsedCoordinates.Latitude !== (savedLatitude == null ? null : Number(savedLatitude))
+    || parsedCoordinates.Longitude !== (savedLongitude == null ? null : Number(savedLongitude))
+  )) {
+    Object.assign(changes, parsedCoordinates);
+  }
   for (const [key] of textFields) {
     const value = String(draft[key] ?? "").trim() || null;
     if (value !== (photo.measurements[key] ?? null)) changes[key] = value;
@@ -79,21 +102,29 @@ function PhotoEditor({ photo, busy, save, onDirty }: {
     changes.Azimuth = editedAzimuth;
     changes.AzSource = editedAzimuth === null ? null : "direct from user";
   }
-  const dirty = Object.keys(changes).length > 0;
+  const dirty = invalidCoordinates || Object.keys(changes).length > 0;
   useEffect(() => { onDirty(dirty); }, [dirty, onDirty]);
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (dirty) void save(changes);
+    if (dirty && !invalidCoordinates) void save(changes);
   };
   return <form className="awim-stack" onSubmit={submit}>
     <div className="awim-fields">
       {textFields.slice(0, 2).map(([key, label]) => <label key={key}>{label}
         <input maxLength={100} value={draft[key] ?? ""} disabled={disabled} onChange={(event) => set(key, event.target.value)} />
       </label>)}
+      <label className="awim-coordinates">Coordinates (latitude, longitude)
+        <input value={coordinates} onChange={(event) => { setCoordinates(event.target.value); setCopied(""); }}
+          disabled={disabled} placeholder="40.30327863292333, -83.0624692314013" spellCheck={false}
+          aria-invalid={invalidCoordinates} aria-describedby={invalidCoordinates ? coordinatesHintId : undefined} />
+        {invalidCoordinates && <span id={coordinatesHintId} className="awim-error">
+          Enter latitude from −90 to 90 and longitude from −180 to 180, separated by a comma.
+        </span>}
+      </label>
       {numericFields.map(([key, label]) => <label key={key}>{label}
         <input type="number" step="any" value={draft[key] ?? ""} disabled={disabled}
-          min={key === "Latitude" || key === "Artifae" ? -90 : key === "Longitude" ? -180 : -12000}
-          max={key === "Latitude" || key === "Artifae" ? 90 : key === "Longitude" ? 180 : 12000}
+          min={key === "Artifae" ? -90 : -12000}
+          max={key === "Artifae" ? 90 : 12000}
           onChange={(event) => set(key, event.target.value)} />
       </label>)}
       <label>Distance from center (m)<output>{photo.distanceFromCenter ?? "—"}</output></label>
@@ -114,7 +145,7 @@ function PhotoEditor({ photo, busy, save, onDirty }: {
     {textFields.slice(2).map(([key, label]) => <label key={key}>{label}
       <textarea maxLength={10000} rows={2} value={draft[key] ?? ""} disabled={disabled} onChange={(event) => set(key, event.target.value)} />
     </label>)}
-    {!photo.basename && <button className="awim-primary" disabled={busy || !dirty}>Save photo details</button>}
+    {!photo.basename && <button className="awim-primary" disabled={busy || !dirty || invalidCoordinates}>Save photo details</button>}
   </form>;
 }
 
