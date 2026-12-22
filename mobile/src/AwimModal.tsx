@@ -371,7 +371,6 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
     pending.capture.lastFrameId.padStart(pendingWidth, '0'));
   const lastSaved = shoot?.photos.at(-1)?.cameraReference;
   const showingSave = !!pending || !!savingFilename;
-  const nextFilename = shoot && /^\d+$/u.test(last) ? cameraFilename(shoot, last) : '';
   return <SafeAreaView style={styles.page}>
     <View style={styles.header}><Text style={styles.title}>AWIM</Text><Button title="Close" disabled={busy} onPress={onClose} /></View>
     <KeyboardAvoidingView style={styles.body} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
@@ -403,26 +402,26 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
             setNotice('');
           }} />
         </> : shoot ? <>
-          <View style={styles.shootHeading}>
-            <Text style={styles.heading}>{shoot.name}</Text>
+          <View style={styles.shootRow}>
+            <Text style={[styles.heading, styles.shootTitle]}>{shoot.name}</Text>
+            <Button title="Back to shoots" disabled={busy} onPress={() => { Keyboard.dismiss(); setShoot(null); setNotice(''); }} />
           </View>
           {lastSaved && <View style={styles.savedPhoto}>
             <Text style={styles.success}>Last photo saved</Text>
-            <Text style={styles.heading}>{cameraFilename(lastSaved.filenameFormat ?? shoot, lastSaved.lastFrameId)}</Text>
-            {lastSaved.firstFrameId !== lastSaved.lastFrameId && <Text style={styles.hint}>{rangeText(lastSaved.firstFrameId, lastSaved.lastFrameId)}</Text>}
-          </View>}
-          <View style={styles.field}>
-            <Text style={styles.label}>Next photo</Text>
-            {!!nextFilename && <Text style={styles.nextFilename}>{nextFilename}</Text>}
-            <View style={styles.bracketRow}>
-              <Text style={styles.label}>Bracket range</Text>
-              <TextInput accessibilityLabel="First frame" value={first} placeholder={firstShown || 'First'}
-                placeholderTextColor={firstShown ? colors.ink : colors.dim} style={styles.frameInput} keyboardType="number-pad"
-                maxLength={width} onChangeText={setFirst} />
-              <Text style={styles.label}>–</Text>
-              <TextInput accessibilityLabel="Last frame" value={last} placeholder="Last" placeholderTextColor={colors.dim}
-                style={styles.frameInput} keyboardType="number-pad" maxLength={width} onChangeText={setLast} />
+            <View style={styles.savedDetails}>
+              <Text style={[styles.heading, styles.savedDetail]}>{cameraFilename(lastSaved.filenameFormat ?? shoot, lastSaved.lastFrameId)}</Text>
+              {lastSaved.firstFrameId !== lastSaved.lastFrameId &&
+                <Text style={[styles.hint, styles.savedDetail]}>({rangeText(lastSaved.firstFrameId, lastSaved.lastFrameId)})</Text>}
             </View>
+          </View>}
+          <View style={styles.bracketRow}>
+            <Text style={styles.label}>HDR bracket</Text>
+            <TextInput accessibilityLabel="First frame" value={first} placeholder={firstShown || 'First'}
+              placeholderTextColor={firstShown ? colors.ink : colors.dim} style={styles.frameInput} keyboardType="number-pad"
+              maxLength={width} onChangeText={setFirst} />
+            <Text style={styles.label}>–</Text>
+            <TextInput accessibilityLabel="Last frame" value={last} placeholder="Last" placeholderTextColor={colors.dim}
+              style={styles.frameInput} keyboardType="number-pad" maxLength={width} onChangeText={setLast} />
           </View>
           <Field label="Site name" value={site} onChange={setSite} maxLength={100} />
           <Field label="Point name" value={point} onChange={setPoint} maxLength={100} />
@@ -438,7 +437,6 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
             <Text style={styles.label}>Save phone GPS with each photo</Text>
           </Pressable>
           <Button title="Record photo" primary disabled={busy || !last} onPress={recordNow} />
-          <Button title="Back to shoots" disabled={busy} onPress={() => { Keyboard.dismiss(); setShoot(null); setNotice(''); }} />
         </> : <>
           <Button title="New shoot" primary disabled={busy || !key} onPress={() => { createSlug.current = ''; setSetup(blankSetup); setNotice(''); }} />
           {shoots.map((item) => <View key={item.slug} style={styles.shootRow}>
@@ -470,9 +468,10 @@ const styles = StyleSheet.create({
   title: { color: colors.ink, fontSize: 24, fontWeight: '800' },
   form: { padding: 16, gap: 14 },
   heading: { color: colors.ink, fontSize: 29, fontWeight: '800', fontVariant: ['tabular-nums'] },
-  shootHeading: { marginBottom: 2 },
+  shootTitle: { flex: 1, minWidth: 0 },
   savedPhoto: { backgroundColor: colors.surface, borderRadius: 8, padding: 12, gap: 4 },
-  nextFilename: { color: colors.ink, fontSize: 21, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  savedDetails: { flexDirection: 'row', alignItems: 'baseline', gap: 8 },
+  savedDetail: { flexShrink: 1, minWidth: 0 },
   bracketRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   frameInput: { flex: 1, minWidth: 0, color: colors.ink, borderWidth: 1, borderColor: colors.border,
     borderRadius: 7, paddingHorizontal: 4, paddingVertical: 0, minHeight: 40, textAlign: 'center', fontVariant: ['tabular-nums'] },

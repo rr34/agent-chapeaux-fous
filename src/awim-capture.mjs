@@ -8,6 +8,10 @@ const shootPath = /^\/shoots(?:\/[a-z0-9][a-z0-9-]{0,99})?$/u;
 const photoPath = /^\/shoots\/[a-z0-9][a-z0-9-]{0,99}\/photos(?:\/[1-9][0-9]*)?$/u;
 const reviewPath = /^\/shoots\/[a-z0-9][a-z0-9-]{0,99}\/(match|photos\/[1-9][0-9]*\/(?:finalize|preview-angles))$/u;
 const selectImagePath = /^\/shoots\/[a-z0-9][a-z0-9-]{0,99}\/photos\/[1-9][0-9]*\/image$/u;
+const originalImagePath = /^\/shoots\/[a-z0-9][a-z0-9-]{0,99}\/photos\/[1-9][0-9]*\/original-image$/u;
+const linkedOriginalPath = /^\/shoots\/[a-z0-9][a-z0-9-]{0,99}\/photos\/[1-9][0-9]*\/original-images\/[1-9][0-9]*(\/metadata-scan)?$/u;
+const metadataScanPath = /^\/shoots\/[a-z0-9][a-z0-9-]{0,99}\/photos\/[1-9][0-9]*\/metadata-scan$/u;
+const originalUploadPath = /^\/shoots\/[a-z0-9][a-z0-9-]{0,99}\/photos\/[1-9][0-9]*\/original-image-upload$/u;
 
 function inputError(message, statusCode) {
   return Object.assign(new Error(message), { statusCode });
@@ -39,14 +43,36 @@ export function awimRoute(path, method) {
   if (method === "POST" && reviewPath.test(path)) return path.slice(path.lastIndexOf("/") + 1);
   if (method === "PUT" && selectImagePath.test(path)) return "select-image";
   if (method === "DELETE" && selectImagePath.test(path)) return "clear-image";
+  if (method === "PUT" && originalImagePath.test(path)) return "select-original";
+  if (method === "PUT" && originalUploadPath.test(path)) return "upload-original";
+  const original = linkedOriginalPath.exec(path);
+  if (original) {
+    if (original[1]) return method === "POST" ? "scan-original" : null;
+    if (method === "GET") return "download-original";
+    if (method === "DELETE") return "clear-image";
+  }
+  if (method === "POST" && metadataScanPath.test(path)) return "metadata-scan";
   return null;
 }
 
-export async function callAwim({ path, method, owner, token, body, fetchImpl = fetch }) {
+export async function callAwim({ path, method, owner, token, body, uploadRequest, download = false, fetchImpl = fetch }) {
   if (!token) throw inputError("AWIM capture is not configured on Agent.", 503);
   const headers = { Authorization: `Bearer ${token}`, "X-AWIM-Owner": String(owner), Accept: "application/json" };
   let payload = body;
-  if (body !== undefined && !(body instanceof FormData)) {
+  if (uploadRequest) {
+    const contentType = uploadRequest.headers["content-type"];
+    const contentLength = Number(uploadRequest.headers["content-length"]);
+    if (!/^multipart\/form-data;\s*boundary=/iu.test(contentType ?? "")) {
+      throw inputError("Upload a JPEG file.", 415);
+    }
+    if (!Number.isSafeInteger(contentLength) || contentLength < 1) {
+      throw inputError("The JPEG upload must include its length.", 411);
+    }
+    if (contentLength > maximumAwimImageBytes + 16 * 1024) throw inputError("Image exceeds 100 MiB.", 413);
+    headers["Content-Type"] = contentType;
+    headers["Content-Length"] = String(contentLength);
+    payload = uploadRequest;
+  } else if (body !== undefined && !(body instanceof FormData)) {
     headers["Content-Type"] = "application/json";
     payload = JSON.stringify(body);
   }
@@ -55,8 +81,10 @@ export async function callAwim({ path, method, owner, token, body, fetchImpl = f
   try {
     response = await fetchImpl(`http://127.0.0.1:5011/v1${path}`, {
       method, headers, body: payload, redirect: "error",
-      signal: AbortSignal.timeout(payload instanceof FormData ? 180_000 : 15_000),
+      ...(uploadRequest ? { duplex: "half" } : {}),
+      signal: AbortSignal.timeout(uploadRequest || download || payload instanceof FormData ? 180_000 : 15_000),
     });
+    if (download && response.ok) return response;
     result = await response.json();
   } catch {
     throw inputError("AWIM could not respond. Try again.", 502);
@@ -83,6 +111,12 @@ export async function reviewAwimImage({ action, input, ledger, fileStorage, call
   if (file.media_kind !== "image" || !match || /[\\/\u0000-\u001f\u007f]/u.test(filename)) {
     throw inputError("Choose a stored PNG or JPEG.", 415);
   }
+  if (action === "metadata-scan" && input.replaceSourceMetadata !== undefined && typeof input.replaceSourceMetadata !== "boolean") {
+    throw inputError("Choose whether to replace the saved source metadata.", 400);
+  }
+  if (action === "select-original" && !/\.jpe?g$/iu.test(filename)) {
+    throw inputError("Choose a JPEG for the original photo.", 415);
+  }
   if (Number(file.byte_size) > maximumAwimImageBytes) throw inputError("Image exceeds 100 MiB.", 413);
   if (action === "match") return call({ filename });
   if (action === "calibrate" && (!/\.jpe?g$/iu.test(filename) || !input.measurements || typeof input.measurements !== "object")) {
@@ -106,6 +140,9 @@ export async function reviewAwimImage({ action, input, ledger, fileStorage, call
     form.set("file_id", String(input.fileId));
     if (action === "calibrate") {
       form.set("measurements", JSON.stringify(input.measurements));
+    }
+    if (action === "metadata-scan") {
+      form.set("replace_source_metadata", String(input.replaceSourceMetadata === true));
     }
     if (input.calibrationId) form.set("calibration_id", String(input.calibrationId));
     if (input.confirmMatch === true) form.set("confirm_match", "true");

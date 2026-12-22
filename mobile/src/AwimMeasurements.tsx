@@ -100,7 +100,6 @@ export function AwimMeasurements({
   const turn = useRef(0);
   const previous = useRef<{ z: number; time: number } | null>(null);
   const flatRef = useRef(false);
-  const tilt = useRef<number | null>(null);
   const [manual, setManual] = useState('');
   const offset = reference.trim() === '' ? NaN : Number(reference);
   const known = Math.abs(offset) < 360 ? normalize(round(offset)) : null;
@@ -109,7 +108,6 @@ export function AwimMeasurements({
     previous.current = null;
     turn.current = 0;
     flatRef.current = false;
-    tilt.current = null;
     setSnapReference(next === 'azimuth' ? known : null);
     setAnchor(null);
     setFlat(false);
@@ -171,12 +169,11 @@ export function AwimMeasurements({
           if (stable) {
             tiltSamples = tiltSamples.filter((sample) => sample.timestamp >= timestamp - tiltWindowSeconds);
             tiltSamples.push({ angle: degrees(Math.atan2(across, Math.hypot(y, z))), timestamp });
-            tilt.current = tiltSamples.reduce((sum, sample) => sum + sample.angle, 0) / tiltSamples.length;
+            setLive(tiltSamples.reduce((sum, sample) => sum + sample.angle, 0) / tiltSamples.length);
           } else {
             tiltSamples = [];
-            tilt.current = null;
+            setLive(null);
           }
-          setLive(tilt.current);
         }
       }));
       if (mode === 'azimuth') {
@@ -256,7 +253,6 @@ export function AwimMeasurements({
       <TextInput accessibilityLabel="Reference offset from north in degrees" placeholder="0" placeholderTextColor={colors.dim}
         style={[styles.input, styles.offsetInput]} keyboardType="decimal-pad" value={reference}
         onChangeText={(value) => setReference(decimalText(value))} />
-      <Button title="±" accessibilityLabel="Change reference offset sign" onPress={() => setReference(flipSign(reference))} />
       {mode === 'azimuth' && <Button title="Set snap azimuths" disabled={known === null || snapReference === known}
         onPress={setSnapAzimuths} />}
     </View>
@@ -295,7 +291,10 @@ export function AwimMeasurements({
       </View>
       <View style={styles.row}>
         <Button title="Freeze artifae" disabled={measuredArtifae === null || artifaeSignDisabled} onPress={() => {
-          if (tilt.current !== null) { setArtifae(String(round(reverseArtifae ? -tilt.current : tilt.current))); changeMode(null); }
+          if (measuredArtifae !== null) {
+            setArtifae(String(round(measuredArtifae)));
+            changeMode(null);
+          }
         }} />
         <Button title="Cancel" onPress={() => changeMode(null)} />
       </View>

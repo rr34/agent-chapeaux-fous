@@ -1011,8 +1011,8 @@ const server = http.createServer(async (request, response) => {
       const awimPath = url.pathname.slice("/api/awim".length);
       const action = awimRoute(awimPath, request.method);
       if (!action) throw Object.assign(new Error("AWIM action was not found."), { statusCode: 404 });
-      const usesStoredImage = ["match", "select-image", "finalize", "preview-angles", "calibrate"].includes(action);
-      if (!request.timev3Auth && (usesStoredImage || action === "clear-image")) {
+      const usesStoredImage = ["match", "select-image", "select-original", "metadata-scan", "finalize", "preview-angles", "calibrate"].includes(action);
+      if (!request.timev3Auth && (usesStoredImage || ["clear-image", "upload-original", "download-original", "scan-original"].includes(action))) {
         throw Object.assign(new Error("This AWIM action requires an Agent browser session."), { statusCode: 403 });
       }
       const access = awimAdminAccess(authenticatedPerson, "awim");
@@ -1021,11 +1021,24 @@ const server = http.createServer(async (request, response) => {
         return;
       }
       if (request.timev3Auth && request.method !== "GET") requireRequestOrigin(request, config.publicUrl);
+      if (action === "download-original") {
+        const original = await callAwim({
+          path: awimPath, method: "GET", owner: authenticatedPerson.personId, token: access.token, download: true,
+        });
+        for (const header of ["content-type", "content-length", "content-disposition", "cache-control"]) {
+          const value = original.headers.get(header);
+          if (value) response.setHeader(header, value);
+        }
+        await pipeline(Readable.fromWeb(original.body), response);
+        return;
+      }
       const call = (body) => callAwim({
-        path: action === "select-image" ? `${awimPath}-file` : awimPath,
+        path: action === "upload-original" ? awimPath.replace(/-upload$/u, "")
+          : action === "select-image" ? `${awimPath}-file` : awimPath,
         method: request.method, owner: authenticatedPerson.personId, token: access.token, body,
+        uploadRequest: action === "upload-original" ? request : undefined,
       });
-      const input = request.method === "GET" || action === "clear-image"
+      const input = request.method === "GET" || action === "clear-image" || action === "upload-original"
         ? undefined : await readJson(request, action === "calibrate" ? 1024 * 1024 : undefined);
       const result = usesStoredImage
         ? await reviewAwimImage({ action, input, ledger, fileStorage, call })

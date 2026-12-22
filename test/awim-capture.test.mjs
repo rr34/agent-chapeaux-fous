@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
 import test from "node:test";
 import { awimRoute, callAwim, reviewAwimImage } from "../src/awim-capture.mjs";
 
@@ -11,6 +12,12 @@ test("the AWIM proxy allows the capture contract and attaches the server identit
   assert.equal(awimRoute("/shoots/winter/photos/13/preview-angles", "POST"), "preview-angles");
   assert.equal(awimRoute("/shoots/winter/photos/13/image", "PUT"), "select-image");
   assert.equal(awimRoute("/shoots/winter/photos/13/image", "DELETE"), "clear-image");
+  assert.equal(awimRoute("/shoots/winter/photos/13/original-image-upload", "PUT"), "upload-original");
+  assert.equal(awimRoute("/shoots/winter/photos/13/original-image", "PUT"), "select-original");
+  assert.equal(awimRoute("/shoots/winter/photos/13/original-images/3", "GET"), "download-original");
+  assert.equal(awimRoute("/shoots/winter/photos/13/original-images/3", "DELETE"), "clear-image");
+  assert.equal(awimRoute("/shoots/winter/photos/13/original-images/3/metadata-scan", "POST"), "scan-original");
+  assert.equal(awimRoute("/shoots/winter/photos/13/metadata-scan", "POST"), "metadata-scan");
   assert.equal(awimRoute("/calibrations", "GET"), "read");
   assert.equal(awimRoute("/calibrations/42", "GET"), "read");
   assert.equal(awimRoute("/calibrations/0", "GET"), null);
@@ -29,6 +36,27 @@ test("the AWIM proxy allows the capture contract and attaches the server identit
       assert.equal(request.headers.Authorization, "Bearer test-only");
       assert.equal(request.redirect, "error");
       assert.deepEqual(JSON.parse(request.body), { requestId: "same-on-retry", lastFrameId: "00385" });
+      return Response.json({ photoId: 13 });
+    },
+  });
+  assert.deepEqual(result, { photoId: 13 });
+});
+
+test("original JPEG upload streams directly to AWIM with the multipart headers and authenticated owner", async () => {
+  const body = Buffer.from("--sample\r\nContent-Disposition: form-data; name=\"image\"; filename=\"original.jpg\"\r\n\r\nabc\r\n--sample--\r\n");
+  const uploadRequest = Object.assign(Readable.from([body]), { headers: {
+    "content-type": "multipart/form-data; boundary=sample",
+    "content-length": String(body.length),
+  } });
+  const result = await callAwim({
+    path: "/shoots/winter/photos/13/original-image", method: "PUT", owner: 42, token: "test-only", uploadRequest,
+    fetchImpl: async (url, options) => {
+      assert.equal(options.headers["X-AWIM-Owner"], "42");
+      assert.equal(options.headers["Content-Length"], String(body.length));
+      const forwarded = new Request(url, options);
+      const multipart = await forwarded.formData();
+      assert.equal(multipart.get("image").name, "original.jpg");
+      assert.equal(await multipart.get("image").text(), "abc");
       return Response.json({ photoId: 13 });
     },
   });
@@ -58,6 +86,14 @@ test("AWIM review matches the owned stored filename and finalizes with the origi
   await reviewAwimImage({ ...dependencies, action: "match", input: { fileId: 7, filename: "ignored.jpg" }, call: (body) => {
     assert.deepEqual(body, { filename: "_NL16381-HDR.JPG" });
   } });
+  await reviewAwimImage({ ...dependencies, action: "metadata-scan", input: { fileId: 7, replaceSourceMetadata: true }, call: (form) => {
+    assert.equal(form.get("replace_source_metadata"), "true");
+    assert.equal(form.get("file_id"), "7");
+  } });
+  await assert.rejects(reviewAwimImage({
+    ...dependencies, action: "select-original", input: { fileId: 7 },
+    ledger: { file: () => ({ ...stored, original_filename: "hdr.png" }) },
+  }), { statusCode: 415 });
   const measurements = { version: 1, imageSize: [6000, 4000], targetPixel: [3000, 2000], points: [] };
   await reviewAwimImage({ ...dependencies, action: "calibrate", input: { fileId: 7, measurements }, call: async (form) => {
     assert.equal(form.get("file_id"), "7");

@@ -15,6 +15,7 @@ type Photo = {
   basename: string | null;
   uploadedFilename: string | null;
   selectedImage?: { fileId: number; filename: string } | null;
+  originalImages?: { originalId: number; filename: string }[];
   calibrationId: number | null;
   locationId: number | null;
   distanceFromCenter: number | string | null;
@@ -23,6 +24,10 @@ type Photo = {
 type Shoot = ShootName & { calibrationId: number | null; photos: Photo[] };
 type Center = { locationId: number; name: string | null; latitude: number; longitude: number };
 type SavedFile = { fileId: number; originalFilename: string };
+type ImageRole = "original" | "transparency";
+type ScannedPhoto = Photo & {
+  metadataScan: { captureTime: string | null; hasUtcOffset: boolean; replacedSourceMetadata: boolean };
+};
 const numericFields = [
   ["Latitude", "Latitude"], ["Longitude", "Longitude"], ["TerrainElevation", "Terrain elevation (m)"],
   ["PhotoAGL", "Height above ground (m)"], ["PhotoMSL", "Elevation above sea level (m)"],
@@ -38,6 +43,12 @@ const frames = (photo: Photo) => {
   return `Frames ${firstFrameId === lastFrameId ? lastFrameId : `${firstFrameId}–${lastFrameId}`}`;
 };
 const fileIsImage = (name: string) => /\.(png|jpe?g)$/iu.test(name);
+const fileIsJpeg = (name: string) => /\.jpe?g$/iu.test(name);
+const metadataNotice = ({ captureTime, hasUtcOffset, replacedSourceMetadata }: ScannedPhoto["metadataScan"]) => {
+  const result = captureTime ? `Found capture time ${captureTime}${hasUtcOffset ? "" : " (local time, UTC offset needed)"}.`
+    : "No capture time found.";
+  return replacedSourceMetadata ? `${result} Saved metadata for this file updated.` : result;
+};
 
 function PhotoEditor({ photo, busy, save, onDirty }: {
   photo: Photo; busy: boolean; save: (changes: Record<string, unknown>) => Promise<void>; onDirty: (dirty: boolean) => void;
@@ -124,12 +135,16 @@ function ShootReview({ shoot: initial, batchPicker, centers, openClock, calibrat
   const [libraryLoading, setLibraryLoading] = useState(true);
   const [libraryError, setLibraryError] = useState("");
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [originalUploading, setOriginalUploading] = useState(false);
+  const [replaceSourceMetadata, setReplaceSourceMetadata] = useState(false);
   const [detailsVersion, setDetailsVersion] = useState(0);
   const [dirty, setDirty] = useState(false);
   const abort = useRef(new AbortController());
   const photo = shoot.photos.find((item) => item.photoId === photoId);
   const canAttach = !!photo && !photo.basename;
+  const hasCapture = !!photo;
   const availableFiles = library.filter((file) => file.fileId !== photo?.selectedImage?.fileId);
+  const originalFiles = library.filter((file) => fileIsJpeg(file.originalFilename));
   const sharedLocations = new Set(shoot.photos.map((item) => item.locationId));
   const uniformCenter = sharedLocations.size > 1 ? "mixed" : String(shoot.photos[0]?.locationId ?? "");
   const [location, setLocation] = useState(uniformCenter);
@@ -145,7 +160,7 @@ function ShootReview({ shoot: initial, batchPicker, centers, openClock, calibrat
   }, []);
 
   useEffect(() => {
-    if (!canAttach) return;
+    if (!hasCapture) return;
     const request = new AbortController();
     setLibraryLoading(true);
     setLibraryError("");
@@ -161,7 +176,7 @@ function ShootReview({ shoot: initial, batchPicker, centers, openClock, calibrat
         }
       }).finally(() => { if (!request.signal.aborted) setLibraryLoading(false); });
     return () => request.abort();
-  }, [canAttach, search]);
+  }, [hasCapture, search]);
 
   const run = async (operation: () => Promise<void>) => {
     if (lock.current) return;
@@ -202,10 +217,48 @@ function ShootReview({ shoot: initial, batchPicker, centers, openClock, calibrat
     const file = library.find((item) => item.fileId === fileId);
     if (file && photo && !photo.basename) await attachImage(photo, file);
   });
+  const uploadOriginal = (source: File) => void run(async () => {
+    if (!photo || !fileIsJpeg(source.name)) throw new Error("Choose a JPEG for the original photo.");
+    const body = new FormData();
+    body.set("image", source);
+    setOriginalUploading(true);
+    try {
+      const saved = await api<ScannedPhoto>(`/api/awim${path}/photos/${photo.photoId}/original-image-upload`, {
+        method: "PUT", body, signal: abort.current.signal,
+      });
+      updatePhoto(saved);
+      setNotice(`Original JPEG attached. ${metadataNotice(saved.metadataScan)}`);
+    } finally {
+      setOriginalUploading(false);
+    }
+  });
+  const chooseOriginal = (fileId: number) => void run(async () => {
+    if (!photo || !originalFiles.some((file) => file.fileId === fileId)) return;
+    const saved = await service<ScannedPhoto>(`${path}/photos/${photo.photoId}/original-image`, "PUT", { fileId });
+    updatePhoto(saved);
+    setNotice(`Original JPEG attached. ${metadataNotice(saved.metadataScan)}`);
+  });
+  const clearOriginal = (originalId: number) => void run(async () => {
+    if (!photo) return;
+    updatePhoto(await service<Photo>(`${path}/photos/${photo.photoId}/original-images/${originalId}`, "DELETE"));
+    setNotice("Original JPEG removed.");
+  });
+  const scanMetadata = (originalId?: number) => void run(async () => {
+    if (!photo) return;
+    const photoPath = `${path}/photos/${photo.photoId}`;
+    const saved = originalId !== undefined
+      ? await service<ScannedPhoto>(`${photoPath}/original-images/${originalId}/metadata-scan`, "POST", { replaceSourceMetadata })
+      : await service<ScannedPhoto>(`${photoPath}/metadata-scan`, "POST", {
+        fileId: photo.selectedImage?.fileId, replaceSourceMetadata,
+      });
+    updatePhoto(saved);
+    setReplaceSourceMetadata(false);
+    setNotice(metadataNotice(saved.metadataScan));
+  });
   const clearImage = () => void run(async () => {
     if (!photo?.selectedImage || photo.basename) return;
     updatePhoto(await service<Photo>(`${path}/photos/${photo.photoId}/image`, "DELETE"));
-    setNotice("Image removed.");
+    setNotice("Clock transparency removed.");
   });
   const finalize = () => void run(async () => {
     if (!photo?.selectedImage || !calibrationReady || dirty) return;
@@ -261,6 +314,7 @@ function ShootReview({ shoot: initial, batchPicker, centers, openClock, calibrat
         <label>Recorded capture<select value={photoId ?? ""} disabled={working || !shoot.photos.length} onChange={(event) => {
           setPhotoId(event.target.value ? Number(event.target.value) : null);
           setReviewedTime("");
+          setReplaceSourceMetadata(false);
           setDirty(false);
           setError("");
           setNotice("");
@@ -273,22 +327,29 @@ function ShootReview({ shoot: initial, batchPicker, centers, openClock, calibrat
         </select></label>
         {photo && <p className="awim-muted">Phone recorded {new Date(photo.recordedAtUtc).toLocaleString()}</p>}
       </div>
-      <div className="awim-capture-side" role="group" aria-label="Image for this capture">
-        <div className="awim-capture-file-controls">
-          <label>Upload one image<input type="file" disabled={working || !canAttach}
-            accept=".png,.jpg,.jpeg,image/png,image/jpeg" onChange={(event) => {
-              const file = event.target.files?.[0];
-              event.target.value = "";
-              if (file) uploadImage(file);
-            }} /></label>
-          <label>Or choose from Files<select value="" disabled={working || !canAttach || libraryLoading || !availableFiles.length}
-            onChange={(event) => chooseImage(Number(event.target.value))}>
-            <option value="">{canAttach && libraryLoading ? "Loading images…" : "Select a stored image"}</option>
-            {availableFiles.map((file) =>
-              <option key={file.fileId} value={file.fileId}>{file.originalFilename} (#{file.fileId})</option>)}
-          </select></label>
-        </div>
-        {canAttach && <details>
+      <div className="awim-capture-side" role="group" aria-label="Photos for this capture">
+        <CaptureFileControls role="original" files={originalFiles} enabled={hasCapture && !working} loading={libraryLoading}
+          upload={uploadOriginal} choose={chooseOriginal} />
+        {photo?.originalImages?.map((original) => <div className="awim-actions" key={original.originalId}>
+          <a href={`/api/awim${path}/photos/${photo.photoId}/original-images/${original.originalId}`} download={original.filename}>{original.filename}</a>
+          <button type="button" disabled={working} aria-label={`Re-scan metadata for ${original.filename}`}
+            onClick={() => scanMetadata(original.originalId)}>Re-scan original metadata</button>
+          <button type="button" disabled={working} aria-label={`Remove ${original.filename}`}
+            onClick={() => clearOriginal(original.originalId)}>Remove original</button>
+        </div>)}
+        <CaptureFileControls role="transparency" files={availableFiles} enabled={canAttach && !working} loading={libraryLoading}
+          upload={uploadImage} choose={chooseImage} />
+        {photo && <div className="awim-actions">
+          <p><strong>Clock transparency</strong> {photo.selectedImage?.filename ?? photo.uploadedFilename ?? "None"}</p>
+          {photo.selectedImage && <button type="button" disabled={working} onClick={() => scanMetadata()}>Re-scan transparency metadata</button>}
+          {canAttach && photo.selectedImage && <button type="button" disabled={working} onClick={clearImage}>Remove transparency</button>}
+        </div>}
+        {!!(photo?.originalImages?.length || photo?.selectedImage) && <label className="awim-check">
+          <input type="checkbox" checked={replaceSourceMetadata} disabled={working}
+            onChange={(event) => setReplaceSourceMetadata(event.target.checked)} />
+          Replace saved metadata for the scanned file
+        </label>}
+        {hasCapture && <details>
           <summary>Search Files</summary>
           <form className="awim-actions" onSubmit={(event) => {
             event.preventDefault();
@@ -299,12 +360,9 @@ function ShootReview({ shoot: initial, batchPicker, centers, openClock, calibrat
           </form>
           {!libraryLoading && !libraryError && !library.length && <p>No matching images.</p>}
         </details>}
-        {libraryError && canAttach && <p role="alert" className="awim-error">{libraryError}</p>}
-        {uploadProgress !== null && <p role="status">Uploading image ({uploadProgress}%)</p>}
-        {photo && <div className="awim-actions">
-          <p><strong>Attached image</strong> {photo.selectedImage?.filename ?? photo.uploadedFilename ?? "None"}</p>
-          {canAttach && photo.selectedImage && <button type="button" disabled={working} onClick={clearImage}>Remove image</button>}
-        </div>}
+        {libraryError && hasCapture && <p role="alert" className="awim-error">{libraryError}</p>}
+        {originalUploading && <p role="status">Uploading and scanning original JPEG…</p>}
+        {uploadProgress !== null && <p role="status">Uploading clock transparency ({uploadProgress}%)</p>}
       </div>
     </div>
     {!shoot.photos.length && <p className="awim-muted">Record a capture on the phone to start reviewing this batch.</p>}
@@ -332,8 +390,9 @@ function ShootReview({ shoot: initial, batchPicker, centers, openClock, calibrat
     <div className="awim-stack awim-finalize">
       <h3>AWIM tag</h3>
       {photo && !photo.basename && <>
-        <label>Reviewed camera capture time (optional)
-          <input disabled={working} value={reviewedTime} onChange={(event) => setReviewedTime(event.target.value)} placeholder="2026-12-18T21:04:12Z" />
+        <label>
+          <span>Reviewed camera capture time (optional) · <code>2026-12-18T22:12:00Z</code> or <code>2026-12-18T17:12:00-05:00</code></span>
+          <input disabled={working} value={reviewedTime} onChange={(event) => setReviewedTime(event.target.value)} />
         </label>
         {!calibrationReady && <p>{calibrations.length ? "Choose and save the batch calibration to generate the AWIM tag."
           : "Create a camera calibration below, then select and save it for this batch."}</p>}
@@ -344,6 +403,30 @@ function ShootReview({ shoot: initial, batchPicker, centers, openClock, calibrat
       </>}
     </div>
   </section>;
+}
+
+function CaptureFileControls({ role, files, enabled, loading, upload, choose }: {
+  role: ImageRole; files: SavedFile[]; enabled: boolean; loading: boolean;
+  upload: (file: File) => void; choose: (id: number) => void;
+}) {
+  const original = role === "original";
+  return <div className="awim-capture-file-controls">
+    <label>{original ? "Upload original JPG" : "Upload clock transparency"}
+      <input type="file" disabled={!enabled} accept={original ? ".jpg,.jpeg,image/jpeg" : ".png,.jpg,.jpeg,image/png,image/jpeg"}
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (file) upload(file);
+        }} />
+    </label>
+    <label>Or choose from Files
+      <select value="" aria-label={original ? "Choose an original JPG from Files" : "Choose a clock transparency from Files"}
+        disabled={!enabled || loading || !files.length} onChange={(event) => choose(Number(event.target.value))}>
+        <option value="">{loading && enabled ? "Loading images…" : original ? "Select a stored JPG" : "Select a stored image"}</option>
+        {files.map((file) => <option key={file.fileId} value={file.fileId}>{file.originalFilename} (#{file.fileId})</option>)}
+      </select>
+    </label>
+  </div>;
 }
 
 function AwimCapture({ openClock }: { openClock?: (selection: ClockPhotoSelection) => void }) {

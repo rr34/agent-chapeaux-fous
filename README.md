@@ -613,10 +613,14 @@ review pairs one recorded capture with one image at the top. Uploading an
 image or choosing one from Files attaches it to the selected capture. The
 single image preview sits above the editable photo measurements. The image
 selection is saved independently of the batch calibration and AWIM tag.
-AWIM reads the attached image's embedded metadata and archives it in Time v3's
-`photos_awim.SourceImageMetadata`. Tag finalization uses an original capture
-timestamp from the file when it can resolve it to UTC, or a reviewed time when
-the export lacks a usable value.
+AWIM saves the transparency and any original JPEGs' embedded metadata in one
+flat `photos_awim.SourceImageMetadata` archive. The transparency is the
+image previewed and tagged. Original JPEGs are uploaded to AWIM-owned storage
+or copied there from Files. Their file links live in `photo_original_images`.
+Tag finalization uses a reviewed time when supplied, then the first usable
+original JPEG time in attachment order, then the transparency's capture time.
+Embedded times must resolve to UTC. Re-scanning can refresh the selected file's
+fields in the shared archive.
 
 Camera Calibration appears below AWIM Capture. The browser keeps the original
 JPG in Agent's private Files catalog and records clicks in upright image pixel
