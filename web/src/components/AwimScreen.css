@@ -52,6 +52,7 @@
   touch-action: none;
 }
 .awim-calibration-viewport.is-panning:active { cursor: grabbing; }
+.awim-calibration-viewport.is-reviewing:not(.is-panning) { cursor: default; }
 .awim-calibration-stage {
   position: relative;
   overflow: hidden;
@@ -121,3 +122,32 @@
 }
 
 .awim-calibration-mark.is-fit { background: transparent; border: 2px solid #ff9b42; width: 12px; height: 12px; }
+
+.awim-screen .awim-calibration-grid-point {
+  position: absolute;
+  z-index: 2;
+  width: 14px;
+  height: 14px;
+  min-height: 0;
+  padding: 0;
+  border: 2px solid #dfc8ff;
+  border-radius: 3px;
+  background: #281d3fcc;
+  transform: translate(-50%, -50%);
+  cursor: pointer;
+}
+.awim-screen .awim-calibration-grid-point[aria-pressed="true"] {
+  background: #dfc8ff;
+  border-color: #281d3f;
+  box-shadow: 0 0 0 1px #dfc8ff;
+}
+.awim-calibration-stats {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 12px;
+  row-gap: 4px;
+  margin: 0;
+  font-size: 0.9rem;
+}
+.awim-calibration-stats dt { font-weight: 600; }
+.awim-calibration-stats dd { margin: 0; }

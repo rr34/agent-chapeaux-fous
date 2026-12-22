@@ -2,6 +2,7 @@ import { openAsBlob } from "node:fs";
 
 export const maximumAwimImageBytes = 100 * 1024 ** 2;
 
+const calibrationDetailPath = /^\/calibrations\/[1-9][0-9]*$/u;
 const calibrationSavePath = /^\/calibrations\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const shootPath = /^\/shoots(?:\/[a-z0-9][a-z0-9-]{0,99})?$/u;
 const photoPath = /^\/shoots\/[a-z0-9][a-z0-9-]{0,99}\/photos(?:\/[1-9][0-9]*)?$/u;
@@ -28,7 +29,7 @@ export function awimAdminAccess(person, service, environment = process.env) {
 }
 
 export function awimRoute(path, method) {
-  if (method === "GET" && (shootPath.test(path) || path === "/locations" || path === "/calibrations")) return "read";
+  if (method === "GET" && (shootPath.test(path) || path === "/locations" || path === "/calibrations" || calibrationDetailPath.test(path))) return "read";
   if ((method === "POST" && path === "/calibrations/fit") || (method === "PUT" && calibrationSavePath.test(path))) return "calibrate";
   if (method === "PUT" && shootPath.test(path) && path !== "/shoots") return "write";
   if (method === "PATCH" && (shootPath.test(path) && path !== "/shoots"
@@ -51,7 +52,7 @@ export async function callAwim({ path, method, owner, token, body, fetchImpl = f
   try {
     response = await fetchImpl(`http://127.0.0.1:5011/v1${path}`, {
       method, headers, body: payload, redirect: "error",
-      signal: AbortSignal.timeout((path.endsWith("/finalize") || path.startsWith("/calibrations/")) ? 180_000 : 15_000),
+      signal: AbortSignal.timeout((path.endsWith("/finalize") || (method !== "GET" && path.startsWith("/calibrations/"))) ? 180_000 : 15_000),
     });
     result = await response.json();
   } catch {

@@ -614,8 +614,10 @@ reviewer confirms ambiguous matches before finalization.
 Camera Calibration appears below AWIM Capture. The browser keeps the original
 JPG in Agent's private Files catalog and records clicks in upright image pixel
 coordinates. AWIM fits and saves the camera calibration for the authenticated
-person. During photo finalization the person may select one of their saved
-calibrations.
+person. Reopen a saved calibration to review its original JPG, measured points,
+and stored angle grid. Select a saved calibration in the batch settings.
+AWIM uses it to finalize each photo and saves the calibration ID with the
+generated tag.
 
 Time v3 owns the clock catalog and public publication. The Astronomical Clock
 view browses destinations and photos, including legacy and unpublished photos,

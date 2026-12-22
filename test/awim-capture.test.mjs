@@ -9,6 +9,9 @@ test("the AWIM proxy allows the capture contract and attaches the server identit
   assert.equal(awimRoute("/shoots/winter/photos/13", "PATCH"), "write");
   assert.equal(awimRoute("/shoots/winter/photos/13/finalize", "POST"), "finalize");
   assert.equal(awimRoute("/calibrations", "GET"), "read");
+  assert.equal(awimRoute("/calibrations/42", "GET"), "read");
+  assert.equal(awimRoute("/calibrations/0", "GET"), null);
+  assert.equal(awimRoute("/calibrations/fit", "GET"), null);
   assert.equal(awimRoute("/calibrations/fit", "POST"), "calibrate");
   assert.equal(awimRoute("/calibrations/4bf34cbd-5598-4bf9-ae95-f9a095067fb0", "PUT"), "calibrate");
   assert.equal(awimRoute("/calibrations/invalid", "PUT"), null);

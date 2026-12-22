@@ -13,11 +13,12 @@ type Photo = {
   cameraReference: { firstFrameId: string; lastFrameId: string };
   basename: string | null;
   uploadedFilename: string | null;
+  calibrationId: number | null;
   locationId: number | null;
   distanceFromCenter: number | string | null;
   measurements: Record<string, string | number | null>;
 };
-type Shoot = ShootName & { photos: Photo[] };
+type Shoot = ShootName & { calibrationId: number | null; photos: Photo[] };
 type Center = { locationId: number; name: string | null; latitude: number; longitude: number };
 type SavedFile = { fileId: number; originalFilename: string };
 type Match = { status: "matched" | "ambiguous" | "unmatched"; candidates: Photo[] };
@@ -116,7 +117,7 @@ function ShootReview({ shoot: initial, centers, openClock, calibrations }: {
   const [photoId, setPhotoId] = useState<number | null>(initial.photos[0]?.photoId ?? null);
   const [confirmed, setConfirmed] = useState(false);
   const [reviewedTime, setReviewedTime] = useState("");
-  const [calibrationId, setCalibrationId] = useState("");
+  const [calibrationId, setCalibrationId] = useState(String(initial.calibrationId ?? ""));
   const [working, setWorking] = useState(false);
   const lock = useRef(false);
   const [notice, setNotice] = useState("");
@@ -133,6 +134,8 @@ function ShootReview({ shoot: initial, centers, openClock, calibrations }: {
   const uniformCenter = sharedLocations.size > 1 ? "mixed" : String(shoot.photos[0]?.locationId ?? "");
   const [location, setLocation] = useState(uniformCenter);
   const path = `/shoots/${shoot.slug}`;
+  const calibrationChanged = calibrationId !== String(shoot.calibrationId ?? "");
+  const calibrationReady = shoot.calibrationId != null && !calibrationChanged;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -216,17 +219,17 @@ function ShootReview({ shoot: initial, centers, openClock, calibrations }: {
   const manual = Boolean(current?.match && photo && (current.match.status !== "matched"
     || current.match.candidates[0]?.photoId !== photo.photoId));
   const finalize = () => void run(async () => {
-    if (!current?.fileId || !photo || dirty || (manual && !confirmed)) return;
-    const result = await service<{ basename: string; uploadedFilename: string; awimTag: Record<string, unknown> }>(
+    if (!current?.fileId || !photo || !calibrationReady || dirty || (manual && !confirmed)) return;
+    const result = await service<{ basename: string; uploadedFilename: string; calibrationId: number }>(
       `${path}/photos/${photo.photoId}/finalize`, "POST", {
         fileId: current.fileId, confirmMatch: manual && confirmed,
-        ...(calibrationId ? { calibrationId: Number(calibrationId) } : {}),
+        calibrationId: shoot.calibrationId,
         ...(reviewedTime.trim() ? { cameraCaptureUtc: reviewedTime.trim() } : {}),
       },
     );
     updateUpload(current.key, { basename: result.basename });
     setShoot((previous) => ({ ...previous, photos: previous.photos.map((item) => item.photoId === photo.photoId
-      ? { ...item, basename: result.basename, uploadedFilename: result.uploadedFilename } : item) }));
+      ? { ...item, basename: result.basename, uploadedFilename: result.uploadedFilename, calibrationId: result.calibrationId } : item) }));
     setNotice(`Finalized ${result.basename}.`);
   });
 
@@ -247,6 +250,24 @@ function ShootReview({ shoot: initial, centers, openClock, calibrations }: {
         </select></label>
         <button disabled={working || !shoot.photos.length || location === uniformCenter}>Apply to batch</button>
       </form>
+      <form className="awim-actions" onSubmit={(event) => { event.preventDefault(); void run(async () => {
+        const updated = await service<Shoot>(path, "PATCH", { calibrationId: calibrationId ? Number(calibrationId) : null });
+        setShoot(updated);
+        setCalibrationId(String(updated.calibrationId ?? ""));
+        setNotice(updated.calibrationId ? "Batch camera calibration saved." : "Batch camera calibration cleared.");
+      }); }}>
+        <label>Batch camera calibration
+          <select value={calibrationId} disabled={working || !calibrations.length}
+            onChange={(event) => setCalibrationId(event.target.value)}>
+            <option value="">Choose a saved calibration</option>
+            {calibrations.map((calibration) => <option key={calibration.calibrationId} value={calibration.calibrationId}>
+              {calibration.cameraName} · {calibration.lensName} · {calibration.focalLengthMm} mm · {calibration.imageWidth} × {calibration.imageHeight} · #{calibration.calibrationId}
+            </option>)}
+          </select>
+        </label>
+        <button disabled={working || !calibrationChanged}>Save batch calibration</button>
+      </form>
+      {!calibrations.length && <p className="awim-muted">Save a camera calibration below to use it for this batch.</p>}
       {!shoot.photos.length && <p className="awim-muted">Record a photo on the phone before assigning a town center.</p>}
       {error && <p role="alert" className="awim-error">{error}</p>}
       {notice && <p role="status">{notice}</p>}
@@ -310,6 +331,7 @@ function ShootReview({ shoot: initial, centers, openClock, calibrations }: {
           png: current?.fileId && current.basename === photo.basename && /\.png$/iu.test(current.name)
             ? { fileId: current.fileId, originalFilename: current.name } : undefined,
         })}>Open in Astronomical Clock</button>}
+        {photo.calibrationId != null && <p>Camera calibration #{photo.calibrationId}</p>}
         <PhotoEditor key={`${photo.photoId}:${detailsVersion}:${uploadKey}`} photo={photo} busy={working} onDirty={setDirty}
           save={(changes) => run(async () => {
             const updated = await service<Photo>(`${path}/photos/${photo.photoId}`, "PATCH", changes);
@@ -325,14 +347,8 @@ function ShootReview({ shoot: initial, centers, openClock, calibrations }: {
             <input value={reviewedTime} onChange={(event) => setReviewedTime(event.target.value)} placeholder="2026-12-18T21:04:12Z" />
           </label>
           {dirty && <p>Save the photo details before finalizing.</p>}
-          {!!calibrations.length && <label>Camera calibration<select value={calibrationId} disabled={working}
-            onChange={(event) => setCalibrationId(event.target.value)}>
-            <option value="">Default camera calibration</option>
-            {calibrations.map((calibration) => <option key={calibration.calibrationId} value={calibration.calibrationId}>
-              {calibration.cameraName} · {calibration.lensName} · {calibration.focalLengthMm} mm · {calibration.imageWidth} × {calibration.imageHeight}
-            </option>)}
-          </select></label>}
-          <button type="button" className="awim-primary" disabled={working || dirty || (manual && !confirmed)} onClick={finalize}>
+          {!calibrationReady && <p>Save a camera calibration for this batch before finalizing.</p>}
+          <button type="button" className="awim-primary" disabled={working || !calibrationReady || dirty || (manual && !confirmed)} onClick={finalize}>
             {working ? "Working…" : "Finalize AWIM tag"}
           </button>
         </div>}
@@ -392,7 +408,7 @@ function AwimCapture({ openClock }: { openClock?: (selection: ClockPhotoSelectio
     {!loading && !error && !shoots.length && <p>Start a shoot in AWIM on the phone.</p>}
     {selected && !shoot && !error && <p role="status">Opening shoot…</p>}
     {shoot && shoot.slug === selected && <ShootReview key={shoot.slug} shoot={shoot} centers={centers} openClock={openClock} calibrations={calibrations} />}
-    <CameraCalibration onSaved={() => { void refreshCalibrations(); }} />
+    <CameraCalibration calibrations={calibrations} onSaved={() => { void refreshCalibrations(); }} />
     {calibrationListError && <p role="status">Saved calibrations are unavailable. {calibrationListError}</p>}
   </div>;
 }
