@@ -609,9 +609,10 @@ filename matching, and tag finalization. Agent calls AWIM directly at
 `http://127.0.0.1:5011` using `AWIM_ADMIN_TOKEN` and sends the authenticated person's ID as `X-AWIM-Owner`. The browser uploads finished PNG and JPEG
 images to Agent's private R2 file storage using the original filename. Matching
 and finalization use the exact file owned by the signed-in person. The capture
-review shows the image picker and measurements together. Filename matching
-suggests a capture. Confirming an image saves its file ID on the chosen capture
-independently of the batch calibration and AWIM tag.
+review pairs one recorded capture with one image at the top. Uploading an
+image or choosing one from Files attaches it to the selected capture. The
+single image preview sits above the editable photo measurements. The image
+selection is saved independently of the batch calibration and AWIM tag.
 
 Camera Calibration appears below AWIM Capture. The browser keeps the original
 JPG in Agent's private Files catalog and records clicks in upright image pixel

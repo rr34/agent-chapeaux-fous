@@ -23,12 +23,6 @@ type Photo = {
 type Shoot = ShootName & { calibrationId: number | null; photos: Photo[] };
 type Center = { locationId: number; name: string | null; latitude: number; longitude: number };
 type SavedFile = { fileId: number; originalFilename: string };
-type Match = { status: "matched" | "ambiguous" | "unmatched"; candidates: Photo[] };
-type Upload = {
-  key: string; name: string; source?: File; fileId?: number; match?: Match; progress?: number;
-  error?: string;
-};
-
 const numericFields = [
   ["Latitude", "Latitude"], ["Longitude", "Longitude"], ["TerrainElevation", "Terrain elevation (m)"],
   ["PhotoAGL", "Height above ground (m)"], ["PhotoMSL", "Elevation above sea level (m)"],
@@ -114,8 +108,6 @@ function ShootReview({ shoot: initial, centers, openClock, calibrations }: {
   shoot: Shoot; centers: Center[]; openClock?: (selection: ClockPhotoSelection) => void; calibrations: SavedCalibration[];
 }) {
   const [shoot, setShoot] = useState(initial);
-  const [uploads, setUploads] = useState<Upload[]>([]);
-  const [uploadKey, setUploadKey] = useState("");
   const [photoId, setPhotoId] = useState<number | null>(initial.photos[0]?.photoId ?? null);
   const [reviewedTime, setReviewedTime] = useState("");
   const [calibrationId, setCalibrationId] = useState(String(initial.calibrationId ?? ""));
@@ -123,14 +115,17 @@ function ShootReview({ shoot: initial, centers, openClock, calibrations }: {
   const lock = useRef(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
-  const [library, setLibrary] = useState<SavedFile[] | null>(null);
-  const [fileSearch, setFileSearch] = useState("");
-  const [fileId, setFileId] = useState("");
+  const [library, setLibrary] = useState<SavedFile[]>([]);
+  const [search, setSearch] = useState({ query: "" });
+  const [libraryLoading, setLibraryLoading] = useState(true);
+  const [libraryError, setLibraryError] = useState("");
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [detailsVersion, setDetailsVersion] = useState(0);
   const [dirty, setDirty] = useState(false);
   const abort = useRef(new AbortController());
-  const candidateImage = uploads.find((upload) => upload.key === uploadKey);
   const photo = shoot.photos.find((item) => item.photoId === photoId);
+  const canAttach = !!photo && !photo.basename;
+  const availableFiles = library.filter((file) => file.fileId !== photo?.selectedImage?.fileId);
   const sharedLocations = new Set(shoot.photos.map((item) => item.locationId));
   const uniformCenter = sharedLocations.size > 1 ? "mixed" : String(shoot.photos[0]?.locationId ?? "");
   const [location, setLocation] = useState(uniformCenter);
@@ -144,6 +139,25 @@ function ShootReview({ shoot: initial, centers, openClock, calibrations }: {
     return () => controller.abort();
   }, []);
 
+  useEffect(() => {
+    if (!canAttach) return;
+    const request = new AbortController();
+    setLibraryLoading(true);
+    setLibraryError("");
+    const params = new URLSearchParams({ mediaKind: "image", limit: "100", query: search.query });
+    void api<{ files: Array<{ fileId: number; originalFilename: string | null }> }>(`/api/files?${params}`, { signal: request.signal })
+      .then(({ files }) => {
+        if (!request.signal.aborted) setLibrary(files.flatMap(({ fileId, originalFilename }) =>
+          originalFilename && fileIsImage(originalFilename) ? [{ fileId, originalFilename }] : []));
+      }).catch((failure) => {
+        if (!request.signal.aborted) {
+          setLibrary([]);
+          setLibraryError(errorText(failure));
+        }
+      }).finally(() => { if (!request.signal.aborted) setLibraryLoading(false); });
+    return () => request.abort();
+  }, [canAttach, search]);
+
   const run = async (operation: () => Promise<void>) => {
     if (lock.current) return;
     lock.current = true;
@@ -153,71 +167,43 @@ function ShootReview({ shoot: initial, centers, openClock, calibrations }: {
     try { await operation(); } catch (failure) { setError(errorText(failure)); }
     finally { lock.current = false; setWorking(false); }
   };
-  const updateUpload = (key: string, changes: Partial<Upload>) =>
-    setUploads((list) => list.map((item) => item.key === key ? { ...item, ...changes } : item));
   const updatePhoto = (updated: Photo) => setShoot((previous) => ({
     ...previous, photos: previous.photos.map((item) => item.photoId === updated.photoId ? updated : item),
   }));
-  const stage = async (item: Upload) => {
-    try {
-      let storedId = item.fileId;
-      if (!storedId && item.source) {
-        const result = await uploadStoredSource(item.source, "awim-photo", {
-          signal: abort.current.signal,
-          onProgress: (sent, total) => updateUpload(item.key, { progress: Math.round(sent / total * 100) }),
-        });
-        storedId = result.fileId;
-        updateUpload(item.key, { fileId: storedId, source: undefined, progress: 100 });
-      }
-      if (!storedId) throw new Error("Choose a stored image.");
-      const match = await service<Match>(`${path}/match`, "POST", { fileId: storedId });
-      updateUpload(item.key, { match, error: undefined });
-    } catch (failure) {
-      updateUpload(item.key, { error: errorText(failure) });
-    }
-  };
-  const addFiles = (files: File[]) => void run(async () => {
-    const queued = files.map((source): Upload => ({ key: crypto.randomUUID(), name: source.name, source }));
-    if (!queued.length) return;
-    setUploads((list) => [...list, ...queued]);
-    setUploadKey(queued[0]!.key);
-    for (const item of queued) {
-      if (abort.current.signal.aborted) break;
-      await stage(item);
-    }
-  });
 
-  const refreshLibrary = () => run(async () => {
-    const params = new URLSearchParams({ mediaKind: "image", limit: "100", query: fileSearch.trim() });
-    const result = await api<{ files: Array<{ fileId: number; originalFilename: string | null }> }>(`/api/files?${params}`);
-    setLibrary(result.files.flatMap(({ fileId, originalFilename }) => originalFilename && fileIsImage(originalFilename)
-      ? [{ fileId, originalFilename }] : []));
-  });
-  const addStored = () => void run(async () => {
-    const file = library?.find((item) => String(item.fileId) === fileId);
-    if (!file) return;
-    const existing = uploads.find((item) => item.fileId === file.fileId);
-    if (existing) { setUploadKey(existing.key); return; }
-    const item = { key: crypto.randomUUID(), fileId: file.fileId, name: file.originalFilename };
-    setUploads((list) => [...list, item]);
-    setUploadKey(item.key);
-    await stage(item);
-  });
-
-  const selectImage = () => void run(async () => {
-    if (!candidateImage?.fileId || !photo || photo.basename) return;
-    const saved = await service<Photo>(`${path}/photos/${photo.photoId}/image`, "PUT", { fileId: candidateImage.fileId });
+  async function attachImage(capture: Photo, file: SavedFile) {
+    const saved = await service<Photo>(`${path}/photos/${capture.photoId}/image`, "PUT", { fileId: file.fileId });
     updatePhoto(saved);
-    setUploadKey("");
-    setNotice(`Saved ${candidateImage.name} for ${frames(photo).toLowerCase()}.`);
+    setNotice("Image attached.");
+  }
+
+  const uploadImage = (source: File) => void run(async () => {
+    if (!photo || photo.basename) return;
+    setUploadProgress(0);
+    try {
+      const signal = abort.current.signal;
+      const file = await uploadStoredSource(source, "awim-photo", {
+        signal,
+        onProgress: (sent, total) => setUploadProgress(Math.round(sent / total * 100)),
+      });
+      signal.throwIfAborted();
+      setLibrary((previous) => [file, ...previous.filter((item) => item.fileId !== file.fileId)]);
+      await attachImage(photo, file);
+    } finally {
+      setUploadProgress(null);
+    }
+  });
+  const chooseImage = (fileId: number) => void run(async () => {
+    const file = library.find((item) => item.fileId === fileId);
+    if (file && photo && !photo.basename) await attachImage(photo, file);
   });
   const clearImage = () => void run(async () => {
     if (!photo?.selectedImage || photo.basename) return;
     updatePhoto(await service<Photo>(`${path}/photos/${photo.photoId}/image`, "DELETE"));
-    setNotice(`Removed the image from ${frames(photo).toLowerCase()}.`);
+    setNotice("Image removed.");
   });
   const finalize = () => void run(async () => {
-    if (!photo?.selectedImage || candidateImage || !calibrationReady || dirty) return;
+    if (!photo?.selectedImage || !calibrationReady || dirty) return;
     const result = await service<{ basename: string; uploadedFilename: string; calibrationId: number }>(
       `${path}/photos/${photo.photoId}/finalize`, "POST", {
         fileId: photo.selectedImage.fileId,
@@ -231,83 +217,67 @@ function ShootReview({ shoot: initial, centers, openClock, calibrations }: {
 
   return <section className="awim-panel awim-stack" aria-busy={working}>
     <h2>{shoot.name}</h2>
-    <label>Recorded capture<select value={photoId ?? ""} disabled={working || !shoot.photos.length} onChange={(event) => {
-      setPhotoId(event.target.value ? Number(event.target.value) : null);
-      setReviewedTime("");
-      setDirty(false);
-      setError("");
-      setNotice("");
-    }}>
-      <option value="">Select a recorded capture</option>
-      {shoot.photos.map((item) => {
-        const suggested = candidateImage?.match?.candidates.some((match) => match.photoId === item.photoId);
-        return <option key={item.photoId} value={item.photoId}>
-          {frames(item)}{item.measurements.PointName ? ` · ${item.measurements.PointName}` : ""}
-          {item.basename ? " · Finalized" : item.selectedImage ? " · Image saved" : ""}
-          {suggested ? " · Filename suggestion" : ""}
-        </option>;
-      })}
-    </select></label>
-    {!shoot.photos.length && <p className="awim-muted">Record a capture on the phone to start reviewing this batch.</p>}
-    {photo && <>
-      <div className="awim-stack">
-        <h3>Photo image</h3>
-        {photo.selectedImage && <div className="awim-stack">
-          <p><strong>Saved image</strong> {photo.selectedImage.filename}</p>
-          <AwimPhotoAngles key={`${photo.photoId}:${photo.selectedImage.fileId}:${shoot.calibrationId}:${detailsVersion}`}
-            photoPath={`${path}/photos/${photo.photoId}`} file={photo.selectedImage}
-            calibrationId={shoot.calibrationId} finalized={!!photo.basename}
-            unavailable={dirty ? "Save the photo details to preview the updated angles."
-              : calibrationReady ? "" : "Save the batch camera calibration to preview the angles."} />
-          {!photo.basename && <div className="awim-actions"><button type="button" disabled={working} onClick={clearImage}>Remove image from capture</button></div>}
-        </div>}
-        {photo.basename && !photo.selectedImage && <p>{photo.uploadedFilename || photo.basename}</p>}
-        {!photo.basename && <>
-          <label>Upload finished PNG or JPEG images<input type="file" multiple disabled={working} accept=".png,.jpg,.jpeg,image/png,image/jpeg"
-            onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ""; addFiles(files); }} /></label>
-          <details className="awim-stack">
-            <summary>Choose a stored image</summary>
-            <form className="awim-actions" onSubmit={(event) => { event.preventDefault(); void refreshLibrary(); }}>
-              <label>Search filenames<input disabled={working} value={fileSearch} onChange={(event) => setFileSearch(event.target.value)} /></label>
-              <button disabled={working}>Find images</button>
-            </form>
-            {library && <div className="awim-actions">
-              <label>Stored image<select value={fileId} disabled={working} onChange={(event) => setFileId(event.target.value)}>
-                <option value="">{library.length ? "Select an image" : "No matching images"}</option>
-                {library.map((file) => <option key={file.fileId} value={file.fileId}>{file.originalFilename} (#{file.fileId})</option>)}
-              </select></label>
-              <button type="button" disabled={working || !fileId} onClick={addStored}>Preview image</button>
-            </div>}
-          </details>
-          {(uploads.length > 1 || (uploads.length > 0 && !candidateImage)) && <label>Images ready to review
-            <select value={uploadKey} disabled={working} onChange={(event) => setUploadKey(event.target.value)}>
-              <option value="">Choose an image</option>
-              {uploads.map((item) => <option value={item.key} key={item.key}>{item.name}</option>)}
-            </select>
-          </label>}
-          {candidateImage && <div className="awim-stack">
-            <strong>{candidateImage.name}</strong>
-            {candidateImage.fileId ? <img className="awim-preview" src={`/api/files/${candidateImage.fileId}/preview`} alt={candidateImage.name} />
-              : working && <p role="status">Uploading image{candidateImage.progress != null ? ` (${candidateImage.progress}%)` : "…"}</p>}
-            {candidateImage.error && <><p role="alert" className="awim-error">{candidateImage.error}</p>
-              <button type="button" disabled={working} onClick={() => void run(async () => { await stage(candidateImage); })}>Retry image</button></>}
-            {candidateImage.match?.status === "matched" && candidateImage.match.candidates[0] &&
-              <p>Filename suggests {frames(candidateImage.match.candidates[0]).toLowerCase()}.</p>}
-            {candidateImage.match?.status === "ambiguous" && <p>Several captures match the filename. Choose the capture you recognize.</p>}
-            {candidateImage.match?.status === "unmatched" && <p>No filename match. You can still use this image for the selected capture.</p>}
-            <div className="awim-actions">
-              <button type="button" className="awim-primary" disabled={working || !candidateImage.fileId} onClick={selectImage}>
-                Use this image for {frames(photo).toLowerCase()}
-              </button>
-              <button type="button" disabled={working} onClick={() => setUploadKey("")}>Cancel image selection</button>
-            </div>
-          </div>}
-        </>}
+    <div className="awim-capture-pair">
+      <div className="awim-capture-side">
+        <label>Recorded capture<select value={photoId ?? ""} disabled={working || !shoot.photos.length} onChange={(event) => {
+          setPhotoId(event.target.value ? Number(event.target.value) : null);
+          setReviewedTime("");
+          setDirty(false);
+          setError("");
+          setNotice("");
+        }}>
+          <option value="">Select a recorded capture</option>
+          {shoot.photos.map((item) => <option key={item.photoId} value={item.photoId}>
+            {frames(item)}{item.measurements.PointName ? ` · ${item.measurements.PointName}` : ""}
+            {item.basename ? " · Finalized" : ""}
+          </option>)}
+        </select></label>
+        {photo && <p className="awim-muted">Phone recorded {new Date(photo.recordedAtUtc).toLocaleString()}</p>}
       </div>
-      {error && <p role="alert" className="awim-error">{error}</p>}
-      {notice && <p role="status">{notice}</p>}
+      <div className="awim-capture-side" role="group" aria-label="Image for this capture">
+        <div className="awim-capture-file-controls">
+          <label>Upload one image<input type="file" disabled={working || !canAttach}
+            accept=".png,.jpg,.jpeg,image/png,image/jpeg" onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              if (file) uploadImage(file);
+            }} /></label>
+          <label>Choose from Files<select value="" disabled={working || !canAttach || libraryLoading || !availableFiles.length}
+            onChange={(event) => chooseImage(Number(event.target.value))}>
+            <option value="">{canAttach && libraryLoading ? "Loading images…" : "Select a stored image"}</option>
+            {availableFiles.map((file) =>
+              <option key={file.fileId} value={file.fileId}>{file.originalFilename} (#{file.fileId})</option>)}
+          </select></label>
+        </div>
+        {canAttach && <details>
+          <summary>Search Files</summary>
+          <form className="awim-actions" onSubmit={(event) => {
+            event.preventDefault();
+            setSearch({ query: String(new FormData(event.currentTarget).get("query") ?? "").trim() });
+          }}>
+            <label>Filename or file ID<input name="query" type="search" disabled={working} /></label>
+            <button disabled={working || libraryLoading}>Search</button>
+          </form>
+          {!libraryLoading && !libraryError && !library.length && <p>No matching images.</p>}
+        </details>}
+        {libraryError && canAttach && <p role="alert" className="awim-error">{libraryError}</p>}
+        {uploadProgress !== null && <p role="status">Uploading image ({uploadProgress}%)</p>}
+        {photo && <div className="awim-actions">
+          <p><strong>Attached image</strong> {photo.selectedImage?.filename ?? photo.uploadedFilename ?? "None"}</p>
+          {canAttach && photo.selectedImage && <button type="button" disabled={working} onClick={clearImage}>Remove image</button>}
+        </div>}
+      </div>
+    </div>
+    {!shoot.photos.length && <p className="awim-muted">Record a capture on the phone to start reviewing this batch.</p>}
+    {error && <p role="alert" className="awim-error">{error}</p>}
+    {notice && <p role="status">{notice}</p>}
+    {photo?.selectedImage && <AwimPhotoAngles key={`${photo.photoId}:${photo.selectedImage.fileId}:${shoot.calibrationId}:${detailsVersion}`}
+      photoPath={`${path}/photos/${photo.photoId}`} file={photo.selectedImage}
+      calibrationId={shoot.calibrationId} finalized={!!photo.basename}
+      unavailable={dirty ? "Save the photo details to preview the updated angles."
+        : calibrationReady ? "" : "Save the batch camera calibration to preview the angles."} />}
+    {photo && <>
       <h3>Photo details</h3>
-      <p className="awim-muted">Phone recorded {new Date(photo.recordedAtUtc).toLocaleString()}</p>
       <PhotoEditor key={`${photo.photoId}:${detailsVersion}`} photo={photo} busy={working} onDirty={setDirty}
         save={(changes) => run(async () => {
           updatePhoto(await service<Photo>(`${path}/photos/${photo.photoId}`, "PATCH", changes));
@@ -359,12 +329,10 @@ function ShootReview({ shoot: initial, centers, openClock, calibrations }: {
         <label>Reviewed camera capture time (optional)
           <input disabled={working} value={reviewedTime} onChange={(event) => setReviewedTime(event.target.value)} placeholder="2026-12-18T21:04:12Z" />
         </label>
-        {!photo.selectedImage && <p>Choose and save the image for this capture above.</p>}
-        {photo.selectedImage && candidateImage && <p>Confirm or cancel the new image selection above.</p>}
         {!calibrationReady && <p>{calibrations.length ? "Choose and save the batch calibration to generate the AWIM tag."
           : "Create a camera calibration below, then select and save it for this batch."}</p>}
         {dirty && <p>Save the photo details before finalizing.</p>}
-        <button type="button" className="awim-primary" disabled={working || !photo.selectedImage || !!candidateImage || !calibrationReady || dirty} onClick={finalize}>
+        <button type="button" className="awim-primary" disabled={working || !photo.selectedImage || !calibrationReady || dirty} onClick={finalize}>
           Finalize AWIM tag
         </button>
       </>}
