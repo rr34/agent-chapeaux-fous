@@ -46,7 +46,7 @@ import { receiveRequestAttachment } from "./request-attachments.mjs";
 import { FileStorage, r2FromEnvironment, registerStoredFile } from "./file-storage.mjs";
 import { byteRange, writeStoredFile } from "./stored-file-http.mjs";
 import { DirectFileUploads } from "./direct-file-uploads.mjs";
-import { awimAdminAccess, awimRoute, callAwim, reviewAwimImage } from "./awim-capture.mjs";
+import { awimAdminAccess, awimRoute, callAwim, reviewAwimImage, transferAwimMedia } from "./awim-capture.mjs";
 import { callClockAdmin, clockAdminRoute } from "./clock-admin.mjs";
 import { createRunpodExtractionClient, DirectorExtractions } from "./director-extractions.mjs";
 import { DirectorTracks, maxDirectorTextBytes, transcriptText } from "./director-tracks.mjs";
@@ -1011,8 +1011,12 @@ const server = http.createServer(async (request, response) => {
       const awimPath = url.pathname.slice("/api/awim".length);
       const action = awimRoute(awimPath, request.method);
       if (!action) throw Object.assign(new Error("AWIM action was not found."), { statusCode: 404 });
-      const usesStoredImage = ["match", "select-image", "select-original", "metadata-scan", "finalize", "preview-angles", "calibrate"].includes(action);
-      if (!request.timev3Auth && (usesStoredImage || ["clear-image", "upload-original", "download-original", "scan-original"].includes(action))) {
+      const usesStoredImage = ["match", "select-image", "select-original", "metadata-scan", "finalize", "preview-angles", "calibrate", "select-transparency"].includes(action);
+      const directUpload = ["upload-original", "upload-transparency", "upload-calibration"].includes(action);
+      const downloadImage = ["download-original", "download-transparency", "download-calibration"].includes(action);
+      const transferMedia = ["transfer-transparency", "transfer-calibration"].includes(action);
+      if (!request.timev3Auth && (usesStoredImage || directUpload || downloadImage
+        || transferMedia || ["clear-image", "scan-original", "review-transparency"].includes(action))) {
         throw Object.assign(new Error("This AWIM action requires an Agent browser session."), { statusCode: 403 });
       }
       const access = awimAdminAccess(authenticatedPerson, "awim");
@@ -1021,7 +1025,28 @@ const server = http.createServer(async (request, response) => {
         return;
       }
       if (request.timev3Auth && request.method !== "GET") requireRequestOrigin(request, config.publicUrl);
-      if (action === "download-original") {
+      if (transferMedia) {
+        const input = await readJson(request);
+        const sendAwim = (target, method, body) => callAwim({
+          path: target, method, body, owner: authenticatedPerson.personId, token: access.token,
+        });
+        const result = await transferAwimMedia({
+          action, fileId: input?.fileId, ledger, fileStorage,
+          getReceipt: () => sendAwim(awimPath, "GET"),
+          attach: (body) => sendAwim(action === "transfer-transparency" ? awimPath.replace(/-transfer$/u, "") : awimPath, "PUT", body),
+          acknowledge: () => sendAwim(awimPath, "DELETE"),
+          markPurged: (file) => {
+            const now = new Date().toISOString();
+            store.requireReady().prepare(`UPDATE files SET purged_at_utc = ?, updated_at_utc = ?
+              WHERE file_id = ? AND storage_provider = 'r2' AND storage_bucket = ?
+                AND storage_path = ? AND purged_at_utc IS NULL`)
+              .run(now, now, file.file_id, file.storage_bucket, file.storage_path);
+          },
+        });
+        sendJson(response, 200, result);
+        return;
+      }
+      if (downloadImage) {
         const original = await callAwim({
           path: awimPath, method: "GET", owner: authenticatedPerson.personId, token: access.token, download: true,
         });
@@ -1033,12 +1058,12 @@ const server = http.createServer(async (request, response) => {
         return;
       }
       const call = (body) => callAwim({
-        path: action === "upload-original" ? awimPath.replace(/-upload$/u, "")
+        path: directUpload ? awimPath.replace(/-upload$/u, "")
           : action === "select-image" ? `${awimPath}-file` : awimPath,
         method: request.method, owner: authenticatedPerson.personId, token: access.token, body,
-        uploadRequest: action === "upload-original" ? request : undefined,
+        uploadRequest: directUpload ? request : undefined,
       });
-      const input = request.method === "GET" || action === "clear-image" || action === "upload-original"
+      const input = request.method === "GET" || action === "clear-image" || directUpload
         ? undefined : await readJson(request, action === "calibrate" ? 1024 * 1024 : undefined);
       const result = usesStoredImage
         ? await reviewAwimImage({ action, input, ledger, fileStorage, call })

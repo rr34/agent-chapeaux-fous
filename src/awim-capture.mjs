@@ -1,9 +1,11 @@
 import { openAsBlob } from "node:fs";
+import { createHash } from "node:crypto";
 
 export const maximumAwimImageBytes = 100 * 1024 ** 2;
 
 const calibrationDetailPath = /^\/calibrations\/[1-9][0-9]*$/u;
 const calibrationSavePath = /^\/calibrations\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
+const calibrationMediaPath = /^\/calibrations\/[1-9][0-9]*\/(image|image-transfer)$/u;
 const shootPath = /^\/shoots(?:\/[a-z0-9][a-z0-9-]{0,99})?$/u;
 const photoPath = /^\/shoots\/[a-z0-9][a-z0-9-]{0,99}\/photos(?:\/[1-9][0-9]*)?$/u;
 const reviewPath = /^\/shoots\/[a-z0-9][a-z0-9-]{0,99}\/(match|photos\/[1-9][0-9]*\/(?:finalize|preview-angles))$/u;
@@ -12,6 +14,7 @@ const originalImagePath = /^\/shoots\/[a-z0-9][a-z0-9-]{0,99}\/photos\/[1-9][0-9
 const linkedOriginalPath = /^\/shoots\/[a-z0-9][a-z0-9-]{0,99}\/photos\/[1-9][0-9]*\/original-images\/[1-9][0-9]*(\/metadata-scan)?$/u;
 const metadataScanPath = /^\/shoots\/[a-z0-9][a-z0-9-]{0,99}\/photos\/[1-9][0-9]*\/metadata-scan$/u;
 const originalUploadPath = /^\/shoots\/[a-z0-9][a-z0-9-]{0,99}\/photos\/[1-9][0-9]*\/original-image-upload$/u;
+const transparencyPath = /^\/shoots\/[a-z0-9][a-z0-9-]{0,99}\/photos\/[1-9][0-9]*\/(transparency(?:-upload|-angles|-scan|-finalize|-transfer)?)$/u;
 
 function inputError(message, statusCode) {
   return Object.assign(new Error(message), { statusCode });
@@ -34,6 +37,11 @@ export function awimAdminAccess(person, service, environment = process.env) {
 }
 
 export function awimRoute(path, method) {
+  if ((method === "POST" && path === "/calibrations/fit-upload")
+    || (method === "PUT" && path.endsWith("-upload") && calibrationSavePath.test(path.slice(0, -7)))) return "upload-calibration";
+  const calibrationMedia = calibrationMediaPath.exec(path)?.[1];
+  if (method === "GET" && calibrationMedia === "image") return "download-calibration";
+  if (method === "POST" && calibrationMedia === "image-transfer") return "transfer-calibration";
   if (method === "GET" && (shootPath.test(path) || path === "/locations" || path === "/calibrations" || calibrationDetailPath.test(path))) return "read";
   if ((method === "POST" && path === "/calibrations/fit") || (method === "PUT" && calibrationSavePath.test(path))) return "calibrate";
   if (method === "PUT" && shootPath.test(path) && path !== "/shoots") return "write";
@@ -45,6 +53,12 @@ export function awimRoute(path, method) {
   if (method === "DELETE" && selectImagePath.test(path)) return "clear-image";
   if (method === "PUT" && originalImagePath.test(path)) return "select-original";
   if (method === "PUT" && originalUploadPath.test(path)) return "upload-original";
+  const transparency = transparencyPath.exec(path)?.[1];
+  if (method === "PUT" && transparency === "transparency-upload") return "upload-transparency";
+  if (method === "PUT" && transparency === "transparency") return "select-transparency";
+  if (method === "GET" && transparency === "transparency") return "download-transparency";
+  if (method === "POST" && transparency === "transparency-transfer") return "transfer-transparency";
+  if (method === "POST" && ["transparency-angles", "transparency-scan", "transparency-finalize"].includes(transparency)) return "review-transparency";
   const original = linkedOriginalPath.exec(path);
   if (original) {
     if (original[1]) return method === "POST" ? "scan-original" : null;
@@ -63,12 +77,12 @@ export async function callAwim({ path, method, owner, token, body, uploadRequest
     const contentType = uploadRequest.headers["content-type"];
     const contentLength = Number(uploadRequest.headers["content-length"]);
     if (!/^multipart\/form-data;\s*boundary=/iu.test(contentType ?? "")) {
-      throw inputError("Upload a JPEG file.", 415);
+      throw inputError("Upload an image file.", 415);
     }
     if (!Number.isSafeInteger(contentLength) || contentLength < 1) {
       throw inputError("The JPEG upload must include its length.", 411);
     }
-    if (contentLength > maximumAwimImageBytes + 16 * 1024) throw inputError("Image exceeds 100 MiB.", 413);
+    if (contentLength > maximumAwimImageBytes + 1024 ** 2 + 16 * 1024) throw inputError("Image exceeds 100 MiB.", 413);
     headers["Content-Type"] = contentType;
     headers["Content-Length"] = String(contentLength);
     payload = uploadRequest;
@@ -138,6 +152,7 @@ export async function reviewAwimImage({ action, input, ledger, fileStorage, call
     if (!image.size) throw inputError("Stored image is empty.", 422);
     form.set("image", image, filename);
     form.set("file_id", String(input.fileId));
+    if (action === "transfer-transparency") form.set("transfer", "true");
     if (action === "calibrate") {
       form.set("measurements", JSON.stringify(input.measurements));
     }
@@ -149,4 +164,48 @@ export async function reviewAwimImage({ action, input, ledger, fileStorage, call
     if (input.cameraCaptureUtc) form.set("camera_capture_utc", input.cameraCaptureUtc);
     return call(form);
   });
+}
+
+async function sha256FromStream(stream) {
+  const hash = createHash("sha256");
+  for await (const chunk of stream) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+export async function transferAwimMedia({ action, fileId, ledger, fileStorage, getReceipt, attach, acknowledge, markPurged }) {
+  let receipt;
+  let sourceDigest;
+  try {
+    receipt = await getReceipt();
+  } catch (error) {
+    if (error.statusCode !== 404) throw error;
+    await reviewAwimImage({
+      action, input: { fileId }, ledger, fileStorage,
+      call: async (form) => {
+        sourceDigest = await sha256FromStream(form.get("image").stream());
+        return attach(form);
+      },
+    });
+    receipt = await getReceipt();
+  }
+  if (receipt.fileId !== fileId || !/^[0-9a-f]{64}$/u.test(receipt.sha256 ?? "")) {
+    throw inputError("AWIM could not verify the transferred file.", 409);
+  }
+  if (!receipt.canRemove) return { photo: await acknowledge(), removed: false };
+  const file = ledger.file(fileId);
+  if (!file || file.media_kind !== "image" || file.storage_provider !== "r2" || file.storage_bucket !== fileStorage.r2?.bucket
+    || Number(file.byte_size) !== receipt.byteSize) {
+    throw inputError("The Agent file could not be verified for removal.", 409);
+  }
+  sourceDigest ??= file.sha256;
+  if (!sourceDigest && await fileStorage.r2.stat(file.storage_path)) {
+    sourceDigest = await sha256FromStream(await fileStorage.r2.open(file.storage_path));
+  }
+  if (sourceDigest && sourceDigest !== receipt.sha256) {
+    throw inputError("The Agent file and the verified AWIM image have different contents.", 409);
+  }
+  await fileStorage.r2.remove(file.storage_path);
+  if (await fileStorage.r2.stat(file.storage_path)) throw inputError("The Agent copy could not be confirmed removed.", 503);
+  markPurged(file);
+  return { photo: await acknowledge(), removed: true };
 }

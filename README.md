@@ -606,13 +606,17 @@ mono 16 kHz Ogg/Opus and the server independently enforces the duration limit.
 The phone records one AWIM entry per exposure or HDR bracket. Its request ID
 and phone timestamp survive a retry. AWIM owns shoots, photo measurements,
 filename matching, and tag finalization. Agent calls AWIM directly at
-`http://127.0.0.1:5011` using `AWIM_ADMIN_TOKEN` and sends the authenticated person's ID as `X-AWIM-Owner`. The browser uploads finished PNG and JPEG
-images to Agent's private R2 file storage using the original filename. Matching
-and finalization use the exact file owned by the signed-in person. The capture
+`http://127.0.0.1:5011` using `AWIM_ADMIN_TOKEN` and sends the authenticated person's ID as `X-AWIM-Owner`. AWIM stores the clock transparency PNGs,
+original JPEGs, and saved calibration JPEGs in Time v3's private clock R2
+bucket. The capture
 review pairs one recorded capture with one image at the top. Uploading an
 image or choosing one from Files attaches it to the selected capture. The
 single image preview sits above the editable photo measurements. The image
 selection is saved independently of the batch calibration and AWIM tag.
+Finalization verifies the clock PNG and links it to the photo for its existing
+clock memberships. The temporary transfer controls move existing AWIM files
+from Agent storage and remove their Agent copies after verification when
+no other AWIM record needs the source.
 AWIM saves the transparency and any original JPEGs' embedded metadata in one
 flat `photos_awim.SourceImageMetadata` archive. The transparency is the
 image previewed and tagged. Original JPEGs are uploaded to Time v3’s private
@@ -623,9 +627,8 @@ original JPEG time in attachment order, then the transparency's capture time.
 Embedded times must resolve to UTC. Re-scanning can refresh the selected file's
 fields in the shared archive.
 
-Camera Calibration appears below AWIM Capture. The browser keeps the original
-JPG in Agent's private Files catalog and records clicks in upright image pixel
-coordinates. AWIM fits and saves the camera calibration for the authenticated
+Camera Calibration appears below AWIM Capture. The browser records clicks
+in upright image pixel coordinates. AWIM fits and saves the camera calibration for the authenticated
 person. Reopen a saved calibration to review its original JPG, measured points,
 and stored angle grid. Set the astronomical location and camera calibration
 beside the batch selector and save them together when both change.

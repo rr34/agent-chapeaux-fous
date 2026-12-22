@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
-import { awimRoute, callAwim, reviewAwimImage } from "../src/awim-capture.mjs";
+import { awimRoute, callAwim, reviewAwimImage, transferAwimMedia } from "../src/awim-capture.mjs";
 
 test("the AWIM proxy allows the capture contract and attaches the server identity and credential", async () => {
   assert.equal(awimRoute("/shoots/winter/photos/13", "PATCH"), "write");
@@ -12,6 +12,11 @@ test("the AWIM proxy allows the capture contract and attaches the server identit
   assert.equal(awimRoute("/shoots/winter/photos/13/preview-angles", "POST"), "preview-angles");
   assert.equal(awimRoute("/shoots/winter/photos/13/image", "PUT"), "select-image");
   assert.equal(awimRoute("/shoots/winter/photos/13/image", "DELETE"), "clear-image");
+  assert.equal(awimRoute("/shoots/winter/photos/13/transparency-upload", "PUT"), "upload-transparency");
+  assert.equal(awimRoute("/shoots/winter/photos/13/transparency-transfer", "POST"), "transfer-transparency");
+  assert.equal(awimRoute("/shoots/winter/photos/13/transparency-finalize", "POST"), "review-transparency");
+  assert.equal(awimRoute("/calibrations/42/image-transfer", "POST"), "transfer-calibration");
+  assert.equal(awimRoute("/calibrations/fit-upload", "POST"), "upload-calibration");
   assert.equal(awimRoute("/shoots/winter/photos/13/original-image-upload", "PUT"), "upload-original");
   assert.equal(awimRoute("/shoots/winter/photos/13/original-image", "PUT"), "select-original");
   assert.equal(awimRoute("/shoots/winter/photos/13/original-images/3", "GET"), "download-original");
@@ -40,6 +45,30 @@ test("the AWIM proxy allows the capture contract and attaches the server identit
     },
   });
   assert.deepEqual(result, { photoId: 13 });
+});
+
+test("AWIM transfer removes the Agent copy only after verifying the destination", async () => {
+  const calls = [];
+  const sha256 = "a".repeat(64);
+  const file = { file_id: 7, media_kind: "image", storage_provider: "r2", storage_bucket: "agent",
+    storage_path: "files/1/legacy.png", byte_size: 120, sha256 };
+  const options = {
+    action: "transfer-transparency", fileId: 7, ledger: { file: () => file },
+    fileStorage: { r2: {
+      bucket: "agent",
+      remove: async (key) => { assert.equal(key, file.storage_path); calls.push("delete"); },
+      stat: async () => { calls.push("verify deletion"); return null; },
+    } },
+    getReceipt: async () => { calls.push("verify destination"); return { fileId: 7, sha256, byteSize: 120, canRemove: true }; },
+    markPurged: () => calls.push("mark purged"),
+    acknowledge: async () => { calls.push("acknowledge"); return { photoId: 13 }; },
+  };
+  await assert.rejects(transferAwimMedia({ ...options, getReceipt: async () => ({ fileId: 8, sha256 }) }), { statusCode: 409 });
+  assert.deepEqual(calls, []);
+  await assert.rejects(transferAwimMedia({ ...options, getReceipt: async () => { throw new Error("R2 timeout"); } }), /R2 timeout/);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await transferAwimMedia(options), { removed: true, photo: { photoId: 13 } });
+  assert.deepEqual(calls, ["verify destination", "delete", "verify deletion", "mark purged", "acknowledge"]);
 });
 
 test("original JPEG upload streams directly to AWIM with the multipart headers and authenticated owner", async () => {

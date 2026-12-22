@@ -1,11 +1,9 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
-import { maximumAwimImageBytes } from "./awim-capture.mjs";
 
 const intentTtlMs = 24 * 60 * 60 * 1000;
 const maxRecordingSize = 32 * 1024 ** 3;
 const maxKeyboardSize = 64 * 1024 ** 2;
 const uploadTypes = {
-  "awim-photo": { extension: /\.(png|jpe?g)$/iu, mediaKind: "image", maxBytes: maximumAwimImageBytes },
   recording: { extension: /\.mp4$/iu, mimeType: "video/mp4", mediaKind: "video", maxBytes: maxRecordingSize },
   keyboard: { extension: /\.(jsonl|ndjson)$/iu, mimeType: "application/x-ndjson", mediaKind: "document", maxBytes: maxKeyboardSize },
   icon: { extension: /\.(svg|png|jpe?g|webp)$/iu, mediaKind: "image", maxBytes: 20 * 1024 ** 2 },
@@ -59,8 +57,7 @@ export class DirectFileUploads {
     const type = Object.hasOwn(uploadTypes, kind) ? uploadTypes[kind] : null;
     if (!type || typeof filename !== "string" || !type.extension.test(filename)
       || filename.length > 255 || /[\\/\u0000-\u001f\u007f]/u.test(filename)) {
-      throw inputError(kind === "awim-photo" ? "Choose a PNG or JPEG AWIM photo."
-        : "Choose an MP4 recording, a JSON Lines keyboard log, WAV, MP3, or M4A audio, or an SVG, PNG, JPEG, or WebP icon.");
+      throw inputError("Choose an MP4 recording, a JSON Lines keyboard log, WAV, MP3, or M4A audio, or an SVG, PNG, JPEG, or WebP icon.");
     }
     if (!Number.isSafeInteger(byteSize) || byteSize <= 0 || byteSize > type.maxBytes) {
       throw inputError("File size is outside the allowed upload range.", 413);

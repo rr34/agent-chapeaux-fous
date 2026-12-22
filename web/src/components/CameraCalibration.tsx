@@ -1,6 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { api } from "../api";
-import { uploadStoredSource } from "../r2-multipart";
 import { AwimGridAngle } from "./AwimGridAngle";
 
 type Pair = [number, number];
@@ -15,7 +14,8 @@ type Measurements = {
   distanceCm: number; quadrant: Quadrant; imageSize: Pair; targetPixel: Pair; points: Point[];
 };
 type CalibrationDetail = {
-  calibrationId: number; fileId: number; filename: string; measurements: Measurements; awimTag: Record<string, unknown>;
+  calibrationId: number; fileId: number | null; filename: string; measurements: Measurements; awimTag: Record<string, unknown>;
+  storedInAwim?: boolean; transferFileId?: number | null;
 };
 type Fit = { calibrationId: number | null; awimTag: Record<string, unknown>; projectedPoints: Array<Pair | null> };
 type GridPoint = { index: number; pixel: Pair; angles: Pair; pixelSizes: Pair | null; label: string };
@@ -75,6 +75,8 @@ export function CameraCalibration({ calibrations, onSaved }: { calibrations: Sav
   const [selected, setSelected] = useState("");
   const [detail, setDetail] = useState<CalibrationDetail | null>(null);
   const [failure, setFailure] = useState("");
+  const [moving, setMoving] = useState(false);
+  const [notice, setNotice] = useState("");
 
   useEffect(() => {
     if (!selected) return;
@@ -88,9 +90,10 @@ export function CameraCalibration({ calibrations, onSaved }: { calibrations: Sav
   return <section className="awim-panel awim-stack">
     <h2>Camera Calibration</h2>
     {calibrations.length > 0 && <label>Calibration
-      <select aria-label="Calibration" value={selected} onChange={(event) => {
+      <select aria-label="Calibration" value={selected} disabled={moving} onChange={(event) => {
         setDetail(null);
         setFailure("");
+        setNotice("");
         setSelected(event.target.value);
       }}>
         <option value="">Calibration editor</option>
@@ -101,15 +104,36 @@ export function CameraCalibration({ calibrations, onSaved }: { calibrations: Sav
     </label>}
     <div hidden={Boolean(selected)}><CalibrationWorkspace onSaved={onSaved} /></div>
     {selected && (detail
-      ? <CalibrationWorkspace key={detail.calibrationId} saved={detail} onSaved={onSaved} />
+      ? <>
+        {(detail.transferFileId || detail.fileId) && <button type="button" disabled={moving} onClick={async () => {
+          setMoving(true);
+          setFailure("");
+          setNotice("");
+          try {
+            const result = await api<{ photo: CalibrationDetail; removed: boolean }>(`/api/awim/calibrations/${detail.calibrationId}/image-transfer`, {
+              method: "POST", body: JSON.stringify({ fileId: detail.transferFileId ?? detail.fileId }),
+            });
+            setDetail(result.photo);
+            setNotice(result.removed ? "Calibration JPEG moved to AWIM." : "Calibration JPEG copied to AWIM. Another AWIM record still uses the Agent copy.");
+          } catch (error) {
+            setFailure(error instanceof Error ? error.message : String(error));
+          } finally {
+            setMoving(false);
+          }
+        }}>Move calibration JPEG from Agent to AWIM</button>}
+        {failure && <p role="alert" className="awim-error">{failure}</p>}
+        {notice && <p role="status">{notice}</p>}
+        <CalibrationWorkspace key={`${detail.calibrationId}:${!!detail.storedInAwim}`} saved={detail} onSaved={onSaved} />
+      </>
       : failure ? <p role="alert" className="awim-error">{failure}</p> : <p role="status">Opening saved calibration…</p>)}
   </section>;
 }
 
 function CalibrationWorkspace({ onSaved, saved }: { onSaved: () => void; saved?: CalibrationDetail }) {
   const [file, setFile] = useState<File | null>(null);
-  const [fileId, setFileId] = useState<number | null>(null);
-  const [url, setUrl] = useState(saved ? "/api/files/" + saved.fileId + "/preview" : "");
+  const [url, setUrl] = useState(saved
+    ? saved.storedInAwim ? `/api/awim/calibrations/${saved.calibrationId}/image` : `/api/files/${saved.fileId}/preview`
+    : "");
   const [imageSize, setImageSize] = useState<Pair | null>(null);
   const [cameraName, setCameraName] = useState("");
   const [lensName, setLensName] = useState("");
@@ -188,7 +212,6 @@ function CalibrationWorkspace({ onSaved, saved }: { onSaved: () => void; saved?:
     }
     clearFit();
     setFile(next);
-    setFileId(null);
     setImageSize(null);
     setTarget(null);
     setPoints([]);
@@ -252,20 +275,13 @@ function CalibrationWorkspace({ onSaved, saved }: { onSaved: () => void; saved?:
     setBusy(save ? "Saving calibration…" : "Generating calibration…");
     const signal = abort.current.signal;
     try {
-      let stored = fileId;
-      if (!stored) {
-        const result = await uploadStoredSource(file, "awim-photo", {
-          signal,
-          onProgress: (sent, total) => setBusy("Uploading calibration JPG… " + Math.round(sent / total * 100) + "%"),
-        });
-        stored = result.fileId;
-        setFileId(stored);
-        setBusy("Generating calibration…");
-      }
       if (save) saveRequestId.current ??= crypto.randomUUID();
       const path = save ? saveRequestId.current : "fit";
-      const result = await api<Fit>("/api/awim/calibrations/" + path, {
-        method: save ? "PUT" : "POST", signal, body: JSON.stringify({ fileId: stored, measurements }),
+      const body = new FormData();
+      body.set("image", file);
+      body.set("measurements", JSON.stringify(measurements));
+      const result = await api<Fit>("/api/awim/calibrations/" + path + "-upload", {
+        method: save ? "PUT" : "POST", signal, body,
       });
       setFit(result);
       if (save) onSaved();
