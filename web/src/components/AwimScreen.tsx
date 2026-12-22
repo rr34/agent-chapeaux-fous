@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api } from "../api";
 import { copyText } from "../clipboard";
 import { uploadStoredSource } from "../r2-multipart";
@@ -104,8 +104,9 @@ function PhotoEditor({ photo, busy, save, onDirty }: {
   </form>;
 }
 
-function ShootReview({ shoot: initial, centers, openClock, calibrations }: {
-  shoot: Shoot; centers: Center[]; openClock?: (selection: ClockPhotoSelection) => void; calibrations: SavedCalibration[];
+function ShootReview({ shoot: initial, batchPicker, centers, openClock, calibrations }: {
+  shoot: Shoot; batchPicker: ReactNode; centers: Center[];
+  openClock?: (selection: ClockPhotoSelection) => void; calibrations: SavedCalibration[];
 }) {
   const [shoot, setShoot] = useState(initial);
   const [photoId, setPhotoId] = useState<number | null>(initial.photos[0]?.photoId ?? null);
@@ -129,6 +130,7 @@ function ShootReview({ shoot: initial, centers, openClock, calibrations }: {
   const sharedLocations = new Set(shoot.photos.map((item) => item.locationId));
   const uniformCenter = sharedLocations.size > 1 ? "mixed" : String(shoot.photos[0]?.locationId ?? "");
   const [location, setLocation] = useState(uniformCenter);
+  const locationChanged = shoot.photos.length > 0 && location !== "mixed" && location !== uniformCenter;
   const path = `/shoots/${shoot.slug}`;
   const calibrationChanged = calibrationId !== String(shoot.calibrationId ?? "");
   const calibrationReady = shoot.calibrationId != null && !calibrationChanged;
@@ -216,7 +218,41 @@ function ShootReview({ shoot: initial, centers, openClock, calibrations }: {
   });
 
   return <section className="awim-panel awim-stack" aria-busy={working}>
-    <h2>{shoot.name}</h2>
+    <form onSubmit={(event) => {
+      event.preventDefault();
+      if (!locationChanged && !calibrationChanged) return;
+      void run(async () => {
+        const updated = await service<Shoot>(path, "PATCH", {
+          ...(locationChanged ? { locationId: location ? Number(location) : null } : {}),
+          ...(calibrationChanged ? { calibrationId: calibrationId ? Number(calibrationId) : null } : {}),
+        });
+        setShoot(updated);
+        setCalibrationId(String(updated.calibrationId ?? ""));
+        setNotice("Batch settings saved.");
+      });
+    }}>
+      <fieldset className="awim-batch-row" aria-label="Batch settings" disabled={working}>
+        {batchPicker}
+        <label>Astronomical location<select value={location} disabled={!shoot.photos.length} onChange={(event) => setLocation(event.target.value)}>
+          {sharedLocations.size > 1 && <option value="mixed" disabled>Mixed locations</option>}
+          <option value="">No town center selected</option>
+          {centers.map((center) => <option key={center.locationId} value={center.locationId}>
+            {center.name || `${center.latitude}, ${center.longitude}`}
+          </option>)}
+        </select></label>
+        <label>Batch camera calibration
+          <select value={calibrationId} disabled={!calibrations.length} onChange={(event) => setCalibrationId(event.target.value)}>
+            <option value="">Choose a saved calibration</option>
+            {calibrations.map((calibration) => <option key={calibration.calibrationId} value={calibration.calibrationId}>
+              {calibration.cameraName} · {calibration.lensName} · {calibration.focalLengthMm} mm · {calibration.imageWidth} × {calibration.imageHeight} · #{calibration.calibrationId}
+            </option>)}
+          </select>
+        </label>
+        <div className="awim-batch-save">
+          <button disabled={!locationChanged && !calibrationChanged}>Save batch settings</button>
+        </div>
+      </fieldset>
+    </form>
     <div className="awim-capture-pair">
       <div className="awim-capture-side">
         <label>Recorded capture<select value={photoId ?? ""} disabled={working || !shoot.photos.length} onChange={(event) => {
@@ -291,40 +327,8 @@ function ShootReview({ shoot: initial, centers, openClock, calibrations }: {
       })}>Open in Astronomical Clock</button>}
       {photo.calibrationId != null && <p>Camera calibration #{photo.calibrationId}</p>}
     </>}
-    <details>
-      <summary>Batch location</summary>
-      <form className="awim-actions" onSubmit={(event) => { event.preventDefault(); void run(async () => {
-        setShoot(await service<Shoot>(path, "PATCH", { locationId: location ? Number(location) : null }));
-        setNotice("Batch location saved.");
-      }); }}>
-        <label>Astronomical location<select value={location} disabled={working || !shoot.photos.length} onChange={(event) => setLocation(event.target.value)}>
-          {sharedLocations.size > 1 && <option value="mixed" disabled>Mixed locations</option>}
-          <option value="">No town center selected</option>
-          {centers.map((center) => <option key={center.locationId} value={center.locationId}>
-            {center.name || `${center.latitude}, ${center.longitude}`}
-          </option>)}
-        </select></label>
-        <button disabled={working || !shoot.photos.length || location === uniformCenter}>Apply to batch</button>
-      </form>
-    </details>
     <div className="awim-stack awim-finalize">
       <h3>AWIM tag</h3>
-      <form className="awim-actions" onSubmit={(event) => { event.preventDefault(); void run(async () => {
-        const updated = await service<Shoot>(path, "PATCH", { calibrationId: calibrationId ? Number(calibrationId) : null });
-        setShoot(updated);
-        setCalibrationId(String(updated.calibrationId ?? ""));
-        setNotice(updated.calibrationId ? "Batch camera calibration saved." : "Batch camera calibration cleared.");
-      }); }}>
-        <label>Batch camera calibration
-          <select value={calibrationId} disabled={working || !calibrations.length} onChange={(event) => setCalibrationId(event.target.value)}>
-            <option value="">Choose a saved calibration</option>
-            {calibrations.map((calibration) => <option key={calibration.calibrationId} value={calibration.calibrationId}>
-              {calibration.cameraName} · {calibration.lensName} · {calibration.focalLengthMm} mm · {calibration.imageWidth} × {calibration.imageHeight} · #{calibration.calibrationId}
-            </option>)}
-          </select>
-        </label>
-        <button disabled={working || !calibrationChanged}>Save batch calibration</button>
-      </form>
       {photo && !photo.basename && <>
         <label>Reviewed camera capture time (optional)
           <input disabled={working} value={reviewedTime} onChange={(event) => setReviewedTime(event.target.value)} placeholder="2026-12-18T21:04:12Z" />
@@ -379,18 +383,23 @@ function AwimCapture({ openClock }: { openClock?: (selection: ClockPhotoSelectio
       .catch((failure) => { if (active) setError(errorText(failure)); });
     return () => { active = false; };
   }, [selected, reload]);
+  const batchPicker = <div className="awim-batch-picker">
+    <label>Batch<select value={selected} disabled={loading || !shoots.length} onChange={(event) => {
+      setError("");
+      setSelected(event.target.value);
+    }}>
+      <option value="">{loading ? "Loading batches…" : "Select a batch"}</option>
+      {shoots.map((item) => <option value={item.slug} key={item.slug}>{item.name}</option>)}
+    </select></label>
+    <button type="button" onClick={() => setReload((value) => value + 1)} disabled={loading}>Refresh batches</button>
+  </div>;
+  const activeShoot = shoot?.slug === selected ? shoot : null;
   return <div className="awim-stack">
-    <div className="awim-actions">
-      <label>Shoot<select value={selected} disabled={loading || !shoots.length} onChange={(event) => { setError(""); setSelected(event.target.value); }}>
-        <option value="">{loading ? "Loading shoots…" : "Select a shoot"}</option>
-        {shoots.map((item) => <option value={item.slug} key={item.slug}>{item.name}</option>)}
-      </select></label>
-      <button onClick={() => setReload((value) => value + 1)} disabled={loading}>Refresh shoots</button>
-    </div>
+    {activeShoot ? <ShootReview key={activeShoot.slug} shoot={activeShoot} batchPicker={batchPicker}
+      centers={centers} openClock={openClock} calibrations={calibrations} /> : batchPicker}
     {error && <p role="alert" className="awim-error">{error}</p>}
-    {!loading && !error && !shoots.length && <p>Start a shoot in AWIM on the phone.</p>}
-    {selected && !shoot && !error && <p role="status">Opening shoot…</p>}
-    {shoot && shoot.slug === selected && <ShootReview key={shoot.slug} shoot={shoot} centers={centers} openClock={openClock} calibrations={calibrations} />}
+    {!loading && !error && !shoots.length && <p>Start a batch in AWIM on the phone.</p>}
+    {selected && !activeShoot && !error && <p role="status">Opening batch…</p>}
     <CameraCalibration calibrations={calibrations} onSaved={() => { void refreshCalibrations(); }} />
     {calibrationListError && <p role="status">Saved calibrations are unavailable. {calibrationListError}</p>}
   </div>;

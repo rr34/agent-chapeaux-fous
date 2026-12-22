@@ -618,7 +618,8 @@ Camera Calibration appears below AWIM Capture. The browser keeps the original
 JPG in Agent's private Files catalog and records clicks in upright image pixel
 coordinates. AWIM fits and saves the camera calibration for the authenticated
 person. Reopen a saved calibration to review its original JPG, measured points,
-and stored angle grid. Select a saved calibration in the batch settings.
+and stored angle grid. Set the astronomical location and camera calibration
+beside the batch selector and save them together when both change.
 AWIM uses it to finalize each photo and saves the calibration ID with the
 generated tag. Capture review shows azimuth and artifae on the photo after
 the image, measurements, and batch calibration are saved. Camera Calibration

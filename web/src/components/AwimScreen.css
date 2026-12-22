@@ -5,11 +5,29 @@
 .awim-panel { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); padding: clamp(14px, 2vw, 24px); align-content: start; }
 .awim-panel h2, .awim-panel p { margin: 0; }
 .awim-actions { display: flex; align-items: end; flex-wrap: wrap; gap: 10px; }
+.awim-batch-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.4fr);
+  align-items: start;
+  gap: 10px 16px;
+  min-width: 0;
+  padding: 0 0 14px;
+  margin: 0;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+}
+.awim-batch-picker { display: grid; gap: 8px; min-width: 0; }
+.awim-batch-picker button { justify-self: start; }
+.awim-batch-save { grid-column: 2 / -1; justify-self: end; }
 .awim-capture-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 16px; }
 .awim-capture-side, .awim-capture-file-controls { display: grid; align-content: start; gap: 8px; min-width: 0; }
 .awim-capture-file-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .awim-capture-side p { overflow-wrap: anywhere; }
 @media (max-width: 800px) { .awim-capture-pair { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 700px) {
+  .awim-batch-row { grid-template-columns: minmax(0, 1fr); }
+  .awim-batch-save { grid-column: auto; justify-self: start; }
+}
 @media (max-width: 480px) { .awim-capture-file-controls { grid-template-columns: minmax(0, 1fr); } }
 .awim-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .awim-screen label { display: grid; gap: 5px; font-size: .9rem; font-weight: 650; min-width: 0; }
