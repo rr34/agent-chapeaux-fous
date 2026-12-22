@@ -50,8 +50,10 @@ test("AWIM review matches the owned stored filename and finalizes with the origi
   const dependencies = { ledger, fileStorage };
   await assert.rejects(reviewAwimImage({ ...dependencies, action: "match", input: { fileId: 9 } }), { statusCode: 404 });
   await assert.rejects(reviewAwimImage({ ...dependencies, action: "select-image", input: { fileId: 9 } }), { statusCode: 404 });
-  await reviewAwimImage({ ...dependencies, action: "select-image", input: { fileId: 7, filename: "ignored.jpg" }, call: (body) => {
-    assert.deepEqual(body, { fileId: 7, filename: "_NL16381-HDR.JPG" });
+  await reviewAwimImage({ ...dependencies, action: "select-image", input: { fileId: 7, filename: "ignored.jpg" }, call: async (body) => {
+    assert.equal(body.get("file_id"), "7");
+    assert.equal(body.get("image").name, "_NL16381-HDR.JPG");
+    assert.deepEqual(Buffer.from(await body.get("image").arrayBuffer()), bytes);
   } });
   await reviewAwimImage({ ...dependencies, action: "match", input: { fileId: 7, filename: "ignored.jpg" }, call: (body) => {
     assert.deepEqual(body, { filename: "_NL16381-HDR.JPG" });

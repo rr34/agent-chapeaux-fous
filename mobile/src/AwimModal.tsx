@@ -42,6 +42,7 @@ const message = (error: unknown) => error instanceof Error ? error.message : Str
 const valueOf = (value: unknown) => value === null || value === undefined ? '' : String(value);
 const numeric = (value: string) => value.trim() === '' ? null : Number(value);
 const bracketKey = (key: string, slug: string) => `${key}.bracket.${slug}`;
+const artifaeSignKey = 'time-v3.awim.reverse-artifae';
 
 function shootValues(draft: ShootDraft): ShootSettings {
   const name = draft.name.trim();
@@ -186,10 +187,17 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
       const Crypto = await import('expo-crypto');
       const digest = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, `${settings.baseUrl}:${settings.deviceCredential}`);
       const storageKey = `time-v3.awim.pending.${digest}`;
-      const encoded = await SecureStore.getItemAsync(storageKey);
+      const [encoded, savedArtifaeSign] = await Promise.all([
+        SecureStore.getItemAsync(storageKey),
+        SecureStore.getItemAsync(artifaeSignKey).catch((error) => {
+          if (active) setNotice(`Could not load the Artifae sign setting. ${message(error)}`);
+          return null;
+        }),
+      ]);
       if (!active) return;
       setKey(storageKey);
       if (encoded) setPending(JSON.parse(encoded) as Pending);
+      setReverseArtifae(savedArtifaeSign === 'true');
       const list = await api<ShootListItem[]>('/shoots');
       if (active) setShoots(list);
       void api<Array<{ locationId: number }>>('/locations').then((locations) => {
@@ -209,6 +217,12 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
     try { await action(); } catch (error) { setNotice(message(error)); }
     finally { working.current = false; setSavingFilename(''); setBusy(false); }
   };
+
+  const toggleArtifaeSign = () => void run(async () => {
+    const next = !reverseArtifae;
+    await SecureStore.setItemAsync(artifaeSignKey, String(next));
+    setReverseArtifae(next);
+  });
 
   const saveShoot = () => void run(async () => {
     if (!setup) return;
@@ -412,10 +426,10 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
           </View>
           <Field label="Site name" value={site} onChange={setSite} maxLength={100} />
           <Field label="Point name" value={point} onChange={setPoint} maxLength={100} />
-          <Field label="Reference object name" value={referenceName} onChange={setReferenceName} maxLength={100} />
-          <AwimMeasurements reference={reference} setReference={setReference} azimuth={azimuth}
+          <AwimMeasurements referenceName={referenceName} setReferenceName={setReferenceName}
+            reference={reference} setReference={setReference} azimuth={azimuth}
             setAzimuth={setAzimuth} artifae={artifae} setArtifae={setArtifae} reverseArtifae={reverseArtifae}
-            toggleArtifaeSign={() => setReverseArtifae((value) => !value)} />
+            artifaeSignDisabled={busy} toggleArtifaeSign={toggleArtifaeSign} />
           <Pressable accessibilityRole="checkbox" accessibilityLabel="Save phone GPS with each photo"
             accessibilityState={{ checked: autoGps }} style={styles.checkboxRow} onPress={() => setAutoGps((value) => !value)}>
             <View style={[styles.checkbox, autoGps && styles.checkedBox]}>

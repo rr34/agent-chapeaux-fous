@@ -41,6 +41,8 @@ test("the clock adapter relays supported reads to loopback and preserves paginat
   assert.equal(clockAdminRoute("/locations", "GET"), "read");
   assert.equal(clockAdminRoute("/locations", "POST"), "write");
   assert.equal(clockAdminRoute("/groups", "POST"), "write");
+  assert.equal(clockAdminRoute("/groups/3/photos", "POST"), "write");
+  assert.equal(clockAdminRoute("/groups/0/photos", "POST"), null);
   assert.equal(clockAdminRoute("/photos/13", "PATCH"), "write");
   assert.equal(clockAdminRoute("/groups/3/photos/13", "PUT"), null);
   assert.equal(clockAdminRoute("/groups/3/photos/13", "DELETE"), null);
@@ -70,6 +72,20 @@ test("clock edits forward exact membership and location changes as JSON over loo
       assert.equal(request.headers.Authorization, `Bearer ${token}`);
       assert.equal(request.redirect, "error");
       assert.deepEqual(JSON.parse(request.body), input);
+      return Response.json(body);
+    },
+  });
+  assert.deepEqual(result, { status: 200, body, retryAfter: null });
+});
+
+test("clock batch additions forward the selected photo IDs and one group target", async () => {
+  const body = { group: { groupId: 3, type: "clock" }, photoIds: [5, 13], addedCount: 1 };
+  const result = await callClockAdmin({
+    path: "/groups/3/photos", method: "POST", token, input: { photoIds: [5, 13] },
+    fetchImpl: async (url, request) => {
+      assert.equal(url.href, "http://127.0.0.1:5001/v1/clock-admin/groups/3/photos");
+      assert.equal(request.method, "POST");
+      assert.deepEqual(JSON.parse(request.body), { photoIds: [5, 13] });
       return Response.json(body);
     },
   });

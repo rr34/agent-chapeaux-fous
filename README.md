@@ -613,6 +613,10 @@ review pairs one recorded capture with one image at the top. Uploading an
 image or choosing one from Files attaches it to the selected capture. The
 single image preview sits above the editable photo measurements. The image
 selection is saved independently of the batch calibration and AWIM tag.
+AWIM reads the attached image's embedded metadata and archives it in Time v3's
+`photos_awim.SourceImageMetadata`. Tag finalization uses an original capture
+timestamp from the file when it can resolve it to UTC, or a reviewed time when
+the export lacks a usable value.
 
 Camera Calibration appears below AWIM Capture. The browser keeps the original
 JPG in Agent's private Files catalog and records clicks in upright image pixel
@@ -630,6 +634,7 @@ same calculations.
 Time v3 owns the clock photo catalog. The Astronomical Clock view groups
 all photos by location and lists their clocks, tags, and glockenspiels.
 Open a photo to change those memberships or assign it to a town square.
+Select photos across locations to add them to a clock or tag in one update.
 Create town squares, clocks, and tags from the catalog. Membership edits
 update the relationships used by the existing Time v3 clock queries.
 Photo location edits also recompute the distance from the town center.

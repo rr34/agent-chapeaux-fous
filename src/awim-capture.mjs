@@ -85,7 +85,6 @@ export async function reviewAwimImage({ action, input, ledger, fileStorage, call
   }
   if (Number(file.byte_size) > maximumAwimImageBytes) throw inputError("Image exceeds 100 MiB.", 413);
   if (action === "match") return call({ filename });
-  if (action === "select-image") return call({ fileId: input.fileId, filename });
   if (action === "calibrate" && (!/\.jpe?g$/iu.test(filename) || !input.measurements || typeof input.measurements !== "object")) {
     throw inputError("Choose a JPG and mark the calibration grid.", 422);
   }

@@ -1022,7 +1022,8 @@ const server = http.createServer(async (request, response) => {
       }
       if (request.timev3Auth && request.method !== "GET") requireRequestOrigin(request, config.publicUrl);
       const call = (body) => callAwim({
-        path: awimPath, method: request.method, owner: authenticatedPerson.personId, token: access.token, body,
+        path: action === "select-image" ? `${awimPath}-file` : awimPath,
+        method: request.method, owner: authenticatedPerson.personId, token: access.token, body,
       });
       const input = request.method === "GET" || action === "clear-image"
         ? undefined : await readJson(request, action === "calibrate" ? 1024 * 1024 : undefined);

@@ -48,6 +48,8 @@
 .awim-clock-table { border-collapse: collapse; width: 100%; min-width: 570px; text-align: left; }
 .awim-clock-table th, .awim-clock-table td { padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
 .awim-clock-table td { min-width: 90px; }
+.awim-clock-table .awim-clock-selection { width: 1%; min-width: 0; text-align: center; }
+.awim-clock-selection input { width: 16px; height: 16px; margin: 4px 0; }
 .awim-clock-table small { font-weight: 400; color: var(--muted); }
 .awim-clock-location { background: var(--surface); }
 .awim-clock-photo-date { display: block; }

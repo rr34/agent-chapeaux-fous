@@ -1,10 +1,11 @@
 const baseUrl = "http://127.0.0.1:5001/v1/clock-admin";
 const photoPath = /^\/photos\/[1-9][0-9]*$/u;
+const groupPhotosPath = /^\/groups\/[1-9][0-9]*\/photos$/u;
 const collections = ["/groups", "/locations", "/photos"];
 
 export function clockAdminRoute(path, method) {
   if (method === "GET" && (collections.includes(path) || photoPath.test(path))) return "read";
-  if (method === "POST" && (path === "/groups" || path === "/locations")) return "write";
+  if (method === "POST" && (path === "/groups" || path === "/locations" || groupPhotosPath.test(path))) return "write";
   if (method === "PATCH" && photoPath.test(path)) return "write";
   return null;
 }
