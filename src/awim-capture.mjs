@@ -6,7 +6,8 @@ const calibrationDetailPath = /^\/calibrations\/[1-9][0-9]*$/u;
 const calibrationSavePath = /^\/calibrations\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const shootPath = /^\/shoots(?:\/[a-z0-9][a-z0-9-]{0,99})?$/u;
 const photoPath = /^\/shoots\/[a-z0-9][a-z0-9-]{0,99}\/photos(?:\/[1-9][0-9]*)?$/u;
-const reviewPath = /^\/shoots\/[a-z0-9][a-z0-9-]{0,99}\/(match|photos\/[1-9][0-9]*\/finalize)$/u;
+const reviewPath = /^\/shoots\/[a-z0-9][a-z0-9-]{0,99}\/(match|photos\/[1-9][0-9]*\/(?:finalize|preview-angles))$/u;
+const selectImagePath = /^\/shoots\/[a-z0-9][a-z0-9-]{0,99}\/photos\/[1-9][0-9]*\/image$/u;
 
 function inputError(message, statusCode) {
   return Object.assign(new Error(message), { statusCode });
@@ -35,7 +36,9 @@ export function awimRoute(path, method) {
   if (method === "PATCH" && (shootPath.test(path) && path !== "/shoots"
     || photoPath.test(path) && !path.endsWith("/photos"))) return "write";
   if (method === "POST" && photoPath.test(path) && path.endsWith("/photos")) return "write";
-  if (method === "POST" && reviewPath.test(path)) return path.endsWith("/match") ? "match" : "finalize";
+  if (method === "POST" && reviewPath.test(path)) return path.slice(path.lastIndexOf("/") + 1);
+  if (method === "PUT" && selectImagePath.test(path)) return "select-image";
+  if (method === "DELETE" && selectImagePath.test(path)) return "clear-image";
   return null;
 }
 
@@ -52,7 +55,7 @@ export async function callAwim({ path, method, owner, token, body, fetchImpl = f
   try {
     response = await fetchImpl(`http://127.0.0.1:5011/v1${path}`, {
       method, headers, body: payload, redirect: "error",
-      signal: AbortSignal.timeout((path.endsWith("/finalize") || (method !== "GET" && path.startsWith("/calibrations/"))) ? 180_000 : 15_000),
+      signal: AbortSignal.timeout(payload instanceof FormData ? 180_000 : 15_000),
     });
     result = await response.json();
   } catch {
@@ -82,6 +85,7 @@ export async function reviewAwimImage({ action, input, ledger, fileStorage, call
   }
   if (Number(file.byte_size) > maximumAwimImageBytes) throw inputError("Image exceeds 100 MiB.", 413);
   if (action === "match") return call({ filename });
+  if (action === "select-image") return call({ fileId: input.fileId, filename });
   if (action === "calibrate" && (!/\.jpe?g$/iu.test(filename) || !input.measurements || typeof input.measurements !== "object")) {
     throw inputError("Choose a JPG and mark the calibration grid.", 422);
   }
@@ -100,8 +104,8 @@ export async function reviewAwimImage({ action, input, ledger, fileStorage, call
     if (image.size > maximumAwimImageBytes) throw inputError("Image exceeds 100 MiB.", 413);
     if (!image.size) throw inputError("Stored image is empty.", 422);
     form.set("image", image, filename);
+    form.set("file_id", String(input.fileId));
     if (action === "calibrate") {
-      form.set("file_id", String(input.fileId));
       form.set("measurements", JSON.stringify(input.measurements));
     }
     if (input.calibrationId) form.set("calibration_id", String(input.calibrationId));

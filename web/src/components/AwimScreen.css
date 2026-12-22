@@ -123,24 +123,6 @@
 
 .awim-calibration-mark.is-fit { background: transparent; border: 2px solid #ff9b42; width: 12px; height: 12px; }
 
-.awim-screen .awim-calibration-grid-point {
-  position: absolute;
-  z-index: 2;
-  width: 14px;
-  height: 14px;
-  min-height: 0;
-  padding: 0;
-  border: 2px solid #dfc8ff;
-  border-radius: 3px;
-  background: #281d3fcc;
-  transform: translate(-50%, -50%);
-  cursor: pointer;
-}
-.awim-screen .awim-calibration-grid-point[aria-pressed="true"] {
-  background: #dfc8ff;
-  border-color: #281d3f;
-  box-shadow: 0 0 0 1px #dfc8ff;
-}
 .awim-calibration-stats {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
@@ -151,3 +133,98 @@
 }
 .awim-calibration-stats dt { font-weight: 600; }
 .awim-calibration-stats dd { margin: 0; }
+
+.awim-photo-angle-frame {
+  position: relative;
+  justify-self: center;
+  max-width: 100%;
+}
+.awim-photo-angle-frame img {
+  display: block;
+  max-width: 100%;
+  max-height: min(65vh, 560px);
+  width: auto;
+  height: auto;
+  image-orientation: none;
+}
+.awim-photo-angle-overlay { position: absolute; inset: 0; pointer-events: none; }
+.awim-photo-angle-overlay.has-grid {
+  background-image: linear-gradient(to right, #fff8 1px, transparent 1px),
+    linear-gradient(to bottom, #fff8 1px, transparent 1px);
+  background-size: calc(100% / 6) calc(100% / 6);
+  box-shadow: inset 0 0 0 1px #fff8;
+}
+.awim-photo-crosshair {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 28px;
+  height: 28px;
+  transform: translate(-50%, -50%);
+  filter: drop-shadow(0 0 2px #0a1521);
+}
+.awim-photo-crosshair::before, .awim-photo-crosshair::after {
+  position: absolute;
+  content: "";
+  inset: 0;
+  margin: auto;
+  background: #fff;
+}
+.awim-photo-crosshair::before { width: 2px; height: 100%; }
+.awim-photo-crosshair::after { width: 100%; height: 2px; }
+.awim-photo-angle-label {
+  position: absolute;
+  top: calc(50% - 18px);
+  left: 50%;
+  transform: translate(-50%, -100%);
+  width: max-content;
+  max-width: 95%;
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: #101923e8;
+  color: white;
+  font-size: .8rem;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+/* Keep adjacent pairs readable when the image is narrower than the grid labels. */
+.awim-photo-angle-viewport { min-width: 0; }
+.awim-photo-angle-viewport.has-grid {
+  max-height: 70vh;
+  overflow: auto;
+}
+.awim-photo-angle-viewport.has-grid .awim-photo-angle-frame {
+  width: 100%;
+  min-width: 540px;
+}
+.awim-photo-angle-viewport.has-grid img {
+  width: 100%;
+  max-height: none;
+}
+.awim-photo-angle-viewport:not(.has-grid) .awim-photo-angle-frame {
+  width: fit-content;
+  margin-inline: auto;
+}
+.awim-calibration-stage.has-angle-labels { min-width: 540px; }
+.awim-grid-angle {
+  position: absolute;
+  z-index: 3;
+  transform: translate(var(--label-x, -50%), var(--label-y, 4px));
+  display: grid;
+  gap: 1px;
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: #101923e8;
+  color: #fff;
+  font-size: .68rem;
+  font-weight: 600;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.awim-grid-angle[data-align="left"] { --label-x: 2px; }
+.awim-grid-angle[data-align="right"] { --label-x: calc(-100% - 2px); }
+.awim-grid-angle[data-side="above"] { --label-y: calc(-100% - 4px); }
+.awim-grid-scales { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.awim-grid-scales th, .awim-grid-scales td { padding: 3px 8px; text-align: left; }

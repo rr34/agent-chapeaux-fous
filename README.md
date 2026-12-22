@@ -608,8 +608,10 @@ and phone timestamp survive a retry. AWIM owns shoots, photo measurements,
 filename matching, and tag finalization. Agent calls AWIM directly at
 `http://127.0.0.1:5011` using `AWIM_ADMIN_TOKEN` and sends the authenticated person's ID as `X-AWIM-Owner`. The browser uploads finished PNG and JPEG
 images to Agent's private R2 file storage using the original filename. Matching
-and finalization use the exact file owned by the signed-in person. The web
-reviewer confirms ambiguous matches before finalization.
+and finalization use the exact file owned by the signed-in person. The capture
+review shows the image picker and measurements together. Filename matching
+suggests a capture. Confirming an image saves its file ID on the chosen capture
+independently of the batch calibration and AWIM tag.
 
 Camera Calibration appears below AWIM Capture. The browser keeps the original
 JPG in Agent's private Files catalog and records clicks in upright image pixel
@@ -617,7 +619,11 @@ coordinates. AWIM fits and saves the camera calibration for the authenticated
 person. Reopen a saved calibration to review its original JPG, measured points,
 and stored angle grid. Select a saved calibration in the batch settings.
 AWIM uses it to finalize each photo and saves the calibration ID with the
-generated tag.
+generated tag. Capture review shows azimuth and artifae on the photo after
+the image, measurements, and batch calibration are saved. Camera Calibration
+shows the fitted X and Y angles on its image. Each view displays the grid
+labels directly and lets the user hide the grid. The preview and tag use the
+same calculations.
 
 Time v3 owns the clock catalog and public publication. The Astronomical Clock
 view browses destinations and photos, including legacy and unpublished photos,

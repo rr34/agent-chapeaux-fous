@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { api } from "../api";
 import { uploadStoredSource } from "../r2-multipart";
+import { AwimGridAngle } from "./AwimGridAngle";
 
 type Pair = [number, number];
 const arrowNudge = new Map<string, Pair>([
@@ -132,8 +133,7 @@ function CalibrationWorkspace({ onSaved, saved }: { onSaved: () => void; saved?:
     calibrationId: saved.calibrationId, awimTag: saved.awimTag, projectedPoints: [],
   } : null);
   const [showFit, setShowFit] = useState(true);
-  const [showGrid, setShowGrid] = useState(Boolean(saved));
-  const [gridIndex, setGridIndex] = useState<number | null>(null);
+  const [showGrid, setShowGrid] = useState(true);
   const [busy, setBusy] = useState("");
   const [failure, setFailure] = useState("");
   const saveRequestId = useRef<string | null>(null);
@@ -291,8 +291,7 @@ function CalibrationWorkspace({ onSaved, saved }: { onSaved: () => void; saved?:
 
   const loupePoint = aim ?? cursor;
   const angleGrid = useMemo(() => readAngleGrid(fit?.awimTag), [fit?.awimTag]);
-  const selectedGridPoint = angleGrid.find(({ index }) => index === gridIndex)
-    ?? angleGrid.find(({ label }) => label === "Center") ?? angleGrid[0];
+  const gridVisible = showGrid && angleGrid.length > 0;
   const coverageDenominator = fit?.awimTag["awim Image Field of View Fraction"];
   const coverage = typeof coverageDenominator === "number" && Number.isFinite(coverageDenominator)
     && coverageDenominator > 0 ? coverageDenominator : null;
@@ -394,27 +393,10 @@ function CalibrationWorkspace({ onSaved, saved }: { onSaved: () => void; saved?:
           <input type="checkbox" checked={showGrid} onChange={(event) => setShowGrid(event.target.checked)} />
           Show AWIM angle grid
         </label>}
-        <div className="awim-actions">
-          {showGrid && selectedGridPoint && <label>Grid point
-            <select aria-label="Grid point" value={selectedGridPoint.index} onChange={(event) => setGridIndex(Number(event.target.value))}>
-              {angleGrid.map(({ index, label }) => <option key={index} value={index}>{label}</option>)}
-            </select>
-          </label>}
-          <dl className="awim-calibration-stats" aria-live="polite">
-            {showGrid && selectedGridPoint && <>
-              <dt>Grid angles</dt>
-              <dd>X {selectedGridPoint.angles[0].toFixed(2)}°, Y {selectedGridPoint.angles[1].toFixed(2)}°</dd>
-              {selectedGridPoint.pixelSizes && <>
-                <dt>Grid pixel sizes</dt>
-                <dd>X {selectedGridPoint.pixelSizes[0].toFixed(1)} px/°, Y {selectedGridPoint.pixelSizes[1].toFixed(1)} px/°</dd>
-              </>}
-            </>}
-            {coverage !== null && <>
-              <dt>Image field of view</dt>
-              <dd>{(100 / coverage).toFixed(2)}% of the full sphere (1 / {coverage})</dd>
-            </>}
-          </dl>
-        </div>
+        {coverage !== null && <dl className="awim-calibration-stats">
+          <dt>Image field of view</dt>
+          <dd>{(100 / coverage).toFixed(2)}% of the full sphere (1 / {coverage})</dd>
+        </dl>}
       </div>}
       {url && <div className="awim-calibration-photo">
         <div ref={viewport} className={"awim-calibration-viewport" + (pan ? " is-panning" : "") + (saved ? " is-reviewing" : "")}
@@ -451,7 +433,7 @@ function CalibrationWorkspace({ onSaved, saved }: { onSaved: () => void; saved?:
           }}
           onPointerCancel={() => { drag.current = null; }}
           onPointerLeave={() => setCursor(null)}>
-          <div className="awim-calibration-stage" style={{ width: zoom * 100 + "%", aspectRatio: visibleWidth / visibleHeight }}>
+          <div className={gridVisible ? "awim-calibration-stage has-angle-labels" : "awim-calibration-stage"} style={{ width: zoom * 100 + "%", aspectRatio: visibleWidth / visibleHeight }}>
             <img ref={imageRef} src={url} alt="Calibration grid" draggable={false}
               onLoad={(event) => {
                 const dimensions: Pair = [event.currentTarget.naturalWidth, event.currentTarget.naturalHeight];
@@ -477,12 +459,12 @@ function CalibrationWorkspace({ onSaved, saved }: { onSaved: () => void; saved?:
             </span>)}
             {showFit && fit?.projectedPoints.map((pixel, index) => pixel && <span key={index}
               className="awim-calibration-mark is-fit" style={markPosition(pixel)} />)}
-            {imageSize && showGrid && angleGrid.map(({ index, pixel, label }) => (
-              pixel[0] + 0.5 >= left && pixel[0] + 0.5 <= right && pixel[1] + 0.5 >= top && pixel[1] + 0.5 <= bottom
-                && <button key={index} type="button" className="awim-calibration-grid-point" tabIndex={-1}
-                  style={markPosition(pixel)} aria-label={`Angle grid point: ${label}`}
-                  aria-pressed={selectedGridPoint?.index === index} onClick={() => setGridIndex(index)} />
-            ))}
+            {imageSize && gridVisible && angleGrid.map(({ index, pixel, angles, label }) => {
+              const x = (pixel[0] + 0.5 - left) / visibleWidth;
+              const y = (pixel[1] + 0.5 - top) / visibleHeight;
+              if (x < 0 || x > 1 || y < 0 || y > 1) return null;
+              return <AwimGridAngle key={index} x={x} y={y} angles={angles} axes={["X", "Y"]} title={label} />;
+            })}
             {aim && <span aria-hidden="true" className="awim-calibration-mark is-aim" style={markPosition(aim)} />}
           </div>
         </div>
@@ -491,6 +473,15 @@ function CalibrationWorkspace({ onSaved, saved }: { onSaved: () => void; saved?:
           backgroundPosition: (67 - (loupePoint[0] + 0.5) * 3) + "px " + (67 - (loupePoint[1] + 0.5) * 3) + "px",
         }} />}
       </div>}
+      {gridVisible && angleGrid.some(({ pixelSizes }) => pixelSizes) && <details>
+        <summary>Grid pixel sizes</summary>
+        <table className="awim-grid-scales">
+          <thead><tr><th scope="col">Grid position</th><th scope="col">X (px/°)</th><th scope="col">Y (px/°)</th></tr></thead>
+          <tbody>{angleGrid.map(({ index, label, pixelSizes }) => pixelSizes && <tr key={index}>
+            <th scope="row">{label}</th><td>{pixelSizes[0].toFixed(1)}</td><td>{pixelSizes[1].toFixed(1)}</td>
+          </tr>)}</tbody>
+        </table>
+      </details>}
       {!saved && imageSize && <>
         <p className="awim-muted">Mark two or more points on each axis and a neighbor beside each far axis point for alignment.</p>
         {points.length > 0 && <details>

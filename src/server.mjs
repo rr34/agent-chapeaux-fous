@@ -1014,8 +1014,8 @@ const server = http.createServer(async (request, response) => {
       const awimPath = url.pathname.slice("/api/awim".length);
       const action = awimRoute(awimPath, request.method);
       if (!action) throw Object.assign(new Error("AWIM action was not found."), { statusCode: 404 });
-      const usesStoredImage = ["match", "finalize", "calibrate"].includes(action);
-      if (!request.timev3Auth && usesStoredImage) {
+      const usesStoredImage = ["match", "select-image", "finalize", "preview-angles", "calibrate"].includes(action);
+      if (!request.timev3Auth && (usesStoredImage || action === "clear-image")) {
         throw Object.assign(new Error("This AWIM action requires an Agent browser session."), { statusCode: 403 });
       }
       const access = awimAdminAccess(authenticatedPerson, "awim");
@@ -1027,7 +1027,8 @@ const server = http.createServer(async (request, response) => {
       const call = (body) => callAwim({
         path: awimPath, method: request.method, owner: authenticatedPerson.personId, token: access.token, body,
       });
-      const input = request.method === "GET" ? undefined : await readJson(request, action === "calibrate" ? 1024 * 1024 : undefined);
+      const input = request.method === "GET" || action === "clear-image"
+        ? undefined : await readJson(request, action === "calibrate" ? 1024 * 1024 : undefined);
       const result = usesStoredImage
         ? await reviewAwimImage({ action, input, ledger, fileStorage, call })
         : await call(input);
