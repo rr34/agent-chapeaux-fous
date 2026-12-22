@@ -1,7 +1,5 @@
 .awim-screen, .awim-stack { display: grid; gap: 14px; min-width: 0; }
 .awim-screen .page-heading { margin-bottom: 4px; }
-.awim-review { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
-.awim-review > :first-child { grid-column: 1 / -1; }
 .awim-panel { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); padding: clamp(14px, 2vw, 24px); align-content: start; }
 .awim-panel h2, .awim-panel p { margin: 0; }
 .awim-actions { display: flex; align-items: end; flex-wrap: wrap; gap: 10px; }
@@ -41,24 +39,26 @@
 .awim-screen .awim-check { display: flex; align-items: center; gap: 8px; }
 .awim-screen .awim-muted { color: var(--muted); }
 .awim-screen .awim-error { color: #982c34; overflow-wrap: anywhere; }
-.awim-uploads { display: grid; list-style: none; padding: 0; margin: 0; gap: 6px; }
-.awim-uploads li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.awim-uploads button, .awim-panel strong { overflow-wrap: anywhere; }
 .awim-preview { display: block; width: 100%; max-height: 300px; object-fit: contain; background: var(--surface); border-radius: 8px; }
 .awim-finalize { border-top: 1px solid var(--line); padding-top: 14px; }
 .awim-screen details > :not(summary) { margin-top: 10px; }
 .awim-panel h3 { margin: 0; overflow-wrap: anywhere; }
-.clock-photo-list { max-height: 28rem; overflow-y: auto; }
-.clock-photo-list li { display: block; }
-.clock-photo-list button { width: 100%; text-align: left; }
-.clock-photo-list small { display: block; }
-.clock-photo-details { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; margin: 0; }
-.clock-photo-details dt { font-weight: 650; }
-.clock-photo-details dd { margin: 0; overflow-wrap: anywhere; }
-.awim-screen .clock-mask-preview {
-  background: repeating-conic-gradient(#b7b7b7 0 25%, #e5e5e5 0 50%) 0 0 / 20px 20px;
-}
-@media (max-width: 900px) { .awim-review { grid-template-columns: minmax(0, 1fr); } }
+.awim-panel strong { overflow-wrap: anywhere; }
+.awim-clock-table-scroll { overflow-x: auto; min-width: 0; }
+.awim-clock-table { border-collapse: collapse; width: 100%; min-width: 570px; text-align: left; }
+.awim-clock-table th, .awim-clock-table td { padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.awim-clock-table td { min-width: 90px; }
+.awim-clock-table small { font-weight: 400; color: var(--muted); }
+.awim-clock-location { background: var(--surface); }
+.awim-clock-photo-date { display: block; }
+.awim-clock-dialog { width: min(680px, calc(100% - 24px)); max-height: calc(100dvh - 24px); overflow: auto; color: var(--ink); }
+.awim-clock-dialog::backdrop { background: rgb(0 0 0 / 45%); }
+.awim-clock-dialog-header { display: flex; align-items: start; justify-content: space-between; gap: 12px; }
+.awim-clock-dialog-header h2 { overflow-wrap: anywhere; }
+.awim-clock-memberships { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 10px; }
+.awim-clock-memberships fieldset { min-width: 0; margin: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; }
+.awim-clock-memberships legend { padding: 0 4px; font-weight: 650; }
+.awim-clock-memberships label { margin: 4px 0; overflow-wrap: anywhere; }
 
 .awim-calibration-photo {
   position: relative;

@@ -627,24 +627,20 @@ shows the fitted X and Y angles on its image. Each view displays the grid
 labels directly and lets the user hide the grid. The preview and tag use the
 same calculations.
 
-Time v3 owns the clock catalog and public publication. The Astronomical Clock
-view browses destinations and photos, including legacy and unpublished photos,
-and reads each photo's group memberships. Open a finalized photo from AWIM or
-select it in the clock catalog. Choose or upload a finished transparent PNG in
-Agent's private Files catalog, review the full-frame sky mask, and select a
-public clock or glockenspiel destination. Agent reads the exact signed-in
-person's file and sends the raw PNG over loopback. Time v3 validates the image,
-publishes it, and links it to the destination. The same PNG can be retried or
-linked to another group. Time v3 rejects attempts to publish different bytes
-for a photo that already has a published image.
+Time v3 owns the clock photo catalog. The Astronomical Clock view groups
+all photos by location and lists their clocks, tags, and glockenspiels.
+Open a photo to change those memberships or assign it to a town square.
+Create town squares, clocks, and tags from the catalog. Membership edits
+update the relationships used by the existing Time v3 clock queries.
+Photo location edits also recompute the distance from the town center.
 
 Set `AWIM_ADMIN_PERSON_ID` in Agent to the integer
 `timev3_identity.people.person_id` authorized for both services. Set
 `AWIM_ADMIN_TOKEN` in Agent and AWIM, and `CLOCK_API_ADMIN_TOKEN` in Agent and
 the Time V3 clock API. Use a separate token of 48–128 ASCII letters and digits
-for each service. Tokens match case exactly. Clock publishing and AWIM image review require a
+for each service. Tokens match case exactly. Clock management and AWIM image review require a
 browser session. The authorized person's linked devices can use AWIM capture.
-Publication also uses the existing Agent origin check. Time v3 must
+Clock catalog changes use the existing Agent origin check. Time v3 must
 listen on `127.0.0.1:5001` on the Agent host. Follow `api/CLOCK_ADMIN.md` in the
 Time v3 repository for its migration, public nginx blocks, and clock media
 delivery and storage settings.

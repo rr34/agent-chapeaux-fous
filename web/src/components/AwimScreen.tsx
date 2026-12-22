@@ -44,7 +44,6 @@ function PhotoEditor({ photo, busy, save, onDirty }: {
 }) {
   const [draft, setDraft] = useState(photo.measurements);
   const [copied, setCopied] = useState("");
-  const [manualAzimuth, setManualAzimuth] = useState(false);
   const set = (key: string, value: string) => setDraft((previous) => ({ ...previous, [key]: value }));
   const disabled = busy || Boolean(photo.basename);
   const coordinatePair = draft.Latitude != null && draft.Longitude != null && String(draft.Latitude).trim()
@@ -62,9 +61,12 @@ function PhotoEditor({ photo, busy, save, onDirty }: {
     }
   }
   if ("Artifae" in changes) changes.ArtSource = changes.Artifae === null ? null : "direct from user";
-  if (manualAzimuth) {
-    changes.Azimuth = Number(draft.Azimuth);
-    changes.AzSource = "direct from user";
+  const azimuth = String(draft.Azimuth ?? "").trim();
+  const editedAzimuth = azimuth === "" ? null : Number(azimuth);
+  const savedAzimuth = photo.measurements.Azimuth;
+  if (editedAzimuth !== (savedAzimuth == null ? null : Number(savedAzimuth))) {
+    changes.Azimuth = editedAzimuth;
+    changes.AzSource = editedAzimuth === null ? null : "direct from user";
   }
   const dirty = Object.keys(changes).length > 0;
   useEffect(() => { onDirty(dirty); }, [dirty, onDirty]);
@@ -85,16 +87,17 @@ function PhotoEditor({ photo, busy, save, onDirty }: {
       </label>)}
       <label>Distance from center (m)<output>{photo.distanceFromCenter ?? "—"}</output></label>
       <label>Azimuth (°)
-        <input type="number" min={0} max={359.99} step="0.01" required={manualAzimuth}
-          value={draft.Azimuth ?? ""} disabled={disabled || !manualAzimuth} onChange={(event) => set("Azimuth", event.target.value)} />
+        <input type="number" min={0} max={360} step="any" value={draft.Azimuth ?? ""} disabled={disabled} onChange={(event) => {
+          const input = event.currentTarget;
+          input.setCustomValidity(input.valueAsNumber >= 360 ? "Enter an azimuth below 360°." : "");
+          set("Azimuth", input.value);
+        }} />
       </label>
     </div>
     <div className="awim-actions">
       <button type="button" disabled={!coordinatePair} onClick={() => {
         void copyText(coordinatePair).then(() => setCopied("Coordinates copied.")).catch((error) => setCopied(errorText(error)));
       }}>Copy coordinates</button>
-      {!photo.basename && <label className="awim-check"><input type="checkbox" checked={manualAzimuth} disabled={busy}
-        onChange={(event) => setManualAzimuth(event.target.checked)} /> Enter reviewed azimuth</label>}
       {!!copied && <span role="status">{copied}</span>}
     </div>
     {textFields.slice(2).map(([key, label]) => <label key={key}>{label}
@@ -278,7 +281,7 @@ function ShootReview({ shoot: initial, batchPicker, centers, openClock, calibrat
               event.target.value = "";
               if (file) uploadImage(file);
             }} /></label>
-          <label>Choose from Files<select value="" disabled={working || !canAttach || libraryLoading || !availableFiles.length}
+          <label>Or choose from Files<select value="" disabled={working || !canAttach || libraryLoading || !availableFiles.length}
             onChange={(event) => chooseImage(Number(event.target.value))}>
             <option value="">{canAttach && libraryLoading ? "Loading images…" : "Select a stored image"}</option>
             {availableFiles.map((file) =>
@@ -320,10 +323,9 @@ function ShootReview({ shoot: initial, batchPicker, centers, openClock, calibrat
           setDetailsVersion((previous) => previous + 1);
           setNotice("Photo details saved.");
         })} />
-      {photo.basename && openClock && <button type="button" disabled={working} onClick={() => openClock({
+      {openClock && <button type="button" disabled={working} onClick={() => openClock({
         photoId: photo.photoId,
-        png: photo.selectedImage && /\.png$/iu.test(photo.selectedImage.filename)
-          ? { fileId: photo.selectedImage.fileId, originalFilename: photo.selectedImage.filename } : undefined,
+        fileId: photo.selectedImage?.fileId,
       })}>Open in Astronomical Clock</button>}
       {photo.calibrationId != null && <p>Camera calibration #{photo.calibrationId}</p>}
     </>}
@@ -408,7 +410,6 @@ function AwimCapture({ openClock }: { openClock?: (selection: ClockPhotoSelectio
 export function AwimScreen({ captureEnabled, clockAdminEnabled }: { captureEnabled: boolean; clockAdminEnabled: boolean }) {
   const [view, setView] = useState<"capture" | "clock">("capture");
   const [clockOpened, setClockOpened] = useState(false);
-  const [clockBusy, setClockBusy] = useState(false);
   const [selection, setSelection] = useState<ClockPhotoSelection | null>(null);
   const [selectionVersion, setSelectionVersion] = useState(0);
   const clockVisible = clockAdminEnabled && (!captureEnabled || view === "clock");
@@ -430,12 +431,12 @@ export function AwimScreen({ captureEnabled, clockAdminEnabled }: { captureEnabl
   return <div className="awim-screen">
     <header className="page-heading"><div className="page-heading-copy"><h1>AWIM / Astronomical Clock</h1></div></header>
     {captureEnabled && clockAdminEnabled && <div className="awim-actions" role="group" aria-label="AWIM and clock views">
-      <button type="button" aria-pressed={!clockVisible} disabled={clockBusy} onClick={() => setView("capture")}>AWIM capture</button>
+      <button type="button" aria-pressed={!clockVisible} onClick={() => setView("capture")}>AWIM capture</button>
       <button type="button" aria-pressed={clockVisible} onClick={() => openClock()}>Astronomical Clock</button>
     </div>}
     {captureEnabled && <div hidden={clockVisible}><AwimCapture openClock={clockAdminEnabled ? openClock : undefined} /></div>}
     {clockAdminEnabled && (clockOpened || clockVisible) && <div ref={clockSection} tabIndex={-1} hidden={!clockVisible}>
-      <ClockAdmin key={selectionVersion} initial={selection} onBusyChange={setClockBusy} />
+      <ClockAdmin key={selectionVersion} initial={selection} />
     </div>}
   </div>;
 }

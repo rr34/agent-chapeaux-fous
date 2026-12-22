@@ -1,37 +1,28 @@
-import { openAsBlob } from "node:fs";
-
 const baseUrl = "http://127.0.0.1:5001/v1/clock-admin";
-const maximumPngBytes = 100_000_000;
 const photoPath = /^\/photos\/[1-9][0-9]*$/u;
-const publishPath = /^\/groups\/[1-9][0-9]*\/photos\/[1-9][0-9]*$/u;
-
-function clockError(message, statusCode) {
-  return Object.assign(new Error(message), { statusCode });
-}
+const collections = ["/groups", "/locations", "/photos"];
 
 export function clockAdminRoute(path, method) {
-  if (method === "GET") {
-    if (path === "/groups" || path === "/photos") return "list";
-    if (photoPath.test(path)) return "photo";
-  }
-  if (method === "PUT" && publishPath.test(path)) return "publish";
+  if (method === "GET" && (collections.includes(path) || photoPath.test(path))) return "read";
+  if (method === "POST" && (path === "/groups" || path === "/locations")) return "write";
+  if (method === "PATCH" && photoPath.test(path)) return "write";
   return null;
 }
 
-export async function callClockAdmin({ path, method, query, token, png, fetchImpl = fetch }) {
+export async function callClockAdmin({ path, method, query, token, input, fetchImpl = fetch }) {
   const target = new URL(`${baseUrl}${path}`);
-  if (path === "/groups" || path === "/photos") {
+  if (method === "GET" && collections.includes(path)) {
     const allowed = path === "/photos" ? ["afterId", "limit", "groupId"] : ["afterId", "limit"];
     for (const key of allowed) {
       for (const value of query.getAll(key)) target.searchParams.append(key, value);
     }
   }
   const headers = { Authorization: `Bearer ${token}`, Accept: "application/json" };
-  if (png) headers["Content-Type"] = "image/png";
+  if (input !== undefined) headers["Content-Type"] = "application/json";
   try {
     const response = await fetchImpl(target, {
-      method, headers, body: png, redirect: "error",
-      signal: AbortSignal.timeout(png ? 210_000 : 15_000),
+      method, headers, body: input === undefined ? undefined : JSON.stringify(input),
+      redirect: "error", signal: AbortSignal.timeout(15_000),
     });
     const body = await response.json();
     if (response.status === 401) {
@@ -39,25 +30,6 @@ export async function callClockAdmin({ path, method, query, token, png, fetchImp
     }
     return { status: response.status, body, retryAfter: response.headers.get("Retry-After") };
   } catch {
-    throw clockError("Time v3 could not respond to clock management. Try again.", 502);
+    throw Object.assign(new Error("Time v3 could not respond to clock management. Try again."), { statusCode: 502 });
   }
-}
-
-export async function publishClockImage({ fileId, ledger, fileStorage, call }) {
-  if (!Number.isSafeInteger(fileId) || fileId < 1) throw clockError("Choose a stored PNG.", 400);
-  // The files view is scoped to the signed-in person's private catalog.
-  const file = ledger.file(fileId);
-  if (!file || file.purged_at_utc) throw clockError("Stored image was not found.", 404);
-  if (file.media_kind !== "image" || !/\.png$/iu.test(file.original_filename ?? "")) {
-    throw clockError("Choose a stored PNG.", 415);
-  }
-  if (Number(file.byte_size) > maximumPngBytes) throw clockError("PNG exceeds 100 MB.", 413);
-  const { size } = await fileStorage.stat(file);
-  if (size > maximumPngBytes) throw clockError("PNG exceeds 100 MB.", 413);
-  return fileStorage.withFile(file, async (filename) => {
-    const png = await openAsBlob(filename, { type: "image/png" });
-    if (png.size > maximumPngBytes) throw clockError("PNG exceeds 100 MB.", 413);
-    if (!png.size) throw clockError("Stored PNG is empty.", 422);
-    return call(png);
-  });
 }

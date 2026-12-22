@@ -47,7 +47,7 @@ import { FileStorage, r2FromEnvironment, registerStoredFile } from "./file-stora
 import { byteRange, writeStoredFile } from "./stored-file-http.mjs";
 import { DirectFileUploads } from "./direct-file-uploads.mjs";
 import { awimAdminAccess, awimRoute, callAwim, reviewAwimImage } from "./awim-capture.mjs";
-import { callClockAdmin, clockAdminRoute, publishClockImage } from "./clock-admin.mjs";
+import { callClockAdmin, clockAdminRoute } from "./clock-admin.mjs";
 import { createRunpodExtractionClient, DirectorExtractions } from "./director-extractions.mjs";
 import { DirectorTracks, maxDirectorTextBytes, transcriptText } from "./director-tracks.mjs";
 import { musicLibraryEntry, parseMusicMetadataDescription } from "./music-metadata.mjs";
@@ -967,17 +967,14 @@ const server = http.createServer(async (request, response) => {
         sendJson(response, 404, { error: "Clock management route was not found." });
         return;
       }
-      const call = (png) => callClockAdmin({
-        path: clockPath, method: request.method, query: url.searchParams, token: access.token, png,
-      });
-      let result;
-      if (action === "publish") {
+      let input;
+      if (action === "write") {
         requireRequestOrigin(request, config.publicUrl);
-        const input = await readJson(request, 8192);
-        result = await publishClockImage({ fileId: input?.fileId, ledger, fileStorage, call });
-      } else {
-        result = await call();
+        input = await readJson(request, 16 * 1024);
       }
+      const result = await callClockAdmin({
+        path: clockPath, method: request.method, query: url.searchParams, token: access.token, input,
+      });
       if (result.retryAfter) response.setHeader("Retry-After", result.retryAfter);
       sendJson(response, result.status, result.body);
       return;

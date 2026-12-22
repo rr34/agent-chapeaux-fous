@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import test from "node:test";
-import { callClockAdmin, clockAdminRoute, publishClockImage } from "../src/clock-admin.mjs";
+import { callClockAdmin, clockAdminRoute } from "../src/clock-admin.mjs";
 import { awimAdminAccess } from "../src/awim-capture.mjs";
 
 const token = "a".repeat(64);
@@ -38,10 +35,14 @@ test("AWIM and clock administration share a person ID and use independent creden
 });
 
 test("the clock adapter relays supported reads to loopback and preserves pagination", async () => {
-  assert.equal(clockAdminRoute("/groups", "GET"), "list");
-  assert.equal(clockAdminRoute("/photos", "GET"), "list");
-  assert.equal(clockAdminRoute("/photos/13", "GET"), "photo");
-  assert.equal(clockAdminRoute("/groups/3/photos/13", "PUT"), "publish");
+  assert.equal(clockAdminRoute("/groups", "GET"), "read");
+  assert.equal(clockAdminRoute("/photos", "GET"), "read");
+  assert.equal(clockAdminRoute("/photos/13", "GET"), "read");
+  assert.equal(clockAdminRoute("/locations", "GET"), "read");
+  assert.equal(clockAdminRoute("/locations", "POST"), "write");
+  assert.equal(clockAdminRoute("/groups", "POST"), "write");
+  assert.equal(clockAdminRoute("/photos/13", "PATCH"), "write");
+  assert.equal(clockAdminRoute("/groups/3/photos/13", "PUT"), null);
   assert.equal(clockAdminRoute("/groups/3/photos/13", "DELETE"), null);
   assert.equal(clockAdminRoute("/photos/../groups", "GET"), null);
   const body = { items: [{ photoId: 13, hasAwimTag: true }], nextAfterId: 13 };
@@ -58,30 +59,19 @@ test("the clock adapter relays supported reads to loopback and preserves paginat
   assert.deepEqual(result, { status: 200, body, retryAfter: null });
 });
 
-test("clock publication resolves a catalog PNG and relays the raw bytes and retry information", async (t) => {
-  const directory = await mkdtemp(path.join(tmpdir(), "agent-clock-test-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  const filename = path.join(directory, "object-bytes");
-  const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-  await writeFile(filename, bytes);
-  const stored = { original_filename: "sky-mask.PNG", media_kind: "image", byte_size: bytes.length };
-  const ledger = { file: (id) => id === 7 ? stored : null };
-  const fileStorage = {
-    stat: async () => ({ size: bytes.length }),
-    withFile: (file, use) => { assert.equal(file, stored); return use(filename); },
-  };
-  await assert.rejects(publishClockImage({ fileId: 9, ledger, fileStorage }), { statusCode: 404 });
-  await assert.rejects(publishClockImage({ fileId: "7", ledger, fileStorage }), { statusCode: 400 });
-  const result = await publishClockImage({ fileId: 7, ledger, fileStorage, call: (png) => callClockAdmin({
-    path: "/groups/3/photos/13", method: "PUT", token, png,
+test("clock edits forward exact membership and location changes as JSON over loopback", async () => {
+  const input = { locationId: null, addGroupIds: [13], removeGroupIds: [9] };
+  const body = { photoId: 7, locationId: null, groups: [{ groupId: 13, type: "clock" }] };
+  const result = await callClockAdmin({
+    path: "/photos/7", method: "PATCH", token, input,
     fetchImpl: async (url, request) => {
-      assert.equal(url.href, "http://127.0.0.1:5001/v1/clock-admin/groups/3/photos/13");
-      assert.equal(request.headers["Content-Type"], "image/png");
-      assert.deepEqual(Buffer.from(await request.body.arrayBuffer()), bytes);
-      return Response.json({ error: "Another upload is in progress." }, { status: 503, headers: { "Retry-After": "3" } });
+      assert.equal(url.href, "http://127.0.0.1:5001/v1/clock-admin/photos/7");
+      assert.equal(request.headers["Content-Type"], "application/json");
+      assert.equal(request.headers.Authorization, `Bearer ${token}`);
+      assert.equal(request.redirect, "error");
+      assert.deepEqual(JSON.parse(request.body), input);
+      return Response.json(body);
     },
-  }) });
-  assert.deepEqual(result, { status: 503, body: { error: "Another upload is in progress." }, retryAfter: "3" });
-  stored.byte_size = 100_000_001;
-  await assert.rejects(publishClockImage({ fileId: 7, ledger, fileStorage }), { statusCode: 413 });
+  });
+  assert.deepEqual(result, { status: 200, body, retryAfter: null });
 });
