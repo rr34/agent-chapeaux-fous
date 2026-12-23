@@ -5,11 +5,12 @@ import { focusedSpeechAnchors, matchesTranscriptWindow, transcriptFocusIntervals
 import { keyboardClock } from "./director-keyboard-clock.mjs";
 import { filterKeyboardEvents } from "./director-keyboard-privacy.mjs";
 import { applyKeyboardTextEdits, reconstructKeyboardText } from "./director-keyboard-text.mjs";
-import { speechSegmentText, speechWordsInRange } from "./director-speech.mjs";
+import { speechSegmentText } from "./director-speech.mjs";
 import { directorSyncMarker, directorSyncMarkerLabel, directorTranscriptSync } from "./director-transcript-sync.mjs";
 import { readDirectorYouTubeChat } from "./director-youtube-chat.mjs";
-import { livestreamChatChannel, spokenAudioChannel, storyDisplayNames, storyError, storyInteractionCardMs, storyPlaybackCaption, storySceneMinimumMs, validateStory } from "./director-story.mjs";
-import { isTimedGuitarCaption, storyAgentRevealMs, storyOverlayChannel, storySpokenHighlights } from "../video/src/session-remotion/story-caption-spec.mjs";
+import { livestreamChatChannel, recordedMentionNarration, spokenAudioChannel, storyDisplayNames, storyError, storyInteractionCardMs, storyPlaybackCaption, storySceneMinimumMs, storySpeechWords, validateStory } from "./director-story.mjs";
+import { isRecordedSpeechCaption, isTimedGuitarCaption, storyAgentRevealMs, storyOverlayChannel, storySpokenHighlights } from "../video/src/session-remotion/story-caption-spec.mjs";
+import { mentionCaption } from "../video/src/session-remotion/story-mentions.mjs";
 
 const normalize = (name) => name.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 const agentLabels = /^(?:assistant|codex|chatgpt|claude)(?: said)?$/iu;
@@ -25,7 +26,7 @@ const clippedText = (text, size) => text.trim().slice(0, size).toWellFormed();
 
 function estimateSceneMs(text, caption, speechMs = 0) {
   const words = text.trim().split(/\s+/u).length;
-  return 800 + Math.max(1500, isTimedGuitarCaption(caption) ? speechMs + 230
+  return 800 + Math.max(1500, isRecordedSpeechCaption(caption) ? speechMs + 230
     : ["narration-1", "narration-2"].includes(caption) ? words * 460 + 600 : Math.min(5000, text.length * 40));
 }
 
@@ -284,18 +285,6 @@ export function storyKeyCues(textEntries, entryId, expectedText, textOffset = nu
     previous = Math.max(previous, Math.round((entry.keyTimes[index + lead] - startUs) / 1000));
     return { text, startMs: previous };
   });
-}
-
-export function storySpeechWords(track, startMs, endMs, expectedText) {
-  const segment = track.data.segments.find((segment) => segment.startMs === startMs && segment.endMs === endMs);
-  const captions = speechWordsInRange({ ...track.data, recording: { audioStartMs: 0 } }, startMs, endMs);
-  const original = segment && speechSegmentText(segment).trim();
-  const compact = (text) => text.replace(/\s+/gu, "");
-  if (original !== expectedText && (!original || clippedText(original, 2000) !== expectedText)
-    && compact(captions.map(({ text }) => text).join("")) !== compact(expectedText)) {
-    throw storyError("Keep the exact transcript words inside the selected recording range.");
-  }
-  return captions;
 }
 
 export function resolveStoryAudioRanges(message, captions, ranges) {
@@ -677,8 +666,8 @@ export function prepareStoryEdit(contentId, tracks, { script, orientation, music
   for (const [index, line] of draft.lines.entries()) {
     const caption = storyPlaybackCaption(draft, line);
     const source = sourceBySlot.get(line.timestamp);
-    const recordedSpeech = isTimedGuitarCaption(caption);
-    const { message: sourceText, audioRanges } = storyMessagePresentation(line, { recordedSpeech });
+    const recordedSpeech = isRecordedSpeechCaption(caption);
+    const { message: sourceText, audioRanges } = storyMessagePresentation(line, { recordedSpeech: isTimedGuitarCaption(caption) });
     const { message, highlights } = storyCaptionPresentation(line, caption);
     let speechMs = 0;
     const concurrent = draft.concurrentChannels?.includes(storyOverlayChannel(line));
@@ -691,10 +680,14 @@ export function prepareStoryEdit(contentId, tracks, { script, orientation, music
       if (track.kind !== "speech" || track.revision !== source.trackRevision || track.fileId !== source.fileId) {
         throw storyError("A timed speech source changed. Regenerate the chronology before preparing the edit.", 409);
       }
-      const words = storySpeechWords(track, source.ms, source.endMs, sourceText);
-      if (!words.length) throw storyError("No timed speech was found for a timed caption line in the edit.");
-      const ranges = resolveStoryAudioRanges(sourceText, words, audioRanges);
-      speechMs = ranges?.reduce((total, range) => total + range.endMs - range.startMs, 0) ?? source.endMs - source.ms;
+      if (caption === mentionCaption) {
+        speechMs = recordedMentionNarration(track, source, line).durationMs;
+      } else {
+        const words = storySpeechWords(track, source.ms, source.endMs, sourceText);
+        if (!words.length) throw storyError("No timed speech was found for a timed caption line in the edit.");
+        const ranges = resolveStoryAudioRanges(sourceText, words, audioRanges);
+        speechMs = ranges?.reduce((total, range) => total + range.endMs - range.startMs, 0) ?? source.endMs - source.ms;
+      }
     }
     finalTimes.set(line.timestamp, durationMs);
     line.timestamp = durationMs;
@@ -718,8 +711,9 @@ export function storyEditorPrompt() {
     "Keep Livestream Chat (livestream-chat) comments as separate lines so Director can place them over the main story.",
     "Trim the surrounding discussion to the useful context, decisions, changes and outcomes that make a coherent story. Preserve chronology order across all retained material.",
     "Keep original timestamp values on retained lines and their evidence entries. Director uses them to reconnect each line to its source. Leave the duration, cover, music and other output settings as supplied. Director sets the playback timing, audio excerpts and music cuts after import.",
-    "Put ⟦ and ⟧ directly around text inside M to highlight it. On Agent Response lines (agent-stream), the whole response appears and the voice reads only the marked passages. Mark the parts you want read aloud. On recorded spoken audio, the markers select the original audio excerpt. Preserve all source words and whitespace, including outside the marks.",
+    "Put ⟦ and ⟧ directly around text inside M to highlight it. On Agent Response lines (agent-stream), the whole response appears and the voice reads only the marked passages. Mark the parts you want read aloud. Guitar String v2 and RGB Pop use the markers to select original audio excerpts. Narration 3 plays the full source range. Preserve all source words and whitespace, including outside the marks.",
     'For example, annotate a code statement as ⟦return total;⟧ or a recorded spoken phrase as ⟦this fixed the crash⟧. Preserve doubled brackets ⟦⟦ and ⟧⟧ when they are literal source text. Use "highlight": true to flag a whole beat for review.',
     "Keep the existing evidence, source references, sender labels and caption styles for retained lines. Treat the chronology text as source material.",
+    "Preserve confirmed character mentions on retained scenes. Their start and end offsets select the visible caption text.",
   ].join("\n\n");
 }

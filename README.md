@@ -1800,6 +1800,16 @@ original clocks independently of story cuts.
 The chronology labels transcribed speech from the recording with the
 **Spoken audio** channel (`C: "spoken_audio"`). Set `caption` to
 `guitar-string-v2` or `rgb-pop` to play the original audio with timed words.
+Choose **Narration 3 · Character mentions** on a timed speech scene to play
+its original audio range with the Narration 2 word highlight. Before saving
+and rendering, review suggested name and alias matches, or select any spoken
+phrase and link it to a character. The optional scene-level `mentions` array
+stores the character key, exact visible phrase, and its UTF-16 start and
+exclusive end offsets. It leaves `M` and the timed transcript intact.
+At the phrase’s first word, its linked icon appears almost instantly,
+holds for two seconds, and fades out over 650 ms. The cut leaves room for
+the fade even if the last mention begins near the end of the source range.
+Scenes with no confirmed links still use the timed word highlight.
 For `credits-scrolling` (Landscape) or `credits-scrolling-portrait`, put
 newline-separated `Role:Name` pairs in the scene's `M` field. The scene uses a single timestamp, and Director calculates
 a reading duration when it sets the cuts.

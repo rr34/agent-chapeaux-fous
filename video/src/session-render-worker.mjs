@@ -2,6 +2,7 @@ import { captionCueText, captionMarkdown, captionSpans } from "./session-remotio
 import { isScrollingCreditsCaption, normalizeCreditsText } from "./session-remotion/credits-scroll.mjs";
 import { exportCaptionStyles, isScrollingStoryCaption, isTimedGuitarCaption, storyCaptionStyles } from "./session-remotion/story-caption-spec.mjs";
 import { normalizeNarrationHighlight } from "./session-remotion/narration-settings.mjs";
+import { mentionCaption, mentionPopupDurationMs } from "./session-remotion/story-mentions.mjs";
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -227,6 +228,18 @@ async function storyRenderInput(manifest, root) {
       if (!label(entry?.name, "registry name", 150)) throw new Error("Missing story registry name.");
       await staged(entry.icon, /\.(svg|png|jpe?g|webp)$/iu);
     }
+    if (scene.caption === mentionCaption) {
+      if (!render.captionTextPrepared || !scene.voice || !Array.isArray(scene.words?.timings) || !scene.words.timings.length
+        || !Array.isArray(scene.mentions) || scene.mentions.length > 100) throw new Error("Invalid Narration 3 caption.");
+      let previousEnd = 0;
+      for (const mention of scene.mentions) {
+        millisecond(mention.start, "Mention start offset", previousEnd, scene.message.length - 1);
+        previousEnd = millisecond(mention.end, "Mention end offset", mention.start + 1, scene.message.length);
+        millisecond(mention.atMs, "Mention time", 0, displayMs - mentionPopupDurationMs);
+        if (!label(mention.name, "mentioned character", 150)) throw new Error("Missing mentioned character name.");
+        await staged(mention.icon, /\.(svg|png|jpe?g|webp)$/iu);
+      }
+    }
   }
   if (render.overlays != null) {
     if (!Array.isArray(render.overlays)) throw new Error("Invalid livestream chat overlays.");
@@ -261,7 +274,9 @@ async function storyRenderInput(manifest, root) {
         name: captionMarkdown(overlay.name).message || overlay.name };
     }) }),
   };
-  if (scenes.some(({ caption }) => caption === "narration-2")) input.highlightColor = normalizeNarrationHighlight(render.highlightColor);
+  if (scenes.some(({ caption }) => caption === "narration-2" || caption === mentionCaption)) {
+    input.highlightColor = normalizeNarrationHighlight(render.highlightColor);
+  }
   return { input, assets };
 }
 

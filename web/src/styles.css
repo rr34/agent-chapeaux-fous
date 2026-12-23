@@ -1493,6 +1493,17 @@ button.director-source-status:focus-visible { outline: 2px solid var(--accent); 
   display: block; width: 100%; border-color: transparent; text-align: start; white-space: normal; overflow-wrap: anywhere;
 }
 .director-cast-tags { margin-top: 6px; }
+.director-mention-review { scroll-margin-top: calc(var(--director-sidebar-height, 0px) + 44px); }
+.director-mention-list { max-height: 18rem; overflow: auto; }
+.director-mention-popups {
+  position: absolute; inset: auto 8% 6%; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; pointer-events: none;
+}
+.director-mention-popups > div {
+  display: grid; justify-items: center; gap: 4px; padding: 6px 10px; max-width: 24%;
+  border: 1px solid #94e9d554; border-radius: 9px; background: #101f2b; overflow-wrap: anywhere;
+}
+.director-mention-popups img { width: min(10cqw, 48px); aspect-ratio: 1; object-fit: contain; }
+.director-mention-caption mark { background: #214a48; }
 .director-concurrent-channels { display: grid; gap: 0.35rem; justify-items: start; }
 .director-concurrent-channels > label { display: flex; align-items: center; gap: 0.5rem; width: fit-content; }
 .director-concurrent-channels input[type="checkbox"] { flex: none; width: auto; margin: 0; }

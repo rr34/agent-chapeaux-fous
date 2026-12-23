@@ -1,6 +1,8 @@
 import { escapeStoryMarkup, markedTextPieces, parseStoryMarkup, storyCaptionPresentation, type StoryAudioRange, type StoryHighlight } from "../../../video/src/session-remotion/story-emphasis.mjs";
 import { defaultStoryPacing, isScrollingStoryCaption, storyAgentRevealMs, storyCaptionStyles, storyOverlayChannel } from "../../../video/src/session-remotion/story-caption-spec.mjs";
 import { defaultNarrationHighlight } from "../../../video/src/session-remotion/narration-settings.mjs";
+import { narrationPhrases } from "../../../video/src/session-remotion/narration-timing.mjs";
+import { mentionCaption, mentionPopupOpacity, type NarrationWords, type StoryMention, type TimedStoryMention } from "../../../video/src/session-remotion/story-mentions.mjs";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { copyText } from "../clipboard";
@@ -8,6 +10,7 @@ import { useApi } from "../hooks";
 import { uploadDirectorSource } from "../r2-multipart";
 import { formatDirectorTime } from "../director-time";
 import { DirectorColorInput } from "./DirectorColorInput";
+import { DirectorStoryMentions } from "./DirectorStoryMentions";
 import { DirectorTimeInput } from "./DirectorTimeInput";
 import type { TimelineFile } from "./DirectorCleanup";
 
@@ -16,13 +19,13 @@ type Character = {
   iconFileId: number | null; revision: number; archived: boolean; system: boolean;
 };
 type Line = { timestamp: number; X: string; M: string; Y: string; L: string; C: string; senderLabel?: string;
-  caption?: string; textPace?: "slow"; highlight?: boolean; highlights?: StoryHighlight[]; audioRanges?: StoryAudioRange[] };
+  caption?: string; textPace?: "slow"; highlight?: boolean; highlights?: StoryHighlight[]; audioRanges?: StoryAudioRange[]; mentions?: StoryMention[] };
 type MusicRange = { startMs: number; endMs: number };
 type MusicLoop = MusicRange | "whole";
 type Settings = { durationMs: number; coverMs: number; orientation: "landscape" | "portrait"; musicFileId: number | null;
   musicLoop: MusicLoop | null; musicDurationMs: number | null; narrationHighlightColor: string; alternating: boolean; pacing: typeof defaultStoryPacing | null;
   concurrentChannels: string[] };
-type StoryEvidence = { timestamp: number; source: { fileId: number; ms: number | null; endMs?: number; entryId?: number; line?: number } | null };
+type StoryEvidence = { timestamp: number; source: { fileId: number; ms: number | null; endMs?: number; entryId?: number; line?: number; trackId?: number } | null };
 type Script = Settings & { lines: Line[]; revision: number; evidence?: StoryEvidence[] };
 type ScriptContent = { lines: Line[]; evidence: StoryEvidence[] };
 type RegistryOption = { id: string; name: string; archived: boolean };
@@ -31,6 +34,7 @@ type StoryDetails = { script: Script | null; characters: Character[]; channels?:
 type Scene = {
   cardMs?: number; startMs: number; endMs: number; caption: string; line: Line;
   sender: Character; receiver: Character; language: { name: string }; channel: { name: string };
+  recordedNarration?: { words: NarrationWords; mentions: (TimedStoryMention & { character: Character })[] };
 };
 type ChatOverlay = { timestamp: number; message: string; name: string; lane: number; startMs: number; endMs: number };
 type Preview = { scenes: Scene[]; missing: Character[]; musicRevision: number | null; musicLoop: MusicRange | null;
@@ -199,6 +203,7 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
   const [highlightError, setHighlightError] = useState("");
   const sceneText = useRef<HTMLTextAreaElement>(null);
   const renderStatusId = useId();
+  const mentionReviewId = useId();
   const editingPrompt = customPrompt ?? data.data?.editingPrompt;
   const pacing = settings.pacing ?? defaultStoryPacing;
   const musicId = data.data?.script?.musicFileId;
@@ -232,6 +237,8 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
   const sceneSource = evidence.find(({ timestamp }) => timestamp === selection?.timestamp)?.source;
   const sourceFile = files.find(({ fileId }) => fileId === sceneSource?.fileId);
   const usesCapturedTiming = sceneSource?.endMs != null || sceneSource?.entryId != null;
+  const hasSpeechRange = Boolean(sceneSource?.trackId && sceneSource.ms != null && sceneSource.endMs != null);
+  const mentionScenes = lines.filter(({ caption }) => caption === mentionCaption);
   const channels = new Map((data.data?.channels ?? []).filter(({ archived }) => !archived).map(({ id, name }) => [id, name]));
   if (!channels.has("livestream_chat")) channels.set("livestream_chat", "Livestream chat");
   for (const line of lines) if (!channels.has(line.C)) channels.set(line.C, line.C);
@@ -490,7 +497,7 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
         onChange={(value) => { if (value != null) change("durationMs", value); }} /></label>
       <label>Cover time in script (ms) <input type="number" min={0} max={Math.max(0, settings.durationMs - 34)} step={1}
         value={settings.coverMs} disabled={busy} onChange={(event) => change("coverMs", Number(event.target.value))} /></label>
-      {lines.some(({ caption }) => caption === "narration-2") && <DirectorColorInput label="Narration 2 word highlight color"
+      {lines.some(({ caption }) => caption === "narration-2" || caption === mentionCaption) && <DirectorColorInput label="Narration word highlight color"
         value={settings.narrationHighlightColor} disabled={busy} onChange={(color) => change("narrationHighlightColor", color)} />}
     </div>
     <fieldset>
@@ -597,7 +604,8 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
           changeScene({ ...selection, caption, textPace: isScrollingStoryCaption(caption) ? selection.textPace : undefined });
         }}>
           <option value="">Infer from script</option>
-          {Object.entries(captions).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          {Object.entries(captions).map(([id, label]) => <option key={id} value={id}
+            disabled={id === mentionCaption && !hasSpeechRange}>{label}</option>)}
         </select></label>
         {isScrollingStoryCaption(selection.caption) && <label>Scrolling pace
           <select value={selection.textPace ?? "fast"} onChange={(event) =>
@@ -607,8 +615,11 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
           </select>
         </label>}
       </div>
+      {selection.caption === mentionCaption && <p className="director-status-note">Narration 3 plays the original audio for this scene. Confirm character links in the review below.</p>}
       {selection.audioRanges !== undefined && <p className="director-status-note">This scene uses explicit audio excerpts from the source recording.</p>}
     </fieldset>}
+    <DirectorStoryMentions id={mentionReviewId} scenes={mentionScenes} characters={data.data?.characters ?? []} disabled={busy}
+      onChange={(timestamp, mentions) => changeScenes((line) => line.timestamp === timestamp ? { ...line, mentions } : line)} />
     <div className="director-actions">
       <button type="button" className="button button--quiet" disabled={busy || !dirty || !lines.length || revision == null} onClick={() => void save()}>
         Save and preview script
@@ -638,7 +649,8 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
         });
       }}>Reload saved script</button>}
     </div>
-    {preview && !dirty && <StoryPreview key={revision} preview={preview} musicId={musicId ?? null} orientation={settings.orientation} />}
+    {preview && !dirty && <StoryPreview key={revision} preview={preview} musicId={musicId ?? null} orientation={settings.orientation}
+      highlightColor={settings.narrationHighlightColor} />}
     {preview && preview.missing.length > 0 && <fieldset>
         <legend>Cast details needed</legend>
         {preview.missing.map((character) => <CharacterDetails key={`${character.id}:${character.revision}`} path={path}
@@ -663,6 +675,11 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
         Use placeholders for missing cast details
       </label>}
       <div className="director-actions">
+        {mentionScenes.length > 0 && <button type="button" className="button button--quiet" onClick={() => {
+          const review = document.getElementById(mentionReviewId);
+          review?.scrollIntoView({ block: "start" });
+          review?.focus({ preventScroll: true });
+        }}>Review character mentions</button>}
         <label><input type="checkbox" checked={narration} onChange={(event) => { setNarration(event.target.checked); setRequest(null); }} />
           Generate spoken narration</label>
         <button type="button" className="button button--quiet" disabled={busy || Boolean(renderStatus)}
@@ -759,8 +776,31 @@ function StoryMusicLoop({ path, fileId, value, disabled, measureDuration, onChan
   </fieldset>;
 }
 
-function StoryPreview({ preview, musicId, orientation }: {
-  preview: Preview; musicId: number | null; orientation: Settings["orientation"];
+function MentionNarrationPreview({ narration, elapsedMs, highlightColor }: {
+  narration: NonNullable<Scene["recordedNarration"]>; elapsedMs: number; highlightColor: string;
+}) {
+  const phrases = useMemo(() => narrationPhrases(narration.words.pieces, narration.words.timings), [narration.words]);
+  const phrase = phrases.findLast(({ startMs }) => startMs != null && startMs <= elapsedMs) ?? phrases[0];
+  const active = narration.mentions.map((mention) => ({
+    ...mention, opacity: mentionPopupOpacity(elapsedMs - mention.atMs),
+  })).filter(({ opacity }) => opacity > 0);
+  return <>
+    {phrase && <p className="director-mention-caption">{phrase.pieces.map(({ text, offset, cues }) => <span key={offset}
+      style={{ color: cues.some(({ startMs, endMs }) => startMs <= elapsedMs && elapsedMs < endMs) ? highlightColor : undefined }}>
+      {markedTextPieces(text, active, offset).map((part, index) =>
+        part.marked ? <mark key={index} style={{ color: highlightColor }}>{part.text}</mark> : part.text)}
+    </span>)}</p>}
+    {active.length > 0 && <div className="director-mention-popups">
+      {active.map(({ start, opacity, character }) => <div key={start} style={{ opacity }}>
+        {character.iconFileId && <img src={`/api/files/${character.iconFileId}/download`} alt="" />}
+        <span>{character.name}</span>
+      </div>)}
+    </div>}
+  </>;
+}
+
+function StoryPreview({ preview, musicId, orientation, highlightColor }: {
+  preview: Preview; musicId: number | null; orientation: Settings["orientation"]; highlightColor: string;
 }) {
   const [time, setTime] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -839,7 +879,9 @@ function StoryPreview({ preview, musicId, orientation }: {
         </span>}
         {!showCard && !agentStream && current.caption !== "interaction" && current.line.C !== "introduction" && current.line.senderLabel &&
           <span>{current.sender.name}</span>}
-        {!showCard && presentation && current.caption !== "livestream-chat" && <p ref={agentStream ? agentText : undefined}>{markedTextPieces(streamText ?? "", presentation.highlights)
+        {!showCard && current.recordedNarration && <MentionNarrationPreview narration={current.recordedNarration}
+          elapsedMs={elapsedMs} highlightColor={highlightColor} />}
+        {!showCard && !current.recordedNarration && presentation && current.caption !== "livestream-chat" && <p ref={agentStream ? agentText : undefined}>{markedTextPieces(streamText ?? "", presentation.highlights)
           .map((part, index) => part.marked ? <mark key={index}>{part.text}</mark> : part.text)}</p>}
       </>}
       {[...activeChat, ...(!showCard && current?.caption === "livestream-chat" && presentation ? [{

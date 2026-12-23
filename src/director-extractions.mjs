@@ -1,12 +1,13 @@
 import { alignTimedWordsToDisplay } from "../video/src/word-timing.mjs";
 import { captionCueText } from "../video/src/session-remotion/caption-markdown.mjs";
 import { storyCaptionPresentation, storyMessagePresentation, storySpeechClock } from "../video/src/session-remotion/story-emphasis.mjs";
-import { resolveStoryAudioRanges, storyKeyboardEntries, storyKeyCues, storySpeechWords } from "./director-recorded-story.mjs";
+import { resolveStoryAudioRanges, storyKeyboardEntries, storyKeyCues } from "./director-recorded-story.mjs";
 import { isScrollingCreditsCaption, normalizeCreditsText } from "../video/src/session-remotion/credits-scroll.mjs";
-import { exportCaptionStyles, isTimedGuitarCaption, storyAgentRevealMs, storySpokenHighlights } from "../video/src/session-remotion/story-caption-spec.mjs";
+import { exportCaptionStyles, isRecordedSpeechCaption, isTimedGuitarCaption, storyAgentRevealMs, storySpokenHighlights } from "../video/src/session-remotion/story-caption-spec.mjs";
+import { mentionCaption } from "../video/src/session-remotion/story-mentions.mjs";
 import { normalizeNarrationHighlight } from "../video/src/session-remotion/narration-settings.mjs";
 import { sessionDimensions } from "../video/src/session-timeline.mjs";
-import { mainStoryTimeline, nextStoryBeatCuts, storyCaptionTiming, storyChatOverlays } from "./director-story.mjs";
+import { mainStoryTimeline, nextStoryBeatCuts, storyCaptionTiming, storyChatOverlays, storySpeechWords } from "./director-story.mjs";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1877,7 +1878,8 @@ export class DirectorExtractions {
       const marks = music ? story.marks(contentId, script.musicFileId).marks : [];
       const icons = new Map();
       for (const scene of preview.scenes) {
-        for (const entry of [scene.sender, scene.receiver, scene.language, scene.channel]) {
+        const mentioned = scene.recordedNarration?.mentions.map(({ character }) => character) ?? [];
+        for (const entry of [scene.sender, scene.receiver, scene.language, scene.channel, ...mentioned]) {
           if (!entry?.iconFileId || icons.has(entry.iconFileId)) continue;
           const icon = story.icon(entry.iconFileId);
           if (icon.storage_bucket !== this.r2.bucket) throw inputError("Upload the icon to the configured Files bucket.");
@@ -1948,10 +1950,11 @@ export class DirectorExtractions {
         const { line, caption, sender, receiver, channel, language } = scene;
         const visual = (entry) => ({ name: entry.name, icon: files.get(entry.iconFileId) ?? null });
         const source = evidence.get(line.timestamp);
-        const track = source?.trackId && (caption === "rgb-typing" || isTimedGuitarCaption(caption))
+        const track = source?.trackId && (caption === "rgb-typing" || isRecordedSpeechCaption(caption))
           ? this.tracks.read(input.contentId, source.trackId) : null;
-        const recordedSpeech = isTimedGuitarCaption(caption) && track?.kind === "speech" && source.endMs != null;
-        const { message: sourceText, highlights: sourceHighlights, audioRanges: requestedAudio } = storyMessagePresentation(line, { recordedSpeech });
+        const recordedSpeech = isRecordedSpeechCaption(caption) && track?.kind === "speech" && source.endMs != null;
+        const { message: sourceText, highlights: sourceHighlights, audioRanges: requestedAudio } =
+          storyMessagePresentation(line, { recordedSpeech: recordedSpeech && isTimedGuitarCaption(caption) });
         const projection = storyCaptionPresentation(line, caption);
         const { message, highlights } = projection;
         const sceneInput = { caption, message, introduction: line.C === "introduction", highlights,
@@ -1965,17 +1968,29 @@ export class DirectorExtractions {
           if (!keys) throw inputError("Keep the exact captured text for a scene using recorded key timing.");
           sceneInput.keyCues = captionCueText(keys, "", projection).filter(({ text }) => text);
         }
+        const audio = recordedSpeech ? this.ledger.file(source.fileId) : null;
         if (recordedSpeech) {
-          const audio = this.ledger.file(source.fileId);
           if (track.fileId !== source.fileId || !audio || audio.media_kind !== "audio" || audio.storage_provider !== "r2"
             || audio.storage_bucket !== this.r2.bucket || audio.purged_at_utc) throw inputError("The original speech audio is unavailable.");
+          sceneInput.voiceGenerated = false;
+        }
+        if (caption === mentionCaption) {
+          if (!recordedSpeech || !scene.recordedNarration) throw inputError("Narration 3 requires a timed transcript range.");
+          const { words, mentions, durationMs } = scene.recordedNarration;
+          const file = `voice-${index}.wav`;
+          const sourceUrl = await this.r2.signDownload(audio.storage_path, { expiresInSeconds });
+          sceneInput.voice = file;
+          sceneInput.words = words;
+          sceneInput.mentions = mentions.map(({ start, end, atMs, character }) => ({ start, end, atMs, ...visual(character) }));
+          voiceCuts.push({ file, startMs: source.ms, durationMs: source.endMs - source.ms, sourceUrl });
+          narrationMs[index] = durationMs;
+        } else if (recordedSpeech) {
           const captions = storySpeechWords(track, source.ms, source.endMs, sourceText);
           if (!captions.length) throw inputError("No timed speech was found for the selected caption.");
           const file = `voice-${index}.wav`;
           const durationMs = source.endMs - source.ms;
           const audioRanges = resolveStoryAudioRanges(sourceText, captions, requestedAudio);
           const sourceUrl = audioRanges?.length === 0 ? null : await this.r2.signDownload(audio.storage_path, { expiresInSeconds });
-          sceneInput.voiceGenerated = false;
           if (sourceHighlights.length || audioRanges?.length) {
             const { pieces, pieceIndexes } = alignTimedWordsToDisplay(sourceText,
               captions.map(({ text }) => ({ word: text })));

@@ -6,6 +6,7 @@ import { GuitarStringCaptionV2 } from "./GuitarStringCaption.jsx";
 import { CodeRain, HumanTyping, LinuxTerminal, MarkedStoryText } from "./StoryActivityCaptions.jsx";
 import { messageStyle, StoryNarration } from "./NarrationCaption.jsx";
 import { isTimedGuitarCaption, storyAgentRevealMs } from "./story-caption-spec.mjs";
+import { mentionCaption, mentionPopupOpacity } from "./story-mentions.mjs";
 
 const palette = { ink: "#101722", teal: "#7bebc2", paper: "#ffffff" };
 export const storyFrame = (ms, fps) => Math.round(ms * fps / 1000);
@@ -86,6 +87,10 @@ function StoryScene({ scene, generatedVoice, highlightColor, keyboardClick, paci
   const { fps } = useVideoConfig();
   const { caption, message, sender, receiver, channel, language, introduction, voice, voiceClips, words, highlights, senderLabel } = scene;
   const scrollingCredits = isScrollingCreditsCaption(caption);
+  const elapsedMs = frame * 1000 / fps;
+  const activeMentions = (scene.mentions ?? []).map((mention) => ({
+    ...mention, opacity: mentionPopupOpacity(elapsedMs - mention.atMs),
+  })).filter(({ opacity }) => opacity > 0);
   const activity = {
     "agent-stream": <AgentResponse message={message} highlights={highlights} elapsedMs={frame * 1000 / fps} sender={sender.name} />,
     "livestream-chat": <FlyingChat message={message} highlights={highlights} name={sender.name} />,
@@ -115,9 +120,17 @@ function StoryScene({ scene, generatedVoice, highlightColor, keyboardClick, paci
       </div>
     </>}
     {introduction && caption !== "interaction" && <Identity entry={sender} size={235} />}
-    {["narration-1", "narration-2"].includes(caption) ? <StoryNarration message={message} words={words} elapsedMs={frame * 1000 / fps}
-      dimensional={caption === "narration-2"} highlightColor={highlightColor} highlights={highlights} />
+    {["narration-1", "narration-2", mentionCaption].includes(caption) ? <StoryNarration message={message} words={words} elapsedMs={elapsedMs}
+      dimensional={caption !== "narration-1"} highlightColor={highlightColor} highlights={highlights} mentions={activeMentions} />
       : activity[caption] ?? <div style={messageStyle(message)}><MarkedStoryText text={message} spans={highlights} /></div>}
+    {activeMentions.length > 0 && <div style={{ position: "absolute", inset: "auto 8% 6%", display: "flex",
+      justifyContent: "center", flexWrap: "wrap", gap: 16, pointerEvents: "none" }}>
+      {activeMentions.map((mention) => <div key={mention.start} style={{ opacity: mention.opacity, minWidth: 116, maxWidth: 220,
+        boxSizing: "border-box", padding: "14px 18px", borderRadius: 20, border: "1px solid #94e9d554",
+        background: "#101f2bf5", boxShadow: "0 8px 26px #060f1799" }}>
+        <Identity entry={mention} size={76} />
+      </div>)}
+    </div>}
     {senderLabel && !introduction && !scrollingCredits && !["terminal-output", "livestream-chat", "agent-stream", "interaction"].includes(caption) &&
       <div style={{ position: "absolute", top: "4%", left: "8%", right: "8%", fontSize: 28, fontWeight: 700,
         color: palette.teal, overflowWrap: "anywhere" }}>{senderLabel}</div>}

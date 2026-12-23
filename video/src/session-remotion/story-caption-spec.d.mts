@@ -3,6 +3,7 @@ import type { storyMessagePresentation } from "./story-emphasis.mjs";
 export const storyCaptionStyles: Readonly<Record<string, string>>;
 export const exportCaptionStyles: Readonly<Record<string, string>>;
 export function isTimedGuitarCaption(caption: string | undefined): boolean;
+export function isRecordedSpeechCaption(caption: string | undefined): boolean;
 export const storyCardMs: number;
 export const defaultStoryPacing: { minimumCutMs: number; fastCps: number; slowCps: number; readingWpm: number };
 export function storyOverlayChannel(line: { C: string; X: string; caption?: string; senderLabel?: string }): string | null;

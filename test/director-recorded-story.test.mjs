@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { draftRecordedStory, importedStoryBlocks, mergeStoryChats, prepareStoryEdit, recordedStoryPacket, storyEditorPrompt, storyKeyboardEntries, storyKeyCues } from "../src/director-recorded-story.mjs";
-import { DirectorStory } from "../src/director-story.mjs";
+import { DirectorStory, validateStory } from "../src/director-story.mjs";
 import { transcriptFocusIntervals, focusedSpeechAnchors } from "../src/director-transcript-focus.mjs";
 import { hasInteractionCard } from "../video/src/session-remotion/story-caption-spec.mjs";
+import { mentionPopupDurationMs, mentionPopupOpacity, suggestStoryMentions } from "../video/src/session-remotion/story-mentions.mjs";
 
 const member = (id, name = id, aliases = []) => ({ id, name, aliases });
 const cast = {
@@ -11,6 +12,68 @@ const cast = {
   languages: [member("english"), member("typescript"), member("shell")],
   channels: [member("chat"), member("git"), member("terminal"), member("keyboard")],
 };
+
+test("mentions suggest whole phrases at each occurrence and keep ambiguous aliases available", () => {
+  const message = "Node.js, Node and NODE inside Nodework.";
+  const characters = [member("nodejs", "Node.js", ["Node"]), member("graphnode", "Graph node", ["Node"])];
+  const suggestions = suggestStoryMentions(message, characters, []);
+  assert.deepEqual(suggestions.map(({ text }) => text), ["Node.js", "Node", "NODE"]);
+  assert.deepEqual(suggestions.filter(({ start }) => start > 0).map(({ text, characterIds }) => [text, characterIds]),
+    [["Node", ["nodejs", "graphnode"]], ["NODE", ["nodejs", "graphnode"]]]);
+  const confirmed = [{ ...suggestions[0], characterId: "nodejs" }];
+  assert(suggestStoryMentions(message, characters, confirmed).every(({ start }) => start >= suggestions[0].end));
+});
+
+test("Narration 3 renders character icons and keeps the full source audio and popup tail", async () => {
+  const { DirectorExtractions } = await import("../src/director-extractions.mjs");
+  const source = { fileId: 6, ms: 9500, endMs: 10500, trackId: 2, trackRevision: 1 };
+  const M = "Try ⟦PostCSS⟧ now.";
+  const raw = { durationMs: 1000, alternating: true, lines: [{
+    timestamp: 0, X: "nate", Y: "viewer", C: "spoken_audio", L: "english", M, caption: "narration-3",
+    mentions: [{ start: 4, end: 11, characterId: "postcss" }],
+  }], evidence: [{ timestamp: 0, kind: "observed", source }] };
+  const story = validateStory(raw);
+  assert.equal(story.lines[0].M, M);
+  assert.equal(story.lines[0].mentions[0].text, "PostCSS");
+  assert.throws(() => validateStory({ ...raw, evidence: [] }), /timed transcript range/u);
+  assert.throws(() => validateStory({ ...raw, lines: [{ ...raw.lines[0], mentions: [
+    { start: 4, end: 11, text: "OldName", characterId: "postcss" },
+  ] }] }), /linked phrase changed/u);
+  const words = ["Try", " PostCSS", " now."].map((word, index) =>
+    ({ word, startMs: 9500 + index * 330, endMs: 9800 + index * 330 }));
+  const track = { kind: "speech", fileId: 6, revision: 1, data: {
+    segments: [{ startMs: 9500, endMs: 10500, text: words.map(({ word }) => word).join(""), words }],
+  } };
+  const director = new DirectorStory(null, null, null, { read: () => track });
+  const postcss = { ...member("postcss", "PostCSS"), iconFileId: 81 };
+  director.entries = (kind) => ({
+    characters: [{ ...member("nate"), system: true }, { ...member("viewer"), system: true }, postcss],
+    languages: [member("english")], channels: [member("spoken_audio")],
+  })[kind];
+  const { scenes } = director.preview(1, story);
+  assert.deepEqual(scenes[0].recordedNarration.mentions, [{
+    start: 4, end: 11, text: "PostCSS", characterId: "postcss", atMs: 330, character: postcss,
+  }]);
+  assert(scenes[0].endMs >= scenes[0].cardMs + 330 + mentionPopupDurationMs);
+  const input = { story, scenes, marks: [], contentId: 1, requestId: "test", orientation: story.orientation,
+    keys: { video: "video", cover: "cover", receipt: "receipt" } };
+  let spec;
+  await DirectorExtractions.prototype.prepareStory.call({
+    tracks: { read: () => track },
+    ledger: { file: () => ({ media_kind: "audio", storage_provider: "r2", storage_bucket: "files", storage_path: "recording" }) },
+    r2: { bucket: "files", signDownload: async (key) => key, signUpload: async (key) => ({ url: key }) },
+    database: { prepare: () => ({ run() {} }) },
+    async submit(_id, _input, manifest) { spec = manifest; },
+  }, { id: 1, input, icons: new Map([[81, { mime_type: "image/svg+xml", storage_path: "postcss", byte_size: 200 }]]) }, {});
+  assert.deepEqual(spec.voiceCuts, [{ file: "voice-0.wav", startMs: 9500, durationMs: 1000, sourceUrl: "recording" }]);
+  assert.deepEqual(spec.assets, [{ file: "icon-81.svg", bytes: 200, url: "postcss" }]);
+  assert.deepEqual(spec.render.scenes[0].mentions, [{ start: 4, end: 11, atMs: 330, name: "PostCSS", icon: "icon-81.svg" }]);
+  assert.equal(mentionPopupOpacity(-1), 0);
+  assert(mentionPopupOpacity(0) >= .75);
+  assert.equal(mentionPopupOpacity(2000), 1);
+  assert(mentionPopupOpacity(2400) > 0 && mentionPopupOpacity(2400) < 1);
+  assert.equal(mentionPopupOpacity(mentionPopupDurationMs), 0);
+});
 
 test("a story draft keeps source time separate from interaction and caption cuts", () => {
   const track = { id: 9, revision: 2, kind: "chat", data: {},

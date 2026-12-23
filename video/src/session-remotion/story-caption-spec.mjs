@@ -1,5 +1,6 @@
 import { isScrollingCreditsCaption } from "./credits-scroll.mjs";
 import { storyCodeRows } from "./story-emphasis.mjs";
+import { mentionCaption } from "./story-mentions.mjs";
 
 export const storyCaptionStyles = {
   interaction: "Interaction",
@@ -10,6 +11,7 @@ export const storyCaptionStyles = {
   "credits-scrolling-portrait": "Credits Scrolling Portrait",
   "narration-1": "Narration 1",
   "narration-2": "Narration 2",
+  [mentionCaption]: "Narration 3 · Character mentions",
   "agent-stream": "Agent Response",
   "livestream-chat": "Livestream Chat",
   "guitar-string-v2": "Spinning Guitar String of Communication v2",
@@ -31,6 +33,10 @@ export const exportCaptionStyles = {
 
 export function isTimedGuitarCaption(caption) {
   return caption === "guitar-string-v2" || caption === "rgb-pop";
+}
+
+export function isRecordedSpeechCaption(caption) {
+  return caption === mentionCaption || isTimedGuitarCaption(caption);
 }
 
 export const storyCardMs = 800;

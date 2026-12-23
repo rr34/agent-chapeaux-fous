@@ -32,7 +32,7 @@ const extrusion = [
   "5px 11px 2px #090e18", "6px 16px 15px #090e18bb",
 ].join(", ");
 
-function NarrationPhrase({ phrase, elapsedMs, dimensional, highlightColor, highlights = [] }) {
+function NarrationPhrase({ phrase, elapsedMs, dimensional, highlightColor, highlights = [], mentions = [] }) {
   const { pieces } = phrase;
   const { width } = useVideoConfig();
   const active = pieces.findLastIndex(({ cues }) => cues.some(({ startMs, endMs }) => startMs <= elapsedMs && elapsedMs < endMs));
@@ -45,23 +45,33 @@ function NarrationPhrase({ phrase, elapsedMs, dimensional, highlightColor, highl
     textShadow: extrusion, textWrap: "balance",
   } : baseStyle;
   return <div style={style}>
-    {pieces.map(({ text, offset }, index) => <span key={index}
-      style={{ color: index === active ? highlightColor : dimensional ? "#fff9ed" : "#ffffff" }}>
-      {markedTextPieces(text, highlights, offset).map((piece, pieceIndex) => piece.marked
-        ? <span key={pieceIndex} style={{ backgroundColor: "#73511f80", color: index === active ? highlightColor : "#ffe28c" }}>{piece.text}</span>
-        : piece.text)}
-    </span>)}
+    {pieces.map(({ text, offset }, index) => {
+      let start = offset;
+      const color = index === active ? highlightColor : dimensional ? "#fff9ed" : "#ffffff";
+      return <span key={index} style={{ color }}>
+        {markedTextPieces(text, mentions, offset).map((linked, linkedIndex) => {
+          const editorial = markedTextPieces(linked.text, highlights, start);
+          start += linked.text.length;
+          return <span key={linkedIndex} style={linked.marked ? { textDecoration: "underline", textDecorationColor: highlightColor,
+            backgroundColor: "#214a485c", color: highlightColor } : undefined}>
+            {editorial.map((piece, pieceIndex) => piece.marked
+              ? <span key={pieceIndex} style={{ backgroundColor: "#73511f80", color: index === active ? highlightColor : "#ffe28c" }}>{piece.text}</span>
+              : piece.text)}
+          </span>;
+        })}
+      </span>;
+    })}
   </div>;
 }
 
-export function StoryNarration({ message, words, elapsedMs, dimensional = false, highlightColor, highlights }) {
+export function StoryNarration({ message, words, elapsedMs, dimensional = false, highlightColor, highlights, mentions }) {
   useNarrationFont(dimensional);
   const phrases = useMemo(() => words?.timings.length ? narrationPhrases(words.pieces, words.timings)
     : dimensional || highlights?.length ? narrationPhrases([message], []) : [], [words, message, dimensional, highlights]);
   const timedPhrases = useMemo(() => phrases.filter(({ startMs }) => startMs != null), [phrases]);
   const displayed = timedPhrases[lastCueAt(timedPhrases, elapsedMs)] ?? phrases[0];
   return displayed ? <NarrationPhrase phrase={displayed} elapsedMs={elapsedMs} dimensional={dimensional}
-    highlightColor={dimensional ? highlightColor ?? defaultNarrationHighlight : "#7bebc2"} highlights={highlights} />
+    highlightColor={dimensional ? highlightColor ?? defaultNarrationHighlight : "#7bebc2"} highlights={highlights} mentions={mentions} />
     : <div style={messageStyle(message)}>{message}</div>;
 }
 
