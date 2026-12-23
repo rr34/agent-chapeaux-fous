@@ -504,7 +504,7 @@ test("short render uses saved analysis, takes corrected words from the selected 
           return { fileId: 24 };
         }
         assert.deepEqual([durationMs, width, height], [3000, 1080, 1620]);
-        assert.equal(originalFilename, legacyExport ? "recording-short-8500-11500.mp4" : "recording-narration-2-captions-8500-11500.mov");
+        assert.equal(originalFilename, legacyExport ? "recording-short-8500-11500.mp4" : "captions-narration-2-recording-8500-11500.mov");
         assert.equal(mimeType, legacyExport ? "video/mp4" : "video/quicktime");
         return { fileId: 22 };
       },

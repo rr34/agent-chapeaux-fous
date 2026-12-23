@@ -27,6 +27,7 @@ type Edit = { selection: ClockPhotoSelection } | { kind: CreateKind };
 const groupTypes = [["clock", "Clocks"], ["tag", "Tags"], ["glockenspiel", "Glockenspiels"]] as const;
 const creationLabels = { clock: "New clock", tag: "New tag", location: "New town square" };
 const maximumBatchPhotos = 1000;
+const concurrentLocationUpdates = 4;
 const clockApi = <T,>(path: string, options?: RequestInit) => api<T>(`/api/clock-admin${path}`, options);
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 const photoName = (photo: Photo) => photo.basename || photo.uploadedFilename || photo.siteName || `Photo #${photo.photoId}`;
@@ -34,6 +35,14 @@ const groupName = (group: Group) => group.name || group.slug || `Group #${group.
 const locationName = (locationId: number | null, name: string | null) =>
   name || (locationId === null ? "No location" : `Location #${locationId}`);
 const photoCount = (count: number) => `${count} ${count === 1 ? "photo" : "photos"}`;
+
+function TownSquareOptions({ locations, showIds = false }: { locations: TownSquare[]; showIds?: boolean }) {
+  return locations.map((place) => <option key={place.locationId} value={place.locationId}>
+    {locationName(place.locationId, place.name)}
+    {place.name && (showIds || locations.some((other) => other.locationId !== place.locationId && other.name === place.name))
+      ? ` (#${place.locationId})` : ""}
+  </option>);
+}
 
 function SelectPhotos({ label, ids, selected, disabled, onChange }: {
   label: string; ids: number[]; selected: ReadonlySet<number>; disabled: boolean;
@@ -139,11 +148,7 @@ function PhotoMembershipEditor({ selection, groups, locations, onDismiss, onSave
           <option value="">No location</option>
           {photo.locationId !== null && !locations.some((place) => place.locationId === photo.locationId)
             && <option value={photo.locationId} disabled>{locationName(photo.locationId, photo.locationName)}</option>}
-          {locations.map((place) => <option key={place.locationId} value={place.locationId}>
-            {locationName(place.locationId, place.name)}
-            {place.name && locations.some((other) => other.locationId !== place.locationId && other.name === place.name)
-              ? ` (#${place.locationId})` : ""}
-          </option>)}
+          <TownSquareOptions locations={locations} />
         </select></label>
         <div className="awim-clock-memberships">
           {groupTypes.map(([type, label]) => {
@@ -225,8 +230,10 @@ export function ClockAdmin({ initial }: { initial: ClockPhotoSelection | null })
   const [notice, setNotice] = useState("");
   const [edit, setEdit] = useState<Edit | null>(initial ? { selection: initial } : null);
   const [selected, setSelected] = useState(new Set<number>());
+  const selectionAnchor = useRef<number | null>(null);
   const [targetGroupId, setTargetGroupId] = useState("");
-  const [batchBusy, setBatchBusy] = useState(false);
+  const [targetLocation, setTargetLocation] = useState("");
+  const [batchAction, setBatchAction] = useState<"group" | "location" | null>(null);
   const [batchError, setBatchError] = useState("");
   useEffect(() => {
     const request = new AbortController();
@@ -256,10 +263,12 @@ export function ClockAdmin({ initial }: { initial: ClockPhotoSelection | null })
   }
   const rows = Array.from(sections.entries()).sort(([leftId, left], [rightId, right]) =>
     leftId === null ? 1 : rightId === null ? -1 : left.name.localeCompare(right.name));
+  const orderedPhotoIds = rows.flatMap(([, section]) => section.photos.map(({ photoId }) => photoId));
   const batchGroups = catalog.groups.filter(({ type }) => type === "clock" || type === "tag");
   const target = batchGroups.find(({ groupId }) => String(groupId) === targetGroupId);
-  const pending = loading || batchBusy;
+  const pending = loading || batchAction !== null;
   const overBatchLimit = selected.size > maximumBatchPhotos;
+  const canSaveBatch = !pending && !error && selected.size > 0 && !overBatchLimit;
 
   function selectPhotos(ids: number[], include: boolean) {
     setBatchError("");
@@ -273,10 +282,26 @@ export function ClockAdmin({ initial }: { initial: ClockPhotoSelection | null })
     });
   }
 
+  function selectGroup(ids: number[], include: boolean) {
+    selectionAnchor.current = null;
+    selectPhotos(ids, include);
+  }
+
+  function selectPhoto(id: number, include: boolean, extend: boolean) {
+    const anchor = extend && selectionAnchor.current !== null ? orderedPhotoIds.indexOf(selectionAnchor.current) : -1;
+    if (anchor < 0) {
+      selectionAnchor.current = id;
+      selectPhotos([id], include);
+      return;
+    }
+    const end = orderedPhotoIds.indexOf(id);
+    selectPhotos(orderedPhotoIds.slice(Math.min(anchor, end), Math.max(anchor, end) + 1), include);
+  }
+
   async function addSelected(event: FormEvent) {
     event.preventDefault();
-    if (!target || !selected.size || overBatchLimit || pending) return;
-    setBatchBusy(true);
+    if (!target || !canSaveBatch) return;
+    setBatchAction("group");
     setBatchError("");
     setNotice("");
     try {
@@ -296,7 +321,46 @@ export function ClockAdmin({ initial }: { initial: ClockPhotoSelection | null })
     } catch (failure) {
       setBatchError(errorText(failure));
     } finally {
-      setBatchBusy(false);
+      setBatchAction(null);
+    }
+  }
+
+  async function setSelectedTownCenter(event: FormEvent) {
+    event.preventDefault();
+    if (!targetLocation || !canSaveBatch) return;
+    setBatchAction("location");
+    setBatchError("");
+    setNotice("");
+    selectionAnchor.current = null;
+    const locationId = targetLocation === "none" ? null : Number(targetLocation);
+    const photoIds = orderedPhotoIds.filter((id) => selected.has(id));
+    const updated = new Map<number, Photo>();
+    const failed = new Set<number>();
+    let firstError = "";
+
+    try {
+      for (let start = 0; start < photoIds.length; start += concurrentLocationUpdates) {
+        const ids = photoIds.slice(start, start + concurrentLocationUpdates);
+        const results = await Promise.allSettled(ids.map((id) => clockApi<Photo>(`/photos/${id}`, {
+          method: "PATCH", body: JSON.stringify({ locationId }),
+        })));
+        results.forEach((result, index) => {
+          if (result.status === "fulfilled") updated.set(ids[index], result.value);
+          else {
+            failed.add(ids[index]);
+            if (!firstError) firstError = errorText(result.reason);
+          }
+        });
+      }
+      setCatalog((previous) => ({ ...previous, photos: previous.photos.map((photo) => updated.get(photo.photoId) ?? photo) }));
+      if (updated.size) setNotice(locationId === null ? `Cleared the town center for ${photoCount(updated.size)}.`
+        : `Set the town center for ${photoCount(updated.size)}.`);
+      if (failed.size) {
+        setSelected(failed);
+        setBatchError(`Could not confirm the town center update for ${photoCount(failed.size)}. ${firstError}`);
+      }
+    } finally {
+      setBatchAction(null);
     }
   }
 
@@ -310,36 +374,55 @@ export function ClockAdmin({ initial }: { initial: ClockPhotoSelection | null })
     <div className="awim-actions">
       {(["location", "clock", "tag"] as const).map((kind) => <button key={kind} type="button"
         disabled={pending} onClick={() => { setNotice(""); setEdit({ kind }); }}>{creationLabels[kind]}</button>)}
-      <button type="button" disabled={pending} onClick={() => setRefresh((value) => value + 1)}>Refresh catalog</button>
+      <button type="button" disabled={pending} onClick={() => {
+        selectionAnchor.current = null;
+        setRefresh((value) => value + 1);
+      }}>Refresh catalog</button>
     </div>
     {notice && <p role="status">{notice}</p>}
     {loading && <p role="status">Loading clock photos…</p>}
     {error && <p role="alert" className="awim-error">{error}</p>}
     {!loading && !error && !rows.length && <p>No photos found.</p>}
     {rows.length > 0 && <>
-      <form className="awim-actions" onSubmit={(event) => void addSelected(event)}>
+      <div className="awim-actions">
         <p>{photoCount(selected.size)} selected</p>
-        <label>Add to clock or tag<select value={target?.groupId ?? ""} disabled={pending || !batchGroups.length}
-          onChange={(event) => { setTargetGroupId(event.target.value); setBatchError(""); }}>
-          <option value="">Choose a clock or tag</option>
-          {groupTypes.slice(0, 2).map(([type, label]) => <optgroup key={type} label={label}>
-            {batchGroups.filter((group) => group.type === type).map((group) => <option key={group.groupId} value={group.groupId}>
-              {groupName(group)}{type === "clock" && group.slug ? ` (${group.slug})` : ""}
-            </option>)}
-          </optgroup>)}
-        </select></label>
-        <button className="awim-primary" disabled={pending || !!error || !target || !selected.size || overBatchLimit}>
-          {batchBusy ? "Adding…" : "Add selected photos"}
-        </button>
-        <button type="button" disabled={pending || !selected.size} onClick={() => selectPhotos(Array.from(selected), false)}>Clear selection</button>
-      </form>
+        <button type="button" disabled={pending || !selected.size} onClick={() => selectGroup(Array.from(selected), false)}>Clear selection</button>
+        <p id="awim-clock-selection-help" className="awim-muted">Shift-click photo checkboxes to select a range.</p>
+      </div>
+      <div className="awim-actions">
+        <form className="awim-actions" onSubmit={(event) => void addSelected(event)}>
+          <label>Add to clock or tag<select value={target?.groupId ?? ""} disabled={pending || !batchGroups.length}
+            onChange={(event) => { setTargetGroupId(event.target.value); setBatchError(""); }}>
+            <option value="">Choose a clock or tag</option>
+            {groupTypes.slice(0, 2).map(([type, label]) => <optgroup key={type} label={label}>
+              {batchGroups.filter((group) => group.type === type).map((group) => <option key={group.groupId} value={group.groupId}>
+                {groupName(group)}{type === "clock" && group.slug ? ` (${group.slug})` : ""}
+              </option>)}
+            </optgroup>)}
+          </select></label>
+          <button className="awim-primary" disabled={!canSaveBatch || !target}>
+            {batchAction === "group" ? "Adding…" : "Add selected photos"}
+          </button>
+        </form>
+        <form className="awim-actions" onSubmit={(event) => void setSelectedTownCenter(event)}>
+          <label>Town center (Location ID)<select value={targetLocation} disabled={pending}
+            onChange={(event) => { setTargetLocation(event.target.value); setBatchError(""); }}>
+            <option value="">Choose a town center</option>
+            <option value="none">No town center</option>
+            <TownSquareOptions locations={catalog.locations} showIds />
+          </select></label>
+          <button className="awim-primary" disabled={!canSaveBatch || !targetLocation}>
+            {batchAction === "location" ? "Saving…" : "Set town center for selected photos"}
+          </button>
+        </form>
+      </div>
       {overBatchLimit && <p role="status">Select up to 1,000 photos per batch.</p>}
       {batchError && <p role="alert" className="awim-error">{batchError}</p>}
       <div className="awim-clock-table-scroll">
-        <table className="awim-clock-table" aria-label="Clock photos by location">
+        <table className="awim-clock-table" aria-label="Clock photos by location" aria-describedby="awim-clock-selection-help">
           <thead><tr>
             <th scope="col" className="awim-clock-selection"><SelectPhotos label="Select all photos"
-              ids={catalog.photos.map(({ photoId }) => photoId)} selected={selected} disabled={pending || !!error} onChange={selectPhotos} /></th>
+              ids={orderedPhotoIds} selected={selected} disabled={pending || !!error} onChange={selectGroup} /></th>
             <th scope="col">Photo</th>
             {groupTypes.map(([type, label]) => <th key={type} scope="col">{label}</th>)}
             <th scope="col">Actions</th>
@@ -347,13 +430,15 @@ export function ClockAdmin({ initial }: { initial: ClockPhotoSelection | null })
           {rows.map(([id, section]) => <tbody key={id ?? "unassigned"}>
             <tr className="awim-clock-location"><td className="awim-clock-selection"><SelectPhotos
               label={id === null ? "Select photos with no location" : `Select photos in ${section.name}, location ${id}`}
-              ids={section.photos.map(({ photoId }) => photoId)} selected={selected} disabled={pending || !!error} onChange={selectPhotos} /></td>
+              ids={section.photos.map(({ photoId }) => photoId)} selected={selected} disabled={pending || !!error} onChange={selectGroup} /></td>
               <th scope="rowgroup" colSpan={5}>{section.name}
               {id !== null && rows.some(([otherId, other]) => otherId !== id && other.name === section.name) ? ` (#${id})` : ""}
             </th></tr>
             {section.photos.map((photo) => <tr key={photo.photoId}>
-              <td className="awim-clock-selection"><SelectPhotos label={`Select ${photoName(photo)}, photo ${photo.photoId}`}
-                ids={[photo.photoId]} selected={selected} disabled={pending || !!error} onChange={selectPhotos} /></td>
+              <td className="awim-clock-selection"><input type="checkbox" aria-label={`Select ${photoName(photo)}, photo ${photo.photoId}`}
+                checked={selected.has(photo.photoId)} disabled={pending || !!error} onChange={(event) => selectPhoto(
+                  photo.photoId, event.currentTarget.checked, event.nativeEvent instanceof MouseEvent && event.nativeEvent.shiftKey,
+                )} /></td>
               <th scope="row">{photoName(photo)} <small>#{photo.photoId}</small>
                 {photo.capturedAtUtc && <small className="awim-clock-photo-date">{new Date(photo.capturedAtUtc).toLocaleString()}</small>}
               </th>
@@ -370,6 +455,7 @@ export function ClockAdmin({ initial }: { initial: ClockPhotoSelection | null })
         setCatalog((previous) => ({ ...previous,
           photos: previous.photos.map((item) => item.photoId === photo.photoId ? photo : item),
         }));
+        selectionAnchor.current = null;
         close(`Saved ${photoName(photo)}.`);
       }} />}
     {edit && "kind" in edit && <CatalogCreator kind={edit.kind} onDismiss={() => setEdit(null)} onGroup={(group) => {

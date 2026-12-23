@@ -2186,11 +2186,13 @@ export class DirectorExtractions {
       const row = this.row(id, shortTemplate, true);
       if (!terminal.has(row.status)) {
         const stem = input.sourceFilename.replace(/\.mp4$/iu, "").slice(0, 175) || "recording";
-        const outputName = input.captionStyle && input.captionStyle !== "cartoonish" ? `${input.captionStyle}-captions` : "captions";
-        const suffix = captionsOnly ? `${outputName}-${input.startMs}-${input.endMs}.mov` : `short-${input.startMs}-${input.endMs}.mp4`;
+        const captionPrefix = input.captionStyle && input.captionStyle !== "cartoonish" ? `captions-${input.captionStyle}` : "captions";
+        const originalFilename = captionsOnly
+          ? `${captionPrefix}-${stem}-${input.startMs}-${input.endMs}.mov`
+          : `${stem}-short-${input.startMs}-${input.endMs}.mp4`;
         const file = this.ledger.r2FileByKey(this.r2.bucket, input.keys.video) ?? this.ledger.registerFile({
           storagePath: input.keys.video, storageProvider: "r2", storageBucket: this.r2.bucket,
-          originalFilename: `${stem}-${suffix}`, mimeType: captionsOnly ? captionMime : "video/mp4", mediaKind: "video",
+          originalFilename, mimeType: captionsOnly ? captionMime : "video/mp4", mediaKind: "video",
           sha256: video.sha256, byteSize: video.bytes, durationMs, width, height,
         });
         if (row.content_id != null) linkContentFile(database, row.content_id, file.fileId, "export");
