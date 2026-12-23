@@ -613,6 +613,13 @@ editable photo measurements. The upload is saved independently of the batch
 calibration and AWIM tag. Finalization verifies the clock PNG and links it to
 the photo for its existing clock memberships.
 
+For a phone azimuth measurement, AWIM receives the selected reference
+direction, reference offset if known, and measured rotation. It saves the
+snapped and final azimuths when it has an offset. For an unknown offset, it
+saves the guessed direction and rotation. In Capture Review, entering the
+offset resolves pending photos with the same reference object name in the
+shoot. An unnamed reference is resolved for the selected photo.
+
 AWIM saves the transparency and any original JPEGs' embedded metadata in one
 flat `photos_awim.SourceImageMetadata` archive. Originals can be attached
 before or after finalization. Their bucket and object key live in

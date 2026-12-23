@@ -5,6 +5,9 @@ import { awimRoute, callAwim } from "../src/awim-capture.mjs";
 
 test("the AWIM proxy allows the capture contract and attaches the server identity and credential", async () => {
   assert.equal(awimRoute("/shoots/winter/photos/13", "PATCH"), "write");
+  assert.equal(awimRoute("/shoots/winter/photos/13/reference-offset", "PATCH"), "write");
+  assert.equal(awimRoute("/shoots/winter/photos/0/reference-offset", "PATCH"), null);
+  assert.equal(awimRoute("/shoots/winter/photos/13/reference-offset", "POST"), null);
   assert.equal(awimRoute("/shoots/winter/photos/13/finalize", "POST"), null);
   assert.equal(awimRoute("/shoots/winter/photos/13/preview-angles", "POST"), null);
   assert.equal(awimRoute("/shoots/winter/photos/13/image", "PUT"), null);

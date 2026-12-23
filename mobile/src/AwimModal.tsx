@@ -4,7 +4,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { requireOptionalNativeModule } from 'expo';
 import * as SecureStore from 'expo-secure-store';
 import { ApiError, requestJson } from './api';
-import { AwimMeasurements, Button, type AzimuthReading } from './AwimMeasurements';
+import { AwimMeasurements, Button, parseReferenceOffset, type AzimuthReading } from './AwimMeasurements';
 import { colors } from './theme';
 import type { ConnectionSettings } from './types';
 
@@ -34,6 +34,7 @@ type Capture = {
   bracketSize?: number;
   measurements: Fields;
   locationId?: number;
+  azimuthReading?: AzimuthReading;
 };
 type Pending = { slug: string; frameDigits?: number; filename?: string; capture: Capture };
 const blankSetup = { name: '', prefix: '', suffix: '', digits: '4', size: '', clock: '', zone: '' };
@@ -43,6 +44,12 @@ const valueOf = (value: unknown) => value === null || value === undefined ? '' :
 const numeric = (value: string) => value.trim() === '' ? null : Number(value);
 const bracketKey = (key: string, slug: string) => `${key}.bracket.${slug}`;
 const artifaeSignKey = 'time-v3.awim.reverse-artifae';
+
+function lastReference(photos: Photo[]) {
+  const name = photos.at(-1)?.measurements.AzRefObj_Name;
+  return [...photos].reverse().find(({ measurements }) => measurements.AzRefObj_Name === name
+    && (measurements.AzRefObj_OneSideActualAz != null || measurements.AzSource === 'offset from reference object'))?.measurements;
+}
 
 function shootValues(draft: ShootDraft): ShootSettings {
   const name = draft.name.trim();
@@ -137,7 +144,8 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
   const [site, setSite] = useState('');
   const [point, setPoint] = useState('');
   const [referenceName, setReferenceName] = useState('');
-  const [reference, setReference] = useState('0');
+  const [reference, setReference] = useState('');
+  const [offsetUnknown, setOffsetUnknown] = useState(false);
   const [azimuth, setAzimuth] = useState<AzimuthReading | null>(null);
   const [artifae, setArtifae] = useState('');
   const [reverseArtifae, setReverseArtifae] = useState(false);
@@ -171,8 +179,9 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
     setSite(valueOf(recent?.SiteName));
     setPoint(valueOf(recent?.PointName));
     setReferenceName(valueOf(recent?.AzRefObj_Name));
-    setReference(valueOf([...next.photos].reverse().find((photo) => photo.measurements.AzRefObj_OneSideActualAz != null)
-      ?.measurements.AzRefObj_OneSideActualAz ?? 0));
+    const previous = lastReference(next.photos);
+    setReference(valueOf(previous?.AzRefObj_OneSideActualAz));
+    setOffsetUnknown(!!previous && previous.AzRefObj_OneSideActualAz == null);
     setAzimuth(null);
     setArtifae('');
   };
@@ -296,7 +305,11 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
     setSite(valueOf(photo.measurements.SiteName));
     setPoint(valueOf(photo.measurements.PointName));
     setReferenceName(valueOf(photo.measurements.AzRefObj_Name));
-    if (reopened !== shoot) setReference(valueOf(photo.measurements.AzRefObj_OneSideActualAz ?? 0));
+    if (reopened !== shoot) {
+      const offset = photo.measurements.AzRefObj_OneSideActualAz;
+      setReference(valueOf(offset));
+      setOffsetUnknown(photo.measurements.AzSource === 'offset from reference object' && offset == null);
+    }
     setLast(nextFrame(updated, size));
     setFirst('');
     setAzimuth(null);
@@ -317,6 +330,10 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
       const altitude = numeric(artifae);
       if (altitude !== null && (!Number.isFinite(altitude) || Math.abs(altitude) > 90)) {
         throw new Error('Artifae must be between −90° and 90°.');
+      }
+      const offset = offsetUnknown ? null : parseReferenceOffset(reference);
+      if (!offsetUnknown && reference.trim() && offset === null) {
+        throw new Error('Enter a reference offset between −360° and 360°, or switch on Offset unknown.');
       }
       const filename = cameraFilename(shoot, last);
       Keyboard.dismiss();
@@ -342,11 +359,12 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
         bracketSize,
         ...(first ? { firstFrameId: first } : {}),
         ...(locationId != null && townCenters.has(locationId) ? { locationId } : {}),
+        ...(azimuth ? { azimuthReading: azimuth } : {}),
         measurements: {
           SiteName: site.trim() || null,
           PointName: point.trim() || null,
           AzRefObj_Name: referenceName.trim() || null,
-          ...azimuth,
+          ...(azimuth?.kind !== 'reference' && offset !== null ? { AzRefObj_OneSideActualAz: offset } : {}),
           ...(altitude === null ? {} : { Artifae: altitude, ArtSource: 'direct from user' }),
           ...coordinates,
         },
@@ -426,7 +444,8 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
           <Field label="Site name" value={site} onChange={setSite} maxLength={100} />
           <Field label="Point name" value={point} onChange={setPoint} maxLength={100} />
           <AwimMeasurements referenceName={referenceName} setReferenceName={setReferenceName}
-            reference={reference} setReference={setReference} azimuth={azimuth}
+            reference={reference} setReference={setReference} offsetUnknown={offsetUnknown} setOffsetUnknown={setOffsetUnknown}
+            azimuth={azimuth}
             setAzimuth={setAzimuth} artifae={artifae} setArtifae={setArtifae} reverseArtifae={reverseArtifae}
             artifaeSignDisabled={busy} toggleArtifaeSign={toggleArtifaeSign} />
           <Pressable accessibilityRole="checkbox" accessibilityLabel="Save phone GPS with each photo"

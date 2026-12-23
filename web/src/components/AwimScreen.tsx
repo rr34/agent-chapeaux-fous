@@ -132,6 +132,13 @@ function PhotoEditor({ photo, busy, save, onDirty }: {
           set("Azimuth", input.value);
         }} />
       </label>
+      {photo.measurements.AzSource === "offset from reference object" && <>
+        <label>Reference object name<output>{photo.measurements.AzRefObj_Name ?? "—"}</output></label>
+        <label>Guessed direction (°)<output>{photo.measurements.AzRefObj_GuessAz ?? "—"}</output></label>
+        <label>Snapped azimuth (°)<output>{photo.measurements.AzRefObj_SnappedAz ?? "—"}</output></label>
+        {photo.measurements.AzRefObj_OneSideActualAz != null &&
+          <label>Offset (°)<output>{photo.measurements.AzRefObj_OneSideActualAz}</output></label>}
+      </>}
     </div>
     <div className="awim-actions">
       <button type="button" disabled={!coordinatePair} onClick={() => {
@@ -143,6 +150,25 @@ function PhotoEditor({ photo, busy, save, onDirty }: {
       <textarea maxLength={10000} rows={2} value={draft[key] ?? ""} disabled={disabled} onChange={(event) => set(key, event.target.value)} />
     </label>)}
     {!photo.basename && <button className="awim-primary" disabled={busy || !dirty || invalidCoordinates}>Save photo details</button>}
+  </form>;
+}
+
+function ReferenceOffsetForm({ photo, disabled, save }: {
+  photo: Photo; disabled: boolean; save: (offset: number) => void;
+}) {
+  const [offset, setOffset] = useState("");
+  const degrees = offset.trim() ? Number(offset) : NaN;
+  const valid = Math.abs(degrees) < 360;
+  const name = photo.measurements.AzRefObj_Name;
+  return <form className="awim-stack" onSubmit={(event) => {
+    event.preventDefault();
+    if (valid && !disabled) save((degrees + 360) % 360);
+  }}>
+    <label>Offset (°)
+      <input type="number" min={-360} max={360} step="any" value={offset}
+        disabled={disabled} onChange={(event) => setOffset(event.target.value)} />
+    </label>
+    <button disabled={disabled || !valid}>{name ? `Resolve pending azimuths for ${name}` : "Resolve this photo’s azimuth"}</button>
   </form>;
 }
 
@@ -165,6 +191,9 @@ function ShootReview({ shoot: initial, batchPicker, centers, openClock, calibrat
   const [dirty, setDirty] = useState(false);
   const abort = useRef(new AbortController());
   const photo = shoot.photos.find((item) => item.photoId === photoId);
+  const needsOffset = photo && !photo.basename && photo.measurements.AzSource === "offset from reference object"
+    && photo.measurements.AzRefObj_Shape === "rectangle" && photo.measurements.AzRefObj_GuessAz != null
+    && photo.measurements.AzRefObj_OneSideActualAz == null && photo.measurements.AzRefObj_SnappedAz == null;
   const canAttach = !!photo && !photo.basename;
   const sharedLocations = new Set(shoot.photos.map((item) => item.locationId));
   const uniformCenter = sharedLocations.size > 1 ? "mixed" : String(shoot.photos[0]?.locationId ?? "");
@@ -244,7 +273,7 @@ function ShootReview({ shoot: initial, batchPicker, centers, openClock, calibrat
     setNotice("Clock transparency removed.");
   });
   const finalize = () => void run(async () => {
-    if (!photo?.selectedImage?.storageKey || !calibrationReady || dirty) return;
+    if (!photo?.selectedImage?.storageKey || !calibrationReady || dirty || needsOffset) return;
     const result = await service<{ basename: string; uploadedFilename: string; calibrationId: number }>(
       `${path}/photos/${photo.photoId}/transparency-finalize`, "POST", {
         calibrationId: shoot.calibrationId,
@@ -339,7 +368,8 @@ function ShootReview({ shoot: initial, batchPicker, centers, openClock, calibrat
     {photo?.selectedImage?.storageKey && <AwimPhotoAngles key={`${photo.photoId}:${photo.selectedImage.storageKey}:${shoot.calibrationId}:${detailsVersion}`}
       photoPath={`${path}/photos/${photo.photoId}`} file={photo.selectedImage}
       calibrationId={shoot.calibrationId} finalized={!!photo.basename}
-      unavailable={dirty ? "Save the photo details to preview the updated angles."
+      unavailable={needsOffset ? "Enter the reference offset to preview the angles."
+        : dirty ? "Save the photo details to preview the updated angles."
         : calibrationReady ? "" : "Save the batch camera calibration to preview the angles."} />}
     {photo && <>
       <h3>Photo details</h3>
@@ -349,6 +379,16 @@ function ShootReview({ shoot: initial, batchPicker, centers, openClock, calibrat
           setDetailsVersion((previous) => previous + 1);
           setNotice("Photo details saved.");
         })} />
+      {needsOffset && <ReferenceOffsetForm key={photo.photoId} photo={photo} disabled={working || dirty}
+        save={(offset) => void run(async () => {
+          const result = await service<{ shoot: Shoot; updatedCount: number }>(
+            `${path}/photos/${photo.photoId}/reference-offset`, "PATCH", { offset },
+          );
+          setShoot(result.shoot);
+          setDetailsVersion((previous) => previous + 1);
+          setNotice(result.updatedCount === 1 ? "Resolved azimuth for 1 photo."
+            : result.updatedCount ? `Resolved azimuths for ${result.updatedCount} photos.` : "Reference offset already saved.");
+        })} />}
       {openClock && <button type="button" disabled={working} onClick={() => openClock({
         photoId: photo.photoId,
         previewUrl: photo.selectedImage?.storageKey ? `/api/awim${path}/photos/${photo.photoId}/transparency` : undefined,
@@ -365,7 +405,9 @@ function ShootReview({ shoot: initial, batchPicker, centers, openClock, calibrat
         {!calibrationReady && <p>{calibrations.length ? "Choose and save the batch calibration to generate the AWIM tag."
           : "Create a camera calibration below, then select and save it for this batch."}</p>}
         {dirty && <p>Save the photo details before finalizing.</p>}
-        <button type="button" className="awim-primary" disabled={working || !photo.selectedImage?.storageKey || !calibrationReady || dirty} onClick={finalize}>
+        {needsOffset && <p>Resolve the reference offset before finalizing.</p>}
+        <button type="button" className="awim-primary"
+          disabled={working || !photo.selectedImage?.storageKey || !calibrationReady || dirty || !!needsOffset} onClick={finalize}>
           Finalize AWIM tag
         </button>
       </>}

@@ -5,6 +5,7 @@ const calibrationSavePath = /^\/calibrations\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-
 const calibrationImagePath = /^\/calibrations\/[1-9][0-9]*\/image$/u;
 const shootPath = /^\/shoots(?:\/[a-z0-9][a-z0-9-]{0,99})?$/u;
 const photoPath = /^\/shoots\/[a-z0-9][a-z0-9-]{0,99}\/photos(?:\/[1-9][0-9]*)?$/u;
+const referenceOffsetPath = /^\/shoots\/[a-z0-9][a-z0-9-]{0,99}\/photos\/[1-9][0-9]*\/reference-offset$/u;
 const selectImagePath = /^\/shoots\/[a-z0-9][a-z0-9-]{0,99}\/photos\/[1-9][0-9]*\/image$/u;
 const linkedOriginalPath = /^\/shoots\/[a-z0-9][a-z0-9-]{0,99}\/photos\/[1-9][0-9]*\/original-images\/[1-9][0-9]*(\/metadata-scan)?$/u;
 const originalUploadPath = /^\/shoots\/[a-z0-9][a-z0-9-]{0,99}\/photos\/[1-9][0-9]*\/original-image-upload$/u;
@@ -37,7 +38,7 @@ export function awimRoute(path, method) {
   if (method === "GET" && (shootPath.test(path) || path === "/locations" || path === "/calibrations" || calibrationDetailPath.test(path))) return "read";
   if (method === "PUT" && shootPath.test(path) && path !== "/shoots") return "write";
   if (method === "PATCH" && (shootPath.test(path) && path !== "/shoots"
-    || photoPath.test(path) && !path.endsWith("/photos"))) return "write";
+    || photoPath.test(path) && !path.endsWith("/photos") || referenceOffsetPath.test(path))) return "write";
   if (method === "POST" && photoPath.test(path) && path.endsWith("/photos")) return "write";
   if (method === "DELETE" && selectImagePath.test(path)) return "clear-image";
   if (method === "PUT" && originalUploadPath.test(path)) return "upload-original";
