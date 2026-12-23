@@ -555,10 +555,24 @@ export class DirectorStory {
     });
   }
 
-  castDraft(content, { excluded = [], musicFileId = null, orientation } = {}) {
-    if (!Array.isArray(excluded)) throw storyError("Choose the characters to exclude.");
-    const cast = this.entries("characters").filter(({ id, archived, system }) => !archived && !system && !excluded.includes(id));
-    if (!cast.length) throw storyError("Add at least one show character first.");
+  castDraft(content, { characterIds, excluded = [], musicFileId = null, orientation } = {}) {
+    const available = this.entries("characters").filter(({ archived, system }) => !archived && !system);
+    let cast;
+    if (characterIds === undefined) {
+      if (!Array.isArray(excluded)) throw storyError("Choose the characters to exclude.");
+      cast = available.filter(({ id }) => !excluded.includes(id));
+    } else {
+      if (!Array.isArray(characterIds) || new Set(characterIds).size !== characterIds.length) {
+        throw storyError("Choose a list of distinct cast characters.");
+      }
+      const byId = new Map(available.map((entry) => [entry.id, entry]));
+      cast = characterIds.map((id) => {
+        const entry = byId.get(id);
+        if (!entry) throw storyError("A selected character is unavailable. Refresh the cast and choose again.", 409);
+        return entry;
+      });
+    }
+    if (!cast.length) throw storyError("Add at least one character to the cast.");
     const lines = [];
     let timestamp = 0;
     function add(M, C, X = "narrator") {

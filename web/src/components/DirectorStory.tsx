@@ -78,6 +78,91 @@ function registryOptions(entries: RegistryOption[] | undefined, current: string)
   return [...choices].map(([id, name]) => <option key={id} value={id}>{name}</option>);
 }
 
+function CastPicker({ cast, selected, disabled, onAdd, onRemove }: {
+  cast: Character[]; selected: Character[]; disabled: boolean;
+  onAdd: (id: string) => void; onRemove: (id: string) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [open, setOpen] = useState(false);
+  const picker = useRef<HTMLDivElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const results = useRef<HTMLDivElement>(null);
+  const resultsId = useId();
+  const filter = query.trim().toLowerCase();
+  const selectedIds = new Set(selected.map(({ id }) => id));
+  const available = cast.filter(({ id }) => !selectedIds.has(id));
+  const matches = open ? available.filter(({ id, name, aliases }) =>
+    [name, id, ...aliases].some((value) => value.toLowerCase().includes(filter))) : [];
+
+  function add(id: string) {
+    onAdd(id);
+    setQuery("");
+    search.current?.focus();
+    setOpen(false);
+  }
+
+  useEffect(() => {
+    if (!open) return;
+    const dismiss = (event: PointerEvent) => {
+      if (event.target instanceof Node && !picker.current?.contains(event.target)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", dismiss);
+    return () => document.removeEventListener("pointerdown", dismiss);
+  }, [open]);
+
+  return <div className="director-cast-picker" ref={picker}
+    onBlur={({ currentTarget, relatedTarget }) => {
+      if (relatedTarget && !currentTarget.contains(relatedTarget)) setOpen(false);
+    }}
+    onKeyDown={(event) => {
+      if (event.key !== "Escape" || !open || event.nativeEvent.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      search.current?.focus();
+      setOpen(false);
+    }}>
+    <label>Add a character
+      <input ref={search} type="search" placeholder="Search by name or alias" autoComplete="off" disabled={disabled}
+        aria-controls={resultsId} value={query} onFocus={() => setOpen(true)} onClick={() => setOpen(true)}
+        onChange={(event) => {
+          setQuery(event.target.value);
+          setOpen(true);
+          if (results.current) results.current.scrollTop = 0;
+        }}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing) return;
+          if (event.key === "ArrowDown") {
+            event.preventDefault();
+            if (open) results.current?.querySelector("button")?.focus();
+            else setOpen(true);
+          } else if (event.key === "Enter" && matches.length === 1) {
+            event.preventDefault();
+            add(matches[0].id);
+          }
+        }} />
+    </label>
+    <div className="director-cast-dropdown" id={resultsId} role="group" aria-label="Matching characters" hidden={!open || disabled}>
+      {open && <div className="director-cast-results" ref={results}>
+        {matches.length ? matches.map((character) => <button key={character.id} type="button"
+          className="button button--quiet" onClick={() => add(character.id)}>
+          <span>{character.name}
+            {(!character.description || !character.iconFileId) && <small> {(character.description ? ["icon"] : character.iconFileId
+              ? ["description"] : ["icon", "description"]).join(" and ")} needed</small>}
+          </span>
+        </button>) : <p role="status">{available.length ? "No matching characters." : "No characters available to add."}</p>}
+      </div>}
+    </div>
+    {selected.length > 0 && <div className="contact-tag-list director-cast-tags" role="group" aria-label="Selected characters">
+      {selected.map(({ id, name }) => <button key={id} type="button" className="button button--quiet"
+        aria-label={`Remove ${name}`} disabled={disabled} onClick={() => {
+          onRemove(id);
+          search.current?.focus();
+          setOpen(false);
+        }}>{name} ×</button>)}
+    </div>}
+  </div>;
+}
+
 export function DirectorStory({ contentId, files, recordingId }: { contentId: number; files: TimelineFile[]; recordingId: number | null }) {
   const path = `/api/content-items/${contentId}/story`;
   const jobsPath = "/api/director/stories";
@@ -90,7 +175,7 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
   const [draft, setDraft] = useState<ScriptContent>({ lines: [], evidence: [] });
   const { lines, evidence } = draft;
   const [revision, setRevision] = useState<number | null>(null);
-  const [excluded, setExcluded] = useState<string[]>([]);
+  const [castIds, setCastIds] = useState<string[]>([]);
   const [dirty, setDirty] = useState(false);
   const [linesEdited, setLinesEdited] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -127,6 +212,8 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
     return file?.title || file?.filename || `File #${id}`;
   };
   const cast = data.data?.characters.filter(({ archived, system }) => !archived && !system) ?? [];
+  const castById = new Map(cast.map((character) => [character.id, character]));
+  const selectedCast = castIds.map((id) => castById.get(id)).filter((character) => character !== undefined);
   const pending = (range: StoryRange | null) => jobs.data?.jobs.some((job) =>
     ["queued", "preparing", "rendering"].includes(job.status) && (range
       ? job.range?.startMs === range.startMs && job.range?.endMs === range.endMs : !job.range));
@@ -260,7 +347,9 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
   function draftCast() {
     return act(async () => {
       const { draft } = await api<{ draft: Script }>(`${path}/cast`, {
-        method: "POST", body: JSON.stringify({ excluded, musicFileId: settings.musicFileId, orientation: settings.orientation }),
+        method: "POST", body: JSON.stringify({
+          characterIds: selectedCast.map(({ id }) => id), musicFileId: settings.musicFileId, orientation: settings.orientation,
+        }),
       });
       setDraft({ lines: draft.lines, evidence: draft.evidence ?? [] });
       setCaptionLine(0);
@@ -449,22 +538,18 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
     <label><input type="checkbox" checked={settings.alternating} disabled={busy}
       onChange={(event) => change("alternating", event.target.checked)} /> Show an interaction card before each message</label>
     <fieldset>
-      <legend>Cast draft · {cast.length - cast.filter(({ id }) => excluded.includes(id)).length} selected</legend>
+      <legend>Cast draft · {selectedCast.length} selected</legend>
       <p>Paste a cast list into the Agent and ask it to save the characters to the storytelling registry. Then refresh the cast here.</p>
       <div className="director-actions">
         <button type="button" className="button button--quiet" disabled={busy} onClick={() => void data.reload()}>Refresh cast</button>
         <button type="button" className="button button--quiet"
-          disabled={busy || linesEdited || !cast.some(({ id }) => !excluded.includes(id))} onClick={() => void draftCast()}>
+          disabled={busy || linesEdited || !selectedCast.length} onClick={() => void draftCast()}>
           Generate cast draft
         </button>
       </div>
-      {cast.map((character) => <label key={character.id} className="director-story-character">
-        <input type="checkbox" checked={!excluded.includes(character.id)} onChange={(event) => {
-          setExcluded((current) => event.target.checked ? current.filter((id) => id !== character.id) : [...current, character.id]);
-        }} /> {character.name}
-        {(!character.description || !character.iconFileId) && <small> {(character.description ? ["icon"] : character.iconFileId
-          ? ["description"] : ["icon", "description"]).join(" and ")} needed</small>}
-      </label>)}
+      <CastPicker cast={cast} selected={selectedCast} disabled={busy}
+        onAdd={(id) => setCastIds((current) => current.includes(id) ? current : [...current, id])}
+        onRemove={(id) => setCastIds((current) => current.filter((entry) => entry !== id))} />
     </fieldset>
     {selection && <fieldset disabled={busy || revision == null}>
       <legend>Scene editor</legend>

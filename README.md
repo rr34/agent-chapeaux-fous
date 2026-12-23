@@ -1776,8 +1776,10 @@ keep their saved dimensions.
 The account-scoped character, language, and channel registries keep stable
 keys, names, aliases, descriptions, and icon references to Files. The Agent
 can resolve a pasted list and create, edit, or archive up to 100 entries in a
-native mutation batch. Director's **Cast draft** starts with all active cast
-members selected and lets the user exclude individual members. It asks for
+native mutation batch. Director's **Cast draft** starts with an empty cast.
+Use **Add a character** to search the active registry by name, alias, or key.
+Each selection adds a removable tag, and the draft introduces characters in
+the order they were added. Director asks for
 missing character descriptions and icons during script review. Character
 edits apply to the reusable registry. An explicit placeholder choice permits
 rendering an incomplete cast. Use existing logo assets such as transparent

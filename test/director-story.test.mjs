@@ -1,7 +1,28 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { captionFor, defaultMarkTypes, mainStoryTimeline, nextStoryBeatCuts, storyCaptionTiming, storyChatOverlays, storyInteractionCardMs, validateMusicMarks, validateStory } from "../src/director-story.mjs";
+import { captionFor, defaultMarkTypes, DirectorStory, mainStoryTimeline, nextStoryBeatCuts, storyCaptionTiming, storyChatOverlays, storyInteractionCardMs, validateMusicMarks, validateStory } from "../src/director-story.mjs";
 import { storyScrollTiming } from "../video/src/session-remotion/story-caption-spec.mjs";
+
+test("cast drafts use only explicitly chosen active characters in selection order", () => {
+  const story = new DirectorStory();
+  story.entries = () => [
+    { id: "alice", name: "Alice" },
+    { id: "bob", name: "Bob" },
+    { id: "carol", name: "Carol" },
+    { id: "archive", name: "Archived", archived: true },
+    { id: "narrator", name: "Narrator", system: true },
+  ];
+  const draft = (input) => story.castDraft({ title: "Cast introduction" }, input);
+  const cast = (input) => draft(input).lines.filter(({ C }) => C === "introduction").map(({ X }) => X);
+
+  assert.deepEqual(cast({ characterIds: ["carol", "alice"] }), ["carol", "alice"]);
+  assert.deepEqual(cast({ excluded: ["alice"] }), ["bob", "carol"]);
+  assert.throws(() => draft({ characterIds: [] }), /Add at least one character/);
+  assert.throws(() => draft({ characterIds: ["alice", "alice"] }), /distinct/);
+  for (const id of ["archive", "narrator", "unknown"]) {
+    assert.throws(() => draft({ characterIds: ["alice", id] }), /unavailable/);
+  }
+});
 
 test("paced beat cuts leave enough room under the render limit", () => {
   const lines = [0, 1000, 2050].map((timestamp) => ({ timestamp }));
