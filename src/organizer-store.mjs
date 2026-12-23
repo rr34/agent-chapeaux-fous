@@ -4358,10 +4358,22 @@ export class OrganizerStore {
     `).get(id) : null;
     const plan = source && JSON.parse(source.director_json ?? "null");
     const clipOrigin = plan?.clipOrigin ?? null;
+    const children = includeOriginal ? this.database.prepare(`
+      SELECT child.content_id, child.title, child.sequence, child.medium, library_group.name AS group_name,
+             library_group.archived_at_utc
+      FROM content_items AS child JOIN content_groups AS library_group USING (content_group_id)
+      WHERE child.parent_content_id = ?
+      ORDER BY library_group.name, child.sequence IS NULL, child.sequence, child.content_id
+    `).all(id).map((child) => ({
+      id: Number(child.content_id), title: child.title, groupName: child.group_name,
+      sequence: child.sequence == null ? null : Number(child.sequence),
+      available: child.medium === "video" && !child.archived_at_utc,
+    })) : [];
     return { id: Number(id), title, primaryFileId, groupName, sequence: item.sequence,
       hasTranscript: Boolean(item.transcript?.trim()),
       ...(includeOriginal && { description: item.description, compactClip: Boolean(plan?.id && clipOrigin),
-        parentSourceVersion: JSON.stringify([parentContentId, clipOrigin]) }),
+        parentSourceVersion: JSON.stringify([parentContentId, clipOrigin]),
+        isParentSource: plan?.isParentSource === true || children.length > 0, children }),
       ...(source?.title != null && { original: { id: parentContentId, title: source.title,
         sequence: source.sequence == null ? null : Number(source.sequence),
         available: source.medium === "video" && !source.archived_at_utc,
@@ -4392,11 +4404,15 @@ export class OrganizerStore {
     }
     this.database.exec("START TRANSACTION");
     try {
-      const rows = new Map((parentId === null ? [id] : [id, parentId].sort((left, right) => left - right))
-        .map((itemId) => [itemId, this.#directorPlanRow(itemId, true)]));
+      const prior = this.#directorPlanRow(id);
+      const previousParentId = prior.parent_content_id == null ? null : Number(prior.parent_content_id);
+      const ids = [...new Set([id, parentId, previousParentId].filter((itemId) => itemId !== null))].sort((left, right) => left - right);
+      const rows = new Map(ids.map((itemId) => [itemId, itemId === id || itemId === parentId
+        ? this.#directorPlanRow(itemId, true) : this.#lockContentRow(itemId)]));
       const child = rows.get(id);
       const parent = rows.get(parentId);
       const storedParentId = child.parent_content_id == null ? null : Number(child.parent_content_id);
+      if (storedParentId !== previousParentId) throw new OrganizerInputError("The parent source changed. Reload it before saving.", 409);
       const plan = JSON.parse(child.director_json ?? "null") ?? { version: 1 };
       const current = JSON.stringify([storedParentId, plan.clipOrigin ?? null]);
       const next = JSON.stringify([parentId, clipOrigin]);
@@ -4404,10 +4420,16 @@ export class OrganizerStore {
         && next === JSON.stringify([parentId, { ...plan.clipOrigin, ranges: plan.clipOrigin.ranges.slice(0, 1) }]);
       if (current !== next && !preservesLegacyRanges) {
         if (current !== input.version) throw new OrganizerInputError("The parent source changed. Reload it before saving.", 409);
-        if (parent && (parent.parent_content_id != null || this.database.prepare(
+        if (storedParentId !== null && parentId === null) {
+          throw new OrganizerInputError("This clip must stay linked to a parent source.", 409);
+        }
+        if (parent?.parent_content_id != null) {
+          throw new OrganizerInputError("Choose an independent video or a parent source.", 409);
+        }
+        if (parent && (plan.isParentSource === true || this.database.prepare(
           "SELECT content_id FROM content_items WHERE parent_content_id = ? LIMIT 1 FOR UPDATE",
         ).get(id))) {
-          throw new OrganizerInputError("Link a child clip directly to an original Library video.", 409);
+          throw new OrganizerInputError("This video is already a parent source. See its child clips under Gather sources.", 409);
         }
         if (clipOrigin) {
           if (Number(parent.primary_file_id) !== clipOrigin.fileId) {
@@ -4419,11 +4441,13 @@ export class OrganizerStore {
         else delete plan.clipOrigin;
         const text = JSON.stringify(plan);
         if (Buffer.byteLength(text) > 250_000) throw new OrganizerInputError("Director plan exceeds the saved size limit.");
+        const now = new Date().toISOString();
+        if (previousParentId !== null && previousParentId !== parentId) this.#retainDirectorParentRole(rows.get(previousParentId), now);
         this.database.prepare("UPDATE content_items SET parent_content_id = ?, director_json = ?, updated_at_utc = ? WHERE content_id = ?")
-          .run(parentId, text, new Date().toISOString(), id);
+          .run(parentId, text, now, id);
         this.#activity({
           eventType: "content.director.parent_source_saved", status: "complete",
-          name: parent ? "Parent source saved" : "Parent source removed",
+          name: "Parent source saved",
           subjectType: "content_item", subjectId: id, contentText: null,
           payload: { previousParentId: storedParentId, parentContentId: parentId, clipOrigin },
         });
@@ -4472,6 +4496,19 @@ export class OrganizerStore {
     `).get(id);
     if (!row) throw new OrganizerInputError("Library video not found.", 404);
     return row;
+  }
+
+  #lockContentRow(id) {
+    return this.database.prepare(`
+      SELECT content_id, parent_content_id, director_json FROM content_items WHERE content_id = ? FOR UPDATE
+    `).get(id);
+  }
+
+  #retainDirectorParentRole(row, now) {
+    const plan = JSON.parse(row.director_json ?? "null") ?? { version: 1 };
+    if (plan.isParentSource === true) return;
+    this.database.prepare("UPDATE content_items SET director_json = ?, updated_at_utc = ? WHERE content_id = ?")
+      .run(JSON.stringify({ ...plan, isParentSource: true }), now, row.content_id);
   }
 
   getDirectorPlan(idValue) {
@@ -4563,7 +4600,7 @@ export class OrganizerStore {
       const child = row.parent_content_id !== null && Boolean(saved?.id && !saved.clipOrigin && saved.source);
       const text = validateDirectorPlan({ ...input.plan, ...(saved?.clipOrigin && saved.id && { id: saved.id }),
         ...(saved?.studio && { studio: saved.studio }), videoSources: saved?.videoSources,
-        clipOrigin: saved?.clipOrigin }, { child });
+        clipOrigin: saved?.clipOrigin, isParentSource: saved?.isParentSource === true ? true : undefined }, { child });
       const source = input.plan.source;
       if (child && saved) {
         if (saved.id !== input.plan.id || (saved.source && !directorSourceMatches(saved.source, source))) {
@@ -5003,8 +5040,14 @@ export class OrganizerStore {
     try {
       const before = this.getContent(id);
       if (!before) throw new OrganizerInputError("Content not found.", 404);
-      if (this.database.prepare("SELECT 1 FROM content_items WHERE parent_content_id = ? LIMIT 1").get(id)) {
-        throw new OrganizerInputError("This Library item is the parent of one or more shorts.", 409);
+      const ids = [...new Set([id, ...(before.parentContentId == null ? [] : [before.parentContentId])])].sort((left, right) => left - right);
+      const rows = new Map(ids.map((itemId) => [itemId, this.#lockContentRow(itemId)]));
+      const current = rows.get(id);
+      if (!current || (current.parent_content_id == null ? null : Number(current.parent_content_id)) !== before.parentContentId) {
+        throw new OrganizerInputError("This content changed before it could be deleted. Refresh and try again.", 409);
+      }
+      if (this.database.prepare("SELECT 1 FROM content_items WHERE parent_content_id = ? LIMIT 1 FOR UPDATE").get(id)) {
+        throw new OrganizerInputError("This Library item is the parent of one or more clips.", 409);
       }
       const result = this.database.prepare(`
         DELETE FROM content_items
@@ -5013,6 +5056,7 @@ export class OrganizerStore {
       if (result.changes !== 1) {
         throw new OrganizerInputError("This content changed before it could be deleted. Refresh and try again.", 409);
       }
+      if (before.parentContentId !== null) this.#retainDirectorParentRole(rows.get(before.parentContentId), new Date().toISOString());
       this.#activity({
         eventType: "content.deleted", status: "complete", name: "Content deleted",
         subjectType: "content_item", subjectId: id, contentText: before.title,

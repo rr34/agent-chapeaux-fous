@@ -11,7 +11,7 @@ export const storyCaptionStyles = {
   "credits-scrolling-portrait": "Credits Scrolling Portrait",
   "narration-1": "Narration 1",
   "narration-2": "Narration 2",
-  [mentionCaption]: "Narration 3 · Character mentions",
+  [mentionCaption]: "Narration 3 · Character Mentions",
   "agent-stream": "Agent Response",
   "livestream-chat": "Livestream Chat",
   "guitar-string-v2": "Spinning Guitar String of Communication v2",

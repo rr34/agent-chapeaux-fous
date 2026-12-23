@@ -114,7 +114,7 @@ const timelineTime = (value: number) => formatDirectorTime(value / 1000);
 const failureMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 type PlaybackFocus = Pick<HTMLAttributes<HTMLElement>, "onFocus" | "onBlur" | "onKeyDown">;
 
-export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tracks, saved, jobList, screenOcrJobs, videoActivity, timelineHost, shortHost, renderHost, videoType, setVideoType, captionStyle, setCaptionStyle, creditsText, orientation, outputFileIds, settingsBusy, sources, extraction, gpu, keyboardId, onReload, onTracksSaved, initialPositionMs, initialEndMs, allowPromotion }: {
+export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tracks, saved, jobList, screenOcrJobs, videoActivity, timelineHost, shortHost, renderHost, videoType, setVideoType, captionStyle, setCaptionStyle, creditsText, orientation, outputFileIds, settingsBusy, sources, extraction, gpu, keyboardId, onReload, onTracksSaved, initialPositionMs, initialEndMs, allowPromotion, onClipPromoted }: {
   gpuRunning: boolean; contentId: number; recordingId: number | null; files: TimelineFile[]; tracks: DirectorTrack[]; saved?: CleanupState;
   jobList: KeyboardSyncJobs; keyboardId: number | null;
   videoActivity: VideoActivity[];
@@ -127,7 +127,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   gpu: ReactNode; screenOcrJobs: ReturnType<typeof useDirectorScreenOcrJobs>;
   initialPositionMs?: number; initialEndMs?: number;
   allowPromotion: boolean;
-  onReload: () => void; onTracksSaved: () => Promise<void>;
+  onReload: () => void; onTracksSaved: () => Promise<void>; onClipPromoted: () => void;
 }) {
   const alignment = saved?.keyboard?.recordingFileId === recordingId ? saved?.keyboard : undefined;
   const keyboardTracks = tracks.filter((track) => track.kind === "keyboard");
@@ -588,7 +588,8 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
           onBlur={() => setSkipInterval(normalizeDirectorTime(skipInterval))} />
       </label>
       </> : null} />
-      {allowPromotion && recordingId != null && <DirectorClipPromotion contentId={contentId} recordingId={recordingId} range={clipRange} />}
+      {allowPromotion && recordingId != null && <DirectorClipPromotion contentId={contentId} recordingId={recordingId} range={clipRange}
+        onPromoted={onClipPromoted} />}
     </div>, timelineHost)}
     <section className="director-workflow-stage" aria-labelledby="director-extract-stage">
       <h2 id="director-extract-stage">2. CPU extraction and keyboard sync</h2>

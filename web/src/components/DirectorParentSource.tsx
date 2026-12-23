@@ -17,7 +17,9 @@ export function DirectorParentSource({ content, onSaved, onReload }: {
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
   const [notice, setNotice] = useState("");
-  const { data, loading, error } = useApi<{ candidates: Candidate[] }>(open ? `${path}?q=${encodeURIComponent(query)}` : null);
+  const { data, loading, error } = useApi<{ candidates: Candidate[] }>(
+    open && !content.isParentSource ? `${path}?q=${encodeURIComponent(query)}` : null,
+  );
   const original = content.original;
   const range = original?.ranges?.[0];
   const draft = edit ?? { parent: original ? String(original.id) : "",
@@ -26,18 +28,18 @@ export function DirectorParentSource({ content, onSaved, onReload }: {
   const options = new Map((data?.candidates ?? []).slice(0, 30).map((item) => [Number(item.id), item]));
   if (original && !options.has(original.id)) options.set(original.id, original);
 
-  async function save(remove = false) {
+  async function save() {
     if (busy) return;
     setFailure("");
     setNotice("");
-    const link = remove ? "" : draft.link.trim();
+    const link = draft.link.trim();
     const range = link && directorRangeLink(link);
     if (link && !range) {
       setFailure("Paste a preview link with In and Out points.");
       return;
     }
-    const parentId = remove ? null : Number(draft.parent || (range && range.contentId));
-    if (!remove && (!parentId || (range && range.contentId !== parentId))) {
+    const parentId = Number(draft.parent || (range && range.contentId));
+    if (!parentId || (range && range.contentId !== parentId)) {
       setFailure("Choose the parent video that matches the preview link.");
       return;
     }
@@ -51,13 +53,22 @@ export function DirectorParentSource({ content, onSaved, onReload }: {
       onSaved(result.content);
       setEdit(null);
       setQuery("");
-      setNotice(remove ? "Parent source removed." : "Parent source saved.");
+      setNotice("Parent source saved.");
     } catch (caught) { setFailure(caught instanceof Error ? caught.message : String(caught)); }
     finally { setBusy(false); }
   }
 
+  if (content.isParentSource) return <section className="director-operation" aria-label="Child clips">
+    <h3>Child clips</h3>
+    {content.children.length > 0 ? <ul>{content.children.map((child) => {
+      const title = sequencedTitle(child.title, child.sequence);
+      const label = child.groupName === content.groupName ? title : `${child.groupName} · ${title}`;
+      return <li key={child.id}>{child.available ? <a href={`#director/${child.id}`}>{label}</a> : label}</li>;
+    })}</ul> : <p className="object-editor-note">No child clips linked.</p>}
+  </section>;
+
   return <details className="director-operation" onToggle={(event) => setOpen(event.currentTarget.open)}>
-    <summary>Identify parent source</summary>
+    <summary>{original ? "Edit parent source" : "Identify parent source"}</summary>
     <form onSubmit={(event) => { event.preventDefault(); void save(); }}>
       <div className="director-actions">
         <label>Find a Library video<input type="search" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
@@ -75,7 +86,6 @@ export function DirectorParentSource({ content, onSaved, onReload }: {
         onChange={(event) => setEdit({ ...draft, link: event.target.value })} /></label>
       <div className="director-actions">
         <button type="submit" className="button button--quiet" disabled={busy || (!draft.parent && !draft.link.trim())}>Save parent source</button>
-        {original && <button type="button" className="button button--quiet" disabled={busy} onClick={() => void save(true)}>Remove parent link</button>}
         {failure && <button type="button" className="button button--quiet" onClick={onReload}>Reload saved parent</button>}
       </div>
       {failure && <p className="inline-error" role="alert">{failure}</p>}

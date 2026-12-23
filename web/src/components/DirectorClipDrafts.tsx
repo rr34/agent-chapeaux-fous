@@ -6,8 +6,8 @@ import { directorRangeHref, directorRangeLink, formatDirectorTime } from "../dir
 export type ClipRange = { startMs: number; endMs: number };
 type PromotedClip = { id: number; sequence: number; title: string };
 
-export function DirectorClipPromotion({ contentId, recordingId, range }: {
-  contentId: number; recordingId: number; range: ClipRange | null;
+export function DirectorClipPromotion({ contentId, recordingId, range, onPromoted }: {
+  contentId: number; recordingId: number; range: ClipRange | null; onPromoted: () => void;
 }) {
   const [title, setTitle] = useState("");
   const [sequence, setSequence] = useState("");
@@ -44,6 +44,7 @@ export function DirectorClipPromotion({ contentId, recordingId, range }: {
       setSequence("");
       setAdditionalLinks("");
       request.current = null;
+      onPromoted();
     } catch (caught) { setFailure(caught instanceof Error ? caught.message : String(caught)); }
     finally { setBusy(false); }
   }

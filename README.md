@@ -1800,7 +1800,7 @@ original clocks independently of story cuts.
 The chronology labels transcribed speech from the recording with the
 **Spoken audio** channel (`C: "spoken_audio"`). Set `caption` to
 `guitar-string-v2` or `rgb-pop` to play the original audio with timed words.
-Choose **Narration 3 · Character mentions** on a timed speech scene to play
+Choose **Narration 3 · Character Mentions** on a timed speech scene to play
 its original audio range with the Narration 2 word highlight. Before saving
 and rendering, review suggested name and alias matches, or select any spoken
 phrase and link it to a character. The optional scene-level `mentions` array
@@ -2036,7 +2036,13 @@ Promotion saves the original file ID and one recording-clock range as
 are editable text in the Library description. A saved draft is removed
 from the original plan in the same transaction that creates the numbered item.
 The `parent_content_id` stores one parent and exposes the relationship in
-both directions in Network. An item can link to a parent with or without a range.
+both directions in Network. In Director, a parent source lists its **Child
+clips** under **Gather sources**. An independent video can become a parent
+source or a child clip. A child can link to a different parent with or without
+a range and retains its child role. A parent source can produce more children
+and retains its role even when its last child is deleted or moved. The saved
+Director plan records `isParentSource` when an existing link is removed so
+the source's role survives an empty child list.
 
 Expanded timeline lanes list the attached media's size and duration.
 **Video sources** accepts separate face and screen MP4s in

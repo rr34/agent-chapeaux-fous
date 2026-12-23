@@ -27,14 +27,14 @@ High-Performance Computing:RunPod CPU/CPU
 Math:Python
 UI:Vite React`;
 
-export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files, exportFiles, keyboardSyncJobs, screenOcrJobs, videoActivity, syncTrackId, sources, extraction, gpu, videoReview, onTracksSaved, deletedTrackId, detachedSource, sourceRevision, initialPositionMs, initialEndMs, parentSource, parentSourceVersion, hasParent }: {
+export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files, exportFiles, keyboardSyncJobs, screenOcrJobs, videoActivity, syncTrackId, sources, extraction, gpu, videoReview, onTracksSaved, deletedTrackId, detachedSource, sourceRevision, initialPositionMs, initialEndMs, parentSource, parentSourceVersion, hasParent, onClipPromoted }: {
   gpuRunning: boolean; contentId: number; recordingId: number | null; tracks: DirectorTrack[]; files: TimelineFile[];
   exportFiles: TimelineFile[]; keyboardSyncJobs: KeyboardSyncJobs;
   videoActivity: VideoActivity[];
   sourceRevision: number;
   parentSource: ReactNode;
   parentSourceVersion: string;
-  hasParent: boolean;
+  hasParent: boolean; onClipPromoted: () => void;
   initialPositionMs?: number; initialEndMs?: number;
   detachedSource: { fileId: number; trackIds: number[] } | null;
   sources: TimelineSources; screenOcrJobs: ReturnType<typeof useDirectorScreenOcrJobs>;
@@ -144,7 +144,7 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
       orientation={studio.orientation} outputFileIds={outputFileIds} settingsBusy={!loaded || busy}
       sources={sources} extraction={extraction} gpu={gpu}
       keyboardId={syncTrackId} saved={data.plan?.studio}
-      onTracksSaved={onTracksSaved} onReload={() => void reload()} />}
+      onTracksSaved={onTracksSaved} onReload={() => void reload()} onClipPromoted={onClipPromoted} />}
     <section className="director-stage" aria-labelledby="director-review">
       <h2 id="director-review">5. Improvement suggestions</h2>
       {videoReview || <p className="director-status-note">Add a transcript to generate suggestions.</p>}
@@ -163,6 +163,7 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
               method: "POST", body: JSON.stringify({ version: data.version, clipId, sequence }),
             });
             setPromotionRecordingId(recordingId);
+            onClipPromoted();
             await reload();
             return content.id;
           } finally { setBusy(false); }

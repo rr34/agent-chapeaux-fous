@@ -10,6 +10,50 @@ import { VideoContent } from "../src/video-content.mjs";
 import { VideoScripts } from "../src/video-scripts.mjs";
 import { temporaryDatabase } from "./helpers.mjs";
 
+test("Director lists existing child clips and keeps parent and child roles after relationship changes", (context) => {
+  const temporary = temporaryDatabase();
+  const organizer = new OrganizerStore(temporary.target);
+  context.after(() => {
+    organizer.close();
+    temporary.cleanup();
+  });
+  const group = organizer.createContentGroup({ name: "Clip sources" });
+  const video = (sequence, title) => organizer.createContent({ groupId: Number(group.id), sequence, title, medium: "video" });
+  const parent = video(88, "Long recording");
+  const anotherParent = video(89, "Another recording");
+  const child = video(94, "Chord changes");
+  const sibling = video(95, "Timeline demo");
+  const details = (item) => organizer.directorContent(item.id, { includeOriginal: true });
+  const link = (item, source) => organizer.setDirectorParentSource(item.id, {
+    parentId: source == null ? null : Number(source.id), version: details(item).parentSourceVersion,
+  });
+
+  // A pre-existing child has only the original relationship column.
+  organizer.database.prepare("UPDATE content_items SET parent_content_id = ? WHERE content_id = ?").run(parent.id, child.id);
+  assert.equal(details(parent).isParentSource, true);
+  assert.deepEqual(details(parent).children.map(({ sequence }) => sequence), [94]);
+  assert.equal(details(child).original.id, Number(parent.id));
+  assert.throws(() => link(parent, anotherParent), { statusCode: 409 });
+  assert.throws(() => link(sibling, child), { statusCode: 409 });
+  assert.throws(() => link(child, null), { statusCode: 409 });
+  assert.throws(() => organizer.promoteDirectorClip(child.id, { clipId: "draft" }), { statusCode: 409 });
+
+  link(sibling, parent);
+  assert.deepEqual(details(parent).children.map(({ sequence }) => sequence), [94, 95]);
+  link(child, anotherParent);
+  assert.deepEqual(details(parent).children.map(({ sequence }) => sequence), [95]);
+  assert.deepEqual(details(anotherParent).children.map(({ sequence }) => sequence), [94]);
+  organizer.deleteContent(sibling.id, { version: organizer.getContent(sibling.id).version });
+  assert.deepEqual(details(parent).children, []);
+  assert.equal(details(parent).isParentSource, true);
+  assert.throws(() => link(parent, anotherParent), { statusCode: 409 });
+
+  link(child, parent);
+  assert.deepEqual(details(anotherParent).children, []);
+  assert.equal(details(anotherParent).isParentSource, true);
+  assert.throws(() => link(anotherParent, parent), { statusCode: 409 });
+});
+
 test("the Agent can create a library and atomically create ordinary content items", async (context) => {
   const temporary = temporaryDatabase();
   context.after(() => temporary.cleanup());

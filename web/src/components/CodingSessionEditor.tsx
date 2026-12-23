@@ -21,6 +21,8 @@ type DirectorFile = {
 };
 export type DirectorContent = { id: number; title: string; groupName: string; sequence: number | null; primaryFileId: number | null; hasTranscript: boolean;
   description: string | null; compactClip: boolean; parentSourceVersion: string;
+  isParentSource: boolean;
+  children: { id: number; title: string; sequence: number | null; groupName: string; available: boolean }[];
   original?: { id: number; title: string; sequence: number | null; available: boolean;
     fileId?: number; ranges?: ClipRange[]; canPreview?: boolean } };
 const sourceLabels = {
@@ -250,9 +252,9 @@ function DirectorFileDelete({ label, master, onDelete }: { label: string; master
   </section>;
 }
 
-export function CodingSessionEditor({ content, initialPositionMs, initialEndMs, parentSource, onSuggestions }: {
+export function CodingSessionEditor({ content, initialPositionMs, initialEndMs, parentSource, onSuggestions, onClipPromoted }: {
   content: DirectorContent; initialPositionMs?: number; initialEndMs?: number; parentSource?: ReactNode;
-  onSuggestions: (suggestions: ContentSuggestions) => void;
+  onSuggestions: (suggestions: ContentSuggestions) => void; onClipPromoted: () => void;
 }) {
   const [uploadKind, setUploadKind] = useState<SourceUploadKind | null>(null);
   const uploadDialog = useRef<HTMLDialogElement>(null);
@@ -629,6 +631,7 @@ export function CodingSessionEditor({ content, initialPositionMs, initialEndMs, 
     </section>}
     <DirectorPlan gpuRunning={gpuRunning} contentId={contentId} recordingId={attachedId} tracks={tracks} files={attachedFiles} exportFiles={exportFiles}
       parentSource={parentSource} parentSourceVersion={content.parentSourceVersion} hasParent={Boolean(content.original)}
+      onClipPromoted={onClipPromoted}
       videoReview={(content.hasTranscript || tracks.some(({ kind }) => kind === "speech")) &&
         <DirectorVideoReview contentId={contentId} onSuggestions={onSuggestions} />}
       initialPositionMs={attachedId === content.primaryFileId ? initialPositionMs : undefined}

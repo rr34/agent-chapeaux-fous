@@ -3119,7 +3119,7 @@ function DirectorScreen({ contentId, startMs, endMs, sourceId }: { contentId?: s
       {content?.compactClip && !showClipTools && <button type="button" className="button button--quiet" onClick={() => setShowClipTools(true)}>Open clip editing tools</button>}
     </section>}
     {content && (!content.compactClip || showClipTools) && <CodingSessionEditor key={content.id} content={content} parentSource={parentSource}
-      onSuggestions={setSuggestions}
+      onSuggestions={setSuggestions} onClipPromoted={() => void reload()}
       initialPositionMs={sourceId === content.primaryFileId ? startMs : undefined}
       initialEndMs={sourceId === content.primaryFileId ? endMs : undefined} />}
     {content && editing && <DirectorContentEditor contentId={content.id} suggestions={suggestions}
