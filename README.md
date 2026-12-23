@@ -2328,6 +2328,17 @@ original gaps between spoken words. **RGB Pop** keeps v2's rainbow entrance
 and gives the letters thicker beveled sides and more visible rotation. Each
 word fades as it leaves the foreground.
 
+**Human Typing · RGB** renders a silent ProRes 4444 MOV layer from the
+synchronized keyboard capture. With the keyboard capture selected under
+**Text beside video**, choose **Set up typing caption**, or select the style
+under **7. Generate short clips**. Set **In** and **Out** and choose
+**Render outputs**. The caption starts on the selected range's clock and
+replays reconstructed inserts and deletions at their recorded times.
+It uses the working text, including saved text corrections and keyboard
+transcript exclusions. The beveled keycap depresses and rebounds as events
+arrive. A speech transcript and audio measurements are optional for this
+export. Add the source video under **Outputs** to render a matching MP4.
+
 **Credits Scrolling Landscape** aligns roles and names across a narrow gap
 and centers both sides vertically when either wraps.
 **Credits Scrolling Portrait** centers the role above its larger name, with

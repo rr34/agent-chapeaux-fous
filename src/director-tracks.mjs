@@ -340,10 +340,10 @@ export class DirectorTracks {
     }
   }
 
-  read(contentId, trackId) {
+  read(contentId, trackId, { lock = false } = {}) {
     const row = this.database.prepare(`
       SELECT ${trackColumns}, original_text, track_json, JSON_VALUE(track.track_json, '$.timingRevision') AS timing_revision
-      FROM content_metadata_tracks AS track WHERE track.track_id = ? AND track.analysis_job_id IS NULL AND ${inContent}
+      FROM content_metadata_tracks AS track WHERE track.track_id = ? AND track.analysis_job_id IS NULL AND ${inContent}${lock ? " FOR UPDATE" : ""}
     `).get(trackId, contentId, contentId);
     if (!row) throw invalid("Metadata track not found.", 404);
     return { ...publicTrack(row), originalText: row.original_text, data: JSON.parse(row.track_json) };

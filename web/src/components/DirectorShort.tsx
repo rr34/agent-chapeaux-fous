@@ -47,10 +47,11 @@ export function useDirectorAudioAnalysisJobs(contentId: number, enabled: boolean
   return useApi<{ configured: boolean; jobs: AnalysisJob[] }>(enabled ? `${analysisEndpoint}?contentId=${contentId}` : null);
 }
 
-export function DirectorShort({ contentId, recordingId, duration, position, range, setRange, tracks, seek, onSaved, analysisList, harmonyList, runHost, controlsHost, renderHost, videoType, setVideoType, captionStyle, setCaptionStyle, creditsText, orientation, outputFileIds, settingsBusy, gpuRunning }: {
+export function DirectorShort({ contentId, recordingId, duration, position, range, setRange, tracks, keyboardTrack, seek, onSaved, analysisList, harmonyList, runHost, controlsHost, renderHost, videoType, setVideoType, captionStyle, setCaptionStyle, creditsText, orientation, outputFileIds, settingsBusy, gpuRunning }: {
   contentId: number; recordingId: number; duration: number; position: number; range: ShortRange;
   setRange: (range: ShortRange) => void;
   tracks: DirectorTrack[];
+  keyboardTrack?: DirectorTrack;
   seek: (microseconds: number) => void; onSaved: () => Promise<void>;
   runHost: HTMLDivElement | null; controlsHost: HTMLDivElement | null; renderHost: HTMLDivElement | null;
   videoType: DirectorVideoType; setVideoType: (value: DirectorVideoType) => void;
@@ -93,6 +94,8 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
   const harmonyRequest = useRef<{ key: string; requestId: string } | null>(null);
   const track = tracks.find(({ id }) => id === trackId) ?? tracks[0];
   const creditsSelected = isScrollingCreditsCaption(captionStyle);
+  const typingSelected = captionStyle === "rgb-typing";
+  const captionTrack = typingSelected ? keyboardTrack : track;
   const credits = creditsText.trim();
   const validCredits = creditsRows(credits).length > 0;
   const creditsStyle = selectedCreditsStyle ?? (creditsSelected ? captionStyle
@@ -111,12 +114,14 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
     && (end <= duration || (automaticCredits && !outputFileIds.length));
   const renderable = validRange && end - start >= second && end - start <= 480 * second;
   const storyCaptionSelected = !Object.hasOwn(exportCaptionStyles, captionStyle);
-  const canRender = canSubmit && !storyCaptionSelected && renderable && (creditsSelected ? validCredits : track && renderAnalysis);
+  const canRender = canSubmit && !storyCaptionSelected && renderable
+    && (creditsSelected ? validCredits : captionTrack && (typingSelected || renderAnalysis));
   const previousRender = renderable && jobs.find((job) => job.status === "complete" && job.outputFileId != null
     && job.sourceFileId === recordingId && job.startMs === Math.round(start / 1000) && job.endMs === Math.round(end / 1000)
     && job.orientation === orientation && job.captionStyle === captionStyle
-    && (creditsSelected ? job.creditsText === credits : track && job.trackId === track.id && job.trackRevision === track.revision
-      && job.analysisJobId === renderAnalysis?.id)
+    && (creditsSelected ? job.creditsText === credits
+      : captionTrack && job.trackId === captionTrack.id && job.trackRevision === captionTrack.revision
+        && (typingSelected || job.analysisJobId === renderAnalysis?.id))
     && (captionStyle !== "guitar-string-v2" || (job.guitarString?.fontSizePercent === guitarString.fontSizePercent
       && job.guitarString?.spacing === guitarString.spacing))
     && (captionStyle !== "narration-2" || job.highlightColor === highlightColor)
@@ -219,7 +224,7 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
     } : {
       startMs: Math.round((start ?? 0) / 1000), endMs: Math.round((end ?? 0) / 1000), captionStyle, outputFileIds,
       ...(creditsSelected ? { creditsText: credits }
-        : { trackId: track?.id, trackRevision: track?.revision, analysisJobId: renderAnalysis?.id }),
+        : { trackId: captionTrack?.id, trackRevision: captionTrack?.revision, ...(!typingSelected && { analysisJobId: renderAnalysis?.id }) }),
       ...(captionStyle === "guitar-string-v2" && { guitarString }),
       ...(captionStyle === "narration-2" && { highlightColor }) };
     const input = { ...output, contentId, sourceFileId: recordingId, orientation };
@@ -345,7 +350,9 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
               </select>
             </label>
           </div>}
-          {!creditsSelected && !storyCaptionSelected && tracks.length > 0 && <div className="director-actions">
+          {typingSelected && <p className="object-editor-note">{keyboardTrack
+            ? `Keyboard capture · ${keyboardTrack.label}` : "Synchronize a keyboard capture to this recording to render typing captions."}</p>}
+          {!creditsSelected && !typingSelected && !storyCaptionSelected && tracks.length > 0 && <div className="director-actions">
             <label>Speech transcript<select value={track?.id ?? ""} onChange={(event) => setTrackId(Number(event.target.value))}>
               {tracks.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
             </select></label>
@@ -354,8 +361,8 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
             ? automaticCredits ? `Automatic credits duration · ${formatDirectorTime((end - start) / 1000)}`
               : `${fullRecording ? "Full recording" : "Timeline selection"} · ${formatDirectorTime(start / 1000)}–${formatDirectorTime(end / 1000)}`
             : "Set In and Out on the timeline to select a segment from 1 second to 8 minutes."}</p>}
-          {!creditsSelected && !storyCaptionSelected && tracks.length === 0 && <p className="object-editor-note">Transcribe this recording’s extracted audio to render timed speech.</p>}
-          {!creditsSelected && !storyCaptionSelected && !renderAnalysis && <p className="object-editor-note">Save all four audio measurements to render captions.</p>}
+          {!creditsSelected && !typingSelected && !storyCaptionSelected && tracks.length === 0 && <p className="object-editor-note">Transcribe this recording’s extracted audio to render timed speech.</p>}
+          {!creditsSelected && !typingSelected && !storyCaptionSelected && !renderAnalysis && <p className="object-editor-note">Save all four audio measurements to render captions.</p>}
           {data?.configured === false && <p className="object-editor-note">Configure the RunPod CPU endpoint to render captions.</p>}
         </>}
     </>, controlsHost)}

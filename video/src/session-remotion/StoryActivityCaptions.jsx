@@ -10,7 +10,7 @@ const accents = ["#6df7b4", "#7ddffc", "#b7a1ff", "#f7cc77", "#ff8fc2", "#e0fff1
 function useClock() {
   const frame = useCurrentFrame();
   const { fps, durationInFrames, width } = useVideoConfig();
-  return { time: frame * 1000 / fps, duration: durationInFrames * 1000 / fps, frame, fps, width };
+  return { time: frame * 1000 / fps, duration: durationInFrames * 1000 / fps, frame, fps, width, durationInFrames };
 }
 
 export function MarkedStoryText({ text, spans, offset = 0, color }) {
@@ -50,6 +50,53 @@ export function CodeRain({ message, highlights = [], pacing, textPace }) {
   </AbsoluteFill>;
 }
 
+function TypingKeycap({ value, age, hue, opacity = 1 }) {
+  const travel = interpolate(age, [0, 32, 138], [13, 18, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
+  const color = (lightness) => `hsl(${hue} 92% ${lightness}%)`;
+  const legend = value === " " ? "␣" : value === "\n" ? "↵" : value;
+  return <div style={{ width: 156, height: 128, perspective: 560, opacity }}>
+    <div style={{ position: "relative", width: "100%", height: "100%", transformStyle: "preserve-3d",
+      transform: "rotateX(43deg) rotateY(-24deg) rotateZ(7deg)" }}>
+      <div style={{ position: "absolute", inset: -6, borderRadius: 23, background: "#10131e",
+        boxShadow: `0 0 24px ${color(55)}, 0 14px 30px #060811b0`, transform: "translateZ(-22px)" }} />
+      <div style={{ position: "absolute", inset: 0, transformStyle: "preserve-3d", transform: `translateZ(${-travel}px)` }}>
+        <div style={{ position: "absolute", left: 0, top: 127, width: 156, height: 36, transformOrigin: "top",
+          transform: "translateZ(24px) rotateX(-90deg)", borderRadius: "0 0 11px 11px",
+          background: `linear-gradient(#2b354f 10%, #171d30 58%, ${color(60)} 75%, #111625 82%)` }} />
+        <div style={{ position: "absolute", left: 155, top: 0, width: 36, height: 128, transformOrigin: "left",
+          transform: "translateZ(24px) rotateY(90deg)", borderRadius: "0 10px 10px 0",
+          background: `linear-gradient(90deg, #45516a, #20263a 58%, ${color(70)} 75%, #141829 82%)` }} />
+        <div style={{ position: "absolute", inset: 0, padding: 10, borderRadius: 16, transform: "translateZ(24px)",
+          background: `linear-gradient(135deg, ${color(86)}, #56617d 24%, #252e43 72%, ${color(65)})` }}>
+          <div style={{ height: "100%", borderRadius: 11, display: "grid", placeItems: "center", color: "#f9fbff",
+            font: `bold ${legend?.length > 2 ? 37 : 67}px ${mono}`, textShadow: `0 2px #111827, 0 0 14px ${color(57)}`,
+            background: "linear-gradient(145deg,#172036,#343f57)", boxShadow: "inset 2px 3px 9px #0b101c, inset -1px -1px 2px #aab6cf88" }}>
+            {legend}
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>;
+}
+
+export function TypingCaptionOverlay({ input }) {
+  const { time, width } = useClock();
+  const index = lastCueAt(input.typingCues, time);
+  const cue = input.typingCues[index];
+  if (!cue || (!cue.text && !cue.key)) return null;
+  const age = time - cue.startMs;
+  const hue = (index * 37 + 158) % 360;
+  const visible = Array.from(cue.text).slice(width > 1200 ? -144 : -102).join("");
+  return <AbsoluteFill style={{ alignItems: "center", justifyContent: "flex-end", gap: 24, padding: "0 7% 7%" }}>
+    {cue.key && <TypingKeycap value={cue.key} age={age} hue={hue}
+      opacity={interpolate(age, [300, 510], [1, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })} />}
+    <div style={{ width: "100%", minHeight: "3.6em", textAlign: "center", whiteSpace: "pre-wrap", overflowWrap: "anywhere",
+      font: `bold ${width > 1200 ? 42 : 36}px/1.2 ${mono}`, color: "#f7faff", textShadow: "0 2px 4px #111523, 0 0 10px #0a0e18" }}>
+      {visible}<span style={{ color: `hsl(${hue} 92% 74%)` }}>▏</span>
+    </div>
+  </AbsoluteFill>;
+}
+
 export function HumanTyping({ message, keyCues, click, highlights }) {
   const { time, duration, width, fps, durationInFrames } = useClock();
   const cues = useMemo(() => {
@@ -68,14 +115,9 @@ export function HumanTyping({ message, keyCues, click, highlights }) {
   const columns = width > 1200 ? 50 : 34;
   const revealed = cues.slice(0, position + 1).map(({ text }) => text).join("");
   const visible = Array.from(revealed).slice(-columns * 3).join("");
-  return <AbsoluteFill style={{ alignItems: "center", justifyContent: "center", gap: 46, perspective: 650,
+  return <AbsoluteFill style={{ alignItems: "center", justifyContent: "center", gap: 46,
     background: "radial-gradient(at 50% 45%, #202841, #070a13 76%)", padding: "8%" }}>
-    <div style={{ boxSizing: "border-box", width: 166, height: 151, borderRadius: 24,
-      color: "#f7faff", font: `bold 72px ${mono}`, display: "grid", placeItems: "center", background: `linear-gradient(150deg,hsl(${hue} 52% 31%),#111828 72%)`,
-      border: `3px solid hsl(${hue} 95% 66%)`, boxShadow: `0 10px #080b15, 0 16px hsl(${hue} 90% 48%), 0 25px 55px hsl(${hue} 90% 42% / .66)`,
-      transform: `rotateX(22deg) translateY(${interpolate(age, [0, 110], [12, 0], { extrapolateRight: "clamp" })}px)` }}>
-      {key?.text === " " ? "␣" : key?.text === "\n" ? "↵" : key?.text}
-    </div>
+    <TypingKeycap value={key?.text} age={age} hue={hue} />
     <div style={{ width: "100%", minHeight: "3.5em", font: `42px ${mono}`, color: "#edf5ff", textAlign: "center",
       whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}><MarkedStoryText text={visible} offset={revealed.length - visible.length} spans={highlights} /><span style={{ color: `hsl(${hue} 92% 70%)` }}>▏</span></div>
     {click && cues.map((cue, index) => {

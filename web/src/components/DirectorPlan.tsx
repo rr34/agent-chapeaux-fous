@@ -154,7 +154,7 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
       <DirectorStory key={contentId} contentId={contentId} files={files} recordingId={recordingId} />
     </section>
     <section className="director-stage director-row-body" aria-labelledby="director-short-clips">
-      <h2 id="director-short-clips">7. Generate short clips</h2>
+      <h2 id="director-short-clips" tabIndex={-1}>7. Generate short clips</h2>
       {recordingId != null && data && !hasParent && (Boolean(data.plan?.clips?.length) || promotionRecordingId === recordingId) &&
         <DirectorClipDrafts key={recordingId} clips={data.plan?.clips ?? []} busy={busy} onPromote={async (clipId, sequence) => {
           setBusy(true);
@@ -209,8 +209,8 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
         </div>
         {(includesCaptions || selectedOutputs.length > 0) && <ul className="director-analysis-options" aria-label="Output files and tracks">
           {includesCaptions && <li>
-            <strong>{creditsSelected ? exportCaptionStyles[captionStyle] : "Caption overlay"}</strong>
-            <span>{creditsSelected ? "Transparent ProRes 4444 MOV" : "Transparent ProRes 4444 MOV with recorded audio"}</span>
+            <strong>{creditsSelected || captionStyle === "rgb-typing" ? exportCaptionStyles[captionStyle] : "Caption overlay"}</strong>
+            <span>{creditsSelected || captionStyle === "rgb-typing" ? "Transparent ProRes 4444 MOV" : "Transparent ProRes 4444 MOV with recorded audio"}</span>
           </li>}
           {selectedOutputs.map((option) => <li key={option.key}>
             <span>{option.kind} · {option.label} · #{option.id}</span>

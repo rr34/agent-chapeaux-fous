@@ -287,6 +287,61 @@ export function storyKeyCues(textEntries, entryId, expectedText, textOffset = nu
   });
 }
 
+// Each cue contains only the visible end of the current entry. The worker
+// can render any frame without receiving the raw keyboard capture.
+export function keyboardCaptionCues(entries, clock, startMs, endMs) {
+  const from = startMs * 1000;
+  const to = endMs * 1000;
+  const cues = [];
+  for (const entry of entries) {
+    if (!entry.text.trim() || (entry.boundary === "enter" && directorSyncMarker(entry.text) != null)) continue;
+    const start = clock.at(entry.startUs);
+    const end = clock.at(entry.endUs);
+    if (start >= to) break;
+    if (end < from) continue;
+
+    // A new entry takes over immediately if the previous caption is still held.
+    while (cues.length && cues.at(-1).startMs >= Math.max(0, (start - from) / 1000)) cues.pop();
+    const emit = (time, text, key) => cues.push({ startMs: (time - from) / 1000, text, key });
+    let characters = [];
+    const visible = () => characters.slice(-144).join("");
+    let seeded = false;
+    function edit(time, index, remove, inserted, key) {
+      if (!seeded && time >= from) {
+        if (characters.length && time > from) emit(from, visible(), "");
+        seeded = true;
+      }
+      if (inserted.length <= 1) characters.splice(index, remove, ...inserted);
+      else characters = characters.slice(0, index).concat(inserted, characters.slice(index + remove));
+      if (time >= from) emit(time, visible(), key);
+    }
+    if (entry.replay?.length) {
+      for (const [us, index, remove, value] of entry.replay) {
+        const time = clock.at(us);
+        if (time >= to) break;
+        const inserted = Array.from(value ?? "");
+        edit(time, index, remove, inserted, inserted.length > 1 ? "Paste" : inserted[0] ?? "⌫");
+      }
+    } else {
+      // Text corrections drop the original replay so replaced text stays private.
+      const ordered = Array.from(entry.text, (character, index) => ({ character, index,
+        time: clock.at(entry.keyTimes[index] ?? entry.startUs) })).sort((a, b) => a.time - b.time);
+      const indexes = [];
+      for (const { character, index, time } of ordered) {
+        if (time >= to) break;
+        let at = indexes.findIndex((previous) => previous > index);
+        if (at < 0) at = indexes.length;
+        indexes.splice(at, 0, index);
+        edit(time, at, 0, [character], character);
+      }
+    }
+    if (!seeded && characters.length) emit(from, visible(), "");
+    const clear = end + 1_000_000;
+    if (clear < to) emit(clear, "", "");
+  }
+  return cues;
+}
+
 export function resolveStoryAudioRanges(message, captions, ranges) {
   if (!ranges?.length || ranges[0].startMs != null) return ranges;
   const { pieces, pieceIndexes } = alignTimedWordsToDisplay(message, captions.map(({ text }) => ({ word: text })));

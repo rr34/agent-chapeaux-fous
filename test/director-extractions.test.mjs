@@ -471,6 +471,47 @@ test("audio analysis submits only missing selections and reuses the saved WAV", 
   assert.deepEqual(Object.keys(submitted[0].outputUrls), ["audio", "receipt", "scipy"]);
 });
 
+test("typing exports use the current keyboard alignment without submitting voice or raw capture data", async () => {
+  const alignment = { trackId: 9, trackRevision: 2, recordingFileId: 42, first: { keyboardUs: 0, sourceUs: 1_000_000 } };
+  const track = { id: 9, kind: "keyboard", revision: 3, timingRevision: 2, data: {} };
+  const events = [
+    [250_000, 65], [600_000, 66], [900_000, 8], [1_200_000, 13],
+  ].map(([elapsedUs, vk]) => ({ type: "key_down", elapsedUs, data: { vk } }));
+  const service = new DirectorExtractions({
+    runpod: { endpointId: "cpu" },
+    tracks: { read: () => track, keyboardWorkingEvents: async () => events },
+    ledger: { file: () => ({ storage_provider: "r2", storage_bucket: "test", media_kind: "video", mime_type: "video/mp4", duration_ms: 5000 }) },
+    r2: { bucket: "test", signUpload: async (key) => ({ url: key }) },
+    store: { requireReady: () => ({
+      exec() {},
+      prepare(sql) {
+        if (sql.includes("FROM content_items")) return { get: () => ({ primary_file_id: 42,
+          director_json: JSON.stringify({ studio: { keyboard: alignment } }) }) };
+        if (sql.includes("INSERT INTO video_jobs")) return { get: () => ({ video_job_id: 1 }) };
+        if (sql.includes("UPDATE video_jobs")) return { run() {} };
+        if (sql.includes("FROM video_jobs")) return { get: () => null };
+        throw new Error(sql);
+      },
+    }) },
+  });
+  service.recordEvent = () => 1;
+  service.submit = async (_id, input, spec) => ({ input, spec });
+  const request = { requestId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", contentId: 4, sourceFileId: 42, orientation: "landscape",
+    captionStyle: "rgb-typing", trackId: 9, trackRevision: 3, startMs: 1500, endMs: 2500 };
+  const { input, spec } = await service.createShort(request);
+  assert.equal(spec.task, "session.render-caption-outputs");
+  assert.equal(spec.voice, undefined);
+  assert.equal(spec.analysis, undefined);
+  assert.equal(input.typingCues, undefined);
+  assert.deepEqual(spec.typingCues, [
+    { startMs: 0, text: "a", key: "" },
+    { startMs: 100, text: "ab", key: "b" },
+    { startMs: 400, text: "a", key: "⌫" },
+  ]);
+  await assert.rejects(service.createShort({ ...request, startMs: 3000, endMs: 4000 }), /No typing/);
+  await assert.rejects(service.createShort({ ...request, trackRevision: 2 }), /current keyboard capture/);
+});
+
 test("short render uses saved analysis, takes corrected words from the selected range, and saves the export", async () => {
   let job;
   let receipt;

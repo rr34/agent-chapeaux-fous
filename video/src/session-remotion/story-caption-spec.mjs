@@ -27,6 +27,7 @@ export const exportCaptionStyles = {
   "guitar-string": "Spinning Guitar String of Communication v1",
   "guitar-string-v2": storyCaptionStyles["guitar-string-v2"],
   "rgb-pop": storyCaptionStyles["rgb-pop"],
+  "rgb-typing": storyCaptionStyles["rgb-typing"],
   "credits-scrolling": storyCaptionStyles["credits-scrolling"],
   "credits-scrolling-portrait": storyCaptionStyles["credits-scrolling-portrait"],
 };

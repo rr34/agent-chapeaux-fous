@@ -897,21 +897,25 @@ def publish_matching_clips(clips, root, duration):
 def render_caption_overlay(spec):
     style = spec.get("captionStyle")
     untimed = style in ("credits-scrolling", "credits-scrolling-portrait")
-    if not untimed and style not in ("cartoonish", "guitar-string", "guitar-string-v2", "narration-1", "narration-2", "rgb-pop"):
+    typing = style == "rgb-typing"
+    silent_overlay = untimed or typing
+    if not silent_overlay and style not in ("cartoonish", "guitar-string", "guitar-string-v2", "narration-1", "narration-2", "rgb-pop"):
         raise ExtractionError("Unknown caption style.")
-    request_id, start, end, orientation, words = short_render_request(spec, untimed)
+    request_id, start, end, orientation, words = short_render_request(spec, silent_overlay)
     output = spec.get("outputUrls") or {}
     video_url, receipt_url = (r2_url(output.get(key)) for key in ("video", "receipt"))
     duration = end - start
     with_media = spec.get("task") == "session.render-caption-outputs"
-    has_voice = with_media and not untimed
+    has_voice = with_media and not silent_overlay
     if with_media:
-        voice_url, voice_offset, clip_specs = caption_output_sources(spec, untimed)
+        voice_url, voice_offset, clip_specs = caption_output_sources(spec, silent_overlay)
     if untimed:
         credits = spec.get("creditsText")
         if not isinstance(credits, str) or not credits.strip() or len(credits) > 6000:
             raise ExtractionError("Enter credits text up to 6,000 characters.")
         style_input = {"creditsText": credits}
+    elif typing:
+        style_input = {"typingCues": spec.get("typingCues")}
     else:
         captions = short_render_captions(words, duration, duration)
         try:

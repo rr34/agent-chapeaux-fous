@@ -7,6 +7,7 @@ import { lastCueAt, sessionDimensions, sessionFrames } from "../session-timeline
 import { CreditsScrolling } from "./CreditsScrolling.jsx";
 import { NarrationCaption } from "./NarrationCaption.jsx";
 import { StoryVideo, storyFrame } from "./StoryVideo.jsx";
+import { TypingCaptionOverlay } from "./StoryActivityCaptions.jsx";
 import { SpeechWords } from "./SpeechWords.jsx";
 import { GuitarStringCaption, GuitarStringCaptionV2 } from "./GuitarStringCaption.jsx";
 
@@ -144,6 +145,7 @@ const captionStyles = {
   "guitar-string": GuitarStringCaption,
   "guitar-string-v2": GuitarStringCaptionV2,
   "rgb-pop": ({ input }) => <GuitarStringCaptionV2 input={input} rgbPop />,
+  "rgb-typing": TypingCaptionOverlay,
   "credits-scrolling": ({ input }) => <CreditsScrolling text={input.creditsText} />,
   "credits-scrolling-portrait": ({ input }) => <CreditsScrolling text={input.creditsText} stacked />,
   "narration-1": NarrationCaption,

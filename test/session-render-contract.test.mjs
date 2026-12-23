@@ -11,6 +11,20 @@ import {
   guitarStringSurfaceMotion, guitarStringWordAt, guitarStringWordsAt, transferMs,
 } from "../video/src/session-remotion/guitar-string-motion.mjs";
 
+test("typing overlays accept clip-relative replay cues without speech and reject cues outside the clip", () => {
+  const typingCues = [
+    { startMs: 0, text: "Hi", key: "" },
+    { startMs: 330.5, text: "H", key: "⌫" },
+    { startMs: 980, text: "", key: "" },
+  ];
+  const manifest = { captionStyle: "rgb-typing", durationMs: 1000, orientation: "landscape", typingCues };
+  assert.deepEqual(normalizeCaptionRender(manifest).typingCues, typingCues);
+  assert.throws(() => normalizeCaptionRender({ ...manifest, typingCues: [] }), /Invalid typing cues/);
+  assert.throws(() => normalizeCaptionRender({ ...manifest, typingCues: typingCues.toReversed() }), /Invalid typing cues/);
+  assert.throws(() => normalizeCaptionRender({ ...manifest,
+    typingCues: [{ ...typingCues[1], startMs: 1000 }] }), /Invalid typing cues/);
+});
+
 test("two keyboard anchors preserve the offset and apply drift across a long take", () => {
   const anchor = (keyboardMs, sourceMs) => ({ keyboardMs, sourceMs });
   const map = keyboardClockMapping(anchor(10000, 400), anchor(7811000, 7800400));

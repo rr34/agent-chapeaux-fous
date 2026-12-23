@@ -5,7 +5,7 @@ import { validateDirectorStudio } from "../src/director-plan.mjs";
 import { keyboardClockMapping } from "../video/src/session-timeline.mjs";
 import { downloadableKeyboardTrack } from "../src/director-keyboard-privacy.mjs";
 import { reconstructKeyboardText } from "../src/director-keyboard-text.mjs";
-import { storyKeyboardEntries, storyKeyCues } from "../src/director-recorded-story.mjs";
+import { keyboardCaptionCues, storyKeyboardEntries, storyKeyCues } from "../src/director-recorded-story.mjs";
 
 test("renaming a transcript preserves its content revision and rejects stale titles", () => {
   const row = { track_id: 5, content_id: 11, track_kind: "chat", label: "Codex Chat Markdown",
@@ -295,6 +295,9 @@ test("keyboard source text corrections flow through exports and typing cues", as
   const replay = await storyKeyboardEntries(service, { ...track, data: saved.data }, { includeReplay: true });
   assert.deepEqual(replay[0].replay, []);
   assert.deepEqual(replay[0].keyTimes, [100_000, 300_000]);
+  assert.deepEqual(keyboardCaptionCues(replay, { at: (us) => us }, 0, 1000), [
+    { startMs: 100, text: "a", key: "a" }, { startMs: 300, text: "ab", key: "b" },
+  ]);
   events[2].data.vk = 90;
   const changed = await storyKeyboardEntries(service, { ...track, data: saved.data });
   assert.equal(changed[0].text, "");
@@ -328,6 +331,16 @@ test("keyboard playback records backspaces, pastes, and cursor-relative insertio
   assert.equal(entry.text, "a🙂b");
   assert.deepEqual(entry.keyTimes, [1, 7, 4]);
   assert.deepEqual(entry.replay, [[1, 0, 0, "a"], [2, 1, 0, "x"], [3, 1, 1], [4, 1, 0, "b"], [7, 1, 0, "🙂"]]);
+  const clock = { at: (us) => 500_000 + us * 100_000 };
+  assert.deepEqual(keyboardCaptionCues([entry], clock, 750, 1200), [
+    { startMs: 0, text: "ax", key: "" },
+    { startMs: 50, text: "a", key: "⌫" },
+    { startMs: 150, text: "ab", key: "b" },
+  ]);
+  assert.deepEqual(keyboardCaptionCues([entry], clock, 750, 2600).slice(-2), [
+    { startMs: 450, text: "a🙂b", key: "🙂" },
+    { startMs: 1650, text: "", key: "" },
+  ]);
 });
 
 test("terminal history preserves navigation and Enter times without reconstructing commands", () => {
@@ -447,6 +460,7 @@ test("saved keyboard exclusions remove private typing, ranges, and clipboard car
   assert.deepEqual(clean.textEntries.filter(({ text }) => text).map(({ text }) => text), ["a", "b"]);
   const replay = await storyKeyboardEntries(service, { ...track, data: result.data }, { includeReplay: true });
   assert.deepEqual(replay.flatMap(({ replay }) => replay), [[1, 0, 0, "a"], [16, 0, 0, "b"]]);
+  assert.deepEqual(keyboardCaptionCues(replay, { at: (us) => us * 1000 }, 0, 1000).map(({ text }) => text), ["a", "b"]);
   await assert.rejects(service.setKeyboardPrivacy(1, 9, { revision: 3, privacy: {} }), { statusCode: 409 });
 });
 

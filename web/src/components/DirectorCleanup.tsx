@@ -178,8 +178,9 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
   const canSkip = Number.isSafeInteger(skipUs) && skipUs > 0;
   const activityKey = tracks.filter(({ kind }) => kind === "speech" || kind === "keyboard")
     .map(({ id, revision }) => `${id}:${revision}`).join(",");
-  const currentAlignment = alignment && keyboardTracks.some((track) => track.id === alignment.trackId
-    && (alignment.trackRevision == null || (track.timingRevision ?? track.revision) === alignment.trackRevision)) ? alignment : undefined;
+  const alignedKeyboardTrack = alignment && keyboardTracks.find((track) => track.id === alignment.trackId
+    && (alignment.trackRevision == null || (track.timingRevision ?? track.revision) === alignment.trackRevision));
+  const currentAlignment = alignedKeyboardTrack ? alignment : undefined;
   const savedClock = useMemo(() => currentAlignment && keyboardClock(currentAlignment), [currentAlignment]);
 
   useEffect(() => () => {
@@ -558,6 +559,15 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
             setPosition(Math.round(player.currentTime * usPerSecond));
           }} />}
         {previewingText && <section className="director-player-text" aria-label="Text beside video">
+          {selectedTextTrack?.id === alignedKeyboardTrack?.id && alignedKeyboardTrack && <div className="director-actions">
+            <button type="button" className="button button--quiet" onClick={() => {
+              setVideoType("captions");
+              setCaptionStyle("rgb-typing");
+              const heading = document.getElementById("director-short-clips");
+              heading?.focus({ preventScroll: true });
+              heading?.scrollIntoView({ block: "start" });
+            }}>Set up typing caption</button>
+          </div>}
           {selectedSpeech && <DirectorSpeechTranscript key={selectedSpeech.track.id} contentId={contentId} sources={[selectedSpeech]}
             player={video} seek={seek} onSaved={onTracksSaved} reveal={reveal} clearReveal={previewPlayback.clearReveal} />}
           {selectedTextTrack && !selectedSpeech && <DirectorTrackTextPreview key={selectedTextTrack.id}
@@ -613,7 +623,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
             analysisList={analysisList} harmonyList={harmonyList} runHost={analysisRunHost} controlsHost={shortHost} renderHost={renderHost}
             videoType={videoType} setVideoType={setVideoType} captionStyle={captionStyle} setCaptionStyle={setCaptionStyle}
             creditsText={creditsText} orientation={orientation} outputFileIds={outputFileIds} settingsBusy={settingsBusy}
-            gpuRunning={gpuRunning}
+            gpuRunning={gpuRunning} keyboardTrack={alignedKeyboardTrack}
             tracks={speechTracks.map(({ track }) => track).filter(({ id, revision }) =>
               activities[id]?.revision === revision && activities[id].recording?.fileId === recordingId)} />
       </DirectorRow>}

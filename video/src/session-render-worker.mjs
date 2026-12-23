@@ -166,12 +166,22 @@ export function normalizeCaptionRender(manifest) {
   if (typeof manifest.captionStyle !== "string" || !Object.hasOwn(exportCaptionStyles, manifest.captionStyle)) throw new Error("Unknown caption style.");
   const durationMs = millisecond(manifest.durationMs, "Caption duration", 1000, 480_000);
   const untimed = isScrollingCreditsCaption(manifest.captionStyle);
+  const typing = manifest.captionStyle === "rgb-typing";
+  const typingCues = typing && cues(manifest.typingCues, "typing cues", 8000);
+  if (typing && (!typingCues.every((cue, index) => Number.isFinite(cue?.startMs)
+      && cue.startMs >= (typingCues[index - 1]?.startMs ?? 0) && cue.startMs < durationMs
+      && typeof cue.text === "string" && cue.text.length <= 288 && cue.text.isWellFormed()
+      && typeof cue.key === "string" && cue.key.length <= 5 && cue.key.isWellFormed())
+    || !typingCues.some(({ text, key }) => text.trim() || key))) {
+    throw new Error("Invalid typing cues in the selected range.");
+  }
   const input = normalizeSessionRender({
     title: "Captions", style: "speech-3d", orientation: manifest.orientation,
     openingMs: 0, creditsMs: 0, captions: manifest.captions, audioFeatures: manifest.audioFeatures,
   }, durationMs);
-  if (!untimed && !input.captions.length) throw new Error("The selected range has no timed words.");
+  if (!untimed && !typing && !input.captions.length) throw new Error("The selected range has no timed words.");
   return { ...input, captionStyle: manifest.captionStyle,
+    ...(typing && { typingCues }),
     ...(untimed && { creditsText: normalizeCreditsText(manifest.creditsText) }),
     ...(manifest.captionStyle === "narration-2" && { highlightColor: normalizeNarrationHighlight(manifest.highlightColor) }),
     ...(manifest.captionStyle === "guitar-string-v2" && { guitarString: normalizeGuitarStringSettings(manifest.guitarString) }) };
@@ -377,7 +387,7 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
       if (input.coverOnly) return { ...media, cover: "cover.png" };
     }
 
-    const usesWebGl = input.style === "speech-3d" && !["narration-1", "narration-2"].includes(input.captionStyle)
+    const usesWebGl = input.style === "speech-3d" && !["narration-1", "narration-2", "rgb-typing"].includes(input.captionStyle)
       && !isScrollingCreditsCaption(input.captionStyle)
       || story && input.scenes.some(({ caption }) => isTimedGuitarCaption(caption));
     const renderOptions = usesWebGl
