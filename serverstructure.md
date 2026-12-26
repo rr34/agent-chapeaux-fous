@@ -23,6 +23,7 @@ public domains or deployment paths.
 | Domain | Purpose | Local target |
 | --- | --- | --- |
 | `timev3tech.com` | Canonical Time v3 WordPress site | `/srv/sites/timev3tech.com` |
+| `traffic.timev3tech.com` | Password-protected traffic dashboard | `/var/lib/timev3-traffic/` |
 | `www.timev3tech.com` | Redirect to canonical apex | `timev3tech.com` |
 | `agent.timev3tech.com` | Time v3 Agent | `127.0.0.1:8787` |
 | `auth.timev3tech.com` | Time v3 authentication | `127.0.0.1:8787` |
@@ -231,6 +232,7 @@ Active vhosts:
 /etc/nginx/sites-available/timev3.com.conf
 /etc/nginx/sites-available/timev3tech.com.conf
 /etc/nginx/sites-available/timev3technology.com.conf
+/etc/nginx/sites-available/traffic.timev3tech.com.conf
 /etc/nginx/sites-available/vincentruffing.com.conf
 ```
 
@@ -289,6 +291,7 @@ Each retained service has a purpose-specific Let's Encrypt lineage:
 | `timev3.com` | apex and `www` |
 | `timev3tech.com` | apex and `www` |
 | `timev3technology.com` | legacy redirect apex and `www` only |
+| `traffic.timev3tech.com` | dashboard hostname |
 | `vincentruffing.com` | apex and `www` |
 
 Files are under `/etc/letsencrypt/live/<lineage>/`. On 2026-11-16, the Agent
@@ -300,6 +303,46 @@ sudo certbot certificates
 sudo certbot renew --dry-run
 sudo nginx -t
 ```
+
+## Website traffic monitoring
+
+[Weekly visitors](https://traffic.timev3tech.com/) shows one row per public
+website, with 12 weekly bars from oldest to newest and a 12-week total on the
+right. Weeks start Monday in UTC. The current week is marked in progress, and
+weeks before hostname logging began display zero.
+[GoAccess](https://traffic.timev3tech.com/goaccess) shows detailed request counts,
+paths, and status codes, including API traffic.
+
+Visitor counts are estimates from browser-like page requests. The summary
+counts each IP address and user agent once per site per UTC day, then adds the
+daily counts for each week. It filters recognizable bots and excludes common
+asset and API paths. A visitor who returns on a different day counts again.
+
+Nginx serves both reports over HTTPS with HTTP Basic authentication. Hostwinds
+Cloud DNS points the hostname at the server's public IPv4 address. The password
+hash is stored in `/etc/nginx/timev3-traffic.htpasswd`. Certbot renews the
+certificate using the `/var/www/letsencrypt` webroot, and the deploy hook
+`/etc/letsencrypt/renewal-hooks/deploy/timev3-traffic-nginx` reloads nginx.
+
+- `/etc/nginx/conf.d/timev3-traffic.conf` configures the shared access log at
+  `/var/log/nginx/timev3-traffic.access.log`. It records the server name and
+  omits URL query strings. The Time v3 Tech WordPress vhost also writes to
+  this shared log alongside its dedicated access log.
+- `timev3-traffic.timer` triggers `timev3-traffic.service` hourly at minute 15.
+  The service runs `/usr/local/sbin/timev3-traffic-report`, which generates the
+  GoAccess report and invokes `/usr/local/sbin/timev3-traffic-quarterly`.
+- `/var/lib/timev3-traffic/` holds `quarterly.html` for the dashboard,
+  `index.html` for GoAccess, and `daily-counts.json` for the saved daily totals.
+  Saving daily totals preserves reporting history after the raw logs rotate.
+
+Use these commands to check the timer and recent refreshes.
+
+```bash
+systemctl status timev3-traffic.timer --no-pager
+sudo journalctl -u timev3-traffic.service -n 30 --no-pager
+```
+
+Both dashboard URLs should return HTTP 401 to unauthenticated HTTPS requests.
 
 ## WordPress
 
