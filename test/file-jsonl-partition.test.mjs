@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { createFileArtifactSource, expireTemporaryArtifactParts } from "../src/artifact-source.mjs";
+import { objectInputBindingProblem } from "../src/object-input-bindings.mjs";
+import { objectReferenceGroupsFromToolResult } from "../src/object-references.mjs";
 import { runWithPerson } from "../src/person-context.mjs";
 import { registerFileTools } from "../src/tools/file-tools.mjs";
 import { ToolRegistry } from "../src/tools/registry.mjs";
@@ -50,6 +52,44 @@ function harness(context, source) {
   });
   return { mediaRoot, files, events, ledger, sourceFile, registry };
 }
+
+test("a follow-up can verify a saved artifact, read the conflicting row, and stage only the preceding rows", async (context) => {
+  const includedRows = '{"valid_at":"2026-09-15T22:00:00Z","rate":"10.00"}\n{"valid_at":"2026-09-15T23:00:00Z","rate":"11.00"}\n';
+  const excludedTimestamp = "2026-09-16T00:00:00Z";
+  const fixture = harness(context, `${includedRows}${JSON.stringify({ valid_at: excludedTimestamp, rate: "12.00" })}\n`);
+  const { registry, ledger, mediaRoot, sourceFile } = fixture;
+  const fileId = sourceFile.fileId;
+  const parameters = { file_id: fileId, records_per_file: 2, max_parts: 1 };
+  const toolDefinitions = registry.toolDefinitions();
+  const toolDefinition = toolDefinitions.find(({ name }) => name === "file_jsonl_partition");
+  const binding = { toolDefinition, argumentsObject: parameters };
+  assert.match(objectInputBindingProblem(binding), /requires a verified files\.file binding/);
+
+  const result = await registry.execute("file_get", { file_ids: [fileId] });
+  const observedGroups = objectReferenceGroupsFromToolResult({
+    toolDefinition: toolDefinitions.find(({ name }) => name === "file_get"), toolDefinitions, result, sourceEventSeq: 1,
+  });
+  assert.equal(objectInputBindingProblem({ ...binding, observedGroups }), null);
+
+  const excluded = await registry.execute("file_text_search", {
+    file_id: fileId, query: excludedTimestamp, match_mode: "literal", case_sensitive: true, limit: 2,
+  });
+  assert.equal(excluded.matchingLineCount, 1);
+  assert.equal(excluded.matches[0].lineNumber, 3);
+  assert.equal(JSON.parse(excluded.matches[0].snippet).rate, "12.00");
+
+  const { parts: [included] } = await registry.execute("file_jsonl_partition", parameters);
+  assert.equal(included.lastRecord, 2);
+  const artifact = await createFileArtifactSource({ ledger, mediaRoot })
+    .openTemporaryPart(included.temporaryPart.temporary_part);
+  try {
+    const bytes = await artifact.read(0, artifact.descriptor.byteSize);
+    assert.equal(bytes.toString("utf8"), includedRows);
+  } finally {
+    await artifact.close();
+  }
+  assert.equal(fixture.files.size, 1);
+});
 
 test("verified JSON Lines partition makes eight temporary, ordered batches for 72,895 records", async (context) => {
   const records = Array.from({ length: 72895 }, (_, index) => JSON.stringify({ n: index + 1 }));

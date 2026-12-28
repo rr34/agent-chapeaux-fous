@@ -305,7 +305,7 @@ test("file search and partition schemas are callable when the files capability i
   assert.match(compiled.instructions, /`file_jsonl_partition`/);
 });
 
-test("selecting a JSON Lines artifact consumer includes the materializer, partition tool, and upload wrapper", async () => {
+test("an artifact import follow-up can reopen, inspect, and partition its saved file", async () => {
   const consumer = {
     ...tool("remote_accounting_import_statement_artifact", "mcp:accounting"),
     upstreamName: "import_statement_artifact",
@@ -336,27 +336,31 @@ test("selecting a JSON Lines artifact consumer includes the materializer, partit
       },
     },
   };
-  const materializer = { ...tool("file_jsonl_create"), capabilityId: "files" };
-  const partition = { ...tool("file_jsonl_partition"), capabilityId: "files" };
+  const registry = new ToolRegistry();
+  registerFileTools(registry, {
+    ledger: {}, searchCoordinator: {}, mediaRoot: "/tmp", maximumTextBytes: 1024,
+  });
+  const tools = [consumer, upload, ...registry.toolDefinitions()];
+  const expected = [consumer.name, upload.name, "file_get", "file_jsonl_create", "file_jsonl_partition", "file_text_search"].sort();
   const compiler = new RequestCompiler();
   const compiled = await compiler.compile({
-    tools: [consumer, upload, materializer, partition],
-    text: "Import the statement artifact.",
+    tools,
+    text: "Try all of them except the one that didn't match. How much was the difference?",
     capabilityOverride: ["integration:accounting"],
     selectedToolNames: [consumer.name],
     allowToolExpansion: true,
   });
 
-  assert.deepEqual(names(compiled), [consumer.name, upload.name, materializer.name, partition.name]);
+  assert.deepEqual(names(compiled).sort(), expected);
 
   const wrapperSelected = await compiler.compile({
-    tools: [consumer, upload, materializer, partition],
+    tools,
     text: "Upload the statement artifact.",
     capabilityOverride: ["integration:accounting"],
     selectedToolNames: [upload.name],
     allowToolExpansion: true,
   });
-  assert.deepEqual(names(wrapperSelected), [consumer.name, upload.name, materializer.name, partition.name]);
+  assert.deepEqual(names(wrapperSelected).sort(), expected);
 });
 
 test("an explicit interaction-video request selects the script creator", () => {

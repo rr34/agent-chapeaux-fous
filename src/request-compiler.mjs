@@ -532,6 +532,7 @@ function exactSelectedToolSelection(tools, capabilities, requestedToolNames) {
       if (!upload) continue;
       requestedSet.add(upload.name);
     }
+    if (allByName.has("file_get")) requestedSet.add("file_get");
     if (upload.inputSchema?.properties?.temporary_part && allByName.has("file_jsonl_partition")) {
       requestedSet.add("file_jsonl_partition");
     }
@@ -539,6 +540,10 @@ function exactSelectedToolSelection(tools, capabilities, requestedToolNames) {
     if (acceptedMediaTypes.some((mediaType) => jsonLinesMediaTypes.has(String(mediaType).toLowerCase()))) {
       if (allByName.has("file_jsonl_create")) requestedSet.add("file_jsonl_create");
     }
+  }
+  if (requestedSet.has("file_jsonl_partition")) {
+    if (allByName.has("file_get")) requestedSet.add("file_get");
+    if (allByName.has("file_text_search")) requestedSet.add("file_text_search");
   }
   const selectedTools = tools.filter(({ name }) => requestedSet.has(name));
   const deferredTools = capabilitySelection.tools.filter(({ name }) => !requestedSet.has(name));

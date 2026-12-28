@@ -801,7 +801,7 @@ export function registerFileTools(registry, {
 
   registry.register({
     name: "file_text_search",
-    description: "Search the complete, checksum-verified text of one stored CSV, TSV, JSON Lines, or other text file by literal string or linear-time RE2 regex. Returns exact matching physical-line count and bounded snippets with line numbers. Use file_search to discover a file ID first; use this tool to find content within that file without paging all its text through the model. A physical line is not necessarily a CSV record when a quoted field contains newlines.",
+    description: "Search the complete, checksum-verified text of one stored CSV, TSV, JSON Lines, or other text file by literal string or linear-time RE2 regex. Returns exact matching physical-line count and bounded snippets with line numbers. Use the known file ID, including an ID recovered from a prior receipt; use file_search if the ID is unknown. Use this tool to find content without paging all file text through the model. A physical line is not necessarily a CSV record when a quoted field contains newlines.",
     parameters: {
       type: "object", additionalProperties: false,
       properties: {
@@ -1172,7 +1172,7 @@ export function registerFileTools(registry, {
 
   registry.register({
     name: "file_jsonl_partition",
-    description: "Split a checksum-verified JSON Lines file into ordered parts with at most records_per_file objects each. Use the destination's published record limit. By default, parts are temporary server files with a temporary_part handle for the destination's resumable upload tool. A complete JSON Lines file that already fits uses its existing file ID. Use storage=library only when the user requests durable copies of the individual parts. Returns exact record ranges and paging. If a temporary part expires, repeat this call for that range. Check the destination's import receipts separately.",
+    description: "Split a checksum-verified JSON Lines file into ordered parts with at most records_per_file objects each. If the file ID comes from a prior receipt and is not verified in this request, first call file_get with that ID. Reuse the saved artifact rather than creating a replacement. Use the destination's published record limit as the upper bound. By default, parts are temporary server files with a temporary_part handle for the destination's resumable upload tool. A complete JSON Lines file that already fits uses its existing file ID. Use storage=library only when the user requests durable copies of the individual parts. Returns exact record ranges and paging. If a temporary part expires, repeat this call for that range. Check the destination's import receipts separately.",
     parameters: {
       type: "object",
       additionalProperties: false,

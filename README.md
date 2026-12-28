@@ -1403,7 +1403,10 @@ one exact resumable file-upload function beside the provider's artifact consumer
 tool. Selecting an artifact consumer deterministically makes that upload wrapper
 callable. For JSON Lines, the dependency closure includes the general
 `file_jsonl_create` materializer and the `file_jsonl_partition` tool when the
-wrapper supports temporary parts. The materializer validates a
+wrapper supports temporary parts. The upload wrapper includes `file_get` so
+a follow-up can verify a saved file ID recovered from a receipt. Selecting
+partitioning also includes `file_text_search` for reading individual records
+from the saved source. The materializer validates a
 bounded set of complete interaction-produced records against the provider's
 authoritative per-record schema before atomically saving canonical JSON Lines.
 Table transformations converge on the same generated-file storage path rather
