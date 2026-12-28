@@ -31,6 +31,10 @@ export class NativeObjectDomainSearchProvider {
     this.capabilities = { phrase: false, proximity: false, snippets: false };
   }
 
+  lookupExact(lookups) {
+    return this.organizer.lookupNativeObjects(lookups);
+  }
+
   async search({ query, mode, limit, options = {}, signal }) {
     const requestedDomainTypes = options.domainTypes ?? this.domainTypes;
     const boundedLimit = Math.min(48, limit);

@@ -7,6 +7,9 @@ import { nativeFirstClassObjectTypes } from "../src/native-object-types.mjs";
 import { nativeObjectTypes } from "../src/native-object-search.mjs";
 import { ContactSearchProvider } from "../src/search/providers/contact-search-provider.mjs";
 import { searchRequest } from "../src/search/request-search.mjs";
+import { OrganizerStore } from "../src/organizer-store.mjs";
+import { RequestCompiler } from "../src/request-compiler.mjs";
+import { registerTodoTools } from "../src/tools/todo-tools.mjs";
 import { ToolRegistry } from "../src/tools/registry.mjs";
 import { registerSearchTools } from "../src/tools/search-tools.mjs";
 
@@ -39,6 +42,62 @@ function organizer() {
     },
   };
 }
+
+test("global search reads typed IDs during a focused execution without searching names", async () => {
+  const reads = [];
+  const exactOrganizer = {
+    lookupNativeObjects: OrganizerStore.prototype.lookupNativeObjects,
+    database: { prepare(sql) {
+      assert.match(sql, /WHERE (contact_id|personal_task_id) = \?/u);
+      return { get(id) {
+        const type = sql.includes("FROM contacts") ? "contact" : "task";
+        reads.push([type, id]);
+        if (type === "contact" && id === 7) {
+          return { title: "Linked contact", contact_kind: "person", status: "active" };
+        }
+        if (type === "task" && id === 7) return { title: "Bathroom work", status: "todo" };
+        return undefined;
+      } };
+    } },
+    getContact(id) {
+      assert.equal(id, 7);
+      return {
+        displayName: "Linked contact", status: "active", version: "v1",
+        methods: [{ kind: "email", value: "customer@example.test", label: null, isPrimary: true, canReceive: true }],
+      };
+    },
+  };
+  const coordinator = createNativeSearchCoordinator({ store: {}, organizer: exactOrganizer, ledger: {} });
+  const registry = new ToolRegistry();
+  registerSearchTools(registry, coordinator);
+  registerTodoTools(registry, null, null);
+
+  const compiled = await new RequestCompiler().compile({
+    tools: registry.toolDefinitions(),
+    text: "Draft an invoice for the contact linked to this to-do.",
+    capabilityOverride: ["todos"],
+    selectedToolNames: ["todo_list"],
+    allowToolExpansion: false,
+  });
+  assert.ok(compiled.tools.some(({ name }) => name === "global_search"));
+
+  const result = await registry.execute("global_search", { exact_objects: [
+    { object_type: "contacts.contact", object_id: 7 },
+    { object_type: "todos.personal_task", object_id: 7 },
+    { object_type: "contacts.contact", object_id: 8 },
+  ] });
+  assert.equal(result.matchMode, "exact_id");
+  assert.deepEqual(result.results.map(({ status }) => status), ["found", "found", "not_found"]);
+  assert.equal(result.results[0].object.contact_id, 7);
+  assert.equal(result.results[0].object.ref, "agent-slayer://contacts/7");
+  assert.equal(result.results[0].object.email_addresses[0].email_address, "customer@example.test");
+  assert.equal(result.results[1].object.personal_task_id, 7);
+  assert.equal(result.results[1].object.ref, "agent-slayer://todos/7");
+  assert.deepEqual(reads, [["contact", 7], ["task", 7], ["contact", 8]]);
+  await assert.rejects(registry.execute("global_search", {
+    exact_objects: [{ object_type: "contacts.contact", object_id: "7" }],
+  }), /integer/u);
+});
 
 test("agent global search combines Library items with different timed passages from the same recording", async () => {
   const calls = [];

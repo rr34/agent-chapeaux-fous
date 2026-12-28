@@ -7,12 +7,11 @@ import {
 } from 'expo-audio';
 import * as Clipboard from 'expo-clipboard';
 import { StatusBar } from 'expo-status-bar';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import {
   ActivityIndicator,
   Animated,
   AppState,
-  FlatList,
   Keyboard,
   KeyboardAvoidingView,
   Linking,
@@ -739,15 +738,26 @@ function AgentScreen() {
   const [showContacts, setShowContacts] = useState(false);
   const [showMusic, setShowMusic] = useState(false);
   const [showAwim, setShowAwim] = useState(false);
-  const list = useRef<FlatList<AgentRequest>>(null);
-  const listPositioned = useRef(false);
+  const list = useRef<ComponentRef<typeof ScrollView>>(null);
   const listNearEnd = useRef(true);
+  const followLatestFrame = useRef<number | null>(null);
   const recordingPulse = useRef(new Animated.Value(1)).current;
   const recorder = useAudioRecorder(voiceRecordingOptions);
   const recording = useAudioRecorderState(recorder, 100);
 
-  const scrollToLatest = useCallback((animated = false) => {
-    requestAnimationFrame(() => list.current?.scrollToEnd({ animated }));
+  const followLatest = useCallback(() => {
+    if (!listNearEnd.current || followLatestFrame.current !== null) return;
+    followLatestFrame.current = requestAnimationFrame(() => {
+      followLatestFrame.current = null;
+      if (listNearEnd.current) list.current?.scrollToEnd({ animated: false });
+    });
+  }, []);
+
+  useEffect(() => () => {
+    if (followLatestFrame.current !== null) {
+      cancelAnimationFrame(followLatestFrame.current);
+      followLatestFrame.current = null;
+    }
   }, []);
 
   useEffect(() => {
@@ -785,17 +795,6 @@ function AgentScreen() {
   }, [refresh, settings]);
 
   useEffect(() => {
-    if (!requests.length) return;
-    if (!listPositioned.current || listNearEnd.current) {
-      const timeout = setTimeout(() => {
-        scrollToLatest(false);
-        listPositioned.current = true;
-      }, 50);
-      return () => clearTimeout(timeout);
-    }
-  }, [requests.length, scrollToLatest]);
-
-  useEffect(() => {
     if (recordingPhase !== 'recording') {
       recordingPulse.setValue(1);
       return;
@@ -826,7 +825,8 @@ function AgentScreen() {
       setComposer('');
       setNotice('Request queued.');
       await refresh(true);
-      scrollToLatest(true);
+      listNearEnd.current = true;
+      followLatest();
     } catch (error) {
       setNotice(errorMessage(error));
     } finally {
@@ -864,7 +864,8 @@ function AgentScreen() {
       await submitVoice(settings, uri);
       setNotice('Voice request queued.');
       await refresh(true);
-      scrollToLatest(true);
+      listNearEnd.current = true;
+      followLatest();
     } catch (error) {
       setNotice(errorMessage(error));
     } finally {
@@ -988,24 +989,15 @@ function AgentScreen() {
         </View>
       </View>
 
-      <KeyboardAvoidingView behavior="padding" keyboardVerticalOffset={0} style={styles.conversation}>
-        <FlatList
+      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.conversation}>
+        {/* History is capped at 20 requests. Keep their full heights measured at the bottom. */}
+        <ScrollView
           ref={list}
-          data={requests}
-          initialNumToRender={4}
-          keyExtractor={(item) => item.requestId}
-          maxToRenderPerBatch={4}
-          removeClippedSubviews={Platform.OS === 'android'}
-          renderItem={({ item }) => <RequestCard request={item} onDraft={openDraft} />}
           contentContainerStyle={requests.length ? styles.list : styles.emptyList}
           keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
           keyboardShouldPersistTaps="handled"
-          onContentSizeChange={() => {
-            if (!listPositioned.current || listNearEnd.current) {
-              scrollToLatest(false);
-              listPositioned.current = true;
-            }
-          }}
+          onContentSizeChange={followLatest}
+          onLayout={followLatest}
           onScroll={({ nativeEvent }) => {
             const distanceFromEnd = nativeEvent.contentSize.height
               - nativeEvent.layoutMeasurement.height
@@ -1013,17 +1005,18 @@ function AgentScreen() {
             listNearEnd.current = distanceFromEnd < 120;
           }}
           scrollEventThrottle={16}
-          updateCellsBatchingPeriod={80}
-          windowSize={5}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refresh()} tintColor={colors.accent} />}
-          ListEmptyComponent={
+        >
+          {requests.length ? requests.map((request) => (
+            <RequestCard key={request.requestId} request={request} onDraft={openDraft} />
+          )) : (
             <View style={styles.empty}>
               <Text style={styles.emptyMonogram}>T3</Text>
               <Text style={styles.emptyTitle}>{settings ? 'Ready when you are' : 'Connect your server'}</Text>
               <Text style={styles.emptyCopy}>Type an exact request or hold a thought in your voice. The server preserves the full interaction trace.</Text>
             </View>
-          }
-        />
+          )}
+        </ScrollView>
 
         {!!notice && <Text numberOfLines={2} style={styles.notice}>{notice}</Text>}
         {recordingPhase !== 'idle' ? (
@@ -1098,7 +1091,6 @@ function AgentScreen() {
               editable={!!settings && !submitting}
               multiline
               onChangeText={setComposer}
-              onFocus={() => setTimeout(() => scrollToLatest(true), 300)}
               placeholder={settings ? 'Ask Time V3 Technology Agent…' : 'Connect the server first'}
               placeholderTextColor={colors.dim}
               style={styles.composerInput}

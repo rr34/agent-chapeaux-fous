@@ -142,8 +142,22 @@ export class SearchCoordinator {
 
   async search({
     query, scopes = null, mode = "terms", maxDistance = 12, contextTokens = 24,
-    limit = 20, perScopeLimit = limit, options = {},
+    limit = 20, perScopeLimit = limit, options = {}, exactObjects,
   } = {}) {
+    if (exactObjects !== undefined) {
+      if (query != null || scopes != null) {
+        throw inputError("Use exact object IDs or text and scopes in one search.");
+      }
+      const provider = this.providers.get("objects");
+      if (!provider?.lookupExact) throw inputError("Exact native object search is unavailable.");
+      const objects = await provider.lookupExact(exactObjects);
+      return {
+        matchMode: "exact_id",
+        results: objects.map((object, index) => ({
+          ...exactObjects[index], status: object ? "found" : "not_found", object,
+        })),
+      };
+    }
     const selectedQuery = normalizedQuery(query);
     const selectedLimit = boundedInteger(limit, "limit", { minimum: 1, maximum: 100, fallback: 20 });
     const providerLimit = boundedInteger(perScopeLimit, "perScopeLimit", {

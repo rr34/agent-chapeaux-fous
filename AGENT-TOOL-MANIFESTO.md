@@ -144,8 +144,9 @@ systematic way:
 1. **Discover** — know that the resource exists, which domain or provider owns
    it, and which operations and limitations are available.
 2. **Search** — find user-referable objects through the one application search
-   coordinator, using domain-owned providers and explicitly selected searchable
-   fields.
+   coordinator. Support exact lookup by typed provider ID or stable reference
+   for every first-class object type in global search, alongside discovery
+   through domain-owned searchable fields.
 3. **Identify** — preserve the canonical domain-qualified type, owning source,
    provider-native ID, stable reference, human display, freshness evidence when
    needed, and source evidence for every identified object.
@@ -426,6 +427,18 @@ domain relationships, with bounded reads and the same access checks as the
 primary object. An object reference narrows what the user and agent are
 discussing; it does not make a tool callable, authorize a mutation, or bypass
 the owning tool's validation.
+
+Global search supports a bounded batch of exact lookups for every first-class
+object type it advertises. Each lookup uses a domain-qualified type and owning
+source with the provider-native ID in its original scalar type, or an exact
+stable reference resolved through the object catalog. The coordinator routes
+the lookup directly to the owning authorized read. Apply the same exact path
+whether the identity came from the user, a prior binding, a relationship
+endpoint, or a tool result. Make that path callable during execution when a
+read returns a related object's identity and the request needs its fields.
+Return the canonical binding and requested authorized fields, or an explicit
+missing or unavailable result for that identity. Reserve lexical matching, name
+search, and ranking for discovery from descriptive inputs.
 
 The native interactive object network reads local adjacency through the
 read-only `object_relationship_edges` view. Its indexed derived table contains

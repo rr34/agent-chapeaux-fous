@@ -95,7 +95,8 @@ const jsonLinesMediaTypes = new Set([
 ]);
 
 function isExecutionInfrastructureTool(tool) {
-  return executionInfrastructureToolNames.has(tool.name);
+  return executionInfrastructureToolNames.has(tool.name)
+    || (tool.name === "global_search" && Boolean(tool.inputSchema?.properties?.exact_objects));
 }
 
 export function capabilityForTool(tool) {
@@ -448,7 +449,8 @@ function overrideSelection(tools, capabilities) {
     || dependentToolNames.has(tool.name)
     || isExecutionInfrastructureTool(tool)
   ));
-  if (selected.length > 0 && selectedTools.every(isExecutionInfrastructureTool)) {
+  if (selected.length > 0 && selectedTools.every((tool) =>
+    isExecutionInfrastructureTool(tool) && !selectedSet.has(capabilityForTool(tool)))) {
     throw new Error(`Capability override has no callable tools: ${selected.join(", ")}`);
   }
   return {

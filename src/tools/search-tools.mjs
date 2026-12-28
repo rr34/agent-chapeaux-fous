@@ -1,10 +1,11 @@
+import { nativeExactObjectTypes } from "../native-object-search.mjs";
 import { recordedReferenceSets } from "../reference-sets.mjs";
 
 const toolDescriptions = Object.freeze({
   "global_search": {
     "protocol": "agent-slayer.tool-description",
     "version": 1,
-    "summary": "Search across selected native domains and return compact normalized discovery hits while preserving provider matching rules.",
+    "summary": "Search selected native domains by text or look up exact first-class objects by typed ID.",
     "actionClasses": [
       "READ"
     ],
@@ -25,11 +26,25 @@ export function registerSearchTools(registry, searchCoordinator) {
   const scopes = searchCoordinator.listProviders().map(({ id }) => id);
   registry.register({
     name: "global_search",
-    description: "Search across one or more application-owned data domains and return compact normalized discovery hits. Use this for broad requests such as finding everything related to a person or topic. The transcripts scope returns timed speech passages from Library recordings. Combine it with content or other scopes as needed. Use transcript_filters with transcripts to include a saved tag brief, restrict recordings by source tag, or choose a Library group. Domain providers report the match mode and completeness. This tool is read-only.",
+    description: "Search application-owned data. When a user or a relationship result supplies an exact native ID, use exact_objects with its domain-qualified type and integer ID. That path performs direct primary-key reads and returns the live object or not_found for each input. Exact contact results include their email addresses. Use query and scopes for text discovery. Use this for broad requests such as finding everything related to a person or topic. The transcripts scope returns timed speech passages from Library recordings. Combine it with content or other scopes as needed. Use transcript_filters with transcripts to include a saved tag brief, restrict recordings by source tag, or choose a Library group. Domain providers report the match mode and completeness. This tool is read-only.",
     parameters: {
       type: "object",
       additionalProperties: false,
       properties: {
+        ...(searchCoordinator.listProviders({ includeInternal: true }).some(({ id }) => id === "objects") && {
+          exact_objects: {
+            type: "array", minItems: 1, maxItems: 20, uniqueItems: true,
+            description: "Use when an object ID is already known, including an ID returned on a relationship. Supply the actual object type and numeric native ID. Omit the text-search fields in this mode.",
+            items: {
+              type: "object", additionalProperties: false,
+              properties: {
+                object_type: { type: "string", enum: nativeExactObjectTypes },
+                object_id: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
+              },
+              required: ["object_type", "object_id"],
+            },
+          },
+        }),
         query: { type: "string", minLength: 1, maxLength: 500 },
         scopes: {
           type: "array", minItems: 1, maxItems: scopes.length, uniqueItems: true,
@@ -48,12 +63,22 @@ export function registerSearchTools(registry, searchCoordinator) {
           },
         } }),
       },
-      required: ["query", "scopes", "match_mode", "max_distance", "context_tokens", "limit"],
+      required: [],
     },
     async execute({
       query, scopes: selectedScopes, match_mode: mode, max_distance: maxDistance,
-      context_tokens: contextTokens, limit, transcript_filters: transcriptFilters,
+      context_tokens: contextTokens, limit, transcript_filters: transcriptFilters, exact_objects: exactObjects,
     }) {
+      if (exactObjects !== undefined) {
+        if ([query, selectedScopes, mode, maxDistance, contextTokens, limit, transcriptFilters]
+          .some((value) => value !== undefined)) {
+          throw Object.assign(new Error("Use exact_objects by itself for an exact lookup."), { statusCode: 400 });
+        }
+        return searchCoordinator.search({ exactObjects });
+      }
+      if (!query || !selectedScopes) {
+        throw Object.assign(new Error("Supply query and scopes for text search."), { statusCode: 400 });
+      }
       if (transcriptFilters && !selectedScopes.includes("transcripts")) {
         throw Object.assign(new Error("Select the transcripts scope to use transcript filters."), { statusCode: 400 });
       }

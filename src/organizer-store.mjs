@@ -6,7 +6,7 @@ import { directorMediaClocks, directorVideoSettings } from "./director-video-sou
 import { directorSourceMatches, removeDirectorTrackReferences, validateClipOrigin, validateDirectorPlan, validateDirectorStudio } from "./director-plan.mjs";
 import rrulePackage from "rrule";
 import { searchCalendarEventRows } from "./calendar-search.mjs";
-import { resolveNativeObjectCandidates, searchNativeObjects, searchNativeObjectTitles } from "./native-object-search.mjs";
+import { lookupNativeObjects, resolveNativeObjectCandidates, searchNativeObjects, searchNativeObjectTitles } from "./native-object-search.mjs";
 import {
   clearDuplicateGroup, findContactDuplicateGroups, findExactContactDuplicateGroups,
   normalizedContactName, selectDuplicateKeeper,
@@ -1162,6 +1162,24 @@ export class OrganizerStore {
     const boundedLimit = integer(limit, "limit", { fallback: 24, minimum: 1, maximum: 48 });
     this.#objectTitleReads ??= openApplicationReadPool(this.databaseTarget);
     return searchNativeObjectTitles(this.#objectTitleReads, { query, limit: boundedLimit, domainTypes, signal });
+  }
+
+  lookupNativeObjects(lookups) {
+    return lookupNativeObjects(this.database, lookups).map((object) => {
+      if (object?.objectType !== "contacts.contact") return object;
+      const contact = this.getContact(object.contact_id);
+      if (!contact || contact.status === "inactive") return null;
+      return {
+        ...object,
+        display_name: contact.displayName,
+        status: contact.status,
+        expected_version: contact.version,
+        email_addresses: contact.methods.filter(({ kind }) => kind === "email")
+          .map(({ value, label, isPrimary, canReceive }) => ({
+            email_address: value, label, is_primary: isPrimary, can_receive: canReceive,
+          })),
+      };
+    });
   }
 
   resolveNativeObjectCandidates(selectedCandidates = []) {

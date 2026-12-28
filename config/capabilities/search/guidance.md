@@ -1,3 +1,9 @@
+When a user or tool supplies an exact native object ID, use
+`global_search.exact_objects` with its domain-qualified type and numeric ID.
+This includes IDs carried on relationships. Exact contact results include the
+current email addresses. Use lexical search when only descriptive text is
+available.
+
 Use `global_search` when the user asks to discover information across multiple
 application-owned domains or does not know where something was stored. Stored
 uploads are searchable by title, description, original filename, and the

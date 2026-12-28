@@ -79,6 +79,8 @@ const selectableByDomainType = new Map(selectableObjectTypes
   .map((definition) => [definition.domainType, definition]));
 
 
+export const nativeExactObjectTypes = Object.freeze([...selectableByDomainType.keys()]);
+
 function canonicalCandidateId(value, definition) {
   if (definition?.key == null) return null;
   if (Number.isSafeInteger(value) && value > 0) return value;
@@ -670,8 +672,7 @@ export function searchNativeObjects(database, {
     capturedAtUtc: new Date().toISOString(), objects };
 }
 
-export function resolveNativeObjectCandidates(database, selectedCandidates = []) {
-  const normalized = normalizeSelectedObjectCandidates(selectedCandidates);
+function readExactNativeObjects(database, normalized) {
   const resolved = [];
   for (const selection of normalized) {
     const definition = selectableByDomainType.get(selection.type);
@@ -710,6 +711,32 @@ export function resolveNativeObjectCandidates(database, selectedCandidates = [])
     });
   }
   return resolved;
+}
+
+export function resolveNativeObjectCandidates(database, selectedCandidates = []) {
+  return readExactNativeObjects(database, normalizeSelectedObjectCandidates(selectedCandidates));
+}
+
+export function lookupNativeObjects(database, lookups) {
+  if (!Array.isArray(lookups) || lookups.length < 1 || lookups.length > 20) {
+    throw new TypeError("Exact object search requires 1 through 20 typed IDs.");
+  }
+  const seen = new Set();
+  const selections = lookups.map(({ object_type: type, object_id: id }) => {
+    const definition = selectableByDomainType.get(type);
+    if (!definition || !Number.isSafeInteger(id) || id < 1) {
+      throw new TypeError("Exact object search requires a supported native object type and a positive integer ID.");
+    }
+    const ref = `${definition.refPrefix}${id}`;
+    if (seen.has(ref)) throw new TypeError("Exact object search cannot contain duplicate objects.");
+    seen.add(ref);
+    return { type, id, ref };
+  });
+  const resolved = new Map(readExactNativeObjects(database, selections).map((object) => [object.ref, object]));
+  return selections.map(({ ref }) => {
+    const object = resolved.get(ref);
+    return object ? { objectType: object.domainType, source: object.source, ...object.fields } : null;
+  });
 }
 
 function modelCandidate(object) {

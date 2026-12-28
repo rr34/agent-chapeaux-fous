@@ -1,4 +1,4 @@
-import { type FormEvent, type ReactNode, useEffect, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useId, useMemo, useState } from "react";
 import {
   durationMinutes, formatDurationClock, parseDurationClock, updateEventTiming,
 } from "../../../public/event-date-time.js";
@@ -6,6 +6,7 @@ import { ApiError, api } from "../api";
 import { copyText } from "../clipboard";
 import { formatDisplayDate } from "../date-format";
 import { formatDirectorTime, normalizeDirectorTime, parseDirectorTime } from "../director-time";
+import { useApi } from "../hooks";
 import type { CalendarEvent, CalendarRoutine, Entity, LinkedTodo } from "../types";
 import {
   ObjectSelectionControls, calendarEventIdentity, calendarRoutineIdentity, todoIdentity,
@@ -136,6 +137,38 @@ function contactDraft(contact: Entity): ContactDraft {
   };
 }
 
+function ContactTagFields({ tags, managedPersonId, onChange }: {
+  tags: string[];
+  managedPersonId?: number | null;
+  onChange: (tags: string[]) => void;
+}) {
+  const optionsId = useId();
+  const parameters = new URLSearchParams({ scope: "all", limit: "10000" });
+  if (managedPersonId) parameters.set("managedPersonId", String(managedPersonId));
+  const { data, error } = useApi<{ contacts: Entity[] }>(`/api/contacts?${parameters}`);
+  const knownTags = useMemo(() => [...new Set(
+    data?.contacts.flatMap((contact) => (contact.tags as string[] | undefined) || []),
+  )].sort((left, right) => left.localeCompare(right)), [data]);
+
+  return <section className="contact-editor-section" aria-labelledby={`${optionsId}-heading`}>
+    <div className="contact-editor-section-heading">
+      <h3 id={`${optionsId}-heading`}>Tags</h3>
+      <button className="button button--quiet" type="button" disabled={tags.length >= 50}
+        onClick={() => onChange([...tags, ""])}>Add tag</button>
+    </div>
+    {!tags.length && <p className="contact-empty">No tags yet.</p>}
+    {Boolean(error) && <p className="field-hint" role="status">Could not load existing tag suggestions.</p>}
+    <datalist id={optionsId}>{knownTags.map((tag) => <option key={tag} value={tag} />)}</datalist>
+    <div className="contact-editor-tags">{tags.map((tag, index) => <div key={index}>
+      <input required maxLength={100} aria-label={`Tag ${index + 1}`} list={optionsId} autoComplete="off"
+        value={tag} onChange={(event) => onChange(tags.map((current, tagIndex) =>
+          tagIndex === index ? event.target.value : current))} />
+      <button className="button button--quiet" type="button" aria-label={`Remove tag ${tag || index + 1}`}
+        onClick={() => onChange(tags.filter((_, tagIndex) => tagIndex !== index))}>Remove</button>
+    </div>)}</div>
+  </section>;
+}
+
 export function ContactEditor({ contactId, managedPersonId, onClose, onChanged }: {
   contactId?: number;
   managedPersonId?: number | null;
@@ -232,11 +265,8 @@ export function ContactEditor({ contactId, managedPersonId, onClose, onChanged }
             <button className="button button--quiet contact-editor-remove" type="button" onClick={() => setDraft({ ...draft, methods: draft.methods.filter((_, methodIndex) => methodIndex !== index) })}>Remove</button>
           </div>)}
         </section>
-        <section className="contact-editor-section" aria-labelledby="contact-tags-heading">
-          <div className="contact-editor-section-heading"><h3 id="contact-tags-heading">Tags</h3><button className="button button--quiet" type="button" disabled={draft.tags.length >= 50} onClick={() => setDraft({ ...draft, tags: [...draft.tags, ""] })}>Add tag</button></div>
-          {!draft.tags.length && <p className="contact-empty">No tags yet.</p>}
-          <div className="contact-editor-tags">{draft.tags.map((tag, index) => <div key={index}><input required maxLength={100} aria-label={`Tag ${index + 1}`} value={tag} onChange={(change) => setDraft({ ...draft, tags: draft.tags.map((current, tagIndex) => tagIndex === index ? change.target.value : current) })} /><button className="button button--quiet" type="button" aria-label={`Remove tag ${tag || index + 1}`} onClick={() => setDraft({ ...draft, tags: draft.tags.filter((_, tagIndex) => tagIndex !== index) })}>Remove</button></div>)}</div>
-        </section>
+        <ContactTagFields key={managedPersonId ?? "own"} tags={draft.tags} managedPersonId={managedPersonId}
+          onChange={(tags) => setDraft({ ...draft, tags })} />
         <label>Notes<textarea rows={4} maxLength={10_000} value={draft.notes} onChange={(change) => setDraft({ ...draft, notes: change.target.value })} /></label>
         <label>Status<select value={draft.status} onChange={(change) => setDraft({ ...draft, status: change.target.value })}><option value="active">Active</option><option value="inactive">Inactive</option><option value="blocked">Blocked</option><option value="deceased">Deceased</option></select></label>
       </>}
