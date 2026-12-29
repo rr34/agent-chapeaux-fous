@@ -302,6 +302,7 @@ const requestCompiler = new RequestCompiler({
 });
 const runtime = new SlayerRuntime({
   modelTransport, registry, contextBuilder, requestCompiler, ledger, config,
+  assembleRequestInputs: (request) => mcp.assembleRequestInputs(request),
   shadowRequestSearch,
   objectReferenceFilter: (groups) => organizer?.filterModelVisibleObjectReferences(groups) ?? groups,
 });

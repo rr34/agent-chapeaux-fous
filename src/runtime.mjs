@@ -801,12 +801,27 @@ function providerToolError(tool, result) {
   return `${tool} returned an MCP error result${detail}`;
 }
 
+const returnToOrientationTool = {
+  name: "return_to_orientation",
+  description: "Run normal orientation and tool selection again when a new tool receipt materially changes the understanding of the user's request or reveals an essential input the original orientation did not know about. Cite that receipt. Ordinary execution results, retries, and missing exact tools within accepted capabilities use the existing execution workflow.",
+  inputSchema: {
+    type: "object", additionalProperties: false,
+    properties: {
+      receipt_event_seq: { type: "integer", minimum: 1 },
+      reason: { type: "string", minLength: 1, maxLength: 500 },
+    },
+    required: ["receipt_event_seq", "reason"],
+  },
+  strict: true,
+};
+
 export class SlayerRuntime {
   constructor({
     modelTransport, registry, contextBuilder, requestCompiler = null, ledger, config,
     resultFilter = new ResultFilterBoundary(),
     objectReferenceFilter = (groups) => groups,
     shadowRequestSearch = null,
+    assembleRequestInputs = null,
   }) {
     this.modelTransport = modelTransport;
     this.registry = registry;
@@ -817,6 +832,7 @@ export class SlayerRuntime {
     this.resultFilter = resultFilter;
     this.objectReferenceFilter = objectReferenceFilter;
     this.shadowRequestSearch = shadowRequestSearch;
+    this.assembleRequestInputs = assembleRequestInputs;
     this.systemPrompt = null;
   }
 
@@ -839,8 +855,9 @@ export class SlayerRuntime {
     outputSchema,
     acceptValue = null,
     runTimeoutMs = null,
+    cycle = "",
   }) {
-    const operationId = `${this.modelTransport.id}:${requestId}:${step}`;
+    const operationId = `${this.modelTransport.id}:${requestId}:${step}${cycle}`;
     this.ledger.append({
       type: "agent.step", phase: "start", status: "processing", actorType: "service",
       actorName: "Structured turn workflow", channel, turnId: requestId, operationId,
@@ -993,7 +1010,7 @@ export class SlayerRuntime {
   }
 
   async #runExecutorStep(args, { step, label, stepIndex, effort, initialReceipts = [] }) {
-    const operationId = `${this.modelTransport.id}:${args.requestId}:${step}`;
+    const operationId = `${this.modelTransport.id}:${args.requestId}:${step}${args.cycle ?? ""}`;
     this.ledger.append({
       type: "agent.step", phase: "start", status: "processing", actorType: "service",
       actorName: "Structured turn workflow", channel: args.channel ?? "web", turnId: args.requestId,
@@ -1035,8 +1052,10 @@ export class SlayerRuntime {
     }
   }
 
-  async #runCommonSenseWorkflow(args) {
+  async #runCommonSenseWorkflow(args, continuation = null) {
     const channel = args.channel ?? "web";
+    const cycle = continuation ? ":resumed" : "";
+    const runStructuredStep = (options) => this.#runStructuredStep({ ...options, cycle });
     const workflowStartedAt = Date.now();
     let pausedDurationMs = 0;
     const configuredTimeoutMs = args.runLimits?.timeoutMs ?? null;
@@ -1063,7 +1082,40 @@ export class SlayerRuntime {
       throw new Error(`Authorized request tool is unavailable: ${unavailable.join(", ")}`);
     }
     const availableTools = requestScopedTools(authorizedTools, args.text);
-    if (this.shadowRequestSearch && allowedToolNames === null && args.text?.trim()) {
+    const timeout = remainingTimeoutMs();
+    const assembledInputs = continuation?.assembledInputs ?? await this.assembleRequestInputs?.({
+      text: args.text,
+      selectedObjectCandidates: args.selectedObjectCandidates,
+      tools: availableTools,
+      requestId: args.requestId,
+      channel,
+      signal: timeout === null ? undefined : AbortSignal.timeout(timeout),
+    }) ?? [];
+    const assembledInputContext = assembledInputs.length ? joinedInstructions(
+      "# Resolved inputs for the current request",
+      "These exact linked work items and their verified evidence are part of the current request. Use their facts to interpret the user's request within its original scope.",
+      JSON.stringify(assembledInputs.map(({ sourceRef, summary, providerEvidenceFiles, attachments }) => ({
+        sourceRef, summary, files: providerEvidenceFiles.map(({ ref, originalFilename, mimeType, byteSize }) => ({
+          ref, originalFilename, mimeType, byteSize,
+        })),
+        attachments: attachments.map(({ filename, mimeType, byteSize }) => ({ filename, mimeType, byteSize })),
+      })), null, 2),
+    ) : "";
+    const inputObjectReferences = assembledInputs.flatMap(({
+      source, objects, providerEvidenceFiles, sourceEventSeq,
+    }) => objectReferenceGroupsFromToolResult({
+      toolDefinition: { name: "request assembly", source },
+      toolDefinitions: availableTools,
+      result: { objects, providerEvidenceFiles },
+      sourceEventSeq,
+    }));
+    const priorExecutionReceipts = continuation?.receipts ?? [];
+    const reorientationContext = continuation ? joinedInstructions(
+      "# Resume the original request with newly discovered evidence",
+      `Receipt ${continuation.trigger.receipt_event_seq}: ${continuation.trigger.reason}`,
+      sameRequestReceiptInstructions(priorExecutionReceipts),
+    ) : "";
+    if (!continuation && this.shadowRequestSearch && allowedToolNames === null && args.text?.trim()) {
       void this.#recordShadowRequestSearch(args, channel);
     }
 
@@ -1141,6 +1193,7 @@ export class SlayerRuntime {
         ? relevantConversation.flatMap(({ referenceSets = [] }) => referenceSets)
         : []),
       ...reusableReferencedExchanges.flatMap(({ referenceSets = [] }) => referenceSets),
+      ...priorExecutionReceipts.flatMap(({ referenceSets = [] }) => referenceSets),
     ]);
     const inheritedSetObjectRefs = referenceSetObjectRefs(inheritedReferenceSets);
     const priorBatchRefs = includePriorOperationalEvidence && !args.selectedObjectCandidates?.length
@@ -1167,6 +1220,8 @@ export class SlayerRuntime {
       this.objectReferenceFilter([
         ...reusableReferencedObjectReferences,
         ...currentAttachmentReferences,
+        ...inputObjectReferences,
+        ...priorExecutionReceipts.flatMap(({ objectReferences = [] }) => objectReferences),
       ]),
     );
     const selectedObjectCandidates = args.selectedObjectCandidates ?? [];
@@ -1223,6 +1278,8 @@ export class SlayerRuntime {
           : null,
       }),
       referencedExchangeContext(referencedExchanges, 8_000, false),
+      assembledInputContext,
+      reorientationContext,
       args.supplementalInstructions,
     );
     const withCoreReadCapabilities = (value) => ({
@@ -1252,7 +1309,7 @@ export class SlayerRuntime {
       if (problem) throw new Error(`Common-sense reference selection is invalid: ${problem}`);
       return accepted;
     };
-    let orientation = await this.#runStructuredStep({
+    let orientation = await runStructuredStep({
       requestId: args.requestId,
       channel,
       step: "orientation",
@@ -1291,7 +1348,7 @@ export class SlayerRuntime {
       ...(temporalFindings.length ? { error: temporalFindings.map(({ message }) => message).join("; ") } : {}),
     });
     if (temporalFindings.length) {
-      orientation = await this.#runStructuredStep({
+      orientation = await runStructuredStep({
         requestId: args.requestId,
         channel,
         step: "orientation_correction",
@@ -1343,7 +1400,7 @@ export class SlayerRuntime {
       ...core.contextRequests,
       ...(selectedObjectCandidates.length ? ["search.native_object_candidates"] : []),
     ])];
-    const contextOperationId = `${this.modelTransport.id}:${args.requestId}:context_preparation`;
+    const contextOperationId = `${this.modelTransport.id}:${args.requestId}:context_preparation${cycle}`;
     this.ledger.append({
       type: "agent.step", phase: "start", status: "processing", actorType: "service",
       actorName: "Structured turn workflow", channel, turnId: args.requestId,
@@ -1460,6 +1517,7 @@ export class SlayerRuntime {
     const executionObjectReferences = mergeObjectReferenceGroups([
       ...selectedObjectReferences,
       ...preparedObjectReferences,
+      ...inputObjectReferences,
     ]);
     const confirmedActionReferences = relevantActionReferences
       .filter(({ referenceId }) => core.confirmedActionReferenceIds.includes(referenceId))
@@ -1641,7 +1699,7 @@ export class SlayerRuntime {
         },
       });
     } else if (selectableToolNames.length) {
-      const selection = await this.#runStructuredStep({
+      const selection = await runStructuredStep({
         requestId: args.requestId,
         channel,
         step: "tool_selection",
@@ -1650,7 +1708,7 @@ export class SlayerRuntime {
         model: args.model || this.config.model,
         effort: this.config.toolSelectionReasoningEffort ?? "medium",
         input: args.text,
-        developerInstructions: toolSelectionContext({
+        developerInstructions: joinedInstructions(assembledInputContext, reorientationContext, toolSelectionContext({
           requestText: args.text,
           core,
           capabilityCatalog: compactCandidateCatalog.map((entry) => ({
@@ -1664,7 +1722,7 @@ export class SlayerRuntime {
           recentToolReceipts,
           capabilityGuidance: acceptedToolCompilation.instructions,
           intentState,
-        }),
+        })),
         outputSchema: toolSelectionSchema({ toolNames: selectableToolNames }),
         runTimeoutMs: remainingTimeoutMs(),
       });
@@ -1680,6 +1738,7 @@ export class SlayerRuntime {
       .filter((name) => selectedToolNameSet.has(name));
     const executionSupplementalInstructions = (state) => joinedInstructions(
       args.supplementalInstructions,
+      assembledInputContext,
       commonSenseExecutionInstructions(
         core,
         executionObjectReferences,
@@ -1720,6 +1779,9 @@ export class SlayerRuntime {
         ...reusableReferencedObjectReferences,
       ]),
       intentCore: core,
+      cycle,
+      allowReturnToOrientation: !continuation && !directlyConfirmedAction,
+      assembledAttachments: continuation?.attachments ?? assembledInputs.flatMap(({ attachments }) => attachments),
     };
 
     if (typeof args.awaitTurnBriefApproval === "function") {
@@ -1769,7 +1831,20 @@ export class SlayerRuntime {
     const execution = await this.#runExecutorStep(executorArgs, {
       step: "execution", label: "Execute request", stepIndex: 4,
       effort: args.effort || this.config.reasoningEffort,
+      initialReceipts: priorExecutionReceipts,
     });
+    const returnToOrientation = (result, spentToolCalls) => this.#runCommonSenseWorkflow({
+      ...args,
+      runLimits: {
+        timeoutMs: remainingTimeoutMs(),
+        maxToolCalls: configuredMaxToolCalls === null
+          ? null
+          : Math.max(0, configuredMaxToolCalls - spentToolCalls),
+      },
+    }, {
+      assembledInputs, attachments: result.attachments, receipts: result.receipts, trigger: result.reorientation,
+    });
+    if (execution.reorientation) return returnToOrientation(execution, execution.toolCallCount);
     const receiptFindings = completionReceiptFindings({
       receipts: execution.receipts,
       confirmedActionReferences,
@@ -1847,7 +1922,7 @@ export class SlayerRuntime {
       requestText: args.text,
     });
     if (auditReasons.length === 0) {
-      const operationId = `${this.modelTransport.id}:${args.requestId}:audit`;
+      const operationId = `${this.modelTransport.id}:${args.requestId}:audit${cycle}`;
       const auditPayload = {
         workflowStep: "audit", workflowStepLabel: "Audit completion", stepIndex: 5,
         reasoningEffort: null, skipped: true,
@@ -1871,7 +1946,7 @@ export class SlayerRuntime {
       return execution.text;
     }
 
-    const audit = await this.#runStructuredStep({
+    const audit = await runStructuredStep({
       requestId: args.requestId,
       channel,
       step: "audit",
@@ -1929,6 +2004,7 @@ export class SlayerRuntime {
       : Math.max(0, configuredMaxToolCalls - execution.toolCallCount);
     const repairArgs = {
       ...executorArgs,
+      assembledAttachments: execution.attachments,
       selectedToolNames: execution.selectedToolNames,
       runLimits: {
         maxToolCalls: remainingToolCalls,
@@ -1948,6 +2024,9 @@ export class SlayerRuntime {
       effort: this.config.repairReasoningEffort ?? args.effort ?? this.config.reasoningEffort,
       initialReceipts: execution.receipts,
     });
+    if (repair.reorientation) {
+      return returnToOrientation(repair, execution.toolCallCount + repair.toolCallCount);
+    }
     const repairTerminalFindings = terminalToolFailureFindings(repair.receipts);
     if (repairTerminalFindings.length) {
       intentState = observeIntentState(intentState, {
@@ -2000,7 +2079,7 @@ export class SlayerRuntime {
       });
       return response;
     }
-    const repairAudit = await this.#runStructuredStep({
+    const repairAudit = await runStructuredStep({
       requestId: args.requestId,
       channel,
       step: "audit",
@@ -2100,7 +2179,7 @@ export class SlayerRuntime {
     activeActionReferences = [], confirmedActionReferences = [],
     preparedCapabilityContext = null, temporalResolutions = [], objectReferences = [],
     completeObjectReferences = [], initialObjectReferences = [], exactSubjectGroups = [],
-    intentCore = null,
+    intentCore = null, cycle = "", allowReturnToOrientation = false, assembledAttachments = [],
   }) {
     const registeredTools = this.registry.toolDefinitions();
     const allowedToolNames = Array.isArray(allowedToolNameList)
@@ -2194,7 +2273,10 @@ export class SlayerRuntime {
     const activeToolNames = new Set(initiallySelectedToolNames ?? []);
     let attempt = 0;
     let result;
+    let reorientation = null;
+    let reorientationToolReady = false;
     const sameRequestReceipts = [...initialReceipts];
+    const observedAttachments = [...assembledAttachments];
     const successfulMutationAttempts = new Set(initialReceipts.flatMap((receipt) => {
       if (!receipt?.ok) return [];
       const definition = this.registry.get(receipt.tool);
@@ -2224,7 +2306,9 @@ export class SlayerRuntime {
       // Callable schemas remain the exact owning provider contracts. Verified
       // bindings are identity evidence at the call boundary; they never rewrite
       // a provider schema into a historical ID allow-list.
-      const tools = compilation.tools;
+      const tools = reorientationToolReady
+        ? [...compilation.tools, returnToOrientationTool]
+        : compilation.tools;
       const callableToolNames = new Set(tools.map(({ name }) => name));
       const callableToolDefinitions = new Map(tools.map((tool) => [tool.name, tool]));
       if (
@@ -2276,7 +2360,7 @@ export class SlayerRuntime {
           : "",
         continuingAfterExpansion,
       );
-      const contextFilterOperationId = `${this.modelTransport.id}:${requestId}:${workflowStep ?? "model"}:${attempt}:context-filter`;
+      const contextFilterOperationId = `${this.modelTransport.id}:${requestId}:${workflowStep ?? "model"}${cycle}:${attempt}:context-filter`;
       const filteredContext = this.resultFilter.filterContext(developerInstructions, {
         requestId,
         interactionId: contextFilterOperationId,
@@ -2304,6 +2388,7 @@ export class SlayerRuntime {
         developerInstructions: modelDeveloperInstructions,
         input: attemptInput,
         requestAttachmentInput: context.requestAttachmentInput ?? null,
+        assembledAttachments: attempt === 1 || !conversationId ? observedAttachments : [],
         tools,
         maxToolCalls: remainingToolCalls,
         terminalFailureObserved: terminalToolFailureFindings(sameRequestReceipts).length > 0,
@@ -2386,7 +2471,7 @@ export class SlayerRuntime {
           tools: providerCallableTools,
         },
       });
-      const operationId = `${this.modelTransport.id}:${requestId}:${workflowStep ?? "model"}:${attempt}`;
+      const operationId = `${this.modelTransport.id}:${requestId}:${workflowStep ?? "model"}${cycle}:${attempt}`;
       this.ledger.append({
         type: "model.request", phase: "start", status: "processing", actorType: "service",
         actorName: `${this.modelTransport.displayName} transport`, channel, turnId: requestId, operationId,
@@ -2423,9 +2508,11 @@ export class SlayerRuntime {
             if (event.type === "tools.refreshed") {
               this.ledger.append({
                 type: "tools.sent", status: "complete", actorType: "system",
-                actorName: "Object binding compiler", channel, turnId: requestId,
+                actorName: "Structured turn workflow", channel, turnId: requestId,
                 operationId, name: `${event.toolSchemaCount} callable tools refreshed in the same model exchange`,
-                content: "Coalesced newly verified object bindings after all sibling tool calls",
+                content: event.reason === "reorientation_available"
+                  ? "Returning to understand the request is available after the first successful tool result."
+                  : "Coalesced newly verified object bindings after all sibling tool calls",
                 payload: {
                   workflowStep, workflowStepLabel, stepIndex, reasoningEffort: selectedEffort,
                   attempt, reason: event.reason, count: event.toolSchemaCount,
@@ -2472,6 +2559,7 @@ export class SlayerRuntime {
               return;
             }
             if (event.type !== "request.started") return;
+            if (reorientationToolReady) callableToolNames.add(returnToOrientationTool.name);
             this.ledger.append({
               type: "model.call", phase: "start", status: "processing", actorType: "service",
               actorName: selectedModel, channel, turnId: requestId, operationId, name: "LLM call",
@@ -2548,6 +2636,33 @@ export class SlayerRuntime {
                 payload: { callId, name }, error: message,
               });
               return { ok: false, error: message };
+            }
+            if (name === returnToOrientationTool.name) {
+              const problem = schemaProblem(args, returnToOrientationTool.inputSchema, "arguments");
+              const receipt = sameRequestReceipts.find(({ ok, receiptEventSeq }) => (
+                ok && receiptEventSeq === args.receipt_event_seq
+              ));
+              const error = problem ?? (!receipt || !args.reason.trim()
+                ? "Cite a successful receipt from this request and describe what materially changed."
+                : terminalToolFailureFindings(sameRequestReceipts).length
+                  || pendingConfirmationFindings(sameRequestReceipts, confirmedActionReferences).length
+                  ? "Resolve the pending confirmation or report the terminal failure."
+                  : null);
+              if (!error) reorientation = args;
+              this.ledger.append({
+                type: "tool.result", phase: error ? "error" : "end", status: error ? "error" : "complete",
+                actorType: "tool", actorName: name, channel, turnId: requestId, operationId: callId, name,
+                payload: { callId, name, ...(error ? {} : { result: { receiptEventSeq: args.receipt_event_seq } }) },
+                ...(error ? { error } : {}),
+              });
+              if (error) return { ok: false, error };
+              this.ledger.append({
+                type: "orientation.return", phase: "point", status: "complete",
+                actorType: "service", actorName: "Structured turn workflow", channel, turnId: requestId,
+                name: "Return to understand request", content: args.reason,
+                payload: { receiptEventSeq: args.receipt_event_seq },
+              });
+              return { ok: true, controlTransfer: { type: "return_to_orientation" } };
             }
             // Expansion adds schemas on the next exchange. Tools whose schemas
             // were already sent remain callable for this response's other calls.
@@ -3101,14 +3216,23 @@ export class SlayerRuntime {
                   },
                 });
               }
+              const offerReorientation = allowReturnToOrientation && !reorientationToolReady
+                && Number.isSafeInteger(receiptEventSeq);
+              if (offerReorientation) reorientationToolReady = true;
+              const resultAttachments = modelInputAttachments(toolResult);
+              observedAttachments.push(...resultAttachments);
               return attachModelInputAttachments({
                 ok: true,
                 result: modelDeliveredResult,
+                ...(allowReturnToOrientation && Number.isSafeInteger(receiptEventSeq) ? { receiptEventSeq } : {}),
+                ...(offerReorientation ? {
+                  controlTransfer: { type: "reorientation_available", tools: [...tools, returnToOrientationTool] },
+                } : {}),
                 ...(providerResult?.attachmentFailures?.length
                   ? { attachmentFailures: providerResult.attachmentFailures }
                   : {}),
                 ...(newObjectReferences.length ? { objectReferences: newObjectReferences } : {}),
-              }, modelInputAttachments(toolResult));
+              }, resultAttachments);
             } catch (error) {
               const message = error instanceof Error ? error.message : String(error);
               const toolFailure = normalizedToolFailure(error?.toolFailure)
@@ -3183,7 +3307,7 @@ export class SlayerRuntime {
         },
       });
 
-      if (requestedCapabilities.size === 0 && requestedTools.size === 0) break;
+      if (reorientation || (requestedCapabilities.size === 0 && requestedTools.size === 0)) break;
       if (!this.requestCompiler) throw new Error("Tool expansion requires the request compiler");
       conversationId = result.conversationId ?? result.threadId ?? conversationId;
       if (requestedTools.size > 0) {
@@ -3239,6 +3363,8 @@ export class SlayerRuntime {
       selectedToolNames: [...activeToolNames],
       callableToolCatalog: callableToolCatalog(compilation.tools),
       conversationId: finalConversationId,
+      reorientation,
+      attachments: observedAttachments,
     };
   }
 }

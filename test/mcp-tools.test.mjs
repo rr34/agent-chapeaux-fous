@@ -689,6 +689,9 @@ test("provider-declared CSV evidence is verified and materialized as a source-qu
     acceptsByteRanges: true,
   };
   let materialized;
+  const jobRef = "accounting://statement-import-jobs/fixture";
+  let resourceReads = 0;
+  let downloads = 0;
   const manager = new McpToolManager({
     configPath,
     clientFactory: () => ({
@@ -698,10 +701,28 @@ test("provider-declared CSV evidence is verified and materialized as a source-qu
         inputSchema: { type: "object", additionalProperties: false, properties: {} },
       }] }; },
       async callTool() { return { structuredContent: { evidenceFileId: 33, download: descriptor } }; },
+      getServerCapabilities() { return { resources: {} }; },
+      async listResourceTemplates() {
+        return { resourceTemplates: [{
+          name: "import request", uriTemplate: "accounting://statement-import-jobs/{id}",
+          _meta: { "agent-slayer/request-input": 1 },
+        }] };
+      },
+      async readResource({ uri }) {
+        assert.equal(uri, jobRef);
+        resourceReads += 1;
+        return { contents: [{
+          uri, mimeType: "application/json", text: JSON.stringify({
+            contractVersion: 1, sourceRef: uri, summary: "Process the complete original evidence.",
+            objects: [], evidenceDownloads: [descriptor],
+          }),
+        }] };
+      },
       async close() {},
     }),
     transportFactory: () => ({ async close() {} }),
     fetchFn: async (_input, options) => {
+      downloads += 1;
       assert.equal(options.headers.Authorization, "Bearer accounting-token");
       assert.equal(options.headers.Range, `bytes=0-${bytes.length - 1}`);
       return new Response(bytes, {
@@ -723,6 +744,14 @@ test("provider-declared CSV evidence is verified and materialized as a source-qu
   context.after(() => manager.close());
   const registry = new ToolRegistry();
   await manager.initialize(registry);
+
+  const assemblyArgs = { text: `Preview (${jobRef}).`, tools: registry.toolDefinitions() };
+  assert.deepEqual(await manager.assembleRequestInputs({ ...assemblyArgs, tools: [] }), []);
+  const [assembled] = await manager.assembleRequestInputs(assemblyArgs);
+  assert.equal(resourceReads, 1);
+  assert.equal(downloads, 1);
+  assert.equal(assembled.providerEvidenceFiles[0].ref, "agent-slayer://files/218");
+  assert.equal(assembled.providerEvidenceFiles[0].cache, "downloaded");
 
   const result = await registry.execute("remote_accounting_start_import", {}, {
     requestId: "request-csv", callId: "call-csv", channel: "web",
@@ -746,8 +775,9 @@ test("provider-declared CSV evidence is verified and materialized as a source-qu
     providerSourceRef: "accounting://evidence-files/33",
     transportId: "statement_evidence_download",
     verified: true,
-    cache: "downloaded",
+    cache: "native_file",
   }]);
+  assert.equal(downloads, 1);
   assert.notEqual(result.providerEvidenceFiles[0].fileId, result.evidenceFileId);
 });
 

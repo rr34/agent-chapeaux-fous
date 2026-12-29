@@ -4,6 +4,7 @@ import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { auth, UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { UriTemplate } from "@modelcontextprotocol/sdk/shared/uriTemplate.js";
 import { temporaryPartHandleSchema } from "../artifact-source.mjs";
 import { FileOAuthClientProvider } from "../mcp-oauth.mjs";
 import {
@@ -792,6 +793,19 @@ export class McpToolManager {
       const serverInfo = client.getServerVersion?.() ?? null;
       const serverInstructions = client.getInstructions?.() ?? null;
       const contract = validateDiscoveredMcpTools(tools, { serverName, serverInfo });
+      const requestTemplates = [];
+      if (client.getServerCapabilities?.()?.resources) {
+        try {
+          const discovery = await client.listResourceTemplates();
+          for (const template of discovery.resourceTemplates) {
+            if (template._meta?.["agent-slayer/request-input"] === 1) {
+              requestTemplates.push(new UriTemplate(template.uriTemplate));
+            }
+          }
+        } catch (error) {
+          console.warn(`[${serverName}] Could not discover MCP request input resources: ${error.message}`);
+        }
+      }
       this.registry.registerCapability({
         id: `integration:${serverName}`,
         title: serverInfo?.title || serverInfo?.name || serverName,
@@ -816,7 +830,7 @@ export class McpToolManager {
         ]);
       }
       this.connections.set(serverName, {
-        client, transport, headers, provider, serverUrl: new URL(server.url),
+        client, transport, headers, provider, serverUrl: new URL(server.url), requestTemplates,
       });
       const artifactUploads = this.replaceServerTools(serverName, tools);
       for (const key of this.artifactContractFailures.keys()) {
@@ -842,6 +856,58 @@ export class McpToolManager {
       await transport.close().catch(() => {});
       throw error;
     }
+  }
+
+  async assembleRequestInputs({ text, selectedObjectCandidates = [], tools, requestId, channel, signal }) {
+    const references = new Set([
+      ...Array.from(String(text ?? "").matchAll(/\b[a-z][a-z\d+.-]*:\/\/[^\s<>"'`()[\]{},;]+/gi),
+        ([uri]) => uri.replace(/[.!?]+$/, "")),
+      ...selectedObjectCandidates.map(({ ref }) => ref).filter(Boolean),
+    ]);
+    const allowedSources = new Set(tools.map(({ source }) => source));
+    const matches = [];
+    for (const uri of references) {
+      const owners = [...this.connections].filter(([name, connection]) => (
+        allowedSources.has(`mcp:${name}`)
+        && connection.requestTemplates?.some((template) => template.match(uri))
+      ));
+      if (owners.length > 1) throw new Error(`More than one connection claims request input ${uri}`);
+      if (owners.length) matches.push({ uri, serverName: owners[0][0], connection: owners[0][1] });
+    }
+    if (matches.length > 8) throw new Error("This request references more than eight MCP work items.");
+    const inputs = [];
+    for (const { uri, serverName, connection } of matches) {
+      const response = await connection.client.readResource({ uri }, { signal });
+      const contents = response.contents ?? [];
+      const content = contents[0];
+      if (contents.length !== 1 || content?.uri !== uri || typeof content.text !== "string"
+          || content.text.length > 16_384) {
+        throw new Error(`Invalid request input resource ${uri}`);
+      }
+      const { contractVersion, sourceRef, summary, objects, evidenceDownloads } = JSON.parse(content.text);
+      if (contractVersion !== 1 || sourceRef !== uri || typeof summary !== "string" || !summary.trim()
+          || !Array.isArray(objects) || !Array.isArray(evidenceDownloads) || evidenceDownloads.length > 4) {
+        throw new Error(`Invalid request input contract for ${uri}`);
+      }
+      const providerEvidenceFiles = [];
+      const attachments = [];
+      for (const descriptor of evidenceDownloads) {
+        const downloaded = await this.downloadProviderArtifact(serverName, descriptor, { requestId, channel, signal });
+        if (downloaded.nativeFile) providerEvidenceFiles.push(downloaded.nativeFile);
+        else attachments.push(downloaded);
+      }
+      const eventId = this.ledger?.append?.({
+        type: "request.input.assembled", phase: "end", status: "complete",
+        actorType: "service", actorName: "Request assembly", source: `mcp:${serverName}`,
+        channel, turnId: requestId, name: "MCP request input assembled",
+        payload: { sourceRef, evidenceCount: evidenceDownloads.length },
+      });
+      inputs.push({
+        source: `mcp:${serverName}`, sourceRef, summary, objects, providerEvidenceFiles, attachments,
+        sourceEventSeq: this.ledger?.eventSequence?.(eventId) ?? null,
+      });
+    }
+    return inputs;
   }
 
   replaceServerTools(serverName, tools) {
@@ -1033,7 +1099,7 @@ export class McpToolManager {
         : descriptor.byteSize - 1;
       const headers = { Authorization: authorization };
       if (descriptor.acceptsByteRanges) headers.Range = `bytes=${offset}-${end}`;
-      const response = await fetchFn(endpoint, { method: "GET", headers, redirect: "error" });
+      const response = await fetchFn(endpoint, { method: "GET", headers, redirect: "error", signal: context.signal });
       const expectedStatus = descriptor.acceptsByteRanges ? 206 : 200;
       if (response.status !== expectedStatus) {
         await boundedResponseBytes(response, maximumArtifactResponseBytes, `${serverName} provider download`).catch(() => {});

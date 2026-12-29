@@ -1413,6 +1413,29 @@ execution interaction. Agent Slayer maps the published upstream name to the
 registered application name, validates the complete arguments, invokes that
 exact function, and returns its result to the same model exchange.
 
+### Assemble linked request inputs
+
+An MCP may mark a resource template with `_meta["agent-slayer/request-input"]: 1`.
+When an exact URI in the current request or composer selection matches one
+such template on an authorized connection, the host reads it before
+orientation. Its single JSON resource has `contractVersion: 1`, the exact
+`sourceRef`, a compact `summary`, an `objects` array of canonical provider
+object records, and an `evidenceDownloads` array of the authenticated
+provider-download descriptors defined below. Reading the resource obtains the
+work item and its inputs without starting the provider operation. The host
+fetches and verifies the listed evidence before orientation and supplies
+the compact summary, verified bindings, and evidence identities for
+orientation and tool selection. The original request remains authoritative
+for the requested scope. A failed required download is a request assembly
+failure.
+
+If a successful execution receipt materially changes the understanding of the
+request, the executor can cite it and return to the normal orientation and
+tool selection stages once in the same request. The original request,
+assembled inputs, exact bindings, tool receipts, and remaining turn budget
+carry forward. Terminal provider failures and pending confirmation still use
+their owning paths.
+
 ## One final confirmation
 
 The same exact prepare/confirm/execute contract may be used by an

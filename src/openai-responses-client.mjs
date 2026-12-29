@@ -152,6 +152,19 @@ function attachmentUserMessage(attachment, imageDetail, pdfDetail) {
   };
 }
 
+function attachmentDelivery(attachment) {
+  return {
+    delivery: isPdfAttachment(attachment) ? "input_file" : "input_image",
+    evidence: Object.fromEntries([
+      "mediaKind", "filename", "mimeType", "byteSize", "sha256", "source", "transportId", "cache",
+    ].map((key) => [key, attachment[key] ?? null])),
+  };
+}
+
+function attachmentKey(attachment) {
+  return `${attachment.source ?? "provider"}:${attachment.sha256 ?? attachment.filename}`;
+}
+
 function requestContainsDataFile(value) {
   if (Array.isArray(value)) return value.some(requestContainsDataFile);
   if (value == null || typeof value !== "object") return false;
@@ -448,6 +461,7 @@ export class OpenAIResponsesClient {
     developerInstructions,
     input,
     requestAttachmentInput = null,
+    assembledAttachments = [],
     tools,
     outputSchema = null,
     maxToolCalls = 128,
@@ -484,7 +498,14 @@ export class OpenAIResponsesClient {
       role: "user",
       content: userContent(input, requestAttachmentInput, this.imageDetail, this.pdfDetail),
     }];
-    let pendingAttachmentDeliveries = [];
+    let pendingAttachmentDeliveries = assembledAttachments.flatMap((attachment) => {
+      const key = attachmentKey(attachment);
+      if (deliveredAttachmentKeys.has(key)) return [];
+      deliveredAttachmentKeys.add(key);
+      nextInput.push(attachmentUserMessage(attachment, this.imageDetail, this.pdfDetail));
+      if (isPdfAttachment(attachment)) usedPdfAttachment = true;
+      return [attachmentDelivery(attachment)];
+    });
     let toolCallCount = 0;
     let modelCallCount = 0;
     let latestInputTokens = 0;
@@ -625,6 +646,7 @@ export class OpenAIResponsesClient {
         nextInput = [];
         let immediateControlTransfer = false;
         let refreshedToolDefinitions = null;
+        let refreshReason = "object_binding_refresh";
         let stopCurrentToolLoop = false;
         const nextAttachments = new Map();
         const batchProblems = typeof onToolCallBatch === "function"
@@ -672,6 +694,10 @@ export class OpenAIResponsesClient {
           ) {
             controlTransfers.push({ tool: call.name, callId: call.call_id });
           }
+          if (result?.ok === true && result?.controlTransfer?.type === "reorientation_available") {
+            refreshedToolDefinitions = result.controlTransfer.tools;
+            refreshReason = "reorientation_available";
+          }
           if (result?.ok === true && result?.controlTransfer?.type === "object_binding_refresh") {
             if (Array.isArray(result.controlTransfer.tools)) {
               // Keep executing sibling calls from this response. Each callback
@@ -689,6 +715,10 @@ export class OpenAIResponsesClient {
               immediateControlTransfer = true;
             }
           }
+          if (result?.ok === true && result?.controlTransfer?.type === "return_to_orientation") {
+            controlTransfers.push({ tool: call.name, callId: call.call_id, type: "return_to_orientation" });
+            immediateControlTransfer = true;
+          }
           if (result?.toolFailure?.terminalForCurrentRequest === true && terminalVerificationRounds === null) {
             terminalVerificationRounds = 1;
           }
@@ -702,7 +732,7 @@ export class OpenAIResponsesClient {
             output: JSON.stringify(result ?? null),
           });
           for (const attachment of modelInputAttachments(result)) {
-            const key = `${attachment.source ?? "provider"}:${attachment.sha256 ?? attachment.filename}`;
+            const key = attachmentKey(attachment);
             if (!deliveredAttachmentKeys.has(key) && !nextAttachments.has(key)) {
               nextAttachments.set(key, attachment);
             }
@@ -711,23 +741,9 @@ export class OpenAIResponsesClient {
         }
         for (const attachment of nextAttachments.values()) {
           nextInput.push(attachmentUserMessage(attachment, this.imageDetail, this.pdfDetail));
-          pendingAttachmentDeliveries.push({
-            delivery: isPdfAttachment(attachment) ? "input_file" : "input_image",
-            evidence: {
-              mediaKind: attachment.mediaKind ?? null,
-              filename: attachment.filename ?? null,
-              mimeType: attachment.mimeType ?? null,
-              byteSize: attachment.byteSize ?? null,
-              sha256: attachment.sha256 ?? null,
-              source: attachment.source ?? null,
-              transportId: attachment.transportId ?? null,
-              cache: attachment.cache ?? null,
-            },
-          });
+          pendingAttachmentDeliveries.push(attachmentDelivery(attachment));
           if (isPdfAttachment(attachment)) usedPdfAttachment = true;
-          deliveredAttachmentKeys.add(
-            `${attachment.source ?? "provider"}:${attachment.sha256 ?? attachment.filename}`,
-          );
+          deliveredAttachmentKeys.add(attachmentKey(attachment));
         }
         if (!immediateControlTransfer && refreshedToolDefinitions) {
           callableTools = openAITools(refreshedToolDefinitions);
@@ -735,7 +751,7 @@ export class OpenAIResponsesClient {
           await onEvent?.({
             type: "tools.refreshed",
             modelCallIndex: modelCallCount,
-            reason: "object_binding_refresh",
+            reason: refreshReason,
             toolSchemaCount: refreshedToolDefinitions.length,
             tools: refreshedToolDefinitions,
             providerTools: callableTools,

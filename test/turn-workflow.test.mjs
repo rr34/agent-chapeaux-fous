@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { commonSenseCoreVersion } from "../src/common-sense-core.mjs";
 import { RequestCompiler } from "../src/request-compiler.mjs";
+import { attachModelInputAttachments } from "../src/model-input-attachments.mjs";
 import { needsPriorOperationalEvidence, SlayerRuntime } from "../src/runtime.mjs";
 import { ToolRegistry } from "../src/tools/registry.mjs";
 import { registerNativeCapabilities } from "../src/native-capabilities.mjs";
@@ -379,6 +380,7 @@ function transport(runTurn, requests, toolSelectionRunTurn = null) {
 function runtimeWith({
   registry, ledger, runTurn, requests, contextBuilderOverride = null,
   toolSelectionRunTurn = null, objectReferenceFilter = undefined, shadowRequestSearch = null,
+  assembleRequestInputs = null,
 }) {
   const runtime = new SlayerRuntime({
     modelTransport: transport(runTurn, requests, toolSelectionRunTurn),
@@ -388,17 +390,19 @@ function runtimeWith({
     ledger,
     config: workflowConfig(),
     shadowRequestSearch,
+    assembleRequestInputs,
     ...(objectReferenceFilter ? { objectReferenceFilter } : {}),
   });
   runtime.systemPrompt = "SYSTEM PROMPT";
   return runtime;
 }
 
-function calendarUpdateTool(registry, execute) {
+function calendarUpdateTool(registry, execute, source = "local") {
   registry.withCapability("calendar", {}, {
     calendar_event_update: { allowUnboundInputs: true },
   }).register({
     name: "calendar_event_update",
+    source,
     description: "Update or cancel one exact stored calendar event. Null fields preserve their current values.",
     annotations: { readOnlyHint: false, destructiveHint: false },
     parameters: {
@@ -414,6 +418,144 @@ function calendarUpdateTool(registry, execute) {
     execute,
   });
 }
+
+test("linked CSV evidence is assembled before orientation and stays visible during tool selection", async () => {
+  const registry = new ToolRegistry();
+  registerNativeCapabilities(registry);
+  const ledger = fakeLedger();
+  const requests = [];
+  const jobRef = "accounting://statement-import-jobs/fixture";
+  registry.withCapability("files").register({
+    name: "file_table_inspect",
+    description: "Inspect the verified CSV.",
+    annotations: { readOnlyHint: true },
+    parameters: { type: "object", properties: { file_id: { type: "integer" } }, required: ["file_id"] },
+    async execute({ file_id }) {
+      assert.equal(file_id, 732);
+      return { recordCount: 12 };
+    },
+  });
+  let assemblies = 0;
+  const runtime = runtimeWith({
+    registry, ledger, requests,
+    async assembleRequestInputs({ text }) {
+      assert.equal(text, `How many transactions are in ${jobRef}?`);
+      assemblies += 1;
+      return [{
+        source: "mcp:accounting", sourceRef: jobRef,
+        summary: "Saved source evidence for the import is a transaction CSV.",
+        objects: [], attachments: [],
+        providerEvidenceFiles: [{
+          objectType: "files.file", objectRole: "provider_evidence_source", id: 732, fileId: 732,
+          ref: "agent-slayer://files/732", title: "trades.csv", originalFilename: "trades.csv",
+          mimeType: "text/csv", byteSize: 1000,
+        }],
+      }];
+    },
+    async toolSelectionRunTurn(payload) {
+      assert.match(payload.developerInstructions, /agent-slayer:\/\/files\/732/u);
+      assert.match(payload.developerInstructions, /file_table_inspect/u);
+      return completed(JSON.stringify({ version: 1, summary: "Inspect the CSV.", selectedTools: ["file_table_inspect"] }));
+    },
+    async runTurn(payload, index) {
+      if (index === 0) {
+        assert.equal(assemblies, 1);
+        assert.match(payload.developerInstructions, /transaction CSV/u);
+        assert.match(payload.developerInstructions, /agent-slayer:\/\/files\/732/u);
+        assert.equal(payload.tools.length, 0);
+        return completed(JSON.stringify(core({
+          mode: "answer", objective: "Count the CSV transactions.", capabilities: ["files"], actions: [],
+        })));
+      }
+      assert.equal(index, 1);
+      const result = await payload.onToolCall({
+        callId: "inspect", tool: "file_table_inspect",
+        arguments: { file_id: 732, result_filter: {
+          collection_path: null, query: null, match_mode: "all_terms", include_fields: [],
+          exclude_fields: [], max_items: 10, max_characters: 1000,
+        } },
+      });
+      assert.equal(result.ok, true, result.error);
+      return completed("There are 12 transactions.");
+    },
+  });
+  assert.equal(await runtime.run({
+    requestId: "assemble-csv", text: `How many transactions are in ${jobRef}?`,
+  }), "There are 12 transactions.");
+  assert.equal(assemblies, 1);
+});
+
+test("new receipt evidence can return to orientation once without repeating a write", async () => {
+  const registry = new ToolRegistry();
+  registerNativeCapabilities(registry);
+  const ledger = fakeLedger();
+  const requests = [];
+  let writes = 0;
+  const attachment = {
+    mediaKind: "document", mimeType: "application/pdf", filename: "linked-spec.pdf",
+    dataBase64: Buffer.from("private PDF test fixture").toString("base64"),
+  };
+  calendarUpdateTool(registry, async () => {
+    writes += 1;
+    return attachModelInputAttachments({
+      updated: true, newEvidence: "The rest of the instructions are in the linked spec.",
+    }, [attachment]);
+  }, "mcp:calendar-fixture");
+  let selections = 0;
+  const runtime = runtimeWith({
+    registry, ledger, requests,
+    async toolSelectionRunTurn(payload) {
+      selections += 1;
+      if (selections === 2) assert.match(payload.developerInstructions, /linked spec/u);
+      return completed(JSON.stringify({
+        version: 1, summary: "Update the event.", selectedTools: ["calendar_event_update"],
+      }));
+    },
+    async runTurn(payload, index) {
+      if (payload.outputSchema?.properties?.outcome) {
+        return completed(JSON.stringify({
+          version: 1, outcome: "complete", requiresUserInput: false, missingInformation: [],
+          summary: "The event was updated.", satisfied: ["The event was updated."],
+          remaining: [], responseCorrection: null, repairInstructions: [],
+        }));
+      }
+      if (payload.outputSchema) {
+        assert.ok(index === 0 || index === 2);
+        if (index === 2) assert.match(payload.developerInstructions, /linked spec/u);
+        return completed(JSON.stringify(core()));
+      }
+      const writeCall = {
+        callId: `update-${index}`, tool: "calendar_event_update",
+        arguments: { calendar_event_id: 1, title: "Updated", status: null },
+      };
+      assert.equal(payload.tools.some(({ name }) => name === "return_to_orientation"), false);
+      if (index === 1) {
+        const receipt = await payload.onToolCall(writeCall);
+        assert.ok(receipt.controlTransfer.tools.some(({ name }) => name === "return_to_orientation"));
+        await payload.onEvent({ type: "request.started" });
+        const restart = await payload.onToolCall({
+          callId: "restart", tool: "return_to_orientation",
+          arguments: { receipt_event_seq: receipt.receiptEventSeq, reason: "The linked spec defines the remaining work." },
+        });
+        assert.equal(restart.controlTransfer.type, "return_to_orientation");
+        return completed("");
+      }
+      assert.equal(index, 3);
+      assert.match(payload.developerInstructions, /linked spec/u);
+      assert.doesNotMatch(payload.developerInstructions, new RegExp(attachment.dataBase64, "u"));
+      assert.deepEqual(payload.assembledAttachments, [attachment]);
+      assert.equal(payload.maxToolCalls, workflowConfig().maxToolCalls - 2);
+      const duplicate = await payload.onToolCall(writeCall);
+      assert.equal(duplicate.ok, false);
+      assert.match(duplicate.error, /already has a receipt/u);
+      return completed("Updated the event.");
+    },
+  });
+  assert.equal(await runtime.run({ requestId: "return-to-orientation", text: "Update my event." }), "Updated the event.");
+  assert.equal(writes, 1);
+  assert.equal(selections, 2);
+  assert.equal(ledger.events.filter(({ type }) => type === "orientation.return").length, 1);
+});
 
 function calendarRoutineUpdateTool(registry, execute) {
   registry.withCapability("calendar", {}, {

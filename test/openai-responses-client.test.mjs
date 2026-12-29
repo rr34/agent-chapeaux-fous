@@ -111,6 +111,44 @@ test("OpenAI hosted web search uses the existing Responses request and preserves
   ]);
 });
 
+test("a return to orientation stops execution after publishing the option on a fresh model call", async () => {
+  const requests = [];
+  const functionCall = (name, id) => ({
+    type: "function_call", call_id: id, name, arguments: "{}",
+  });
+  const responses = [
+    { id: "read", status: "completed", output: [functionCall("read_source", "read")] },
+    { id: "restart", status: "completed", output: [
+      functionCall("return_to_orientation", "restart"), functionCall("read_source", "sibling"),
+    ] },
+  ];
+  const tools = ["read_source", "return_to_orientation"].map((name) => ({
+    name, description: name, inputSchema: { type: "object", properties: {} },
+  }));
+  const client = new OpenAIResponsesClient({
+    apiKey: "test-key",
+    fetchImpl: async (_url, options) => {
+      requests.push(JSON.parse(options.body));
+      return jsonResponse(responses.shift());
+    },
+  });
+  const calls = [];
+  const result = await client.runTurn({
+    model: "test", input: "Prepare a preview.", tools: [tools[0]],
+    onToolCall: async ({ callId }) => {
+      calls.push(callId);
+      return { ok: true, controlTransfer: callId === "read"
+        ? { type: "reorientation_available", tools }
+        : { type: "return_to_orientation" } };
+    },
+  });
+  assert.deepEqual(calls, ["read", "restart"]);
+  assert.deepEqual(requests.map(({ tools }) => tools.map(({ name }) => name)), [
+    ["read_source"], ["read_source", "return_to_orientation"],
+  ]);
+  assert.equal(result.controlTransfers[0].type, "return_to_orientation");
+});
+
 test("OpenAI Responses sends the exact request, image, and tool schemas through a complete function loop", async () => {
   const requests = [];
   const responses = [

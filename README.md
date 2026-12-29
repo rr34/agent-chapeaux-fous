@@ -11,11 +11,13 @@ The complete request path is:
 
 ```text
 web or voice input
+  -> assemble explicit linked MCP request inputs and verify required evidence
   -> common-sense orientation with the exact request, brief relevant conversation, explicit selections, and capability families
   -> deterministic core validation, with one visible correction pass for invalid weekday/date claims
   -> deterministic selection verification, bounded context reads, and exact binding hydration
   -> schema-free selection of the smallest exact initial tool set from compact provider routing metadata
   -> execution with the accepted core, a nonbinding selection brief, and exact schemas only for those tools
+  -> return once to orientation and tool selection when new evidence materially changes the understanding of the request
   -> local or MCP tool execution, with sibling calls completed as a batch and all results returned to that same model exchange
   -> deterministic receipt checks, with a semantic audit only for exceptional ambiguity
   -> optional receipt-aware repair within the remaining turn-wide budget
