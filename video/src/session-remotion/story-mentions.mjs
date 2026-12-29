@@ -1,4 +1,8 @@
 export const mentionCaption = "narration-3";
+
+export function quotedCharacterText(text) {
+  return `“${text}”`;
+}
 const fadeInMs = 45;
 const holdMs = 2000;
 const fadeOutMs = 650;
@@ -83,13 +87,14 @@ export function clipMentionWords(captions) {
   };
 }
 
-export function autoClipMentions(message, characters) {
-  const linked = [];
-  for (const { characterIds, ...phrase } of suggestStoryMentions(message, characters, [])) {
-    if (linked.length === 100) break;
-    if (characterIds.length === 1 && (!linked.length || !mentionOverlaps(linked.at(-1), phrase))) {
-      linked.push({ ...phrase, characterId: characterIds[0] });
+export function autoClipMentions(message, characters, reviewed = [], dismissed = []) {
+  const automatic = [];
+  for (const { characterIds, ...phrase } of suggestStoryMentions(message, characters, [...reviewed, ...dismissed])) {
+    if (reviewed.length + automatic.length === 100) break;
+    const previous = automatic.at(-1);
+    if (characterIds.length === 1 && (!previous || !mentionOverlaps(previous, phrase))) {
+      automatic.push({ ...phrase, characterId: characterIds[0] });
     }
   }
-  return linked;
+  return [...reviewed, ...automatic].sort((a, b) => a.start - b.start);
 }

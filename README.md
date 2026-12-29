@@ -1793,6 +1793,9 @@ Use **Manage cast** to browse the character gallery, search by name, alias, or
 key, and create or edit characters. Upload icons or link them from Files.
 Use a square SVG or a 512 × 512 pixel image with a transparent background for
 best results. SVG, PNG, JPEG, and WebP icons can be up to 20 MiB.
+Choose **Use quoted text as the icon** for terminology or other characters
+you want to show as text. The cast gallery marks this choice, and Director
+keeps any linked image so you can switch back.
 Use **Add a character** in the cast draft to search the active registry.
 Each selection adds a removable tag, and the draft introduces characters in
 the order they were added. Director asks for
@@ -1822,8 +1825,10 @@ and rendering, review suggested name and alias matches, or select any spoken
 phrase and link it to a character. The optional scene-level `mentions` array
 stores the character key, exact visible phrase, and its UTF-16 start and
 exclusive end offsets. It leaves `M` and the timed transcript intact.
-At the phrase’s first word, its linked icon appears almost instantly,
-holds for two seconds, and fades out over 650 ms. The cut leaves room for
+At the phrase’s first word, its linked icon appears almost instantly.
+When a character uses quoted text or has no image, the popup shows the
+linked phrase in quotation marks. The popup holds for two seconds and fades
+out over 650 ms. The cut leaves room for
 the fade even if the last mention begins near the end of the source range.
 Scenes with no confirmed links still use the timed word highlight.
 For `credits-scrolling` (Landscape) or `credits-scrolling-portrait`, put
@@ -2333,6 +2338,8 @@ color**. **Narration 3 · Character Mentions** uses that word highlight and
 adds cast popups in the selected range. Set **In** and **Out** and choose a
 timed speech transcript. **Clip cast** automatically lists unique characters
 matched by name or alias, with a mention count and a jump to the first mention.
+Use **Match characters again** to search the same range with the latest cast
+and aliases while keeping any links you manually changed or removed.
 Use **Review character links** to correct a match or link any spoken phrase.
 Each linked character appears at the first word of its mention. Popups stop
 at Out, and the MOV uses the audio aligned to the selected transcript.

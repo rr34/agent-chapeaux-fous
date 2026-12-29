@@ -390,6 +390,16 @@ export async function assertMigrationSpecificIntegrity(
   connection, migration, databaseName, schemaVersion = migration.version,
 ) {
   if (schemaVersion >= 70 && migration.version < 70) return;
+  if (migration.version === 88) {
+    const [columns] = await connection.query(`SELECT DATA_TYPE, IS_NULLABLE, COLUMN_DEFAULT
+      FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'p_show_characters'
+        AND COLUMN_NAME = 'quote_icon'`, [databaseName]);
+    const [column] = columns;
+    if (column?.DATA_TYPE !== "tinyint" || column.IS_NULLABLE !== "NO" || String(column.COLUMN_DEFAULT) !== "0") {
+      throw new Error("Migration 0088 must add a default-false quote icon setting to the cast registry");
+    }
+    await connection.query("SELECT quote_icon FROM show_characters LIMIT 0");
+  }
   if (migration.version === 87) {
     await assertShortPersonTablePrefixMigration(connection, databaseName, 87);
     await connection.query("SELECT title, prompt_text, selected_objects_json, revision FROM saved_prompts LIMIT 0");

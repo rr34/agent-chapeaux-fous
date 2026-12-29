@@ -39,6 +39,7 @@ type ClipTranscript = {
   sourceFileId: number; trackId: number; trackRevision: number; startMs: number; endMs: number;
   captions: { text: string; startMs: number; endMs: number }[];
 };
+type ClipMentionEdits = { key: string; reviewed: StoryMention[]; dismissed: StoryMention[] };
 export const analyzers = { ffmpeg: "FFmpeg", scipy: "SciPy", librosa: "librosa", analyserNode: "AnalyserNode" };
 type AnalysisTool = keyof typeof analyzers;
 type AnalysisJob = Pick<ShortJob, "id" | "sourceFileId" | "status" | "error"> & {
@@ -91,7 +92,7 @@ export function DirectorShort({ registry, contentId, recordingId, duration, posi
   const [selectedCreditsStyle, setSelectedCreditsStyle] = useState<string | null>(null);
   const [highlightColor, setHighlightColor] = useState(defaultNarrationHighlight);
   const [castOpen, setCastOpen] = useState(false);
-  const [mentionEdits, setMentionEdits] = useState<{ key: string; mentions: StoryMention[] }>();
+  const [mentionEdits, setMentionEdits] = useState<ClipMentionEdits>();
   const [guitarString, setGuitarString] = useState<GuitarStringSettings>({ fontSizePercent: 100, spacing: "fixed" });
   const [trackId, setTrackId] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -140,15 +141,16 @@ export function DirectorShort({ registry, contentId, recordingId, duration, posi
   const characters = registry.data?.characters;
   const words = useMemo(() => transcript ? clipMentionWords(transcript.captions) : null, [transcript]);
   const message = useMemo(() => words?.pieces.join("") ?? "", [words]);
-  const automaticMentions = useMemo(() => message && characters
-    ? autoClipMentions(message, characters.filter(({ archived, system }) => !archived && !system)) : [], [message, characters]);
-  const editedMentions = mentionEdits?.key === clipKey ? mentionEdits.mentions : undefined;
-  const mentions = editedMentions ?? automaticMentions;
+  const editedMentions = mentionEdits?.key === clipKey ? mentionEdits : undefined;
+  const matching = clip.loading || registry.loading;
+  const mentions = useMemo(() => message && characters
+    ? autoClipMentions(message, characters.filter(({ archived, system }) => !archived && !system),
+      editedMentions?.reviewed, editedMentions?.dismissed) : [], [message, characters, editedMentions]);
   const timedMentions = useMemo(() => words ? timeStoryMentions(words, mentions) : [], [words, mentions]);
   const byId = new Map(characters?.map((character) => [character.id, character]));
   const clipCast = [...new Set(timedMentions.map(({ characterId }) => characterId))];
   const unresolvedCast = clipCast.some((id) => !byId.has(id) || byId.get(id)?.archived);
-  const mentionsReady = !!(transcript && characters && !unresolvedCast && !clip.error && !registry.error);
+  const mentionsReady = !!(transcript && characters && !matching && !unresolvedCast && !clip.error && !registry.error);
   const storyCaptionSelected = !Object.hasOwn(exportCaptionStyles, captionStyle);
   const canRender = canSubmit && !storyCaptionSelected && renderable
     && (creditsSelected ? validCredits : captionTrack && (mentionsSelected ? mentionsReady : typingSelected || renderAnalysis));
@@ -179,6 +181,19 @@ export function DirectorShort({ registry, contentId, recordingId, duration, posi
   const canAnalyze = !gpuRunning && !analyzing && !analysisRunning
     && !harmonyRunning && (runMeasurements || runHarmony);
   const setAnalyses = analysisList.setData;
+
+  function reviewMentions(links: StoryMention[]) {
+    const sameRange = (a: StoryMention, b: StoryMention) => a.start === b.start && a.end === b.end;
+    const includesLink = (list: StoryMention[], link: StoryMention) =>
+      list.some((item) => item.characterId === link.characterId && sameRange(item, link));
+    const dismissed = editedMentions?.dismissed ?? [];
+    setMentionEdits({
+      key: clipKey,
+      reviewed: links.filter((link) => includesLink(editedMentions?.reviewed ?? [], link) || !includesLink(mentions, link)),
+      dismissed: [...dismissed, ...mentions.filter((link) =>
+        !links.some((item) => sameRange(item, link)) && !dismissed.some((item) => sameRange(item, link)))],
+    });
+  }
 
   useEffect(() => {
     const job = update.data?.job;
@@ -405,16 +420,19 @@ export function DirectorShort({ registry, contentId, recordingId, duration, posi
           {mentionsSelected && <fieldset className="director-clip-cast" disabled={busy}>
             <legend>Clip cast</legend>
             <div className="director-actions">
-              <button type="button" className="button button--quiet" disabled={!characters}
+              <button type="button" className="button button--quiet" disabled={!clipKey || matching}
+                onClick={() => void Promise.all([registry.reload(), clip.reload()])}>
+                {clipKey && matching ? "Matching characters…" : "Match characters again"}
+              </button>
+              <button type="button" className="button button--quiet" disabled={!characters || registry.loading}
                 onClick={() => setCastOpen(true)}>Manage cast</button>
               {editedMentions && <button type="button" className="button button--quiet"
                 onClick={() => setMentionEdits(undefined)}>Restore automatic matches</button>}
             </div>
             {registry.error != null && <p className="inline-error" role="alert">{String(registry.error)}
-              {" "}<button type="button" className="button button--quiet" onClick={() => void registry.reload()}>Reload cast</button></p>}
-            {clipKey && clip.error != null && <p className="inline-error" role="alert">{String(clip.error)}
-              {" "}<button type="button" className="button button--quiet" onClick={() => void clip.reload()}>Retry matching</button></p>}
-            {clipKey && !clip.error && (!transcript || registry.loading) && <p role="status">Matching cast to the selected transcript…</p>}
+              {!clipKey && <>{" "}<button type="button" className="button button--quiet" disabled={registry.loading}
+                onClick={() => void registry.reload()}>Reload cast</button></>}</p>}
+            {clipKey && clip.error != null && <p className="inline-error" role="alert">{String(clip.error)}</p>}
             {transcript && characters && <>
               {unresolvedCast && <p className="inline-error">Review links to archived or missing characters before rendering.</p>}
               {clipCast.length ? <ul className="director-clip-cast-list" aria-label="Characters used in the clip">
@@ -432,7 +450,7 @@ export function DirectorShort({ registry, contentId, recordingId, duration, posi
               <details key={clipKey}>
                 <summary>Review character links</summary>
                 <CharacterMentionEditor message={message} mentions={mentions} characters={characters}
-                  onChange={(links) => setMentionEdits({ key: clipKey, mentions: links })} />
+                  onChange={reviewMentions} />
               </details>
             </>}
             {castOpen && characters && <DirectorCastDialog path={storyPath} characters={characters}

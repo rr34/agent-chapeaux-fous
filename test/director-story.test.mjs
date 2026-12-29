@@ -236,6 +236,39 @@ test("spoken cue pairs and hindsight phrases produce reviewable recording ranges
   ]);
 });
 
+test("the cast can use a quoted icon and retain its linked image", () => {
+  let row = { entry_key: "pg", name: "PostgreSQL", description: null, aliases_json: '["Postgres"]',
+    icon_file_id: 72, archived: 0, revision: 3, quote_icon: 0 };
+  const database = {
+    exec() {},
+    prepare(sql) {
+      if (sql.startsWith("SELECT entry_key")) return { get: () => ({ entry_key: "narrator" }) };
+      if (sql.startsWith("SELECT * FROM show_characters ORDER BY")) return { all: () => [row] };
+      if (sql.startsWith("SELECT * FROM show_characters WHERE")) return { get: () => row };
+      if (sql.includes("quote_icon = VALUES(quote_icon)")) return {
+        run(id, name, description, aliases, iconFileId, archived, revision, quoteIcon) {
+          row = { entry_key: id, name, description, aliases_json: aliases,
+            icon_file_id: iconFileId, archived, revision, quote_icon: quoteIcon };
+        },
+      };
+      throw new Error(sql);
+    },
+  };
+  const story = new DirectorStory(database, null, { append() {} });
+  story.seed = () => {};
+  story.icon = (id) => assert.equal(id, 72);
+  assert.equal(story.entries("characters")[0].quoteIcon, false);
+  const [quoted] = story.updateRegistry("characters", [{ id: "pg", revision: 3, quoteIcon: true }]).entries;
+  assert.equal(quoted.quoteIcon, true);
+  assert.equal(quoted.iconFileId, 72);
+  const [edited] = story.updateRegistry("characters", [{ id: "pg", revision: 4, description: "Database" }]).entries;
+  assert.equal(edited.quoteIcon, true);
+  const [image] = story.updateRegistry("characters", [{ id: "pg", revision: 5, quoteIcon: false }]).entries;
+  assert.equal(image.quoteIcon, false);
+  assert.equal(image.iconFileId, 72);
+  assert.throws(() => story.updateRegistry("characters", [{ id: "pg", revision: 6, quoteIcon: "yes" }]), /true or false/);
+});
+
 test("the Agent exposes the same registry operations as Director", async () => {
   const { ToolRegistry } = await import("../src/tools/registry.mjs");
   const { registerDirectorStoryTools } = await import("../src/tools/director-story-tools.mjs");
@@ -244,13 +277,13 @@ test("the Agent exposes the same registry operations as Director", async () => {
     find: () => ({ entries: [], nextOffset: null }),
     updateRegistry: (kind, entries) => {
       assert.equal(kind, "characters");
-      assert.deepEqual(entries, [{ id: "codex", name: "Codex", revision: 0 }]);
+      assert.deepEqual(entries, [{ id: "codex", name: "Codex", revision: 0, quoteIcon: true }]);
       return { entries: [] };
     },
   });
   assert.deepEqual(await registry.execute("show_registry_find", { kind: "characters" }), { entries: [], nextOffset: null });
   assert.deepEqual(await registry.execute("show_registry_save", {
-    kind: "characters", entries: [{ id: "codex", name: "Codex", revision: 0 }],
+    kind: "characters", entries: [{ id: "codex", name: "Codex", revision: 0, quoteIcon: true }],
   }), { entries: [] });
 });
 

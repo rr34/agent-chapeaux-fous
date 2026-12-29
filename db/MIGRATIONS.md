@@ -12,6 +12,18 @@ integrity checks succeed. Applied blocks remain in the ledger and are skipped
 on later runs. Versions are immutable after application, and pending versions
 must be sequential with no gaps.
 
+## Version 88: Quoted character icons
+
+Adds the **Use quoted text as the icon** setting to the account-scoped
+cast. Existing characters keep their linked image and start with the setting
+turned off. The table change takes a metadata lock and can scan existing rows.
+
+With Agent writers stopped and a verified recoverable backup, run
+`SLAYER_MIGRATION_BACKUP_CONFIRMED=1 SLAYER_MIGRATION_WRITERS_STOPPED=1 npm run db:migrate`
+on the server. Use `npm run db:verify` to verify version 88. If interrupted,
+keep writers stopped and rerun. Publish the updated RunPod CPU worker for
+quoted caption popups in exported video.
+
 ## Version 85: Agent Director storytelling
 
 Creates the account-scoped show registries and immutable script revisions.

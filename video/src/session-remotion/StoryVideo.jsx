@@ -77,7 +77,7 @@ function StoryScene({ scene, generatedVoice, highlightColor, keyboardClick, paci
   const { caption, message, sender, receiver, channel, language, introduction, voice, voiceClips, words, highlights, senderLabel } = scene;
   const scrollingCredits = isScrollingCreditsCaption(caption);
   const elapsedMs = frame * 1000 / fps;
-  const activeMentions = activeStoryMentions(scene.mentions, elapsedMs);
+  const activeMentions = activeStoryMentions(scene.mentions, elapsedMs, message);
   const activity = {
     "agent-stream": <AgentResponse message={message} highlights={highlights} elapsedMs={frame * 1000 / fps} sender={sender.name} />,
     "livestream-chat": <FlyingChat message={message} highlights={highlights} name={sender.name} />,

@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { quotedCharacterText } from "../../../video/src/session-remotion/story-mentions.mjs";
 import { api } from "../api";
 import { useApi } from "../hooks";
 import { uploadDirectorSource } from "../r2-multipart";
@@ -6,6 +7,7 @@ import { uploadDirectorSource } from "../r2-multipart";
 export type Character = {
   id: string; name: string; description: string | null; aliases: string[];
   iconFileId: number | null; revision: number; archived: boolean; system: boolean;
+  quoteIcon?: boolean;
 };
 
 export function useDirectorCast(contentId: number) {
@@ -18,13 +20,15 @@ export function matchesCharacter({ id, name, aliases }: Pick<Character, "id" | "
 }
 
 export function CharacterIcon({ character, previewUrl }: {
-  character: Pick<Character, "name" | "iconFileId">; previewUrl?: string;
+  character: Pick<Character, "name" | "iconFileId" | "quoteIcon">; previewUrl?: string;
 }) {
-  const url = previewUrl ?? (character.iconFileId ? `/api/files/${character.iconFileId}/download` : undefined);
+  const url = character.quoteIcon ? undefined
+    : previewUrl ?? (character.iconFileId ? `/api/files/${character.iconFileId}/download` : undefined);
   const [failedUrl, setFailedUrl] = useState<string>();
-  return <span className="director-character-icon" aria-hidden="true">
-    {url && url !== failedUrl ? <img src={url} alt="" loading={previewUrl ? "eager" : "lazy"} onError={() => setFailedUrl(url)} />
-      : Array.from(character.name.trim())[0]?.toUpperCase() ?? "?"}
+  const showImage = url && url !== failedUrl;
+  return <span className={showImage ? "director-character-icon" : "director-character-icon director-character-icon--quote"} aria-hidden="true">
+    {showImage ? <img src={url} alt="" loading={previewUrl ? "eager" : "lazy"} onError={() => setFailedUrl(url)} />
+      : character.name.trim() ? quotedCharacterText(character.name.trim()) : "?"}
   </span>;
 }
 
@@ -74,6 +78,7 @@ export function DirectorCastDialog({ path, characters, onSaved, onClose }: {
           <button type="button" className="director-cast-card" onClick={() => { setSavedName(""); setEditing(character); }}>
             <CharacterIcon character={character} />
             <strong>{character.name}</strong>
+            {character.quoteIcon && <span>Quoted text</span>}
             {character.archived && <span>Archived</span>}
           </button>
         </li>)}
@@ -103,9 +108,11 @@ export function DirectorCharacterEditor({ path, character, initialName = "", onS
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string>();
   const [iconFileId, setIconFileId] = useState(character?.iconFileId ?? null);
+  const [quoteIcon, setQuoteIcon] = useState(character?.quoteIcon ?? false);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
   const iconHintId = useId();
+  const iconFormatsId = useId();
   const uploadInput = useRef<HTMLInputElement>(null);
   const id = character?.id ?? key ?? characterKey(name);
 
@@ -122,7 +129,7 @@ export function DirectorCharacterEditor({ path, character, initialName = "", onS
     setFailure("");
     try {
       let icon = iconFileId;
-      if (file) {
+      if (file && !quoteIcon) {
         const upload = await uploadDirectorSource(file, "icon", {
           onProgress: () => {}, signal: new AbortController().signal,
         });
@@ -134,7 +141,7 @@ export function DirectorCharacterEditor({ path, character, initialName = "", onS
       const { entries } = await api<{ entries: Character[] }>(`${path}/registry`, {
         method: "PUT", body: JSON.stringify({ kind: "characters", entries: [{
           id, revision: character?.revision ?? 0, name: name.trim(), description: description.trim(),
-          aliases: aliases.split(/\r?\n/u).map((alias) => alias.trim()).filter(Boolean), iconFileId: icon, archived,
+          aliases: aliases.split(/\r?\n/u).map((alias) => alias.trim()).filter(Boolean), iconFileId: icon, quoteIcon, archived,
         }] }),
       });
       onSaved(entries[0]);
@@ -144,7 +151,7 @@ export function DirectorCharacterEditor({ path, character, initialName = "", onS
 
   return <form className="director-story-character-editor" onSubmit={(event) => { event.preventDefault(); void save(); }}>
     <div className="director-character-edit-preview">
-      <CharacterIcon character={{ name, iconFileId }} previewUrl={previewUrl} />
+      <CharacterIcon character={{ name, iconFileId, quoteIcon }} previewUrl={previewUrl} />
       <label>Name<input type="text" value={name} required maxLength={150} disabled={busy}
         onChange={(event) => setName(event.target.value)} /></label>
     </div>
@@ -155,23 +162,31 @@ export function DirectorCharacterEditor({ path, character, initialName = "", onS
       onChange={(event) => setAliases(event.target.value)} /></label>
     <label>Description<textarea rows={2} maxLength={2000} value={description} disabled={busy}
       onChange={(event) => setDescription(event.target.value)} /></label>
+    <label className="object-editor-check">
+      <input type="checkbox" checked={quoteIcon} disabled={busy} aria-describedby={iconHintId}
+        onChange={(event) => setQuoteIcon(event.target.checked)} /> Use quoted text as the icon
+    </label>
     <div className="director-actions">
       <label>Upload icon<input ref={uploadInput} type="file" accept="image/svg+xml,.svg,.png,.jpg,.jpeg,.webp"
-        aria-describedby={iconHintId} disabled={busy}
+        aria-describedby={quoteIcon ? iconHintId : iconFormatsId} disabled={busy || quoteIcon}
         onChange={(event) => setFile(event.target.files?.[0] ?? null)} /></label>
-      <label>Existing icon file ID<input type="number" min={1} value={iconFileId ?? ""} aria-describedby={iconHintId}
-        disabled={busy || Boolean(file)}
+      <label>Existing icon file ID<input type="number" min={1} value={iconFileId ?? ""} aria-describedby={quoteIcon ? iconHintId : iconFormatsId}
+        disabled={busy || quoteIcon || Boolean(file)}
         onChange={(event) => setIconFileId(event.target.value ? Number(event.target.value) : null)} /></label>
-      {(file || iconFileId) && <button type="button" className="button button--quiet" disabled={busy} onClick={() => {
+      {(file || iconFileId) && <button type="button" className="button button--quiet" disabled={busy || quoteIcon} onClick={() => {
         setFile(null);
         setIconFileId(null);
         if (uploadInput.current) uploadInput.current.value = "";
       }}>Remove icon</button>}
     </div>
     <span className="object-editor-note" id={iconHintId}>
+      Caption popups show the linked phrase in quotes when a character has no image or uses quoted text.
+      {quoteIcon && iconFileId && " The linked image is kept for later."}
+    </span>
+    {!quoteIcon && <span className="object-editor-note" id={iconFormatsId}>
       For best results, use a square SVG or a 512 × 512 px image with a transparent background.
       SVG, PNG, JPEG, and WebP are supported up to 20 MiB.
-    </span>
+    </span>}
     {character && !character.system && <label className="object-editor-check">
       <input type="checkbox" checked={archived} disabled={busy} onChange={(event) => setArchived(event.target.checked)} /> Archived
     </label>}

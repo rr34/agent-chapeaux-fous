@@ -62,6 +62,7 @@ function publicEntry(row, kind) {
   return {
     id: row.entry_key, name: row.name, description: row.description, aliases: JSON.parse(row.aliases_json),
     iconFileId: row.icon_file_id == null ? null : Number(row.icon_file_id),
+    ...(kind === "characters" && { quoteIcon: Boolean(row.quote_icon) }),
     archived: Boolean(row.archived), revision: Number(row.revision),
     system: kind === "characters" && Object.hasOwn(builtIn.characters, row.entry_key),
   };
@@ -446,6 +447,7 @@ export class DirectorStory {
 
   updateRegistry(kind, updates) {
     const table = tableFor(kind);
+    const isCharacter = kind === "characters";
     if (!Array.isArray(updates) || !updates.length || updates.length > 100) throw storyError("Submit 1–100 registry entries.");
     return this.transaction(() => {
       // Serialize registry batches per account by locking the same built-in row.
@@ -464,7 +466,10 @@ export class DirectorStory {
         next.description = next.description == null || next.description === "" ? null : label(next.description, "a description", 2000);
         if (!Array.isArray(next.aliases ?? []) || (next.aliases ?? []).length > 30) throw storyError("Use up to 30 aliases.");
         next.aliases = (next.aliases ?? []).map((alias) => label(alias, "an alias", 150));
-        if (next.iconFileId != null) this.icon(next.iconFileId);
+        if (Object.hasOwn(item, "quoteIcon") && (!isCharacter || typeof item.quoteIcon !== "boolean")) {
+          throw storyError("Use a true or false quoted icon setting for characters.");
+        }
+        if (next.iconFileId != null && (!next.quoteIcon || next.iconFileId !== old?.iconFileId)) this.icon(next.iconFileId);
         if (next.archived && Object.hasOwn(builtIn[kind], id)) throw storyError("Director uses that entry in its generated scripts.");
         entries.set(id, next);
         return next;
@@ -476,11 +481,14 @@ export class DirectorStory {
           names.set(name, entry.id);
         }
       }
-      for (const { id, name, description, aliases, iconFileId, archived, revision } of results) {
-        this.database.prepare(`INSERT INTO ${table} (entry_key, name, description, aliases_json, icon_file_id, archived, revision)
-          VALUES (?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE name = VALUES(name), description = VALUES(description),
-          aliases_json = VALUES(aliases_json), icon_file_id = VALUES(icon_file_id), archived = VALUES(archived), revision = VALUES(revision)`)
-          .run(id, name, description, JSON.stringify(aliases), iconFileId ?? null, archived ? 1 : 0, revision);
+      const write = this.database.prepare(`INSERT INTO ${table} (
+          entry_key, name, description, aliases_json, icon_file_id, archived, revision${isCharacter ? ", quote_icon" : ""})
+        VALUES (?, ?, ?, ?, ?, ?, ?${isCharacter ? ", ?" : ""}) ON DUPLICATE KEY UPDATE name = VALUES(name),
+        description = VALUES(description), aliases_json = VALUES(aliases_json), icon_file_id = VALUES(icon_file_id),
+        archived = VALUES(archived), revision = VALUES(revision)${isCharacter ? ", quote_icon = VALUES(quote_icon)" : ""}`);
+      for (const { id, name, description, aliases, iconFileId, archived, revision, quoteIcon } of results) {
+        write.run(id, name, description, JSON.stringify(aliases), iconFileId ?? null, archived ? 1 : 0, revision,
+          ...(isCharacter ? [quoteIcon ? 1 : 0] : []));
       }
       this.ledger.append({
         type: "video.story.registry.saved", name: "Show registry entries saved", status: "complete",
@@ -679,9 +687,8 @@ export class DirectorStory {
       { minimums, musicLoop });
     const overlays = storyChatOverlays(story, main.indexes, cuts, durationMs);
     const used = new Set(lines.flatMap(({ X, Y }) => [X, Y]));
-    const mentioned = new Set(narrations.flatMap((narration) => narration?.mentions.map(({ characterId }) => characterId) ?? []));
-    const missing = references.characters.filter(({ id, system, description, iconFileId }) =>
-      !system && ((used.has(id) && !description) || ((used.has(id) || mentioned.has(id)) && !iconFileId)));
+    const missing = references.characters.filter(({ id, system, description, iconFileId, quoteIcon }) =>
+      !system && used.has(id) && (!description || (!iconFileId && !quoteIcon)));
     const display = (entry, name = entry.name, literal = false) =>
       ({ ...entry, name: captionMarkdown(name, { literal }).message || entry.id });
     return {

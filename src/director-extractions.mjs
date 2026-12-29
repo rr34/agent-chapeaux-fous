@@ -1204,8 +1204,8 @@ export class DirectorExtractions {
       cast = [...new Set(mentions.map(({ characterId }) => characterId))].map((characterId) => {
         const entry = byId.get(characterId);
         if (!entry) throw inputError("A linked character was archived or removed. Reload the cast and review the links.", 409);
-        const { id, name, iconFileId, revision } = entry;
-        return { id, name, iconFileId, revision };
+        const { id, name, iconFileId, quoteIcon, revision } = entry;
+        return { id, name, iconFileId: quoteIcon ? null : iconFileId, revision };
       });
     } else if (preparedAnalysis) {
       const track = this.tracks.read(contentId, trackId);
@@ -1957,7 +1957,7 @@ export class DirectorExtractions {
       for (const scene of preview.scenes) {
         const mentioned = scene.recordedNarration?.mentions.map(({ character }) => character) ?? [];
         for (const entry of [scene.sender, scene.receiver, scene.language, scene.channel, ...mentioned]) {
-          if (!entry?.iconFileId || icons.has(entry.iconFileId)) continue;
+          if (!entry?.iconFileId || entry.quoteIcon || icons.has(entry.iconFileId)) continue;
           const icon = story.icon(entry.iconFileId);
           if (icon.storage_bucket !== this.r2.bucket) throw inputError("Upload the icon to the configured Files bucket.");
           icons.set(entry.iconFileId, icon);
@@ -2024,7 +2024,9 @@ export class DirectorExtractions {
     try {
       for (const [index, scene] of input.scenes.entries()) {
         const { line, caption, sender, receiver, channel, language } = scene;
-        const visual = (entry) => ({ name: entry.name, icon: files.get(entry.iconFileId) ?? null });
+        const visual = (entry) => ({ name: entry.name,
+          icon: entry.quoteIcon ? null : files.get(entry.iconFileId) ?? null,
+          ...(entry.quoteIcon && { quoteIcon: true }) });
         const source = evidence.get(line.timestamp);
         const track = source?.trackId && (caption === "rgb-typing" || isRecordedSpeechCaption(caption))
           ? this.tracks.read(input.contentId, source.trackId) : null;

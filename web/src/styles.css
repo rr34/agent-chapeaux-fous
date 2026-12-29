@@ -1503,6 +1503,7 @@ button.director-source-status:focus-visible { outline: 2px solid var(--accent); 
   border: 1px solid #94e9d554; border-radius: 9px; background: #101f2b; overflow-wrap: anywhere;
 }
 .director-mention-popups img { width: min(10cqw, 48px); aspect-ratio: 1; object-fit: contain; }
+.director-mention-quote { color: #7bebc2; text-align: center; }
 .director-mention-caption mark { background: #214a48; }
 .director-concurrent-channels { display: grid; gap: 0.35rem; justify-items: start; }
 .director-concurrent-channels > label { display: flex; align-items: center; gap: 0.5rem; width: fit-content; }
@@ -1538,11 +1539,16 @@ button.director-source-status:focus-visible { outline: 2px solid var(--accent); 
   background: var(--olive-soft); border: 1px solid var(--line); border-radius: 8px;
 }
 .director-character-icon img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.director-character-icon--quote {
+  min-height: 4.5rem; box-sizing: border-box; aspect-ratio: auto; padding: .25rem;
+  font-size: .85rem; line-height: 1.15; text-align: center; overflow-wrap: anywhere;
+}
 .director-character-edit-preview { display: flex; align-items: center; gap: 1rem; }
 .director-character-edit-preview label { flex: 1; }
 .director-clip-cast > details > summary { cursor: pointer; font-weight: 650; }
 .director-clip-cast > details[open] > summary { margin-bottom: .6rem; }
 .director-clip-cast-list .director-character-icon { width: 3.35rem; font-size: 1.35rem; }
+.director-clip-cast-list .director-character-icon--quote { min-height: 3.35rem; font-size: .7rem; }
 .director-music-pads {
   display: grid; gap: 12px; min-width: 0; padding: 12px; border: 1px solid var(--line);
   border-radius: 8px; background: var(--paper);

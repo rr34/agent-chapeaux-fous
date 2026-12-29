@@ -2,7 +2,7 @@ import { escapeStoryMarkup, markedTextPieces, parseStoryMarkup, storyCaptionPres
 import { defaultStoryPacing, isScrollingStoryCaption, storyAgentRevealMs, storyCaptionStyles, storyOverlayChannel } from "../../../video/src/session-remotion/story-caption-spec.mjs";
 import { defaultNarrationHighlight } from "../../../video/src/session-remotion/narration-settings.mjs";
 import { narrationPhrases } from "../../../video/src/session-remotion/narration-timing.mjs";
-import { mentionCaption, mentionPopupOpacity, type NarrationWords, type StoryMention, type TimedStoryMention } from "../../../video/src/session-remotion/story-mentions.mjs";
+import { mentionCaption, mentionPopupOpacity, quotedCharacterText, type NarrationWords, type StoryMention, type TimedStoryMention } from "../../../video/src/session-remotion/story-mentions.mjs";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { copyText } from "../clipboard";
@@ -141,13 +141,12 @@ function CastPicker({ cast, selected, disabled, onAdd, onRemove }: {
     </label>
     <div className="director-cast-dropdown" id={resultsId} role="group" aria-label="Matching characters" hidden={!open || disabled}>
       {open && <div className="director-cast-results" ref={results}>
-        {matches.length ? matches.map((character) => <button key={character.id} type="button"
-          className="button button--quiet" onClick={() => add(character.id)}>
-          <span>{character.name}
-            {(!character.description || !character.iconFileId) && <small> {(character.description ? ["icon"] : character.iconFileId
-              ? ["description"] : ["icon", "description"]).join(" and ")} needed</small>}
-          </span>
-        </button>) : <p role="status">{available.length ? "No matching characters." : "No characters available to add."}</p>}
+        {matches.length ? matches.map(({ id, name, description, iconFileId, quoteIcon }) => {
+          const missing = [!iconFileId && !quoteIcon && "icon", !description && "description"].filter(Boolean);
+          return <button key={id} type="button" className="button button--quiet" onClick={() => add(id)}>
+            <span>{name}{missing.length > 0 && <small> {missing.join(" and ")} needed</small>}</span>
+          </button>;
+        }) : <p role="status">{available.length ? "No matching characters." : "No characters available to add."}</p>}
       </div>}
     </div>
     {selected.length > 0 && <div className="contact-tag-list director-cast-tags" role="group" aria-label="Selected characters">
@@ -793,9 +792,11 @@ function MentionNarrationPreview({ narration, elapsedMs, highlightColor }: {
         part.marked ? <mark key={index} style={{ color: highlightColor }}>{part.text}</mark> : part.text)}
     </span>)}</p>}
     {active.length > 0 && <div className="director-mention-popups">
-      {active.map(({ start, opacity, character }) => <div key={start} style={{ opacity }}>
-        {character.iconFileId && <img src={`/api/files/${character.iconFileId}/download`} alt="" />}
-        <span>{character.name}</span>
+      {active.map(({ start, opacity, character, text }) => <div key={start} style={{ opacity }}>
+        {character.iconFileId && !character.quoteIcon ? <>
+          <img src={`/api/files/${character.iconFileId}/download`} alt="" />
+          <span>{character.name}</span>
+        </> : <strong className="director-mention-quote">{quotedCharacterText(text)}</strong>}
       </div>)}
     </div>}
   </>;

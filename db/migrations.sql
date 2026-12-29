@@ -16,6 +16,22 @@
 --   <schema and data SQL>
 --   -- end migration 0032
 
+-- migration 0088: director-quoted-character-icons
+-- writer downtime: required during the cast table and view update.
+-- locking: the table alteration can scan existing rows and takes a metadata lock.
+-- recovery: rerun the block after any partial DDL commit.
+
+ALTER TABLE p_show_characters
+  ADD COLUMN IF NOT EXISTS quote_icon TINYINT UNSIGNED NOT NULL DEFAULT 0
+    COMMENT 'Show a character as quoted text even when an image icon is linked.',
+  ADD CONSTRAINT IF NOT EXISTS show_characters_quote_icon_check CHECK (quote_icon IN (0, 1));
+
+CREATE OR REPLACE ALGORITHM=MERGE SQL SECURITY INVOKER VIEW show_characters AS
+SELECT entry_key, name, description, icon_file_id, aliases_json, archived, revision, quote_icon FROM p_show_characters
+WHERE person_id = timev3_current_person_id() WITH CASCADED CHECK OPTION;
+
+-- end migration 0088
+
 -- migration 0087: saved-agent-prompts
 -- writer downtime: not required. Creates a new isolated table and scoped view.
 -- locking: brief metadata locks on the new schema objects.

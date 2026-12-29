@@ -565,6 +565,13 @@ test("Narration 3 matches the clip transcript to cast and sends its icon, links 
   assert.deepEqual(spec.mentions, [{ start: 5, end: 13, text: "Postgres", characterId: "postgresql" }]);
   assert.deepEqual(spec.cast, [{ id: "postgresql", name: "PostgreSQL", icon: "icon-72.svg" }]);
   assert.deepEqual(spec.assets, [{ file: "icon-72.svg", url: "logo.svg", bytes: 512 }]);
+  const quoted = await service.createShort(request, {
+    entries: () => story.entries().map((entry) => ({ ...entry, quoteIcon: true })),
+    icon: () => assert.fail("Quoted icons should omit the linked image from staging"),
+  });
+  assert.deepEqual(quoted.spec.cast, [{ id: "postgresql", name: "PostgreSQL" }]);
+  assert.deepEqual(quoted.spec.assets, []);
+  assert.deepEqual(quoted.spec.mentions, spec.mentions);
   const removed = await service.createShort({ ...request, mentions: [] }, story);
   assert.deepEqual(removed.spec.mentions, []);
   assert.deepEqual(removed.spec.assets, []);

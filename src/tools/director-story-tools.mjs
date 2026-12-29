@@ -8,6 +8,7 @@ const entry = {
     id, revision: { type: "integer", minimum: 0, description: "0 to create. Use the read result revision to update." },
     name, description: { type: ["string", "null"], maxLength: 2000 },
     iconFileId: { type: ["integer", "null"], minimum: 1, description: "Existing image in Files. Null clears it." },
+    quoteIcon: { type: "boolean", description: "Characters only. True uses quoted text as the icon and keeps any linked image available for later." },
     aliases: { type: "array", maxItems: 30, items: name }, archived: { type: "boolean" },
   },
 };
