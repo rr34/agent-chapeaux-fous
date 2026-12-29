@@ -1790,8 +1790,10 @@ keys, names, aliases, descriptions, and icon references to Files. The Agent
 can resolve a pasted list and create, edit, or archive up to 100 entries in a
 native mutation batch. Director's **Cast draft** starts with an empty cast.
 Use **Manage cast** to browse the character gallery, search by name, alias, or
-key, and create or edit characters. Character icons can be uploaded or linked
-from Files. Use **Add a character** in the cast draft to search the active registry.
+key, and create or edit characters. Upload icons or link them from Files.
+Use a square SVG or a 512 × 512 pixel image with a transparent background for
+best results. SVG, PNG, JPEG, and WebP icons can be up to 20 MiB.
+Use **Add a character** in the cast draft to search the active registry.
 Each selection adds a removable tag, and the draft introduces characters in
 the order they were added. Director asks for
 missing character descriptions and icons during script review. Character

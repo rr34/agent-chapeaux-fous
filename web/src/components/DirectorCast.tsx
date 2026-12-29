@@ -105,6 +105,7 @@ export function DirectorCharacterEditor({ path, character, initialName = "", onS
   const [iconFileId, setIconFileId] = useState(character?.iconFileId ?? null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
+  const iconHintId = useId();
   const uploadInput = useRef<HTMLInputElement>(null);
   const id = character?.id ?? key ?? characterKey(name);
 
@@ -155,9 +156,11 @@ export function DirectorCharacterEditor({ path, character, initialName = "", onS
     <label>Description<textarea rows={2} maxLength={2000} value={description} disabled={busy}
       onChange={(event) => setDescription(event.target.value)} /></label>
     <div className="director-actions">
-      <label>Upload icon<input ref={uploadInput} type="file" accept=".svg,.png,.jpg,.jpeg,.webp" disabled={busy}
+      <label>Upload icon<input ref={uploadInput} type="file" accept="image/svg+xml,.svg,.png,.jpg,.jpeg,.webp"
+        aria-describedby={iconHintId} disabled={busy}
         onChange={(event) => setFile(event.target.files?.[0] ?? null)} /></label>
-      <label>Existing icon file ID<input type="number" min={1} value={iconFileId ?? ""} disabled={busy || Boolean(file)}
+      <label>Existing icon file ID<input type="number" min={1} value={iconFileId ?? ""} aria-describedby={iconHintId}
+        disabled={busy || Boolean(file)}
         onChange={(event) => setIconFileId(event.target.value ? Number(event.target.value) : null)} /></label>
       {(file || iconFileId) && <button type="button" className="button button--quiet" disabled={busy} onClick={() => {
         setFile(null);
@@ -165,6 +168,10 @@ export function DirectorCharacterEditor({ path, character, initialName = "", onS
         if (uploadInput.current) uploadInput.current.value = "";
       }}>Remove icon</button>}
     </div>
+    <span className="object-editor-note" id={iconHintId}>
+      For best results, use a square SVG or a 512 × 512 px image with a transparent background.
+      SVG, PNG, JPEG, and WebP are supported up to 20 MiB.
+    </span>
     {character && !character.system && <label className="object-editor-check">
       <input type="checkbox" checked={archived} disabled={busy} onChange={(event) => setArchived(event.target.checked)} /> Archived
     </label>}
