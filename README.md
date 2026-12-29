@@ -2309,15 +2309,16 @@ uses the configured AI model to punctuate the selected speech transcript.
 It runs separately from the CPU and GPU passes and can continue while you
 leave Director. Set **In** and **Out** and choose **Punctuate In/Out range**
 to repair a specific passage, including after a completed full pass. The model
-sees up to 800 words or 8,000 characters per batch, with neighboring text for
-context. Each batch has a two-minute model deadline.
-Director accepts punctuation and capitalization changes only when the words
-and their order match the saved transcript. It saves accepted edits directly
+sees up to 240 words or 8,000 transcript characters per batch, with neighboring
+text for context. Each batch has a two-minute model deadline.
+The model specifies leading punctuation, trailing punctuation, and initial
+capitalization by word position. Director applies those changes to the existing
+words, preserving their spelling and order. It saves accepted edits directly
 to the same track, preserving original Whisper text and word timings, and
 updates search and subsequent caption renders. Transcript review, caption text,
 and the searchable text projection use those same working words. Director
-retries rejected long passages in smaller pieces and keeps previous text where
-it still cannot apply a validated edit. The saved report shows how many words
+retries malformed or truncated responses for longer passages in smaller pieces
+and keeps previous text where it cannot apply an edit. The saved report shows how many words
 changed and how many passages kept their previous text. **Punctuation
 diagnostics** shows the model request count and the first skipped passages
 with their recording times and reasons. A completed full pass

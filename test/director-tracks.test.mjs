@@ -179,7 +179,7 @@ test("speech punctuation status reads both decoded and serialized reports for th
   assert.deepEqual(tracks.speechPunctuationStatus(11, 5), { revision: 3, punctuated: false, report: null });
 });
 
-test("saving speech punctuation fills only a null transcript on the current Library item", () => {
+test("saving speech punctuation updates searchable text and fills only a null Library transcript", () => {
   const transcripts = new Map([[11, null], [12, null], [13, "Manually entered"], [14, ""]]);
   const events = [];
   let storedRevision = 1;
@@ -187,8 +187,13 @@ test("saving speech punctuation fills only a null transcript on the current Libr
     exec() {},
     prepare(sql) {
       if (sql.includes("UPDATE content_metadata_tracks")) {
-        return { run(_json, _search, increment, _now, _trackId, revision) {
+        assert.match(sql, /search_text = \?/u);
+        return { run(json, search, increment, _now, _trackId, revision) {
           if (storedRevision !== revision) return { changes: 0 };
+          assert.equal(search, "Now, go.");
+          assert.deepEqual(JSON.parse(json).segments[0].words, [
+            { word: "Now.", punctuated: "Now," }, { word: " Go.", punctuated: " go." },
+          ]);
           storedRevision += increment;
           return { changes: 1 };
         } };

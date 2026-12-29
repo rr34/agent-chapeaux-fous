@@ -6,6 +6,8 @@ import { punctuateDirectorBatch, punctuateSpeech } from "../src/director-punctua
 import { reviewSpeechData, speechWordsInRange } from "../src/director-speech.mjs";
 import { transcriptText } from "../src/director-tracks.mjs";
 
+const edit = (position, fields) => ({ position, leading: null, trailing: null, initialCase: "keep", ...fields });
+
 test("Director formats elapsed times as total minutes with milliseconds", () => {
   assert.equal(formatDirectorTime(4_200_000), "70:00.000");
   assert.equal(formatDirectorTime(10_202_499), "170:02.499");
@@ -90,9 +92,9 @@ test("punctuation crosses Whisper segments and feeds transcript text, search, an
     ] };
   const original = structuredClone(data);
   const beforeCaptions = speechWordsInRange(data, 500, 1900);
-  const result = await punctuateSpeech(data, async ({ text }) => {
-    assert.equal(text, "Now. Use C++ this week.");
-    return "Now, use C++ this week.";
+  const result = await punctuateSpeech(data, async ({ words }) => {
+    assert.deepEqual(words, ["Now.", "Use", "C++", "this", "week."]);
+    return [edit(1, { trailing: "," }), edit(2, { initialCase: "lowercase" })];
   });
   assert.equal(result.changedWords, 2);
   assert.equal(transcriptText(data), "Now, use C++ this week.");
@@ -107,35 +109,41 @@ test("punctuation crosses Whisper segments and feeds transcript text, search, an
   assert.equal(data.text, original.text);
 });
 
-test("punctuation passes give neighboring context and discard changes to words or token boundaries", async () => {
-  const text = `start ${"word ".repeat(805)}Don't split C++ or OR.`;
+test("punctuation fields cannot insert spoken text and valid edits still apply", async () => {
+  const text = `start ${"word ".repeat(245)}Don't split C++ or OR.`;
   const data = { segments: [{ words: [], text }] };
   const batches = [];
-  const result = await punctuateSpeech(data, async (batch) => {
+  const transport = { async runTurn({ input }) {
+    const batch = JSON.parse(input);
     batches.push(batch);
-    return batches.length === 1 ? batch.text.replace(/^start/u, "Start,") : batch.text.replace("C++", "C#");
-  });
+    const edits = batches.length === 1 ? [edit(1, { initialCase: "capitalize", trailing: "," })] : [
+      edit(11, { trailing: "!" }), edit(9, { trailing: "#" }), edit(7, { leading: "Do not " }),
+      edit(8, { trailing: "," }),
+    ];
+    return { text: JSON.stringify({ edits }) };
+  } };
+  const result = await punctuateSpeech(data, (batch) => punctuateDirectorBatch({ transport, batch, ledger: { append() {} } }));
   assert.equal(batches.length, 2);
   assert.ok(batches[0].after.includes("Don't split"));
   assert.ok(batches[1].before.startsWith("word"));
-  assert.equal(result.skippedBatches, 1);
-  assert.equal(transcriptText(data), text.replace(/^start/u, "Start,"));
-  const saved = structuredClone(data);
-  await punctuateSpeech(data, async (batch) => batch.text.replace("Don't split", "Do not split"));
-  assert.deepEqual(data, saved);
+  assert.deepEqual(batches[1].words.slice(-5), [[7, "Don't"], [8, "split"], [9, "C++"], [10, "or"], [11, "OR."]]);
+  assert.equal(result.skippedWords, 2);
+  assert.equal(result.changedWords, 3);
+  assert.equal(transcriptText(data), text.replace(/^start/u, "Start,").replace("split C++ or OR.", "split, C++ or OR!"));
 });
 
-test("long punctuation passes use 800-word batches with a two-minute deadline", async () => {
-  const data = { segments: [{ words: [], text: "word ".repeat(7546).trimEnd() }] };
+test("long punctuation passes use bounded indexed batches with a two-minute deadline", async () => {
+  const data = { segments: [{ words: [], text: "word ".repeat(746).trimEnd() }] };
   const sizes = [];
   const transport = { async runTurn({ input, runTimeoutMs }) {
-    const { text } = JSON.parse(input);
+    const { words } = JSON.parse(input);
     assert.equal(runTimeoutMs, 120_000);
-    sizes.push(text.split(" ").length);
-    return { text: sizes.length === 1 ? { text } : JSON.stringify({ text }) };
+    assert.deepEqual(words[0], [1, "word"]);
+    sizes.push(words.length);
+    return { text: sizes.length === 1 ? { edits: [] } : JSON.stringify({ edits: [] }) };
   } };
   const result = await punctuateSpeech(data, (batch) => punctuateDirectorBatch({ transport, batch, ledger: { append() {} } }));
-  assert.deepEqual(sizes, [...Array(9).fill(800), 346]);
+  assert.deepEqual(sizes, [240, 240, 240, 26]);
   assert.equal(result.skippedBatches, 0);
 });
 
@@ -146,8 +154,9 @@ test("a range repair rejoins fragmented sentences without editing words outside 
     words: [{ word, startMs: index * 200, endMs: index * 200 + 150 }],
   })) };
   const report = await punctuateSpeech(data, async (batch) => {
-    assert.deepEqual(batch, { before: "Before.", text: "Little. Pieces. Are. Coming. Off.", after: "After." });
-    return "Little pieces are coming off.";
+    assert.deepEqual(batch, { before: "Before.", words: fragments.slice(1, -1), after: "After." });
+    return [edit(1, { trailing: "" }), ...[2, 3, 4].map((position) => edit(position, { trailing: "", initialCase: "lowercase" })),
+      edit(5, { initialCase: "lowercase" })];
   }, undefined, { startMs: 200, endMs: 1200 });
   assert.deepEqual(report, { changedWords: 5, skippedBatches: 0, skippedWords: 0, failedBatches: 0,
     totalWords: 5, modelRequests: 1, issues: [] });
@@ -159,26 +168,29 @@ test("a range repair rejoins fragmented sentences without editing words outside 
 });
 
 test("a rejected punctuation batch is retried in pieces and a failed request keeps other edits", async () => {
-  const original = `FIRST. ${"word ".repeat(418)}LAST.`;
+  const original = `First. ${"word ".repeat(198)}LAST.`;
   const data = { segments: [{ words: [], text: original, startMs: 0 }] };
   let calls = 0;
-  const result = await punctuateSpeech(data, async ({ text }) => {
+  const result = await punctuateSpeech(data, async () => {
     calls++;
-    if (calls === 1) return text.replace("word", "different");
+    if (calls === 1) throw Object.assign(new Error("Invalid response"), { punctuationReason: "model_invalid_response" });
     if (calls === 3) throw new Error("Timed out");
-    return text.replace("FIRST.", "First,");
+    return [edit(1, { trailing: "," })];
   });
   assert.equal(calls, 3);
-  assert.deepEqual(result, { changedWords: 1, skippedBatches: 1, skippedWords: 210, failedBatches: 1,
-    totalWords: 420, modelRequests: 3, issues: [{ reason: "model_request_failed", modelStatus: undefined, words: 210, startMs: 0 }] });
-  assert.equal(transcriptText(data), original.replace("FIRST.", "First,"));
+  assert.deepEqual(result, { changedWords: 1, skippedBatches: 1, skippedWords: 100, failedBatches: 2,
+    totalWords: 200, modelRequests: 3, issues: [{ reason: "model_request_failed", modelStatus: undefined, words: 100, startMs: 0 }] });
+  assert.equal(transcriptText(data), original.replace("First.", "First,"));
 });
 
-test("punctuation accepts typographic apostrophes while preserving the saved spelling", async () => {
-  const data = { segments: [{ words: [], text: "Don't. Change. Users’ Names." }] };
-  const result = await punctuateSpeech(data, async () => "Don’t change users’ names.");
-  assert.equal(result.changedWords, 4);
-  assert.equal(transcriptText(data), "Don't change users’ names.");
+test("punctuation replaces edge marks and preserves contractions, repetitions, and internal case", async () => {
+  const data = { segments: [{ words: [], text: "“Don't. Don't. Change. Users’ iPhones.”" }] };
+  await punctuateSpeech(data, async () => [
+    edit(1, { leading: "«", trailing: "," }), edit(2, { initialCase: "lowercase", trailing: "" }),
+    edit(3, { initialCase: "lowercase", trailing: "" }), edit(4, { initialCase: "lowercase" }),
+    edit(5, { trailing: "!»" }),
+  ]);
+  assert.equal(transcriptText(data), "«Don't, don't change users’ iPhones!»");
 });
 
 test("punctuation reports model HTTP failures separately from rejected transcript edits", async () => {
@@ -190,9 +202,12 @@ test("punctuation reports model HTTP failures separately from rejected transcrip
   }));
   assert.deepEqual(failed.issues, [{ reason: "model_request_failed", modelStatus: 429, words: 2, startMs: 500 }]);
   assert.equal(events.find(({ phase }) => phase === "error").payload.modelStatus, 429);
-  const rejected = await punctuateSpeech(data, async () => "Go.");
-  assert.equal(rejected.failedBatches, 0);
-  assert.equal(rejected.issues[0].reason, "word_count_changed");
+  const rejected = await punctuateSpeech(data, (batch) => punctuateDirectorBatch({
+    transport: { async runTurn() { return { text: { edits: [{ ...edit(1), word: "Go." }] } }; } },
+    batch, ledger: { append() {} },
+  }));
+  assert.equal(rejected.failedBatches, 1);
+  assert.equal(rejected.issues[0].reason, "model_invalid_response");
   assert.equal(transcriptText(data), "Now. Go.");
 });
 
@@ -203,11 +218,12 @@ test("punctuation retries invalid model JSON in smaller passages", async () => {
   const transport = { async runTurn({ input }) {
     calls++;
     if (calls === 1) return { text: "{broken" };
-    return { text: JSON.stringify({ text: JSON.parse(input).text.replace("FIRST.", "First,") }) };
+    const { words } = JSON.parse(input);
+    return { text: JSON.stringify({ edits: words[0][1] === "FIRST." ? [edit(1, { trailing: "," })] : [] }) };
   } };
   const report = await punctuateSpeech(data, (batch) => punctuateDirectorBatch({ transport, batch, ledger: { append() {} } }));
   assert.equal(report.modelRequests, 3);
   assert.equal(report.failedBatches, 1);
   assert.equal(report.skippedBatches, 0);
-  assert.equal(transcriptText(data), text.replace("FIRST.", "First,"));
+  assert.equal(transcriptText(data), text.replace("FIRST.", "FIRST,"));
 });

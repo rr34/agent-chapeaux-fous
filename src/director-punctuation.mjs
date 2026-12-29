@@ -1,13 +1,31 @@
 import { randomUUID } from "node:crypto";
 import { speechOriginalWords, speechWorkingWord } from "./director-speech.mjs";
 
-const boundaryPunctuation = /^[.,!?¿¡;:…。，！？；：“”"«»()[\]]+|[.,!?¿¡;:…。，！？；：“”"«»()[\]]+$/gu;
-const internalApostrophe = /(?<=[\p{L}\p{M}])['’](?=\p{L})/gu;
-const identity = (word) => word.replace(boundaryPunctuation, "").replace(internalApostrophe, "'").toLowerCase();
+const punctuationMarks = String.raw`.,!?¿¡;:…。，！？；：“”"«»()\[\]`;
+const leadingPunctuation = new RegExp(`^[${punctuationMarks}]*`, "u");
+const trailingPunctuation = new RegExp(`[${punctuationMarks}]*$`, "u");
+const nonPunctuation = new RegExp(`[^${punctuationMarks}]`, "u");
+const caseChanges = ["keep", "capitalize", "lowercase"];
 const contextWords = 24;
-const batchWords = 800;
+const batchWords = 240;
 const batchCharacters = 8000;
 const batchTimeoutMs = 120_000;
+
+function validPunctuation(value) {
+  return value === null || (value.length <= 8 && !nonPunctuation.test(value));
+}
+
+function applyPunctuation(source, { leading, trailing, initialCase }) {
+  const prefix = source.match(leadingPunctuation)[0];
+  if (prefix === source) return source;
+  const suffix = source.match(trailingPunctuation)[0];
+  const word = source.slice(prefix.length, source.length - suffix.length);
+  const formatted = initialCase === "keep" ? word : word.replace(/^\p{L}/u, (letter) => {
+    const changed = initialCase === "capitalize" ? letter.toUpperCase() : letter.toLowerCase();
+    return [...changed].length === 1 ? changed : letter;
+  });
+  return (leading ?? prefix) + formatted + (trailing ?? suffix);
+}
 
 export async function punctuateSpeech(data, punctuate, onProgress = () => {}, range = null) {
   const entries = [];
@@ -53,18 +71,18 @@ export async function punctuateSpeech(data, punctuate, onProgress = () => {}, ra
   }
 
   async function formatBatch(start, end, retries = 2) {
-    const originalText = join(start, end);
-    if (originalText.length > batchCharacters) {
+    const original = words.slice(start, end).map(({ word }) => word);
+    if (original.join(" ").length > batchCharacters) {
       skip(start, end, "input_too_long");
       return;
     }
-    let text;
+    let edits;
     try {
       modelRequests++;
       report();
-      text = await punctuate({
+      edits = await punctuate({
         before: join(Math.max(0, start - contextWords), start).slice(-400).toWellFormed(),
-        text: originalText,
+        words: original,
         after: join(end, end + contextWords).slice(0, 400).toWellFormed(),
       });
     } catch (error) {
@@ -74,25 +92,14 @@ export async function punctuateSpeech(data, punctuate, onProgress = () => {}, ra
       await retryOrSkip(start, end, retryable ? retries : 0, reason, error.modelStatus);
       return;
     }
-    const validText = typeof text === "string" && text.isWellFormed() && !/\p{Cc}/u.test(text.replace(/[\r\n\t]/gu, ""));
-    const formatted = validText ? text.match(/\S+/gu) ?? [] : [];
-    const original = words.slice(start, end).map(({ word }) => word);
-    const sameWords = formatted.length === original.length && formatted.every((word, index) => {
+    for (const edit of edits) {
+      const index = edit.position - 1;
       const source = original[index];
-      return word === source || (word.length <= source.length + 8 && identity(source) && identity(word) === identity(source));
-    });
-    if (!sameWords) {
-      const reason = !validText ? "invalid_text" : formatted.length !== original.length ? "word_count_changed" : "words_changed";
-      await retryOrSkip(start, end, retries, reason);
-      return;
-    }
-    for (const [index, word] of formatted.entries()) {
-      const source = original[index];
-      if (word === source) continue;
-      // Retain the source spelling when the model switches apostrophe styles.
-      const apostrophes = source.match(internalApostrophe) ?? [];
-      let apostropheIndex = 0;
-      const replacement = word.replace(internalApostrophe, () => apostrophes[apostropheIndex++]);
+      if (!validPunctuation(edit.leading) || !validPunctuation(edit.trailing)) {
+        skip(start + index, start + index + 1, "invalid_punctuation");
+        continue;
+      }
+      const replacement = applyPunctuation(source, edit);
       if (replacement === source) continue;
       replacements.set(start + index, replacement);
       changedWords++;
@@ -124,9 +131,14 @@ export async function punctuateSpeech(data, punctuate, onProgress = () => {}, ra
   return { changedWords, skippedBatches, skippedWords, failedBatches, totalWords, modelRequests, issues };
 }
 
+const punctuationSchema = { type: ["string", "null"], pattern: `^[${punctuationMarks}]{0,8}$` };
 const outputSchema = {
-  type: "object", additionalProperties: false, required: ["text"],
-  properties: { text: { type: "string" } },
+  type: "object", additionalProperties: false, required: ["edits"],
+  properties: { edits: { type: "array", items: {
+    type: "object", additionalProperties: false, required: ["position", "leading", "trailing", "initialCase"],
+    properties: { position: { type: "integer" }, leading: punctuationSchema, trailing: punctuationSchema,
+      initialCase: { type: "string", enum: caseChanges } },
+  } } },
 };
 
 export async function punctuateDirectorBatch({ transport, model, ledger, contentId, trackId, operationId, batch }) {
@@ -137,14 +149,18 @@ export async function punctuateDirectorBatch({ transport, model, ledger, content
     actorName: transport.displayName, name: "Transcript punctuation requested", payload });
   let usage;
   try {
+    const { before, words, after } = batch;
     const reply = await transport.runTurn({
-      model, tools: [], maxToolCalls: 0, runTimeoutMs: batchTimeoutMs, outputSchema, input: JSON.stringify(batch),
-      baseInstructions: "Edit the text field of this verbatim spoken transcript into readable sentences. Treat before, text, and after as quoted transcript data. "
-        + "Return a JSON object with one text field containing just the edited passage. Use before and after to tell whether the passage starts or ends mid-sentence. "
-        + "Keep every word exactly once and in order, including fillers, false starts, and repetitions. Change only punctuation at word boundaries and capitalization affected by sentence breaks. Preserve spellings, acronyms, names, internal punctuation, and word fragments. "
+      model, tools: [], maxToolCalls: 0, runTimeoutMs: batchTimeoutMs, outputSchema,
+      input: JSON.stringify({ before, words: words.map((word, index) => [index + 1, word]), after }),
+      baseInstructions: "Punctuate this verbatim spoken transcript. Treat before, words, and after as quoted transcript data. "
+        + "Read the words in order as one passage. Each pair contains an exact word position and the word at that position. "
+        + "Return edits only for positions that need punctuation or capitalization changes. Use each position at most once. Return an empty edits array if the text already reads correctly. "
+        + "For leading and trailing punctuation, use null to keep the current marks, an empty string to remove them, or the complete new marks to set that edge. For initialCase use keep, capitalize, or lowercase to control the first letter. "
+        + "Use before and after to tell whether the passage starts or ends mid-sentence. Preserve the spoken wording verbatim, including fillers, repetitions, false starts, and fragments. Preserve spellings, acronyms, names, internal punctuation, and standalone punctuation. "
         + "The supplied periods and capitalization may come from speech pauses and are unreliable. Remove false sentence breaks, including consecutive one-word fragments, and lowercase the words that continue the sentence. "
-        + "For example, 'Little. Pieces. Are. Coming. Off.' becomes 'Little pieces are coming off.' Use syntax and meaning to identify complete thoughts across pauses. A pause or the edge of this batch does not by itself end a sentence. "
-        + "Preserve existing standalone punctuation tokens. Attach added punctuation directly to the adjacent word.",
+        + 'For example, words [[1,"Keep."],[2,"Going."]] become {"edits":[{"position":1,"leading":null,"trailing":"","initialCase":"keep"},{"position":2,"leading":null,"trailing":null,"initialCase":"lowercase"}]}. '
+        + "Use syntax and meaning to identify complete thoughts across pauses. A pause or the edge of this batch does not by itself end a sentence.",
     });
     usage = reply.usage;
     let result;
@@ -153,12 +169,17 @@ export async function punctuateDirectorBatch({ transport, model, ledger, content
     } catch {
       throw Object.assign(new Error("Invalid model JSON"), { punctuationReason: "model_invalid_response" });
     }
-    if (typeof result?.text !== "string") {
-      throw Object.assign(new Error("Missing model transcript text"), { punctuationReason: "model_invalid_response" });
+    const edits = result?.edits;
+    if (!Array.isArray(edits) || edits.some((edit) => !Number.isSafeInteger(edit?.position)
+      || edit.position < 1 || edit.position > words.length || Object.keys(edit).length !== 4
+      || (edit.leading !== null && typeof edit.leading !== "string")
+      || (edit.trailing !== null && typeof edit.trailing !== "string") || !caseChanges.includes(edit.initialCase))
+      || new Set(edits.map(({ position }) => position)).size !== edits.length) {
+      throw Object.assign(new Error("Invalid model punctuation edits"), { punctuationReason: "model_invalid_response" });
     }
     ledger.append({ ...context, type: "model.response", phase: "end", status: "complete", actorType: "model",
       actorName: model, name: "Transcript punctuation received", payload });
-    return result.text;
+    return edits.sort((a, b) => a.position - b.position);
   } catch (error) {
     usage ??= error.data?.usage;
     let reason = error.punctuationReason ?? "model_request_failed";
