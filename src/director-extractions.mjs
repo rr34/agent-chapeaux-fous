@@ -3,7 +3,8 @@ import { captionCueText } from "../video/src/session-remotion/caption-markdown.m
 import { storyCaptionPresentation, storyMessagePresentation, storySpeechClock } from "../video/src/session-remotion/story-emphasis.mjs";
 import { keyboardCaptionCues, matchingStoryKeyboard, resolveStoryAudioRanges, storyKeyboardEntries, storyKeyCues } from "./director-recorded-story.mjs";
 import { isScrollingCreditsCaption, normalizeCreditsText } from "../video/src/session-remotion/credits-scroll.mjs";
-import { exportCaptionStyles, isRecordedSpeechCaption, isTimedGuitarCaption, storyAgentRevealMs, storySpokenHighlights } from "../video/src/session-remotion/story-caption-spec.mjs";
+import { exportCaptionStyles, isRecordedSpeechCaption, isTimedGuitarCaption, storyAgentRevealMs, storySpokenHighlights,
+  supportsGuitarStringSettings } from "../video/src/session-remotion/story-caption-spec.mjs";
 import { autoClipMentions, clipMentionWords, mentionCaption, validateStoryMentions } from "../video/src/session-remotion/story-mentions.mjs";
 import { normalizeNarrationHighlight } from "../video/src/session-remotion/narration-settings.mjs";
 import { sessionDimensions } from "../video/src/session-timeline.mjs";
@@ -1126,7 +1127,7 @@ export class DirectorExtractions {
     }
     let guitarStringSettings;
     if (guitarString !== undefined) {
-      if (captionStyle !== "guitar-string-v2") throw inputError("Guitar string size and spacing apply to v2.");
+      if (!supportsGuitarStringSettings(captionStyle)) throw inputError("Guitar string size and spacing apply to v2 and v3.");
       try {
         guitarStringSettings = normalizeGuitarStringSettings(guitarString);
       } catch (error) {

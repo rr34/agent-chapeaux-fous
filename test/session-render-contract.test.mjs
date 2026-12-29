@@ -8,8 +8,10 @@ import { recordedNarrationPhrases } from "../video/src/session-remotion/narratio
 import { keyboardClockMapping, lastCueAt, sessionFrames } from "../video/src/session-timeline.mjs";
 import {
   captionAudioAt, deformGuitarStringVertex, driftMs, fixedGuitarStringLandings, guitarStringPoint, guitarStringSurfaceBursts,
-  guitarStringSurfaceMotion, guitarStringWordAt, guitarStringWordsAt, transferMs,
+  guitarStringSurfaceMotion, guitarStringV3Entrance, guitarStringV3Point, guitarStringV3Ripple,
+  guitarStringWordAt, guitarStringWordsAt, transferMs,
 } from "../video/src/session-remotion/guitar-string-motion.mjs";
+import { rippleHeight } from "../video/src/session-remotion/guitar-string-ripple.mjs";
 
 test("typing overlays accept clip-relative replay cues without speech and reject cues outside the clip", () => {
   const typingCues = [
@@ -100,9 +102,28 @@ test("caption overlays start at zero and cover the selection without production 
   assert.deepEqual(normalizeCaptionRender(v2).guitarString, { fontSizePercent: 100, spacing: "time" });
   const settings = { fontSizePercent: 145, spacing: "fixed" };
   assert.deepEqual(normalizeCaptionRender({ ...v2, guitarString: settings }).guitarString, settings);
+  const v3 = { ...v2, captionStyle: "guitar-string-v3", guitarString: settings };
+  assert.equal(normalizeCaptionRender(v3).captionStyle, "guitar-string-v3");
+  assert.deepEqual(normalizeCaptionRender(v3).guitarString, settings);
   assert.throws(() => normalizeCaptionRender({ ...v2, guitarString: { spacing: "unknown" } }), /fixed spacing/);
   assert.throws(() => normalizeCaptionRender({ ...manifest, durationMs: 480_001 }), /480000/);
   assert.throws(() => normalizeCaptionRender({ ...manifest, captionStyle: "future" }), /Unknown caption style/);
+});
+
+test("Guitar String v3 drifts in depth and drives surface motion from speech", () => {
+  const start = guitarStringV3Point(0, 1200);
+  const end = guitarStringV3Point(1, 1200);
+  assert.ok(start.depth < end.depth);
+  assert.notDeepEqual(start, guitarStringV3Point(0, 3400));
+  assert.notDeepEqual(end, guitarStringV3Point(1, 3400));
+  assert.notDeepEqual(guitarStringV3Entrance(1200), guitarStringV3Entrance(3400));
+  const middle = guitarStringV3Point(0.5, 1200);
+  assert.ok(Math.abs(middle.x - (start.x + end.x) / 2) < 1e-9);
+  assert.ok(Math.abs(middle.y - (start.y + end.y) / 2) < 1e-9);
+  const quiet = guitarStringV3Ripple(1200, [0, 0, 0, 0]);
+  const spoken = guitarStringV3Ripple(1200, [0.9, 0.4, 0, 0.75]);
+  assert.ok(Math.abs(rippleHeight(0.3, 0.15, 0.18, spoken)) > Math.abs(rippleHeight(0.3, 0.15, 0.18, quiet)));
+  assert.notEqual(rippleHeight(0.3, 0.15, 0.18, spoken), rippleHeight(0.55, 0.15, 0.18, spoken));
 });
 
 test("RGB Pop uses timed speech and Credits Scrolling accepts multiline text without cues", () => {

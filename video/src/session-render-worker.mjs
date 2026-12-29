@@ -1,6 +1,7 @@
 import { captionCueText, captionMarkdown, captionSpans } from "./session-remotion/caption-markdown.mjs";
 import { isScrollingCreditsCaption, normalizeCreditsText } from "./session-remotion/credits-scroll.mjs";
-import { exportCaptionStyles, isScrollingStoryCaption, isTimedGuitarCaption, storyCaptionStyles } from "./session-remotion/story-caption-spec.mjs";
+import { exportCaptionStyles, guitarStringV3Caption, isScrollingStoryCaption, isTimedGuitarCaption, storyCaptionStyles,
+  supportsGuitarStringSettings } from "./session-remotion/story-caption-spec.mjs";
 import { normalizeNarrationHighlight } from "./session-remotion/narration-settings.mjs";
 import { clipMentionWords, mentionCaption, mentionPopupDurationMs, timeStoryMentions, validateStoryMentions } from "./session-remotion/story-mentions.mjs";
 import { execFile } from "node:child_process";
@@ -202,7 +203,25 @@ export function normalizeCaptionRender(manifest) {
     ...(untimed && { creditsText: normalizeCreditsText(manifest.creditsText) }),
     ...(characterMentions && { mentions }),
     ...((manifest.captionStyle === "narration-2" || characterMentions) && { highlightColor: normalizeNarrationHighlight(manifest.highlightColor) }),
-    ...(manifest.captionStyle === "guitar-string-v2" && { guitarString: normalizeGuitarStringSettings(manifest.guitarString) }) };
+    ...(supportsGuitarStringSettings(manifest.captionStyle) && { guitarString: normalizeGuitarStringSettings(manifest.guitarString) }) };
+}
+
+async function storyGuitarStringAudio(scenes, root, ffmpeg) {
+  for (const scene of scenes) {
+    if (scene.caption !== guitarStringV3Caption || !scene.speech?.length) continue;
+    const displayMs = scene.endMs - scene.startMs - (scene.cardMs ?? 0);
+    const levels = new Float32Array(Math.ceil(displayMs * fps / 1000));
+    const voice = scene.voice ? [{ file: scene.voice, atMs: scene.voiceStartMs ?? 0, durationMs: displayMs - (scene.voiceStartMs ?? 0) }] : [];
+    for (const { file, atMs, durationMs } of [...voice, ...(scene.voiceClips ?? [])]) {
+      const measured = await speechLevels(path.join(root, file), { startMs: 0, endMs: durationMs }, ffmpeg);
+      const first = Math.round(atMs * fps / 1000);
+      for (let i = 0; i < measured.length && first + i < levels.length; i++) {
+        levels[first + i] = Math.max(levels[first + i], measured[i]);
+      }
+    }
+    scene.audioFeatures = Array.from(levels, (energy, i) =>
+      [energy, 0, 0, Math.min(1, 3 * Math.max(0, energy - (levels[i - 1] ?? 0)))]);
+  }
 }
 
 async function storyRenderInput(manifest, root) {
@@ -356,6 +375,7 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
 
   const input = story?.input ?? (captionsOnly ? normalizeCaptionRender(manifest) : normalizeSessionRender(manifest, media.durationMs));
   if (source && input.style === "speech-3d" && !input.audioFeatures) input.audioLevels = await speechLevels(source, input, ffmpeg);
+  if (story) await storyGuitarStringAudio(input.scenes, root, ffmpeg);
   // Stage only referenced assets. The composition can never see sibling job files.
   const working = await fs.mkdtemp(path.join(output, ".session-"));
   try {

@@ -2,6 +2,8 @@ import { isScrollingCreditsCaption } from "./credits-scroll.mjs";
 import { storyCodeRows } from "./story-emphasis.mjs";
 import { mentionCaption } from "./story-mentions.mjs";
 
+export const guitarStringV3Caption = "guitar-string-v3";
+
 export const storyCaptionStyles = {
   interaction: "Interaction",
   message: "Message",
@@ -15,6 +17,7 @@ export const storyCaptionStyles = {
   "agent-stream": "Agent Response",
   "livestream-chat": "Livestream Chat",
   "guitar-string-v2": "Spinning Guitar String of Communication v2",
+  [guitarStringV3Caption]: "Spinning Guitar String of Communication v3",
   "rgb-pop": "RGB Pop",
   "code-rain": "Code Rain",
   "rgb-typing": "Human Typing · RGB",
@@ -27,6 +30,7 @@ export const exportCaptionStyles = {
   [mentionCaption]: storyCaptionStyles[mentionCaption],
   "guitar-string": "Spinning Guitar String of Communication v1",
   "guitar-string-v2": storyCaptionStyles["guitar-string-v2"],
+  [guitarStringV3Caption]: storyCaptionStyles[guitarStringV3Caption],
   "rgb-pop": storyCaptionStyles["rgb-pop"],
   "rgb-typing": storyCaptionStyles["rgb-typing"],
   "credits-scrolling": storyCaptionStyles["credits-scrolling"],
@@ -34,7 +38,11 @@ export const exportCaptionStyles = {
 };
 
 export function isTimedGuitarCaption(caption) {
-  return caption === "guitar-string-v2" || caption === "rgb-pop";
+  return supportsGuitarStringSettings(caption) || caption === "rgb-pop";
+}
+
+export function supportsGuitarStringSettings(caption) {
+  return caption === "guitar-string-v2" || caption === guitarStringV3Caption;
 }
 
 export function isRecordedSpeechCaption(caption) {

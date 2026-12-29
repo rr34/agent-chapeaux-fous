@@ -900,7 +900,9 @@ def render_caption_overlay(spec):
     typing = style == "rgb-typing"
     mentions = style == "narration-3"
     silent_overlay = untimed or typing
-    if not silent_overlay and not mentions and style not in ("cartoonish", "guitar-string", "guitar-string-v2", "narration-1", "narration-2", "rgb-pop"):
+    if not silent_overlay and not mentions and style not in (
+        "cartoonish", "guitar-string", "guitar-string-v2", "guitar-string-v3", "narration-1", "narration-2", "rgb-pop"
+    ):
         raise ExtractionError("Unknown caption style.")
     request_id, start, end, orientation, words = short_render_request(spec, silent_overlay)
     output = spec.get("outputUrls") or {}
@@ -945,7 +947,7 @@ def render_caption_overlay(spec):
             "version": 1, "task": "session.render-captions", "captionStyle": style,
             "orientation": orientation, "durationMs": duration, **style_input,
         }
-        if style == "guitar-string-v2" and "guitarString" in spec:
+        if style in ("guitar-string-v2", "guitar-string-v3") and "guitarString" in spec:
             manifest["guitarString"] = spec["guitarString"]
         if style == "narration-2" or mentions:
             color = spec.get("highlightColor", "#ffbf57")

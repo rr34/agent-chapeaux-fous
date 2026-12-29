@@ -134,6 +134,32 @@ export function guitarStringCenterline(progress) {
   return { x: -0.70 + 1.46 * progress, y: -0.67 + 1.43 * progress, depth: 14 + 42 * progress };
 }
 
+export function guitarStringV3Point(progress, timeMs) {
+  const seconds = timeMs / 1000;
+  const originX = -0.58 + 0.25 * Math.sin(seconds * 0.51);
+  const originY = -0.48 - 0.24 * Math.sin(seconds * 0.39 + 0.8);
+  const destinationX = 0.58 + 0.22 * Math.sin(seconds * 0.43 + 0.9);
+  const destinationY = 0.49 + 0.28 * Math.sin(seconds * 0.47 + 1.7);
+  return {
+    x: originX + (destinationX - originX) * progress,
+    y: originY + (destinationY - originY) * progress,
+    depth: 14 + 42 * progress,
+  };
+}
+
+export function guitarStringV3Entrance(timeMs) {
+  const seconds = timeMs / 1000;
+  return { x: 0.73 * Math.sin(seconds * 0.63 + 0.2), y: 0.73 * Math.sin(seconds * 0.86 + 0.9) };
+}
+
+export function guitarStringV3Ripple(timeMs, [energy, brightness, pitch, onset]) {
+  return [
+    timeMs * 0.012 + 0.55 * pitch,
+    0.012 + 0.10 * energy + 0.065 * onset,
+    0.32 + 0.32 * energy + 0.18 * brightness + 0.18 * onset,
+  ];
+}
+
 export function guitarStringPoint(progress, timeMs, [energy, brightness, pitch, onset], coil = 0) {
   const seconds = timeMs / 1000;
   const phase = progress * 22 - seconds * (8 + 2 * pitch);

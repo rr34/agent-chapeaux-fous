@@ -9,7 +9,8 @@ import { NarrationCaption } from "./NarrationCaption.jsx";
 import { StoryVideo, storyFrame } from "./StoryVideo.jsx";
 import { TypingCaptionOverlay } from "./StoryActivityCaptions.jsx";
 import { SpeechWords } from "./SpeechWords.jsx";
-import { GuitarStringCaption, GuitarStringCaptionV2 } from "./GuitarStringCaption.jsx";
+import { GuitarStringCaption, GuitarStringCaptionV2, GuitarStringCaptionV3 } from "./GuitarStringCaption.jsx";
+import { guitarStringV3Caption } from "./story-caption-spec.mjs";
 import { mentionCaption } from "./story-mentions.mjs";
 
 const coverFrames = (input, fps) => input.includeCoverFrame ? Math.round(fps / 2) : 0;
@@ -145,6 +146,7 @@ const captionStyles = {
   cartoonish: CartoonishCaption,
   "guitar-string": GuitarStringCaption,
   "guitar-string-v2": GuitarStringCaptionV2,
+  [guitarStringV3Caption]: GuitarStringCaptionV3,
   "rgb-pop": ({ input }) => <GuitarStringCaptionV2 input={input} rgbPop />,
   "rgb-typing": TypingCaptionOverlay,
   "credits-scrolling": ({ input }) => <CreditsScrolling text={input.creditsText} />,

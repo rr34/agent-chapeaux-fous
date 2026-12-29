@@ -1,5 +1,5 @@
 import { creditsDurationMs, creditsRows, isScrollingCreditsCaption } from "../../../video/src/session-remotion/credits-scroll.mjs";
-import { exportCaptionStyles, storyCaptionStyles } from "../../../video/src/session-remotion/story-caption-spec.mjs";
+import { exportCaptionStyles, storyCaptionStyles, supportsGuitarStringSettings } from "../../../video/src/session-remotion/story-caption-spec.mjs";
 import { defaultNarrationHighlight } from "../../../video/src/session-remotion/narration-settings.mjs";
 import { autoClipMentions, clipMentionWords, mentionCaption, timeStoryMentions,
   type StoryMention } from "../../../video/src/session-remotion/story-mentions.mjs";
@@ -110,6 +110,7 @@ export function DirectorShort({ registry, contentId, recordingId, duration, posi
   const track = tracks.find(({ id }) => id === trackId) ?? tracks[0];
   const creditsSelected = isScrollingCreditsCaption(captionStyle);
   const typingSelected = captionStyle === "rgb-typing";
+  const guitarStringSelected = supportsGuitarStringSettings(captionStyle);
   const mentionsSelected = videoType === "captions" && captionStyle === mentionCaption;
   const colorSelected = captionStyle === "narration-2" || mentionsSelected;
   const storyPath = `/api/content-items/${contentId}/story`;
@@ -160,7 +161,7 @@ export function DirectorShort({ registry, contentId, recordingId, duration, posi
     && (creditsSelected ? job.creditsText === credits
       : captionTrack && job.trackId === captionTrack.id && job.trackRevision === captionTrack.revision
         && (typingSelected || mentionsSelected || job.analysisJobId === renderAnalysis?.id))
-    && (captionStyle !== "guitar-string-v2" || (job.guitarString?.fontSizePercent === guitarString.fontSizePercent
+    && (!guitarStringSelected || (job.guitarString?.fontSizePercent === guitarString.fontSizePercent
       && job.guitarString?.spacing === guitarString.spacing))
     && (!colorSelected || job.highlightColor === highlightColor)
     && (!mentionsSelected || (JSON.stringify(job.mentions) === JSON.stringify(mentions)
@@ -279,7 +280,7 @@ export function DirectorShort({ registry, contentId, recordingId, duration, posi
       ...(creditsSelected ? { creditsText: credits }
         : { trackId: captionTrack?.id, trackRevision: captionTrack?.revision, ...(!typingSelected && !mentionsSelected && { analysisJobId: renderAnalysis?.id }) }),
       ...(mentionsSelected && { mentions }),
-      ...(captionStyle === "guitar-string-v2" && { guitarString }),
+      ...(guitarStringSelected && { guitarString }),
       ...(colorSelected && { highlightColor }) };
     const input = { ...output, contentId, sourceFileId: recordingId, orientation };
     const key = JSON.stringify(input);
@@ -390,7 +391,7 @@ export function DirectorShort({ registry, contentId, recordingId, duration, posi
           </div>}
           {colorSelected && <DirectorColorInput label="Word highlight color"
             value={highlightColor} onChange={setHighlightColor} />}
-          {captionStyle === "guitar-string-v2" && <div className="director-actions">
+          {guitarStringSelected && <div className="director-actions">
             <label>Guitar string font size · {guitarString.fontSizePercent}%
               <input type="range" min={50} max={150} step={5} value={guitarString.fontSizePercent}
                 aria-valuetext={`${guitarString.fontSizePercent} percent of default size`}

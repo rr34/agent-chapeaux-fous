@@ -1818,7 +1818,7 @@ original clocks independently of story cuts.
 
 The chronology labels transcribed speech from the recording with the
 **Spoken audio** channel (`C: "spoken_audio"`). Set `caption` to
-`guitar-string-v2` or `rgb-pop` to play the original audio with timed words.
+`guitar-string-v2`, `guitar-string-v3`, or `rgb-pop` to play the original audio with timed words.
 Choose **Narration 3 · Character Mentions** on a timed speech scene to play
 its original audio range with the Narration 2 word highlight. Before saving
 and rendering, review suggested name and alias matches, or select any spoken
@@ -2357,7 +2357,12 @@ the letters recede. The words also roll slowly around the line. For v2,
 even intervals through pauses. **By speech timing** spaces words using the
 original gaps between spoken words. **RGB Pop** keeps v2's rainbow entrance
 and gives the letters thicker beveled sides and more visible rotation. Each
-word fades as it leaves the foreground.
+word fades as it leaves the foreground. **v3** uses larger grayscale letters.
+New words appear at a moving point on screen, then join a drifting 3D line
+with one end in the foreground and the other in the background. Speech drives
+shaded ripples on the letter surfaces and breaks fragments away from ripple
+crests. The line itself drifts independently of speech. The same font size
+and spacing controls apply to v3.
 
 **Human Typing · RGB** renders a silent ProRes 4444 MOV layer from the
 synchronized keyboard capture. With the keyboard capture selected under

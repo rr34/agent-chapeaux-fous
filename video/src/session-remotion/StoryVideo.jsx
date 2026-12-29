@@ -2,10 +2,10 @@ import React, { useLayoutEffect, useMemo, useRef } from "react";
 import { AbsoluteFill, Audio, Sequence, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
 import { isScrollingCreditsCaption } from "./credits-scroll.mjs";
 import { CreditsScrolling } from "./CreditsScrolling.jsx";
-import { GuitarStringCaptionV2 } from "./GuitarStringCaption.jsx";
+import { GuitarStringCaptionV2, GuitarStringCaptionV3 } from "./GuitarStringCaption.jsx";
 import { CodeRain, HumanTyping, LinuxTerminal, MarkedStoryText } from "./StoryActivityCaptions.jsx";
 import { messageStyle, StoryNarration } from "./NarrationCaption.jsx";
-import { isTimedGuitarCaption, storyAgentRevealMs } from "./story-caption-spec.mjs";
+import { guitarStringV3Caption, isTimedGuitarCaption, storyAgentRevealMs } from "./story-caption-spec.mjs";
 import { mentionCaption } from "./story-mentions.mjs";
 import { activeStoryMentions, Identity, MentionPopups } from "./MentionPopups.jsx";
 
@@ -87,8 +87,10 @@ function StoryScene({ scene, generatedVoice, highlightColor, keyboardClick, paci
   };
   if (scrollingCredits) activity[caption] = <CreditsScrolling text={message} stacked={caption === "credits-scrolling-portrait"} />;
   if (isTimedGuitarCaption(caption) && scene.speech?.length) {
-    activity[caption] = <GuitarStringCaptionV2 rgbPop={caption === "rgb-pop"}
-      input={{ captions: scene.speech, guitarString: { fontSizePercent: 100, spacing: voiceClips ? "time" : "fixed" } }} />;
+    const guitarInput = { captions: scene.speech, guitarString: { fontSizePercent: 100, spacing: voiceClips ? "time" : "fixed" } };
+    activity[caption] = caption === guitarStringV3Caption
+      ? <GuitarStringCaptionV3 input={{ ...guitarInput, audioFeatures: scene.audioFeatures }} />
+      : <GuitarStringCaptionV2 rgbPop={caption === "rgb-pop"} input={guitarInput} />;
   }
   return <AbsoluteFill style={{ background: scrollingCredits ? "#000" : "linear-gradient(145deg, #102b2d, #101722 64%, #201a35)", color: palette.paper,
     fontFamily: "sans-serif", justifyContent: "center", alignItems: "center", padding: "8%", textAlign: "center", gap: 40 }}>
