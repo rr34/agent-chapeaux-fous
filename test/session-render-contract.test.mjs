@@ -25,6 +25,23 @@ test("typing overlays accept clip-relative replay cues without speech and reject
     typingCues: [{ ...typingCues[1], startMs: 1000 }] }), /Invalid typing cues/);
 });
 
+test("Narration 3 keeps literal clip offsets and times the icon from the first linked word", () => {
+  const manifest = { captionStyle: "narration-3", durationMs: 2000, orientation: "portrait",
+    captions: [
+      { startMs: 100, endMs: 300, text: "**Use**" },
+      { startMs: 1250, endMs: 1500, text: "Postgres" },
+      { startMs: 1500, endMs: 1900, text: "today." },
+    ],
+    cast: [{ id: "pg", name: "PostgreSQL", icon: "icon-72.svg" }],
+    mentions: [{ start: 8, end: 16, text: "Postgres", characterId: "pg" }],
+  };
+  const input = normalizeCaptionRender(manifest);
+  assert.equal(input.captions[0].text, "**Use**");
+  assert.equal(input.endMs, 2000);
+  assert.deepEqual(input.mentions, [{ ...manifest.mentions[0], name: "PostgreSQL", icon: "icon-72.svg", atMs: 1250 }]);
+  assert.throws(() => normalizeCaptionRender({ ...manifest, cast: [] }), /missing from the clip cast/);
+});
+
 test("two keyboard anchors preserve the offset and apply drift across a long take", () => {
   const anchor = (keyboardMs, sourceMs) => ({ keyboardMs, sourceMs });
   const map = keyboardClockMapping(anchor(10000, 400), anchor(7811000, 7800400));

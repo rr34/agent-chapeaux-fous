@@ -1789,7 +1789,9 @@ The account-scoped character, language, and channel registries keep stable
 keys, names, aliases, descriptions, and icon references to Files. The Agent
 can resolve a pasted list and create, edit, or archive up to 100 entries in a
 native mutation batch. Director's **Cast draft** starts with an empty cast.
-Use **Add a character** to search the active registry by name, alias, or key.
+Use **Manage cast** to browse the character gallery, search by name, alias, or
+key, and create or edit characters. Character icons can be uploaded or linked
+from Files. Use **Add a character** in the cast draft to search the active registry.
 Each selection adds a removable tag, and the draft introduces characters in
 the order they were added. Director asks for
 missing character descriptions and icons during script review. Character
@@ -2325,7 +2327,15 @@ footage at the start of that range. The dropdown also lists styles that use
 the Storytelling scene editor. **Narration 1** shows a whole
 phrase in white and highlights the active word in teal. **Narration 2** uses
 extruded Barlow Semi Condensed ExtraBold and an adjustable **Word highlight
-color**. **Cartoonish First Pass** shows
+color**. **Narration 3 · Character Mentions** uses that word highlight and
+adds cast popups in the selected range. Set **In** and **Out** and choose a
+timed speech transcript. **Clip cast** automatically lists unique characters
+matched by name or alias, with a mention count and a jump to the first mention.
+Use **Review character links** to correct a match or link any spoken phrase.
+Each linked character appears at the first word of its mention. Popups stop
+at Out, and the MOV uses the audio aligned to the selected transcript.
+Director can match and render this style with a timed transcript before the
+four CPU audio measurements are available. **Cartoonish First Pass** shows
 each timed word near the bottom of the frame. **Spinning Guitar String of
 Communication v1** sends the colored words onto a visible string at the
 lower left, then recedes toward the upper right. **v2** sweeps a rainbow

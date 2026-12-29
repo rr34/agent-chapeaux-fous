@@ -5,6 +5,8 @@ import barlowExtraBold from "./fonts/BarlowSemiCondensed-ExtraBold.ttf";
 import { markedTextPieces } from "./story-emphasis.mjs";
 import { defaultNarrationHighlight } from "./narration-settings.mjs";
 import { narrationPhrases, recordedNarrationPhrases } from "./narration-timing.mjs";
+import { activeStoryMentions, MentionPopups } from "./MentionPopups.jsx";
+import { mentionCaption } from "./story-mentions.mjs";
 
 export function messageStyle(message) {
   return {
@@ -78,15 +80,18 @@ export function StoryNarration({ message, words, elapsedMs, dimensional = false,
 export function NarrationCaption({ input }) {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const dimensional = input.captionStyle === "narration-2";
+  const dimensional = input.captionStyle === "narration-2" || input.captionStyle === mentionCaption;
   useNarrationFont(dimensional);
   const time = frame * 1000 / fps;
   const phrases = useMemo(() => recordedNarrationPhrases(input.captions), [input.captions]);
   const phrase = phrases[lastCueAt(phrases, time)];
-  if (!phrase || time >= phrase.endMs + 250) return null;
+  const activeMentions = activeStoryMentions(input.mentions, time);
+  const showPhrase = phrase && time < phrase.endMs + 250;
+  if (!showPhrase && !activeMentions.length) return null;
   return <AbsoluteFill style={{ alignItems: "center", justifyContent: "flex-end", padding: "0 8% 9%", textAlign: "center",
-    fontFamily: "sans-serif", textShadow: "0 2px 8px #000, 0 0 2px #000" }}>
-    <NarrationPhrase phrase={phrase} elapsedMs={time} dimensional={dimensional}
-      highlightColor={dimensional ? input.highlightColor : "#7bebc2"} />
+    fontFamily: "sans-serif", color: "#fff", gap: 20, textShadow: "0 2px 8px #000, 0 0 2px #000" }}>
+    <MentionPopups activeMentions={activeMentions} />
+    {showPhrase && <NarrationPhrase phrase={phrase} elapsedMs={time} dimensional={dimensional}
+      highlightColor={dimensional ? input.highlightColor : "#7bebc2"} mentions={activeMentions} />}
   </AbsoluteFill>;
 }

@@ -1,27 +1,16 @@
 import React, { useLayoutEffect, useMemo, useRef } from "react";
-import { AbsoluteFill, Audio, Img, Sequence, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, Audio, Sequence, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
 import { isScrollingCreditsCaption } from "./credits-scroll.mjs";
 import { CreditsScrolling } from "./CreditsScrolling.jsx";
 import { GuitarStringCaptionV2 } from "./GuitarStringCaption.jsx";
 import { CodeRain, HumanTyping, LinuxTerminal, MarkedStoryText } from "./StoryActivityCaptions.jsx";
 import { messageStyle, StoryNarration } from "./NarrationCaption.jsx";
 import { isTimedGuitarCaption, storyAgentRevealMs } from "./story-caption-spec.mjs";
-import { mentionCaption, mentionPopupOpacity } from "./story-mentions.mjs";
+import { mentionCaption } from "./story-mentions.mjs";
+import { activeStoryMentions, Identity, MentionPopups } from "./MentionPopups.jsx";
 
 const palette = { ink: "#101722", teal: "#7bebc2", paper: "#ffffff" };
 export const storyFrame = (ms, fps) => Math.round(ms * fps / 1000);
-
-function Identity({ entry, size = 180 }) {
-  return <div style={{ display: "grid", justifyItems: "center", gap: 18, textAlign: "center", minWidth: 0 }}>
-    {entry.icon
-      ? <Img src={staticFile(entry.icon)} style={{ width: size, height: size, objectFit: "contain" }} />
-      : <div aria-hidden style={{ width: size, height: size, fontSize: size * .38, display: "grid",
-        placeItems: "center", borderRadius: size * .22, background: "#21413e", color: palette.teal }}>
-        {Array.from(entry.name)[0]?.toUpperCase()}
-      </div>}
-    <div style={{ fontSize: size * .21, fontWeight: 700, overflowWrap: "anywhere" }}>{entry.name}</div>
-  </div>;
-}
 
 function InteractionCard({ scene }) {
   const { sender, receiver, channel, language } = scene;
@@ -88,9 +77,7 @@ function StoryScene({ scene, generatedVoice, highlightColor, keyboardClick, paci
   const { caption, message, sender, receiver, channel, language, introduction, voice, voiceClips, words, highlights, senderLabel } = scene;
   const scrollingCredits = isScrollingCreditsCaption(caption);
   const elapsedMs = frame * 1000 / fps;
-  const activeMentions = (scene.mentions ?? []).map((mention) => ({
-    ...mention, opacity: mentionPopupOpacity(elapsedMs - mention.atMs),
-  })).filter(({ opacity }) => opacity > 0);
+  const activeMentions = activeStoryMentions(scene.mentions, elapsedMs);
   const activity = {
     "agent-stream": <AgentResponse message={message} highlights={highlights} elapsedMs={frame * 1000 / fps} sender={sender.name} />,
     "livestream-chat": <FlyingChat message={message} highlights={highlights} name={sender.name} />,
@@ -123,14 +110,7 @@ function StoryScene({ scene, generatedVoice, highlightColor, keyboardClick, paci
     {["narration-1", "narration-2", mentionCaption].includes(caption) ? <StoryNarration message={message} words={words} elapsedMs={elapsedMs}
       dimensional={caption !== "narration-1"} highlightColor={highlightColor} highlights={highlights} mentions={activeMentions} />
       : activity[caption] ?? <div style={messageStyle(message)}><MarkedStoryText text={message} spans={highlights} /></div>}
-    {activeMentions.length > 0 && <div style={{ position: "absolute", inset: "auto 8% 6%", display: "flex",
-      justifyContent: "center", flexWrap: "wrap", gap: 16, pointerEvents: "none" }}>
-      {activeMentions.map((mention) => <div key={mention.start} style={{ opacity: mention.opacity, minWidth: 116, maxWidth: 220,
-        boxSizing: "border-box", padding: "14px 18px", borderRadius: 20, border: "1px solid #94e9d554",
-        background: "#101f2bf5", boxShadow: "0 8px 26px #060f1799" }}>
-        <Identity entry={mention} size={76} />
-      </div>)}
-    </div>}
+    <MentionPopups activeMentions={activeMentions} style={{ position: "absolute", inset: "auto 8% 6%" }} />
     {senderLabel && !introduction && !scrollingCredits && !["terminal-output", "livestream-chat", "agent-stream", "interaction"].includes(caption) &&
       <div style={{ position: "absolute", top: "4%", left: "8%", right: "8%", fontSize: 28, fontWeight: 700,
         color: palette.teal, overflowWrap: "anywhere" }}>{senderLabel}</div>}

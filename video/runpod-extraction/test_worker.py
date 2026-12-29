@@ -1,5 +1,6 @@
 import hashlib
 import importlib.util
+from contextlib import nullcontext
 import json
 import math
 import os
@@ -28,6 +29,39 @@ def frame_png(width, height):
 
 
 class ExtractionTest(unittest.TestCase):
+    def test_clip_character_mentions_stage_icons_without_audio_measurements(self):
+        spec = {
+            "version": 1, "task": "session.render-caption-outputs", "requestId": "a" * 36,
+            "startMs": 2000, "endMs": 3000, "orientation": "landscape", "captionStyle": "narration-3",
+            "voice": {"sourceUrl": "aligned.wav", "offsetMs": 500}, "clips": [],
+            "captions": [{"startMs": 100, "endMs": 500, "text": "Postgres"}],
+            "mentions": [{"start": 0, "end": 8, "text": "Postgres", "characterId": "pg"}],
+            "cast": [{"id": "pg", "name": "PostgreSQL", "icon": "icon-72.svg"}],
+            "assets": [{"file": "icon-72.svg", "url": "logo.svg", "bytes": 5}],
+            "outputUrls": {"video": "captions.mov", "receipt": "receipt.json"},
+        }
+
+        def render(staged, rendered, manifest):
+            self.assertEqual((staged / "icon-72.svg").read_text(), "<svg>")
+            self.assertEqual(manifest["durationMs"], 1000)
+            self.assertEqual(manifest["mentions"], spec["mentions"])
+            self.assertEqual(manifest["cast"], spec["cast"])
+            self.assertNotIn("audioFeatures", manifest)
+            (rendered / "captions.mov").touch()
+
+        picture = {"width": 1620, "height": 1080, "codec_name": "prores", "codec_tag_string": "ap4h", "pix_fmt": "yuva444p10le"}
+        with patch.object(worker, "r2_url", side_effect=lambda url: url), \
+                patch.object(worker, "download", side_effect=lambda url, path, size: path.write_text("<svg>")), \
+                patch.object(worker, "seekable_recording", side_effect=nullcontext), \
+                patch.object(worker, "cut_caption_media") as cut, patch.object(worker, "mux_caption_voice"), \
+                patch.object(worker, "run_session_renderer", side_effect=render), \
+                patch.object(worker, "media_probe", return_value=(picture, {"codec_name": "pcm_s16le"}, 1000, None)), \
+                patch.object(worker, "publish_short", side_effect=lambda *args: args[-1]):
+            result = worker.render_caption_overlay(spec)
+        self.assertEqual(cut.call_args.args[2:], (1500, 1000, "audio", 0))
+        self.assertTrue(result["hasVoice"])
+        self.assertEqual(result["format"], "prores-4444-alpha")
+
     @unittest.skipUnless(
         shutil.which(os.environ.get("FFMPEG", "ffmpeg")) and shutil.which(os.environ.get("FFPROBE", "ffprobe")),
         "FFmpeg and ffprobe are required to check decoded music loops.",

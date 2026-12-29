@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { DirectorClipDrafts, type ClipDraft } from "./DirectorClipDrafts";
+import { useDirectorCast } from "./DirectorCast";
 import { DirectorStory } from "./DirectorStory";
 import { api } from "../api";
 import { useApi } from "../hooks";
@@ -41,6 +42,7 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
   syncTrackId: number | null; extraction: (runHost: HTMLDivElement | null) => ReactNode; gpu: ReactNode; videoReview: ReactNode;
   onTracksSaved: () => Promise<void>; deletedTrackId: number | null;
 }) {
+  const registry = useDirectorCast(contentId);
   const path = `/api/content-items/${contentId}/director-plan`;
   const { data, error, reload, setData } = useApi<Plan>(path);
   const [studio, setStudio] = useState(empty);
@@ -136,7 +138,7 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
       {!data && error == null && <p role="status">Loading timeline…</p>}
       <div ref={setTimelineHost} />
     </section>
-    {data && <DirectorCleanup key={recordingId} gpuRunning={gpuRunning} contentId={contentId} recordingId={recordingId}
+    {data && <DirectorCleanup key={recordingId} gpuRunning={gpuRunning} registry={registry} contentId={contentId} recordingId={recordingId}
       initialPositionMs={initialPositionMs} initialEndMs={initialEndMs} allowPromotion={!hasParent}
       files={files} tracks={tracks} jobList={keyboardSyncJobs} screenOcrJobs={screenOcrJobs} videoActivity={videoActivity} timelineHost={timelineHost}
       shortHost={shortHost} renderHost={renderHost} videoType={videoType} setVideoType={setVideoType}
@@ -151,7 +153,7 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
     </section>
     <section className="director-stage director-row-body director-story" aria-labelledby="director-storytelling">
       <h2 id="director-storytelling" tabIndex={-1}>6. Storytelling</h2>
-      <DirectorStory key={contentId} contentId={contentId} files={files} recordingId={recordingId} />
+      <DirectorStory key={contentId} registry={registry} contentId={contentId} files={files} recordingId={recordingId} />
     </section>
     <section className="director-stage director-row-body" aria-labelledby="director-short-clips">
       <h2 id="director-short-clips" tabIndex={-1}>7. Generate short clips</h2>

@@ -397,6 +397,22 @@ export function recordedMentionNarration(track, source, line) {
   }
 }
 
+export function clipMentionCaptions(track, { sourceFileId, trackRevision, startMs, endMs }) {
+  if (track.kind !== "speech" || track.data.recording?.fileId !== sourceFileId || track.revision !== trackRevision) {
+    throw storyError("Choose a current speech transcript aligned to this recording.", 409);
+  }
+  if (![startMs, endMs].every(Number.isSafeInteger) || startMs < 0 || endMs > 86_400_000
+    || endMs - startMs < 1000 || endMs - startMs > 480_000) {
+    throw storyError("Choose a caption duration from 1 second to 8 minutes.");
+  }
+  const captions = speechWordsInRange(track.data, startMs, endMs);
+  if (!captions.length) throw storyError("No timed speech was found in this range.");
+  if (captions.length > 8000 || captions.some(({ text }) => text.length > 200)) {
+    throw storyError("The selected captions exceed the short render limit.");
+  }
+  return captions;
+}
+
 export class DirectorStory {
   constructor(database, organizer, ledger, tracks) {
     this.database = database;

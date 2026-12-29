@@ -512,6 +512,66 @@ test("typing exports use the current keyboard alignment without submitting voice
   await assert.rejects(service.createShort({ ...request, trackRevision: 2 }), /current keyboard capture/);
 });
 
+test("Narration 3 matches the clip transcript to cast and sends its icon, links and aligned audio to the worker", async () => {
+  const track = { kind: "speech", fileId: 51, revision: 3, data: {
+    recording: { fileId: 42, audioStartMs: 1000 }, segments: [{
+      startMs: 600, endMs: 3400, text: "Robin uses PG twice",
+      words: [
+        { word: "Robin", startMs: 600, endMs: 800 },
+        { word: "uses", startMs: 1100, endMs: 1300 },
+        { word: "PG", corrected: "Postgres", startMs: 1500, endMs: 1700 },
+        { word: "twice", startMs: 3100, endMs: 3400 },
+      ],
+    }],
+  } };
+  const service = new DirectorExtractions({
+    runpod: { endpointId: "cpu" },
+    tracks: { read: () => track },
+    ledger: { file: (id) => ({
+      storage_provider: "r2", storage_bucket: "test", duration_ms: 5000,
+      ...(id === 42 ? { media_kind: "video", mime_type: "video/mp4", storage_path: "source.mp4" }
+        : { media_kind: "audio", mime_type: "audio/wav", storage_path: "aligned.wav" }),
+    }) },
+    r2: { bucket: "test", signUpload: async (key) => ({ url: key }), signDownload: async (key) => key },
+    store: { requireReady: () => ({
+      exec() {},
+      prepare(sql) {
+        if (sql.includes("FROM content_items")) return { get: () => ({ primary_file_id: 42 }) };
+        if (sql.includes("INSERT INTO video_jobs")) return { get: () => ({ video_job_id: 1 }) };
+        if (sql.includes("UPDATE video_jobs")) return { run() {} };
+        if (sql.includes("FROM video_jobs")) return { get: () => null };
+        throw new Error(sql);
+      },
+    }) },
+  });
+  service.recordEvent = () => 1;
+  service.submit = async (_id, input, spec) => ({ input, spec });
+  const story = {
+    entries: () => [
+      { id: "robin", name: "Robin", aliases: [], revision: 1, iconFileId: null },
+      { id: "postgresql", name: "PostgreSQL", aliases: ["Postgres"], revision: 6, iconFileId: 72 },
+    ],
+    icon: () => ({ storage_path: "logo.svg", mime_type: "image/svg+xml", byte_size: 512 }),
+  };
+  const request = { requestId, contentId: 4, sourceFileId: 42, orientation: "portrait",
+    captionStyle: "narration-3", trackId: 9, trackRevision: 3, startMs: 2000, endMs: 4000 };
+  const { input, spec } = await service.createShort(request, story);
+  assert.equal(input.voiceFileId, 51);
+  assert.equal(spec.analysis, undefined);
+  assert.deepEqual(spec.voice, { sourceUrl: "aligned.wav", offsetMs: 1000 });
+  assert.deepEqual(spec.captions, [
+    { startMs: 100, endMs: 300, text: "uses" }, { startMs: 500, endMs: 700, text: "Postgres" },
+  ]);
+  assert.deepEqual(spec.mentions, [{ start: 5, end: 13, text: "Postgres", characterId: "postgresql" }]);
+  assert.deepEqual(spec.cast, [{ id: "postgresql", name: "PostgreSQL", icon: "icon-72.svg" }]);
+  assert.deepEqual(spec.assets, [{ file: "icon-72.svg", url: "logo.svg", bytes: 512 }]);
+  const removed = await service.createShort({ ...request, mentions: [] }, story);
+  assert.deepEqual(removed.spec.mentions, []);
+  assert.deepEqual(removed.spec.assets, []);
+  await assert.rejects(service.createShort({ ...request, trackRevision: 2 }, story), /current speech transcript/);
+  await assert.rejects(service.createShort({ ...request, mentions: [{ ...spec.mentions[0], text: "PG" }] }, story), /linked phrase changed/);
+});
+
 test("short render uses saved analysis, takes corrected words from the selected range, and saves the export", async () => {
   let job;
   let receipt;

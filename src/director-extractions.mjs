@@ -4,10 +4,10 @@ import { storyCaptionPresentation, storyMessagePresentation, storySpeechClock } 
 import { keyboardCaptionCues, matchingStoryKeyboard, resolveStoryAudioRanges, storyKeyboardEntries, storyKeyCues } from "./director-recorded-story.mjs";
 import { isScrollingCreditsCaption, normalizeCreditsText } from "../video/src/session-remotion/credits-scroll.mjs";
 import { exportCaptionStyles, isRecordedSpeechCaption, isTimedGuitarCaption, storyAgentRevealMs, storySpokenHighlights } from "../video/src/session-remotion/story-caption-spec.mjs";
-import { mentionCaption } from "../video/src/session-remotion/story-mentions.mjs";
+import { autoClipMentions, clipMentionWords, mentionCaption, validateStoryMentions } from "../video/src/session-remotion/story-mentions.mjs";
 import { normalizeNarrationHighlight } from "../video/src/session-remotion/narration-settings.mjs";
 import { sessionDimensions } from "../video/src/session-timeline.mjs";
-import { mainStoryTimeline, nextStoryBeatCuts, storyCaptionTiming, storyChatOverlays, storySpeechWords } from "./director-story.mjs";
+import { clipMentionCaptions, mainStoryTimeline, nextStoryBeatCuts, storyCaptionTiming, storyChatOverlays, storySpeechWords } from "./director-story.mjs";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -33,6 +33,7 @@ const transcriptTemplate = "director-transcription-v1";
 const syncTemplate = "director-keyboard-sync-v1";
 const storyTemplate = "director-story-v1";
 const shortTemplate = "director-speech-short-v1";
+const iconSuffixes = { "image/svg+xml": "svg", "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" };
 const captionFormat = "prores-4444-alpha";
 const captionMime = "video/quicktime";
 const maxCaptionBytes = 5 * 1024 ** 3 - 1024 ** 2;
@@ -199,7 +200,8 @@ function publicJob(row, includeActivityRanges = true) {
     orientation: input.orientation, trackId: input.trackId, trackRevision: input.trackRevision, outputFileId: outputId,
     analysisJobId: input.analysisJobId ?? null, outputFormat: input.outputFormat ?? "mp4", captionStyle: input.captionStyle ?? "cartoonish",
     clipOutputs: input.clipOutputs ?? [], ...(input.creditsText && { creditsText: input.creditsText }),
-    ...(input.highlightColor && { highlightColor: input.highlightColor }), ...(input.guitarString && { guitarString: input.guitarString }) };
+    ...(input.highlightColor && { highlightColor: input.highlightColor }), ...(input.guitarString && { guitarString: input.guitarString }),
+    ...(input.cast && { cast: input.cast, mentions: input.mentions }) };
   if (row.template === screenOcrTemplate) return { ...common, screenFileId: input.screenFileId, sourceOffsetMs: input.sourceOffsetMs,
     result: input.ocr ? { snapshots: input.ocr.snapshots, pages: input.ocr.pages } : null, runpod: input.runpod ?? null };
   if (row.template === harmonyTemplate) return { ...common, startMs: input.startMs, endMs: input.endMs,
@@ -1095,10 +1097,13 @@ export class DirectorExtractions {
   }
 
   async createShort({ requestId, contentId, sourceFileId, trackId, trackRevision, analysisJobId, startMs, endMs, orientation,
-    captionStyle = "cartoonish", outputFileIds = [], guitarString, highlightColor, creditsText } = {}) {
+    captionStyle = "cartoonish", outputFileIds = [], guitarString, highlightColor, creditsText, mentions: mentionEdits } = {}, story) {
     if (typeof captionStyle !== "string" || !Object.hasOwn(exportCaptionStyles, captionStyle)) throw inputError("Choose a supported caption style.");
     const untimed = isScrollingCreditsCaption(captionStyle);
     const typing = captionStyle === "rgb-typing";
+    const characterMentions = captionStyle === mentionCaption;
+    const usesAnalysis = !untimed && !typing && !characterMentions;
+    const usesNarrationColor = captionStyle === "narration-2" || characterMentions;
     if (!requestIdPattern.test(requestId ?? "") || ![contentId, sourceFileId].every((id) => Number.isSafeInteger(id) && id > 0)
       || !Number.isSafeInteger(startMs) || !Number.isSafeInteger(endMs) || startMs < 0 || endMs > ttlMs
       || endMs - startMs < 1000 || endMs - startMs > 480_000 || !["portrait", "landscape"].includes(orientation)) {
@@ -1107,13 +1112,15 @@ export class DirectorExtractions {
     if (untimed) {
       try { creditsText = normalizeCreditsText(creditsText); }
       catch (error) { throw inputError(error.message); }
-    } else if (!(typing ? [trackId, trackRevision] : [trackId, trackRevision, analysisJobId])
+    } else if (!(usesAnalysis ? [trackId, trackRevision, analysisJobId] : [trackId, trackRevision])
       .every((id) => Number.isSafeInteger(id) && id > 0)) {
-      throw inputError(typing ? "Choose an aligned keyboard capture." : "Choose a timed speech track and saved audio analysis.");
+      throw inputError(typing ? "Choose an aligned keyboard capture."
+        : characterMentions ? "Choose a timed speech track." : "Choose a timed speech track and saved audio analysis.");
     }
-    if (highlightColor !== undefined && captionStyle !== "narration-2") throw inputError("The highlight color applies to Narration 2.");
+    if (mentionEdits !== undefined && !characterMentions) throw inputError("Character links apply to Narration 3.");
+    if (highlightColor !== undefined && !usesNarrationColor) throw inputError("The highlight color applies to Narration 2 and 3.");
     let narrationColor;
-    if (captionStyle === "narration-2") {
+    if (usesNarrationColor) {
       try { narrationColor = normalizeNarrationHighlight(highlightColor); }
       catch (error) { throw inputError(error.message); }
     }
@@ -1129,7 +1136,7 @@ export class DirectorExtractions {
     if (!Array.isArray(outputFileIds) || outputFileIds.length > 200 || new Set(outputFileIds).size !== outputFileIds.length
       || !outputFileIds.every((id) => Number.isSafeInteger(id) && id > 0)) throw inputError("Choose valid audio and video outputs.");
     const options = { requestId, sourceFileId, startMs, endMs, orientation, captionStyle,
-      ...(untimed ? { creditsText } : { trackId, trackRevision, ...(!typing && { analysisJobId }) }),
+      ...(untimed ? { creditsText } : { trackId, trackRevision, ...(usesAnalysis && { analysisJobId }) }),
       ...(narrationColor && { highlightColor: narrationColor }) };
     const find = () => this.database.prepare(`
       SELECT * FROM video_jobs WHERE renderer = 'remotion' AND template = ? AND content_id = ?
@@ -1139,6 +1146,7 @@ export class DirectorExtractions {
     const replay = (row) => {
       const previous = { captionStyle: "cartoonish", ...data(row) };
       if (Object.entries(options).some(([field, value]) => previous[field] !== value)
+        || (characterMentions && JSON.stringify(previous.mentionEdits) !== JSON.stringify(mentionEdits))
         || JSON.stringify(previous.outputFileIds ?? []) !== JSON.stringify(outputFileIds)
         || previous.guitarString?.fontSizePercent !== guitarStringSettings?.fontSizePercent
         || previous.guitarString?.spacing !== guitarStringSettings?.spacing) {
@@ -1159,10 +1167,13 @@ export class DirectorExtractions {
     const initial = typing || outputFileIds.length ? database.prepare("SELECT primary_file_id, parent_content_id, director_json FROM content_items WHERE content_id = ?")
       .get(contentId) : null;
     const plan = JSON.parse(initial?.director_json ?? "null");
-    const preparedAnalysis = untimed || typing ? null : this.prepareCaptionAnalysis(sourceFileId, analysisJobId, startMs, endMs);
+    const preparedAnalysis = usesAnalysis ? this.prepareCaptionAnalysis(sourceFileId, analysisJobId, startMs, endMs) : null;
     let alignment;
     let typingCues;
     let captions;
+    let mentions;
+    let cast;
+    let mentionVoice;
     if (typing) {
       const track = this.tracks.read(contentId, trackId);
       alignment = matchingStoryKeyboard(track, plan?.studio, sourceFileId);
@@ -1175,6 +1186,27 @@ export class DirectorExtractions {
       if (typingCues.length > 8000 || Buffer.byteLength(JSON.stringify(typingCues)) > 1024 ** 2) {
         throw inputError("The selected typing exceeds the render limit. Choose a shorter range.");
       }
+    } else if (characterMentions) {
+      const track = this.tracks.read(contentId, trackId);
+      captions = clipMentionCaptions(track, options);
+      const trackAudio = track.fileId && this.ledger.file(track.fileId);
+      mentionVoice = trackAudio?.media_kind === "audio" && !trackAudio.purged_at_utc
+        && trackAudio.storage_provider === "r2" && trackAudio.storage_bucket === this.r2.bucket
+        ? { fileId: track.fileId, path: trackAudio.storage_path, offsetMs: track.data.recording.audioStartMs }
+        : { fileId: sourceFileId, path: source.storage_path, offsetMs: 0 };
+      const registry = story.entries("characters").filter(({ archived }) => !archived);
+      const byId = new Map(registry.map((entry) => [entry.id, entry]));
+      const message = clipMentionWords(captions).pieces.join("");
+      try {
+        mentions = mentionEdits === undefined ? autoClipMentions(message, registry.filter(({ system }) => !system))
+          : validateStoryMentions(message, mentionEdits);
+      } catch (error) { throw inputError(error.message); }
+      cast = [...new Set(mentions.map(({ characterId }) => characterId))].map((characterId) => {
+        const entry = byId.get(characterId);
+        if (!entry) throw inputError("A linked character was archived or removed. Reload the cast and review the links.", 409);
+        const { id, name, iconFileId, revision } = entry;
+        return { id, name, iconFileId, revision };
+      });
     } else if (preparedAnalysis) {
       const track = this.tracks.read(contentId, trackId);
       if (track.kind !== "speech" || track.data.recording?.fileId !== sourceFileId || track.revision !== trackRevision) {
@@ -1191,7 +1223,13 @@ export class DirectorExtractions {
     const clipRequests = clips.map(({ storagePath, ...clip }) => ({
       ...clip, key: `${prefix}/clip-${clip.sourceFileId}.${clip.kind === "audio" ? "wav" : "mp4"}`,
     }));
-    const [video, receipt, signedClips, audio] = await Promise.all([
+    const icons = new Map((cast ?? []).filter(({ iconFileId }) => iconFileId != null)
+      .map(({ iconFileId }) => [iconFileId, story.icon(iconFileId)]));
+    if ([...icons.values()].reduce((size, icon) => size + Number(icon.byte_size), 0) > 128 * 1024 ** 2) {
+      throw inputError("Clip cast icons exceed 128 MiB. Choose smaller images or a shorter clip.");
+    }
+    const iconName = (id) => `icon-${id}.${iconSuffixes[icons.get(id).mime_type]}`;
+    const [video, receipt, signedClips, audio, assets] = await Promise.all([
       this.r2.signUpload(keys.video, { contentType: captionMime, expiresInSeconds }),
       this.r2.signUpload(keys.receipt, { contentType: "application/json", expiresInSeconds }),
       Promise.all(clipRequests.map(async ({ sourceFileId: fileId, kind, localStartMs, key }, index) => {
@@ -1201,11 +1239,18 @@ export class DirectorExtractions {
         ]);
         return { sourceFileId: fileId, kind, localStartMs, sourceUrl, outputUrl: output.url };
       })),
-      preparedAnalysis && this.captionVoice(preparedAnalysis, startMs, endMs, expiresInSeconds),
+      mentionVoice ? this.r2.signDownload(mentionVoice.path, { expiresInSeconds })
+        .then((sourceUrl) => ({ voice: { sourceUrl, offsetMs: mentionVoice.offsetMs } }))
+        : preparedAnalysis && this.captionVoice(preparedAnalysis, startMs, endMs, expiresInSeconds),
+      Promise.all([...icons].map(async ([id, icon]) => ({
+        file: iconName(id), bytes: Number(icon.byte_size),
+        url: await this.r2.signDownload(icon.storage_path, { expiresInSeconds }),
+      }))),
     ]);
     const input = { ...options, version: 1, outputFormat: captionFormat, captionDimensions: sessionDimensions(orientation),
       ...(guitarStringSettings && { guitarString: guitarStringSettings }),
       ...(preparedAnalysis && { voiceFileId: preparedAnalysis.prepared.input.audioFileId, captions }),
+      ...(mentionVoice && { voiceFileId: mentionVoice.fileId, captions, mentions, cast, mentionEdits }),
       outputFileIds, clipRequests,
       sourceFilename: source.original_filename || `recording-${sourceFileId}.mp4`,
       keys, providerEndpointId: worker.endpointId, requestedAtMs: this.now() };
@@ -1221,6 +1266,9 @@ export class DirectorExtractions {
         if (track.revision !== trackRevision || JSON.stringify(lockedAlignment) !== JSON.stringify(alignment)) {
           throw inputError("The keyboard capture or its alignment changed. Reload Director and try again.", 409);
         }
+      }
+      if (characterMentions && this.tracks.read(contentId, trackId, { lock: true }).revision !== trackRevision) {
+        throw inputError("The speech transcript changed. Reload Director and review the clip cast.", 409);
       }
       if (clips.length && JSON.stringify(clips) !== JSON.stringify(this.captionClipSources(
         contentId, sourceFileId, outputFileIds, startMs, endMs, JSON.parse(locked.director_json ?? "null"),
@@ -1247,7 +1295,7 @@ export class DirectorExtractions {
       `).get(shortTemplate, JSON.stringify(input), now, contentId);
       id = Number(row.video_job_id);
       const event = this.recordEvent(id, "requested", "Caption render requested", "queued",
-        { sourceFileId, trackId, trackRevision, ...(!typing && { analysisJobId }), startMs, endMs, orientation, captionStyle,
+        { sourceFileId, trackId, trackRevision, ...(usesAnalysis && { analysisJobId }), startMs, endMs, orientation, captionStyle,
           outputFileIds, ...(narrationColor && { highlightColor: narrationColor }) }, sourceFileId, shortTemplate);
       database.prepare("UPDATE video_jobs SET request_event_id = ? WHERE video_job_id = ?").run(event, id);
       database.exec("COMMIT");
@@ -1260,6 +1308,9 @@ export class DirectorExtractions {
       outputUrls: { video: video.url, receipt: receipt.url },
       ...(guitarStringSettings && { guitarString: guitarStringSettings }),
       ...(narrationColor && { highlightColor: narrationColor }),
+      ...(characterMentions && { mentions, assets, cast: cast.map(({ id, name, iconFileId }) => ({
+        id, name, ...(iconFileId != null && { icon: iconName(iconFileId) }),
+      })) }),
       ...audio, clips: signedClips,
     }, shortTemplate, now, worker);
   }
@@ -1956,9 +2007,8 @@ export class DirectorExtractions {
     });
     const assets = [];
     const files = new Map();
-    const suffixes = { "image/svg+xml": "svg", "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" };
     for (const [fileId, icon] of icons) {
-      const file = `icon-${fileId}.${suffixes[icon.mime_type]}`;
+      const file = `icon-${fileId}.${iconSuffixes[icon.mime_type]}`;
       files.set(fileId, file);
       assets.push(await download(icon.storage_path, file, Number(icon.byte_size)));
     }

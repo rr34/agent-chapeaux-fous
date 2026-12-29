@@ -898,8 +898,9 @@ def render_caption_overlay(spec):
     style = spec.get("captionStyle")
     untimed = style in ("credits-scrolling", "credits-scrolling-portrait")
     typing = style == "rgb-typing"
+    mentions = style == "narration-3"
     silent_overlay = untimed or typing
-    if not silent_overlay and style not in ("cartoonish", "guitar-string", "guitar-string-v2", "narration-1", "narration-2", "rgb-pop"):
+    if not silent_overlay and not mentions and style not in ("cartoonish", "guitar-string", "guitar-string-v2", "narration-1", "narration-2", "rgb-pop"):
         raise ExtractionError("Unknown caption style.")
     request_id, start, end, orientation, words = short_render_request(spec, silent_overlay)
     output = spec.get("outputUrls") or {}
@@ -916,6 +917,9 @@ def render_caption_overlay(spec):
         style_input = {"creditsText": credits}
     elif typing:
         style_input = {"typingCues": spec.get("typingCues")}
+    elif mentions:
+        style_input = {"captions": short_render_captions(words, duration, duration),
+                       "mentions": spec.get("mentions"), "cast": spec.get("cast")}
     else:
         captions = short_render_captions(words, duration, duration)
         try:
@@ -928,6 +932,8 @@ def render_caption_overlay(spec):
         staged, rendered = root / "input", root / "output"
         staged.mkdir()
         rendered.mkdir()
+        if mentions:
+            stage_render_assets(spec.get("assets"), staged, r"icon-[0-9]+\.(?:svg|png|jpg|webp)", 100, 128 * 1024 ** 2)
         if has_voice:
             voice = root / "voice.wav"
             try:
@@ -941,7 +947,7 @@ def render_caption_overlay(spec):
         }
         if style == "guitar-string-v2" and "guitarString" in spec:
             manifest["guitarString"] = spec["guitarString"]
-        if style == "narration-2":
+        if style == "narration-2" or mentions:
             color = spec.get("highlightColor", "#ffbf57")
             if not isinstance(color, str) or not re.fullmatch(r"#[a-fA-F0-9]{6}", color):
                 raise ExtractionError("Invalid narration highlight color.")
@@ -1093,6 +1099,26 @@ def stage_story_music(staged, render):
     return {**render, "music": output.name}
 
 
+def stage_render_assets(assets, staged, file_pattern, max_count, max_bytes):
+    if not isinstance(assets, list) or len(assets) > max_count:
+        raise ExtractionError("Invalid render asset list.")
+    read_bytes = 0
+    names = set()
+    for asset in assets:
+        if not isinstance(asset, dict):
+            raise ExtractionError("Invalid render asset.")
+        name, size = asset.get("file"), asset.get("bytes")
+        if (not isinstance(name, str) or not re.fullmatch(file_pattern, name)
+                or name in names or type(size) is not int or not 0 < size <= 256 * 1024 ** 2):
+            raise ExtractionError("Invalid render asset.")
+        names.add(name)
+        read_bytes += size
+        if read_bytes > max_bytes:
+            raise ExtractionError("The render media exceeds the staging limit.")
+        download(r2_url(asset.get("url")), staged / name, size)
+    return names
+
+
 def render_story(spec):
     request_id = spec.get("requestId")
     render, assets, output = spec.get("render"), spec.get("assets"), spec.get("outputUrls")
@@ -1105,20 +1131,8 @@ def render_story(spec):
         staged, rendered = root / "input", root / "output"
         staged.mkdir()
         rendered.mkdir()
-        read_bytes = 0
-        names = set()
-        for asset in assets:
-            if not isinstance(asset, dict):
-                raise ExtractionError("Invalid story render asset.")
-            name, size = asset.get("file"), asset.get("bytes")
-            if (not isinstance(name, str) or not re.fullmatch(r"(?:icon-[0-9]+\.(?:svg|png|jpg|webp)|voice-[0-9]+\.wav|music\.audio)", name)
-                    or name in names or type(size) is not int or not 0 < size <= 256 * 1024 ** 2):
-                raise ExtractionError("Invalid story render asset.")
-            names.add(name)
-            read_bytes += size
-            if read_bytes > 512 * 1024 ** 2:
-                raise ExtractionError("The story media exceeds the staging limit.")
-            download(r2_url(asset.get("url")), staged / name, size)
+        names = stage_render_assets(assets, staged, r"(?:icon-[0-9]+\.(?:svg|png|jpg|webp)|voice-[0-9]+\.wav|music\.audio)",
+                                    1000, 512 * 1024 ** 2)
         cuts = spec.get("voiceCuts", [])
         if not isinstance(cuts, list) or len(cuts) > 15000:
             raise ExtractionError("Invalid recorded speech cut list.")

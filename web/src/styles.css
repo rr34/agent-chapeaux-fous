@@ -1509,6 +1509,40 @@ button.director-source-status:focus-visible { outline: 2px solid var(--accent); 
 .director-concurrent-channels input[type="checkbox"] { flex: none; width: auto; margin: 0; }
 .director-story-character-editor { display: grid; gap: 6px; margin-block: 12px; }
 .director-story-character-editor textarea { display: block; width: 100%; }
+.director-cast-dialog {
+  width: min(46rem, calc(100% - 2rem)); max-height: min(88dvh, 50rem); box-sizing: border-box;
+  padding: clamp(1rem, 3vw, 1.5rem); border: 1px solid var(--line); border-radius: 12px;
+  color: inherit; background: var(--paper); overflow-y: auto; overscroll-behavior: contain;
+}
+.director-cast-dialog::backdrop { background: rgb(12 20 27 / .62); }
+.director-cast-dialog-header {
+  display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 1rem;
+}
+.director-cast-dialog-header h2 { margin: 0; }
+.director-cast-gallery, .director-clip-cast-list {
+  list-style: none; margin: .75rem 0; padding: 0; display: grid; gap: .65rem;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 8rem), 1fr));
+}
+.director-cast-gallery li, .director-clip-cast-list li { min-width: 0; }
+.director-cast-card {
+  display: flex; flex-direction: column; align-items: center; gap: .45rem;
+  width: 100%; height: 100%; padding: .75rem .5rem; background: var(--paper); color: inherit;
+  border: 1px solid var(--line); border-radius: 8px; font: inherit; text-align: center;
+  overflow-wrap: anywhere; cursor: pointer;
+}
+.director-cast-card:hover { background: var(--olive-soft); }
+.director-cast-card > span:not(.director-character-icon) { font-size: .8rem; color: var(--muted); }
+.director-character-icon {
+  flex: none; display: grid; place-items: center; width: 4.5rem; aspect-ratio: 1; overflow: hidden;
+  font-size: 1.75rem; font-weight: 700;
+  background: var(--olive-soft); border: 1px solid var(--line); border-radius: 8px;
+}
+.director-character-icon img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.director-character-edit-preview { display: flex; align-items: center; gap: 1rem; }
+.director-character-edit-preview label { flex: 1; }
+.director-clip-cast > details > summary { cursor: pointer; font-weight: 650; }
+.director-clip-cast > details[open] > summary { margin-bottom: .6rem; }
+.director-clip-cast-list .director-character-icon { width: 3.35rem; font-size: 1.35rem; }
 .director-music-pads {
   display: grid; gap: 12px; min-width: 0; padding: 12px; border: 1px solid var(--line);
   border-radius: 8px; background: var(--paper);

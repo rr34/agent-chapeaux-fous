@@ -10,6 +10,7 @@ import { StoryVideo, storyFrame } from "./StoryVideo.jsx";
 import { TypingCaptionOverlay } from "./StoryActivityCaptions.jsx";
 import { SpeechWords } from "./SpeechWords.jsx";
 import { GuitarStringCaption, GuitarStringCaptionV2 } from "./GuitarStringCaption.jsx";
+import { mentionCaption } from "./story-mentions.mjs";
 
 const coverFrames = (input, fps) => input.includeCoverFrame ? Math.round(fps / 2) : 0;
 const defaultProps = { fps: 30, input: {
@@ -150,6 +151,7 @@ const captionStyles = {
   "credits-scrolling-portrait": ({ input }) => <CreditsScrolling text={input.creditsText} stacked />,
   "narration-1": NarrationCaption,
   "narration-2": NarrationCaption,
+  [mentionCaption]: NarrationCaption,
 };
 function CaptionOverlay({ input }) {
   const Caption = captionStyles[input.captionStyle];

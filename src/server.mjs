@@ -81,7 +81,7 @@ import { registerSearchTools } from "./tools/search-tools.mjs";
 import { registerTodoTools } from "./tools/todo-tools.mjs";
 import { registerWebPageTools } from "./tools/web-page-tools.mjs";
 import { registerAgentSelfTools } from "./tools/agent-self-tools.mjs";
-import { DirectorStory, registryKinds, storyError } from "./director-story.mjs";
+import { clipMentionCaptions, DirectorStory, registryKinds, storyError } from "./director-story.mjs";
 import { registerDirectorStoryTools } from "./tools/director-story-tools.mjs";
 import { registerVideoScriptTools } from "./tools/video-script-tools.mjs";
 import { registerObjectNetworkTools } from "./tools/object-network-tools.mjs";
@@ -2405,7 +2405,7 @@ const server = http.createServer(async (request, response) => {
       sendJson(response, 200, { activity: directorActivity(track) });
       return;
     }
-    const storyRoute = /^\/api\/content-items\/(\d+)\/story(?:\/(cast|recorded-draft|editing-prompt|prepare-edit|preview|registry|marks\/(\d+)))?$/u.exec(url.pathname);
+    const storyRoute = /^\/api\/content-items\/(\d+)\/story(?:\/(cast|clip-mentions|recorded-draft|editing-prompt|prepare-edit|preview|registry|marks\/(\d+)))?$/u.exec(url.pathname);
     if (storyRoute && ["GET", "PUT", "POST"].includes(request.method)) {
       if (request.timev3Auth?.person.experience !== "full") throw storyError("Agent Director requires a full web account.", 403);
       const content = organizer.directorContent(storyRoute[1]);
@@ -2415,6 +2415,22 @@ const server = http.createServer(async (request, response) => {
       if (fileId && request.method === "GET") result = directorStory.marks(content.id, Number(fileId));
       else if (fileId && request.method === "PUT") {
         result = directorStory.saveMarks(content.id, Number(fileId), await readJson(request, 1024 * 1024));
+      } else if (action === "clip-mentions" && request.method === "GET") {
+        const input = Object.fromEntries(["sourceFileId", "trackId", "trackRevision", "startMs", "endMs"]
+          .map((field) => [field, Number(url.searchParams.get(field) ?? NaN)]));
+        if (content.primaryFileId !== input.sourceFileId || !Number.isSafeInteger(input.trackId) || input.trackId < 1) {
+          throw storyError("Choose the current recording and a timed speech transcript.");
+        }
+        const { plan, promotedClip } = organizer.getDirectorPlan(content.id);
+        const bounds = promotedClip ? plan?.source : null;
+        const duration = ledger.file(input.sourceFileId)?.duration_ms;
+        if ((duration != null && input.endMs > Number(duration))
+          || (bounds && (input.startMs < bounds.startMs || input.endMs > bounds.endMs))) {
+          throw storyError("Choose a range within this clip.");
+        }
+        result = { ...input, captions: clipMentionCaptions(directorTracks.read(content.id, input.trackId), input) };
+      } else if (action === "registry" && request.method === "GET") {
+        result = { characters: directorStory.entries("characters") };
       } else if (action === "registry" && request.method === "PUT") {
         const input = await readJson(request, 512 * 1024);
         result = directorStory.updateRegistry(input?.kind, input?.entries);
@@ -2721,7 +2737,7 @@ const server = http.createServer(async (request, response) => {
         }) : transcription === "ocr" ? directorExtractions.createScreenOcr(input)
           : transcription === "harmony" ? directorExtractions.createHarmony(input)
           : transcription === "analysis" ? directorExtractions.createAudioAnalysis(input)
-          : transcription === "short" ? directorExtractions.createShort(input) : transcription === "sync" ? directorExtractions.sync(input)
+          : transcription === "short" ? directorExtractions.createShort(input, directorStory) : transcription === "sync" ? directorExtractions.sync(input)
           : transcription ? directorExtractions.transcribe(input) : directorExtractions.create(input));
         sendJson(response, 202, { job });
       } else {

@@ -24,6 +24,7 @@ export const exportCaptionStyles = {
   cartoonish: "Cartoonish First Pass",
   "narration-1": storyCaptionStyles["narration-1"],
   "narration-2": storyCaptionStyles["narration-2"],
+  [mentionCaption]: storyCaptionStyles[mentionCaption],
   "guitar-string": "Spinning Guitar String of Communication v1",
   "guitar-string-v2": storyCaptionStyles["guitar-string-v2"],
   "rgb-pop": storyCaptionStyles["rgb-pop"],

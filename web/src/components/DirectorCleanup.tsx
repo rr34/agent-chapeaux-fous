@@ -15,6 +15,7 @@ import { DirectorTextSearch } from "./DirectorTextSearch";
 import type { ScreenTextSource, TextReveal } from "../director-text-sources";
 import { analyzers, DirectorShort, useDirectorAudioAnalysisJobs, type DirectorVideoType, type SetSelectionPoint, type ShortRange } from "./DirectorShort";
 import { useDirectorHarmonyJobs } from "./DirectorHarmony";
+import type { useDirectorCast } from "./DirectorCast";
 import { DirectorClipPromotion } from "./DirectorClipDrafts";
 import type { useDirectorScreenOcrJobs } from "./DirectorScreenOcr";
 
@@ -114,8 +115,8 @@ const timelineTime = (value: number) => formatDirectorTime(value / 1000);
 const failureMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 type PlaybackFocus = Pick<HTMLAttributes<HTMLElement>, "onFocus" | "onBlur" | "onKeyDown">;
 
-export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tracks, saved, jobList, screenOcrJobs, videoActivity, timelineHost, shortHost, renderHost, videoType, setVideoType, captionStyle, setCaptionStyle, creditsText, orientation, outputFileIds, settingsBusy, sources, extraction, gpu, keyboardId, onReload, onTracksSaved, initialPositionMs, initialEndMs, allowPromotion, onClipPromoted }: {
-  gpuRunning: boolean; contentId: number; recordingId: number | null; files: TimelineFile[]; tracks: DirectorTrack[]; saved?: CleanupState;
+export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, files, tracks, saved, jobList, screenOcrJobs, videoActivity, timelineHost, shortHost, renderHost, videoType, setVideoType, captionStyle, setCaptionStyle, creditsText, orientation, outputFileIds, settingsBusy, sources, extraction, gpu, keyboardId, onReload, onTracksSaved, initialPositionMs, initialEndMs, allowPromotion, onClipPromoted }: {
+  gpuRunning: boolean; registry: ReturnType<typeof useDirectorCast>; contentId: number; recordingId: number | null; files: TimelineFile[]; tracks: DirectorTrack[]; saved?: CleanupState;
   jobList: KeyboardSyncJobs; keyboardId: number | null;
   videoActivity: VideoActivity[];
   timelineHost: HTMLElement | null; shortHost: HTMLDivElement | null; renderHost: HTMLDivElement | null;
@@ -618,7 +619,7 @@ export function DirectorCleanup({ gpuRunning, contentId, recordingId, files, tra
     <section className="director-workflow-stage" aria-labelledby="director-analysis-stage">
       <h2 id="director-analysis-stage">4. CPU analysis</h2>
       {recordingId && duration > 0 && <DirectorRow title="Audio analyses">
-          <DirectorShort key={recordingId} contentId={contentId} recordingId={recordingId} duration={duration} position={position}
+          <DirectorShort key={recordingId} registry={registry} contentId={contentId} recordingId={recordingId} duration={duration} position={position}
             range={shortRange} setRange={setShortRange} seek={seek} onSaved={onTracksSaved}
             analysisList={analysisList} harmonyList={harmonyList} runHost={analysisRunHost} controlsHost={shortHost} renderHost={renderHost}
             videoType={videoType} setVideoType={setVideoType} captionStyle={captionStyle} setCaptionStyle={setCaptionStyle}

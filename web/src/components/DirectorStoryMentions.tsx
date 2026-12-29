@@ -3,8 +3,8 @@ import { storyCaptionPresentation } from "../../../video/src/session-remotion/st
 import { mentionCaption, mentionOverlaps, suggestStoryMentions, validateStoryMentions,
   type StoryMention } from "../../../video/src/session-remotion/story-mentions.mjs";
 import { formatDirectorTime } from "../director-time";
+import { matchesCharacter, type Character } from "./DirectorCast";
 
-type Character = { id: string; name: string; aliases: string[]; archived: boolean; system: boolean };
 type Scene = { timestamp: number; M: string; mentions?: StoryMention[] };
 type Phrase = Pick<StoryMention, "start" | "end" | "text">;
 
@@ -24,13 +24,16 @@ export function DirectorStoryMentions({ id, scenes, characters, disabled, onChan
         </option>)}
       </select>
     </label>}
-    <SceneMentions key={scene.timestamp} scene={scene} characters={characters}
+    <CharacterMentionEditor key={scene.timestamp} message={storyCaptionPresentation(scene, mentionCaption).message}
+      mentions={scene.mentions} characters={characters}
       onChange={(mentions) => onChange(scene.timestamp, mentions)} />
   </fieldset>;
 }
 
-function SceneMentions({ scene, characters, onChange }: {
-  scene: Scene; characters: Character[]; onChange: (mentions: StoryMention[]) => void;
+const noMentions: StoryMention[] = [];
+
+export function CharacterMentionEditor({ message, mentions, characters, onChange }: {
+  message: string; mentions?: StoryMention[]; characters: Character[]; onChange: (mentions: StoryMention[]) => void;
 }) {
   const [phrase, setPhrase] = useState<Phrase>();
   const [query, setQuery] = useState("");
@@ -38,14 +41,11 @@ function SceneMentions({ scene, characters, onChange }: {
   const [error, setError] = useState("");
   const captionText = useRef<HTMLTextAreaElement>(null);
   const characterSearch = useRef<HTMLInputElement>(null);
-  const message = storyCaptionPresentation(scene, mentionCaption).message;
-  const confirmed = useMemo(() => scene.mentions ?? [], [scene.mentions]);
+  const confirmed = mentions ?? noMentions;
   const active = useMemo(() => characters.filter(({ archived }) => !archived), [characters]);
   const byId = useMemo(() => new Map(characters.map((character) => [character.id, character])), [characters]);
   const suggestions = useMemo(() => suggestStoryMentions(message, active.filter(({ system }) => !system), confirmed), [message, active, confirmed]);
-  const filter = query.trim().toLowerCase();
-  const matches = phrase ? active.filter(({ id, name, aliases }) =>
-    [name, id, ...aliases].some((value) => value.toLowerCase().includes(filter))) : [];
+  const matches = phrase ? active.filter((character) => matchesCharacter(character, query)) : [];
 
   useEffect(() => {
     if (phrase) characterSearch.current?.focus();
@@ -99,7 +99,7 @@ function SceneMentions({ scene, characters, onChange }: {
           <button type="button" className="button button--quiet" onClick={() => choose(suggestion)}>Choose character</button>
         </div>
       </li>)}
-    </ul> : <p className="director-status-note">No unlinked character matches in this scene.</p>}
+    </ul> : <p className="director-status-note">No unlinked character matches.</p>}
     {confirmed.length > 0 && <ul className="director-analysis-options director-mention-list" aria-label="Confirmed character links">
       {confirmed.map((mention) => <li key={mention.start}>
         <span><mark>{mention.text}</mark> → {byId.get(mention.characterId)?.name ?? mention.characterId}</span>

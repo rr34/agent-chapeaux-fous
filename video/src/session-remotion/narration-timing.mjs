@@ -1,3 +1,5 @@
+import { clipMentionWords } from "./story-mentions.mjs";
+
 const pauseMs = 650;
 
 export function narrationPhrases(pieces, timings) {
@@ -40,6 +42,6 @@ export function narrationPhrases(pieces, timings) {
 }
 
 export function recordedNarrationPhrases(captions) {
-  return narrationPhrases(captions.flatMap(({ text }, index) => index ? [" ", text] : [text]),
-    captions.map(({ startMs, endMs }, index) => ({ piece: index * 2, startMs, endMs })));
+  const { pieces, timings } = clipMentionWords(captions);
+  return narrationPhrases(pieces, timings);
 }

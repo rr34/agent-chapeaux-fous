@@ -9,3 +9,5 @@ export function validateStoryMentions(message: string, mentions: unknown): Story
 export function suggestStoryMentions(message: string, characters: { id: string; name: string; aliases: string[] }[], confirmed: StoryMention[]):
   { start: number; end: number; text: string; characterIds: string[] }[];
 export function timeStoryMentions(words: NarrationWords, mentions: StoryMention[]): TimedStoryMention[];
+export function clipMentionWords(captions: { text: string; startMs: number; endMs: number }[]): NarrationWords;
+export function autoClipMentions(message: string, characters: { id: string; name: string; aliases: string[] }[]): StoryMention[];

@@ -7,17 +7,13 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "re
 import { api } from "../api";
 import { copyText } from "../clipboard";
 import { useApi } from "../hooks";
-import { uploadDirectorSource } from "../r2-multipart";
 import { formatDirectorTime } from "../director-time";
+import { DirectorCastDialog, DirectorCharacterEditor, matchesCharacter, mergeCastCharacter, type Character, type useDirectorCast } from "./DirectorCast";
 import { DirectorColorInput } from "./DirectorColorInput";
 import { DirectorStoryMentions } from "./DirectorStoryMentions";
 import { DirectorTimeInput } from "./DirectorTimeInput";
 import type { TimelineFile } from "./DirectorCleanup";
 
-type Character = {
-  id: string; name: string; description: string | null; aliases: string[];
-  iconFileId: number | null; revision: number; archived: boolean; system: boolean;
-};
 type Line = { timestamp: number; X: string; M: string; Y: string; L: string; C: string; senderLabel?: string;
   caption?: string; textPace?: "slow"; highlight?: boolean; highlights?: StoryHighlight[]; audioRanges?: StoryAudioRange[]; mentions?: StoryMention[] };
 type MusicRange = { startMs: number; endMs: number };
@@ -29,7 +25,7 @@ type StoryEvidence = { timestamp: number; source: { fileId: number; ms: number |
 type Script = Settings & { lines: Line[]; revision: number; evidence?: StoryEvidence[] };
 type ScriptContent = { lines: Line[]; evidence: StoryEvidence[] };
 type RegistryOption = { id: string; name: string; archived: boolean };
-type StoryDetails = { script: Script | null; characters: Character[]; channels?: RegistryOption[];
+type StoryDetails = { script: Script | null; channels?: RegistryOption[];
   languages?: RegistryOption[]; editingPrompt: string };
 type Scene = {
   cardMs?: number; startMs: number; endMs: number; caption: string; line: Line;
@@ -92,11 +88,9 @@ function CastPicker({ cast, selected, disabled, onAdd, onRemove }: {
   const search = useRef<HTMLInputElement>(null);
   const results = useRef<HTMLDivElement>(null);
   const resultsId = useId();
-  const filter = query.trim().toLowerCase();
   const selectedIds = new Set(selected.map(({ id }) => id));
   const available = cast.filter(({ id }) => !selectedIds.has(id));
-  const matches = open ? available.filter(({ id, name, aliases }) =>
-    [name, id, ...aliases].some((value) => value.toLowerCase().includes(filter))) : [];
+  const matches = open ? available.filter((character) => matchesCharacter(character, query)) : [];
 
   function add(id: string) {
     onAdd(id);
@@ -167,7 +161,9 @@ function CastPicker({ cast, selected, disabled, onAdd, onRemove }: {
   </div>;
 }
 
-export function DirectorStory({ contentId, files, recordingId }: { contentId: number; files: TimelineFile[]; recordingId: number | null }) {
+export function DirectorStory({ contentId, files, recordingId, registry }: {
+  contentId: number; files: TimelineFile[]; recordingId: number | null; registry: ReturnType<typeof useDirectorCast>;
+}) {
   const path = `/api/content-items/${contentId}/story`;
   const jobsPath = "/api/director/stories";
   const data = useApi<StoryDetails>(path);
@@ -179,6 +175,7 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
   const [draft, setDraft] = useState<ScriptContent>({ lines: [], evidence: [] });
   const { lines, evidence } = draft;
   const [revision, setRevision] = useState<number | null>(null);
+  const [castOpen, setCastOpen] = useState(false);
   const [castIds, setCastIds] = useState<string[]>([]);
   const [dirty, setDirty] = useState(false);
   const [linesEdited, setLinesEdited] = useState(false);
@@ -216,7 +213,7 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
     const file = audio.find(({ fileId }) => fileId === id);
     return file?.title || file?.filename || `File #${id}`;
   };
-  const cast = data.data?.characters.filter(({ archived, system }) => !archived && !system) ?? [];
+  const cast = registry.data?.characters.filter(({ archived, system }) => !archived && !system) ?? [];
   const castById = new Map(cast.map((character) => [character.id, character]));
   const selectedCast = castIds.map((id) => castById.get(id)).filter((character) => character !== undefined);
   const pending = (range: StoryRange | null) => jobs.data?.jobs.some((job) =>
@@ -275,7 +272,7 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
       window.removeEventListener("director-marks-saved", marksSaved);
       window.removeEventListener("director-marks-deleted", marksSaved);
     };
-  }, [path, reviewing, revision, musicId, data.data?.characters]);
+  }, [path, reviewing, revision, musicId, registry.data?.characters]);
 
   function change<K extends keyof Settings>(key: K, value: Settings[K]) {
     setSettings((current) => ({ ...current, [key]: value }));
@@ -546,9 +543,10 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
       onChange={(event) => change("alternating", event.target.checked)} /> Show an interaction card before each message</label>
     <fieldset>
       <legend>Cast draft · {selectedCast.length} selected</legend>
-      <p>Paste a cast list into the Agent and ask it to save the characters to the storytelling registry. Then refresh the cast here.</p>
       <div className="director-actions">
-        <button type="button" className="button button--quiet" disabled={busy} onClick={() => void data.reload()}>Refresh cast</button>
+        <button type="button" className="button button--quiet" disabled={busy || !registry.data}
+          onClick={() => setCastOpen(true)}>Manage cast</button>
+        <button type="button" className="button button--quiet" disabled={busy} onClick={() => void registry.reload()}>Refresh cast</button>
         <button type="button" className="button button--quiet"
           disabled={busy || linesEdited || !selectedCast.length} onClick={() => void draftCast()}>
           Generate cast draft
@@ -557,7 +555,11 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
       <CastPicker cast={cast} selected={selectedCast} disabled={busy}
         onAdd={(id) => setCastIds((current) => current.includes(id) ? current : [...current, id])}
         onRemove={(id) => setCastIds((current) => current.filter((entry) => entry !== id))} />
+      {registry.error != null && <p className="inline-error" role="alert">{String(registry.error)}</p>}
     </fieldset>
+    {castOpen && <DirectorCastDialog path={path} characters={registry.data?.characters ?? []}
+      onClose={() => setCastOpen(false)} onSaved={(character) => registry.setData((current) =>
+        current && { characters: mergeCastCharacter(current.characters, character) })} />}
     {selection && <fieldset disabled={busy || revision == null}>
       <legend>Scene editor</legend>
       <label>Scene <select value={Math.min(captionLine, lines.length - 1)}
@@ -586,10 +588,10 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
       {highlightError && <p role="alert" className="inline-error">{highlightError}</p>}
       <div className="director-actions">
         <label>Sender <select value={selection.X} onChange={(event) => changeScene({ ...selection, X: event.target.value })}>
-          {registryOptions(data.data?.characters, selection.X)}
+          {registryOptions(registry.data?.characters, selection.X)}
         </select></label>
         <label>Receiver <select value={selection.Y} onChange={(event) => changeScene({ ...selection, Y: event.target.value })}>
-          {registryOptions(data.data?.characters, selection.Y)}
+          {registryOptions(registry.data?.characters, selection.Y)}
         </select></label>
         <label>Language <select value={selection.L} onChange={(event) => changeScene({ ...selection, L: event.target.value })}>
           {registryOptions(data.data?.languages, selection.L)}
@@ -618,7 +620,7 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
       {selection.caption === mentionCaption && <p className="director-status-note">Narration 3 plays the original audio for this scene. Confirm character links in the review below.</p>}
       {selection.audioRanges !== undefined && <p className="director-status-note">This scene uses explicit audio excerpts from the source recording.</p>}
     </fieldset>}
-    <DirectorStoryMentions id={mentionReviewId} scenes={mentionScenes} characters={data.data?.characters ?? []} disabled={busy}
+    <DirectorStoryMentions id={mentionReviewId} scenes={mentionScenes} characters={registry.data?.characters ?? []} disabled={busy}
       onChange={(timestamp, mentions) => changeScenes((line) => line.timestamp === timestamp ? { ...line, mentions } : line)} />
     <div className="director-actions">
       <button type="button" className="button button--quiet" disabled={busy || !dirty || !lines.length || revision == null} onClick={() => void save()}>
@@ -653,11 +655,11 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
       highlightColor={settings.narrationHighlightColor} />}
     {preview && preview.missing.length > 0 && <fieldset>
         <legend>Cast details needed</legend>
-        {preview.missing.map((character) => <CharacterDetails key={`${character.id}:${character.revision}`} path={path}
-          character={character} onSaved={(description) => {
+        {preview.missing.map((character) => <DirectorCharacterEditor key={`${character.id}:${character.revision}`} path={path}
+          character={character} onSaved={(saved) => {
             const previousIntro = character.name + (character.description ? `. ${character.description.slice(0, 1800)}` : "");
             const oldIntro = escapeStoryMarkup(previousIntro);
-            const newIntro = escapeStoryMarkup(character.name + (description ? `. ${description.slice(0, 1800)}` : ""));
+            const newIntro = escapeStoryMarkup(saved.name + (saved.description ? `. ${saved.description.slice(0, 1800)}` : ""));
             setNotice("Character saved to the registry.");
             const matchesIntro = (line: Line) => line.C === "introduction" && line.X === character.id && (line.M === oldIntro || line.M === previousIntro);
             if (newIntro !== oldIntro && lines.some(matchesIntro)) {
@@ -665,7 +667,7 @@ export function DirectorStory({ contentId, files, recordingId }: { contentId: nu
               setNotice("Character saved. Save the updated script to include this description in the narration.");
             }
             setAllowPlaceholders(false);
-            void data.reload();
+            registry.setData((current) => current && { characters: mergeCastCharacter(current.characters, saved) });
           }} />)}
     </fieldset>}
     {preview && !dirty && <>
@@ -928,50 +930,4 @@ function StoryPreview({ preview, musicId, orientation, highlightColor }: {
       </li>)}</ol>
     </div>}
   </section>;
-}
-
-function CharacterDetails({ path, character, onSaved }: { path: string; character: Character; onSaved: (description: string) => void }) {
-  const [description, setDescription] = useState(character.description ?? "");
-  const [file, setFile] = useState<File | null>(null);
-  const [iconFileId, setIconFileId] = useState(character.iconFileId);
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState("");
-
-  return <form className="director-story-character-editor" onSubmit={(event) => {
-    event.preventDefault();
-    setBusy(true);
-    setFailure("");
-    void (async () => {
-      try {
-        let icon = iconFileId;
-        if (file) {
-          const upload = await uploadDirectorSource(file, "icon", {
-            onProgress: () => {}, signal: new AbortController().signal,
-          });
-          icon = upload.fileId;
-          setIconFileId(icon);
-        }
-        await api(`${path}/registry`, {
-          method: "PUT", body: JSON.stringify({
-            kind: "characters", entries: [{ id: character.id, revision: character.revision, description, iconFileId: icon }],
-          }),
-        });
-        onSaved(description.trim());
-      } catch (caught) { setFailure(String(caught)); }
-      finally { setBusy(false); }
-    })();
-  }}>
-    <strong>{character.name}</strong>
-    <label>Description <textarea rows={2} maxLength={2000} value={description} disabled={busy}
-      onChange={(event) => setDescription(event.target.value)} /></label>
-    <div className="director-actions">
-      <label>Icon <input type="file" accept=".svg,.png,.jpg,.jpeg,.webp" disabled={busy}
-        onChange={(event) => setFile(event.target.files?.[0] ?? null)} /></label>
-      <label>Existing icon file ID <input type="number" min={1} value={iconFileId ?? ""} disabled={busy} onChange={(event) => {
-        setIconFileId(event.target.value ? Number(event.target.value) : null);
-      }} /></label>
-      <button type="submit" className="button button--quiet" disabled={busy}>{busy ? "Saving…" : "Save character"}</button>
-    </div>
-    {failure && <p className="inline-error" role="alert">{failure}</p>}
-  </form>;
 }

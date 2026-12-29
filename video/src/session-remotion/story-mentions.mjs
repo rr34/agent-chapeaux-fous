@@ -75,3 +75,21 @@ export function timeStoryMentions(words, mentions) {
     return { ...mention, atMs: cue.startMs };
   });
 }
+
+export function clipMentionWords(captions) {
+  return {
+    pieces: captions.flatMap(({ text }, index) => index ? [" ", text] : [text]),
+    timings: captions.map(({ startMs, endMs }, index) => ({ piece: index * 2, startMs, endMs })),
+  };
+}
+
+export function autoClipMentions(message, characters) {
+  const linked = [];
+  for (const { characterIds, ...phrase } of suggestStoryMentions(message, characters, [])) {
+    if (linked.length === 100) break;
+    if (characterIds.length === 1 && (!linked.length || !mentionOverlaps(linked.at(-1), phrase))) {
+      linked.push({ ...phrase, characterId: characterIds[0] });
+    }
+  }
+  return linked;
+}

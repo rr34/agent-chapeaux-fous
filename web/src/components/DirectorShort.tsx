@@ -1,12 +1,16 @@
 import { creditsDurationMs, creditsRows, isScrollingCreditsCaption } from "../../../video/src/session-remotion/credits-scroll.mjs";
 import { exportCaptionStyles, storyCaptionStyles } from "../../../video/src/session-remotion/story-caption-spec.mjs";
 import { defaultNarrationHighlight } from "../../../video/src/session-remotion/narration-settings.mjs";
+import { autoClipMentions, clipMentionWords, mentionCaption, timeStoryMentions,
+  type StoryMention } from "../../../video/src/session-remotion/story-mentions.mjs";
 import { formatDirectorTime } from "../director-time";
 import { createPortal } from "react-dom";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { useApi } from "../hooks";
 import { DirectorColorInput } from "./DirectorColorInput";
+import { CharacterIcon, DirectorCastDialog, mergeCastCharacter, type Character, type useDirectorCast } from "./DirectorCast";
+import { CharacterMentionEditor } from "./DirectorStoryMentions";
 import { DirectorHarmony, harmonyEndpoint, type Harmony, type useDirectorHarmonyJobs } from "./DirectorHarmony";
 import type { DirectorTrack } from "./DirectorMetadata";
 
@@ -26,7 +30,14 @@ type ShortJob = {
   creditsText?: string;
   guitarString?: GuitarStringSettings;
   highlightColor?: string;
+  cast?: ClipCharacter[];
+  mentions?: StoryMention[];
   clipOutputs?: { fileId: number; sourceFileId: number; kind: "audio" | "video"; filename: string }[];
+};
+type ClipCharacter = Pick<Character, "id" | "name" | "iconFileId" | "revision">;
+type ClipTranscript = {
+  sourceFileId: number; trackId: number; trackRevision: number; startMs: number; endMs: number;
+  captions: { text: string; startMs: number; endMs: number }[];
 };
 export const analyzers = { ffmpeg: "FFmpeg", scipy: "SciPy", librosa: "librosa", analyserNode: "AnalyserNode" };
 type AnalysisTool = keyof typeof analyzers;
@@ -47,7 +58,8 @@ export function useDirectorAudioAnalysisJobs(contentId: number, enabled: boolean
   return useApi<{ configured: boolean; jobs: AnalysisJob[] }>(enabled ? `${analysisEndpoint}?contentId=${contentId}` : null);
 }
 
-export function DirectorShort({ contentId, recordingId, duration, position, range, setRange, tracks, keyboardTrack, seek, onSaved, analysisList, harmonyList, runHost, controlsHost, renderHost, videoType, setVideoType, captionStyle, setCaptionStyle, creditsText, orientation, outputFileIds, settingsBusy, gpuRunning }: {
+export function DirectorShort({ registry, contentId, recordingId, duration, position, range, setRange, tracks, keyboardTrack, seek, onSaved, analysisList, harmonyList, runHost, controlsHost, renderHost, videoType, setVideoType, captionStyle, setCaptionStyle, creditsText, orientation, outputFileIds, settingsBusy, gpuRunning }: {
+  registry: ReturnType<typeof useDirectorCast>;
   contentId: number; recordingId: number; duration: number; position: number; range: ShortRange;
   setRange: (range: ShortRange) => void;
   tracks: DirectorTrack[];
@@ -78,6 +90,8 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
   const update = useApi<{ job: ShortJob }>(active ? `${endpoint}/${active.id}` : null, 5000);
   const [selectedCreditsStyle, setSelectedCreditsStyle] = useState<string | null>(null);
   const [highlightColor, setHighlightColor] = useState(defaultNarrationHighlight);
+  const [castOpen, setCastOpen] = useState(false);
+  const [mentionEdits, setMentionEdits] = useState<{ key: string; mentions: StoryMention[] }>();
   const [guitarString, setGuitarString] = useState<GuitarStringSettings>({ fontSizePercent: 100, spacing: "fixed" });
   const [trackId, setTrackId] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -95,6 +109,9 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
   const track = tracks.find(({ id }) => id === trackId) ?? tracks[0];
   const creditsSelected = isScrollingCreditsCaption(captionStyle);
   const typingSelected = captionStyle === "rgb-typing";
+  const mentionsSelected = videoType === "captions" && captionStyle === mentionCaption;
+  const colorSelected = captionStyle === "narration-2" || mentionsSelected;
+  const storyPath = `/api/content-items/${contentId}/story`;
   const captionTrack = typingSelected ? keyboardTrack : track;
   const credits = creditsText.trim();
   const validCredits = creditsRows(credits).length > 0;
@@ -113,18 +130,39 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
   const validRange = start != null && end != null && start >= 0 && end > start
     && (end <= duration || (automaticCredits && !outputFileIds.length));
   const renderable = validRange && end - start >= second && end - start <= 480 * second;
+  const startMs = Math.round((start ?? 0) / 1000);
+  const endMs = Math.round((end ?? 0) / 1000);
+  const clipKey = mentionsSelected && renderable && track
+    ? `sourceFileId=${recordingId}&trackId=${track.id}&trackRevision=${track.revision}&startMs=${startMs}&endMs=${endMs}` : "";
+  const clip = useApi<ClipTranscript>(clipKey ? `${storyPath}/clip-mentions?${clipKey}` : null);
+  const transcript = clipKey && clip.data?.sourceFileId === recordingId && clip.data?.trackId === track?.id
+    && clip.data?.trackRevision === track?.revision && clip.data?.startMs === startMs && clip.data?.endMs === endMs ? clip.data : null;
+  const characters = registry.data?.characters;
+  const words = useMemo(() => transcript ? clipMentionWords(transcript.captions) : null, [transcript]);
+  const message = useMemo(() => words?.pieces.join("") ?? "", [words]);
+  const automaticMentions = useMemo(() => message && characters
+    ? autoClipMentions(message, characters.filter(({ archived, system }) => !archived && !system)) : [], [message, characters]);
+  const editedMentions = mentionEdits?.key === clipKey ? mentionEdits.mentions : undefined;
+  const mentions = editedMentions ?? automaticMentions;
+  const timedMentions = useMemo(() => words ? timeStoryMentions(words, mentions) : [], [words, mentions]);
+  const byId = new Map(characters?.map((character) => [character.id, character]));
+  const clipCast = [...new Set(timedMentions.map(({ characterId }) => characterId))];
+  const unresolvedCast = clipCast.some((id) => !byId.has(id) || byId.get(id)?.archived);
+  const mentionsReady = !!(transcript && characters && !unresolvedCast && !clip.error && !registry.error);
   const storyCaptionSelected = !Object.hasOwn(exportCaptionStyles, captionStyle);
   const canRender = canSubmit && !storyCaptionSelected && renderable
-    && (creditsSelected ? validCredits : captionTrack && (typingSelected || renderAnalysis));
+    && (creditsSelected ? validCredits : captionTrack && (mentionsSelected ? mentionsReady : typingSelected || renderAnalysis));
   const previousRender = renderable && jobs.find((job) => job.status === "complete" && job.outputFileId != null
     && job.sourceFileId === recordingId && job.startMs === Math.round(start / 1000) && job.endMs === Math.round(end / 1000)
     && job.orientation === orientation && job.captionStyle === captionStyle
     && (creditsSelected ? job.creditsText === credits
       : captionTrack && job.trackId === captionTrack.id && job.trackRevision === captionTrack.revision
-        && (typingSelected || job.analysisJobId === renderAnalysis?.id))
+        && (typingSelected || mentionsSelected || job.analysisJobId === renderAnalysis?.id))
     && (captionStyle !== "guitar-string-v2" || (job.guitarString?.fontSizePercent === guitarString.fontSizePercent
       && job.guitarString?.spacing === guitarString.spacing))
-    && (captionStyle !== "narration-2" || job.highlightColor === highlightColor)
+    && (!colorSelected || job.highlightColor === highlightColor)
+    && (!mentionsSelected || (JSON.stringify(job.mentions) === JSON.stringify(mentions)
+      && job.cast?.every(({ id, revision }) => byId.get(id)?.revision === revision)))
     && outputFileIds.length === (job.clipOutputs?.length ?? 0)
     && outputFileIds.every((id) => job.clipOutputs?.some(({ sourceFileId }) => sourceFileId === id)));
   const musicEnd = Math.round(duration / 1000);
@@ -222,11 +260,12 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
     const output = creditsOnly ? {
       startMs: 0, endMs: creditsEndMs, captionStyle: creditsStyle, creditsText: credits, outputFileIds: [],
     } : {
-      startMs: Math.round((start ?? 0) / 1000), endMs: Math.round((end ?? 0) / 1000), captionStyle, outputFileIds,
+      startMs, endMs, captionStyle, outputFileIds,
       ...(creditsSelected ? { creditsText: credits }
-        : { trackId: captionTrack?.id, trackRevision: captionTrack?.revision, ...(!typingSelected && { analysisJobId: renderAnalysis?.id }) }),
+        : { trackId: captionTrack?.id, trackRevision: captionTrack?.revision, ...(!typingSelected && !mentionsSelected && { analysisJobId: renderAnalysis?.id }) }),
+      ...(mentionsSelected && { mentions }),
       ...(captionStyle === "guitar-string-v2" && { guitarString }),
-      ...(captionStyle === "narration-2" && { highlightColor }) };
+      ...(colorSelected && { highlightColor }) };
     const input = { ...output, contentId, sourceFileId: recordingId, orientation };
     const key = JSON.stringify(input);
     if (request.current?.key !== key) request.current = { key, requestId: crypto.randomUUID() };
@@ -334,7 +373,7 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
               heading?.scrollIntoView({ block: "start" });
             }}>Go to Storytelling</button>
           </div>}
-          {captionStyle === "narration-2" && <DirectorColorInput label="Word highlight color"
+          {colorSelected && <DirectorColorInput label="Word highlight color"
             value={highlightColor} onChange={setHighlightColor} />}
           {captionStyle === "guitar-string-v2" && <div className="director-actions">
             <label>Guitar string font size · {guitarString.fontSizePercent}%
@@ -362,7 +401,44 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
               : `${fullRecording ? "Full recording" : "Timeline selection"} · ${formatDirectorTime(start / 1000)}–${formatDirectorTime(end / 1000)}`
             : "Set In and Out on the timeline to select a segment from 1 second to 8 minutes."}</p>}
           {!creditsSelected && !typingSelected && !storyCaptionSelected && tracks.length === 0 && <p className="object-editor-note">Transcribe this recording’s extracted audio to render timed speech.</p>}
-          {!creditsSelected && !typingSelected && !storyCaptionSelected && !renderAnalysis && <p className="object-editor-note">Save all four audio measurements to render captions.</p>}
+          {!creditsSelected && !typingSelected && !mentionsSelected && !storyCaptionSelected && !renderAnalysis && <p className="object-editor-note">Save all four audio measurements to render captions.</p>}
+          {mentionsSelected && <fieldset className="director-clip-cast" disabled={busy}>
+            <legend>Clip cast</legend>
+            <div className="director-actions">
+              <button type="button" className="button button--quiet" disabled={!characters}
+                onClick={() => setCastOpen(true)}>Manage cast</button>
+              {editedMentions && <button type="button" className="button button--quiet"
+                onClick={() => setMentionEdits(undefined)}>Restore automatic matches</button>}
+            </div>
+            {registry.error != null && <p className="inline-error" role="alert">{String(registry.error)}
+              {" "}<button type="button" className="button button--quiet" onClick={() => void registry.reload()}>Reload cast</button></p>}
+            {clipKey && clip.error != null && <p className="inline-error" role="alert">{String(clip.error)}
+              {" "}<button type="button" className="button button--quiet" onClick={() => void clip.reload()}>Retry matching</button></p>}
+            {clipKey && !clip.error && (!transcript || registry.loading) && <p role="status">Matching cast to the selected transcript…</p>}
+            {transcript && characters && <>
+              {unresolvedCast && <p className="inline-error">Review links to archived or missing characters before rendering.</p>}
+              {clipCast.length ? <ul className="director-clip-cast-list" aria-label="Characters used in the clip">
+                {clipCast.map((id) => {
+                  const character = byId.get(id);
+                  const links = timedMentions.filter(({ characterId }) => characterId === id);
+                  return <li key={id}><button type="button" className="director-cast-card"
+                    onClick={() => seek((startMs + links[0].atMs) * 1000)}>
+                    <CharacterIcon character={character ?? { name: id, iconFileId: null }} />
+                    <strong>{character?.name ?? id}</strong>
+                    <span>{links.length} {links.length === 1 ? "mention" : "mentions"} · {formatDirectorTime(startMs + links[0].atMs)}</span>
+                  </button></li>;
+                })}
+              </ul> : <p>No characters linked in this clip.</p>}
+              <details key={clipKey}>
+                <summary>Review character links</summary>
+                <CharacterMentionEditor message={message} mentions={mentions} characters={characters}
+                  onChange={(links) => setMentionEdits({ key: clipKey, mentions: links })} />
+              </details>
+            </>}
+            {castOpen && characters && <DirectorCastDialog path={storyPath} characters={characters}
+              onClose={() => setCastOpen(false)} onSaved={(character) => registry.setData((current) =>
+                current && { characters: mergeCastCharacter(current.characters, character) })} />}
+          </fieldset>}
           {data?.configured === false && <p className="object-editor-note">Configure the RunPod CPU endpoint to render captions.</p>}
         </>}
     </>, controlsHost)}
@@ -412,6 +488,9 @@ export function DirectorShort({ contentId, recordingId, duration, position, rang
                   Download {kind === "audio" ? "WAV" : "MP4"} · {filename}
                 </a>)}
             </div>
+            {job.cast && <p className="object-editor-note">{job.cast.length
+              ? `Clip cast · ${job.cast.map(({ name }) => name).join(", ")}`
+              : "No linked characters in this render."}</p>}
             {preview === job.id && job.outputFileId != null && <video controls playsInline preload="metadata" aria-label="Rendered short"
               src={`/api/files/${job.outputFileId}/preview`} />}
           </li>)}</ul>}

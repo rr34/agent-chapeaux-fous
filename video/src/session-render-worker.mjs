@@ -2,7 +2,7 @@ import { captionCueText, captionMarkdown, captionSpans } from "./session-remotio
 import { isScrollingCreditsCaption, normalizeCreditsText } from "./session-remotion/credits-scroll.mjs";
 import { exportCaptionStyles, isScrollingStoryCaption, isTimedGuitarCaption, storyCaptionStyles } from "./session-remotion/story-caption-spec.mjs";
 import { normalizeNarrationHighlight } from "./session-remotion/narration-settings.mjs";
-import { mentionCaption, mentionPopupDurationMs } from "./session-remotion/story-mentions.mjs";
+import { clipMentionWords, mentionCaption, mentionPopupDurationMs, timeStoryMentions, validateStoryMentions } from "./session-remotion/story-mentions.mjs";
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -78,7 +78,7 @@ export async function inspectSessionMedia(filename, ffprobe = "ffprobe") {
   return { durationMs, width: video.width, height: video.height, videoStartMs: offset(video), audioStartMs: offset(audio) };
 }
 
-export function normalizeSessionRender(manifest, durationMs) {
+export function normalizeSessionRender(manifest, durationMs, { literalCaptions = false } = {}) {
   const title = captionMarkdown(label(manifest.title, "title", 200)).message;
   if (!title) throw new Error("A title is required.");
   const startMs = millisecond(manifest.startMs ?? 0, "Range start", 0, durationMs - 1);
@@ -120,6 +120,7 @@ export function normalizeSessionRender(manifest, durationMs) {
         Number.isFinite(value) && value >= (index === 2 ? -1 : 0) && value <= 1)))) {
     throw new Error("Saved audio measurements do not match the clip frames.");
   }
+  const captions = timed(manifest.captions, "captions", 30_000, captionFields);
   return {
     source: manifest.source, coverImage: manifest.coverImage ?? null, title, startMs, endMs, orientation, style: manifest.style, audioFeatures,
     hook: captionMarkdown(label(manifest.hook, "thumbnail hook", 200)).message || title,
@@ -130,7 +131,7 @@ export function normalizeSessionRender(manifest, durationMs) {
     coverMs: millisecond(manifest.coverMs ?? startMs, "Cover time", startMs, endMs - 1),
     coverOnly: manifest.coverOnly === true,
     includeCoverFrame: manifest.includeCoverFrame === true,
-    captions: visibleCaptionCues(timed(manifest.captions, "captions", 30_000, captionFields)),
+    captions: literalCaptions ? captions.filter(({ text }) => text) : visibleCaptionCues(captions),
     replies: timed(manifest.replies, "replies", 2000, captionFields).flatMap((cue) => {
       const { message } = captionMarkdown(cue.text);
       return message.trim() ? [{ ...cue, text: message }] : [];
@@ -167,6 +168,7 @@ export function normalizeCaptionRender(manifest) {
   const durationMs = millisecond(manifest.durationMs, "Caption duration", 1000, 480_000);
   const untimed = isScrollingCreditsCaption(manifest.captionStyle);
   const typing = manifest.captionStyle === "rgb-typing";
+  const characterMentions = manifest.captionStyle === mentionCaption;
   const typingCues = typing && cues(manifest.typingCues, "typing cues", 8000);
   if (typing && (!typingCues.every((cue, index) => Number.isFinite(cue?.startMs)
       && cue.startMs >= (typingCues[index - 1]?.startMs ?? 0) && cue.startMs < durationMs
@@ -178,12 +180,28 @@ export function normalizeCaptionRender(manifest) {
   const input = normalizeSessionRender({
     title: "Captions", style: "speech-3d", orientation: manifest.orientation,
     openingMs: 0, creditsMs: 0, captions: manifest.captions, audioFeatures: manifest.audioFeatures,
-  }, durationMs);
+  }, durationMs, { literalCaptions: characterMentions });
   if (!untimed && !typing && !input.captions.length) throw new Error("The selected range has no timed words.");
+  let mentions;
+  if (characterMentions) {
+    const cast = new Map(cues(manifest.cast, "clip cast", 100).map((entry) => {
+      if (typeof entry?.id !== "string" || !/^[a-z0-9][a-z0-9_-]{0,99}$/u.test(entry.id)) throw new Error("Invalid clip character key.");
+      const name = label(entry.name, "character name", 150);
+      if (!name) throw new Error("A clip character needs a name.");
+      return [entry.id, { name, icon: entry.icon }];
+    }));
+    const words = clipMentionWords(input.captions);
+    mentions = timeStoryMentions(words, validateStoryMentions(words.pieces.join(""), manifest.mentions)).map((mention) => {
+      const entry = cast.get(mention.characterId);
+      if (!entry) throw new Error("A character mention is missing from the clip cast.");
+      return { ...mention, ...entry };
+    });
+  }
   return { ...input, captionStyle: manifest.captionStyle,
     ...(typing && { typingCues }),
     ...(untimed && { creditsText: normalizeCreditsText(manifest.creditsText) }),
-    ...(manifest.captionStyle === "narration-2" && { highlightColor: normalizeNarrationHighlight(manifest.highlightColor) }),
+    ...(characterMentions && { mentions }),
+    ...((manifest.captionStyle === "narration-2" || characterMentions) && { highlightColor: normalizeNarrationHighlight(manifest.highlightColor) }),
     ...(manifest.captionStyle === "guitar-string-v2" && { guitarString: normalizeGuitarStringSettings(manifest.guitarString) }) };
 }
 
@@ -344,6 +362,9 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
     const assets = path.join(working, "assets");
     await fs.mkdir(assets);
     const filenames = new Set(story?.assets ?? (source ? [source] : []));
+    for (const { icon } of captionsOnly ? input.mentions ?? [] : []) {
+      if (icon != null) filenames.add(await inputFile(root, icon, /^icon-[0-9]+\.(?:svg|png|jpg|webp)$/u));
+    }
     if (input.coverImage != null) {
       filenames.add(await inputFile(root, input.coverImage, /\.(png|jpe?g|webp)$/iu));
     }
@@ -387,7 +408,7 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
       if (input.coverOnly) return { ...media, cover: "cover.png" };
     }
 
-    const usesWebGl = input.style === "speech-3d" && !["narration-1", "narration-2", "rgb-typing"].includes(input.captionStyle)
+    const usesWebGl = input.style === "speech-3d" && !["narration-1", "narration-2", mentionCaption, "rgb-typing"].includes(input.captionStyle)
       && !isScrollingCreditsCaption(input.captionStyle)
       || story && input.scenes.some(({ caption }) => isTimedGuitarCaption(caption));
     const renderOptions = usesWebGl
