@@ -71,13 +71,13 @@ test("harmony stages a short range, commits time-indexed metadata, and removes o
   const frameCount = Math.ceil(Math.round(4.5 * 22050) / 512);
   const header = { version: 1, sourceFileId: 42, startMs: 5000, endMs: 9500, peakFftSize: 4096,
     timebase: "recording_elapsed_ms", sampleRateHz: 22050, hopSamples: 512, frameCount,
-    cqt: { firstMidi: 24, firstHz: 440 * 2 ** ((24 - 69) / 12), binCount: 252, binsPerOctave: 36,
+    cqt: { firstMidi: 21, firstHz: 27.5, binCount: 88, binsPerOctave: 12,
       referenceHz: 440, tuningMethod: "estimated", tuningCents: 0, effectiveA4Hz: 440 },
     pitchClasses: ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"],
     chordMethod: currentChordMethod,
     chordSegments: [{ symbol: "C", startMs: 5000, endMs: 9500, score: 0.94, tentative: false }] };
   const frames = Array.from({ length: frameCount }, (_, i) => [5000 + Math.round(i * 512000 / 22050),
-    -22, Array.from({ length: 12 }, () => 0.2), Array.from({ length: 252 }, () => -3), [[440, -15]]]);
+    -22, Array.from({ length: 12 }, () => 0.2), Array.from({ length: 88 }, () => -3), [[440, -15]]]);
   resultBytes = Buffer.from(JSON.stringify(header).slice(0, -1) + ',"frames":[\n' + frames.map(JSON.stringify).join("\n,") + "\n]}\n");
   committed = false;
   const result = await director.finishHarmony(9, file, { ...input, version: 1,

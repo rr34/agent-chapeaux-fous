@@ -2180,16 +2180,21 @@ JSON before retiring those Files entries and removing the R2 copies.
 **Analyze short harmony** under **4. CPU analysis**
 is optional and starts unchecked. It analyzes the selected source when it
 is one second to eight minutes long. The worker reads its audio and measures
-the 12 pitch classes, 252 constant-Q bins from C1 through B7 at three bins
-per semitone, up to eight spectral peaks in Hz per frame, and RMS level.
+the 12 pitch classes, 88 constant-Q bands from A0 through C8, up to eight
+spectral peaks in Hz per frame, and RMS level.
 Frame timestamps use the recording clock. Director estimates a consistent
 tuning offset from spectral peaks and centers the note bins on that offset.
 The JSON preserves the effective
 A4 reference, and spectral peaks retain their measured frequencies. Director reduces
 the shared pitch-class floor in dense mixes and favors continuity where local
 chord matches are close. The chord spans include their template similarity
-scores and mark close or weak matches as tentative. After upgrading, use
-**Refresh chord estimates** in stage 4 to reanalyze a previously saved source.
+scores and mark close or weak matches as tentative. Use **Refresh harmony
+for 88 keys** in stage 4 to reanalyze an earlier 252-bin source.
+The keyboard waterfall shows the applied tuning or concert-pitch fallback
+below the keys. Its lowest, highest, and peak readouts mark their keys as
+playback advances. Set separate dB thresholds for the lowest and highest
+notes, and use trailing dB averages of up to one second for each readout and
+for the waterfall. Playback controls work directly on saved measurements.
 In Director, inspect a frame at the
 playhead or seek to an estimated chord. Download the original JSON for
 all time samples and the frequency grid. Director saves the results as

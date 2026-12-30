@@ -7,9 +7,9 @@ from collections import defaultdict
 SAMPLE_RATE = 22_050
 HOP = 512
 FFT = 4096
-FIRST_MIDI = 24
-BINS_PER_OCTAVE = 36
-BIN_COUNT = 252
+FIRST_MIDI = 21
+BINS_PER_OCTAVE = 12
+BIN_COUNT = 88
 CHORD_METHOD = "contrast_continuity_v2"
 PITCH_CLASSES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 CHORDS = {
@@ -127,10 +127,12 @@ def tuning_from_peaks(levels, peaks):
             real += energy * math.cos(phase)
             imag += energy * math.sin(phase)
             weight += energy
-    if weight < 3 or math.hypot(real, imag) / weight < .45:
-        return 0, "concert_pitch_fallback"
+    if weight < 3:
+        return 0, "concert_pitch_fallback", None
     cents = round(math.atan2(imag, real) * 100 / (2 * math.pi), 2)
-    return cents, "estimated"
+    if math.hypot(real, imag) / weight < .45:
+        return 0, "concert_pitch_fallback", cents
+    return cents, "estimated", None
 
 
 def write_harmony(wav, output, source_id, start_ms, end_ms, tuning_cents=None):
@@ -147,7 +149,7 @@ def write_harmony(wav, output, source_id, start_ms, end_ms, tuning_cents=None):
     samples = np.pad(samples[:expected_samples], (0, max(0, expected_samples - len(samples)))).astype(np.float32) / 32768
     count = math.ceil(len(samples) / HOP)
     levels, peaks = measure_spectrum(samples, count)
-    cents, tuning_method = tuning_from_peaks(levels, peaks) if tuning_cents is None else (tuning_cents, "manual")
+    cents, tuning_method, rejected_cents = tuning_from_peaks(levels, peaks) if tuning_cents is None else (tuning_cents, "manual", None)
     nominal_hz = float(librosa.midi_to_hz(FIRST_MIDI))
     correction = 2 ** (cents / 1200)
     first_hz = nominal_hz * correction
@@ -157,7 +159,7 @@ def write_harmony(wav, output, source_id, start_ms, end_ms, tuning_cents=None):
     magnitude = np.abs(librosa.cqt(cqt_input, sr=rate, hop_length=HOP, fmin=first_hz,
                                  n_bins=BIN_COUNT, bins_per_octave=BINS_PER_OCTAVE, tuning=0))[:, :count]
     chroma = librosa.feature.chroma_cqt(C=magnitude, sr=rate, hop_length=HOP, fmin=nominal_hz, tuning=0,
-                                        n_chroma=12, n_octaves=7, bins_per_octave=BINS_PER_OCTAVE)
+                                        n_chroma=12, bins_per_octave=BINS_PER_OCTAVE)
     relative_db = 20 * np.log10(np.maximum(1e-5, magnitude / max(float(magnitude.max()), 1e-8)))
     relative_db = np.clip(relative_db, -96, 0)
     chroma[:, levels <= -90] = 0
@@ -170,7 +172,8 @@ def write_harmony(wav, output, source_id, start_ms, end_ms, tuning_cents=None):
               "cqt": {"firstMidi": FIRST_MIDI, "firstHz": first_hz, "binsPerOctave": BINS_PER_OCTAVE,
                       "binCount": BIN_COUNT, "referenceHz": 440, "effectiveA4Hz": 440 * correction,
                       "tuningCents": cents, "tuningMethod": tuning_method,
-                      "floorDb": -96, "levelReference": "clip_cqt_max"},
+                      "floorDb": -96, "levelReference": "clip_cqt_max",
+                      **({"rejectedTuningCents": rejected_cents} if rejected_cents is not None else {})},
               "chordSegments": chord_segments,
               "columns": ["sourceMs", "rmsDbfs", "chroma", "cqtDb", "spectralPeaksHzDbfs"]}
     with output.open("w", encoding="ascii", newline="\n") as stream:

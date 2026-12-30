@@ -26,7 +26,7 @@ import { analysisTools, audioMeasurementDownload, audioMeasurementRows, saveAudi
   stageAudioMeasurements } from "./director-audio-metadata.mjs";
 import { matteEnvelope, matteMetrics } from "./director-audio-matte.mjs";
 
-import { currentChordMethod, harmonyDownload, harmonyFilename, harmonyFrame, harmonyRows, maxHarmonyMs, readHarmonyResult, saveHarmonyMetadata } from "./director-harmony.mjs";
+import { currentChordMethod, harmonyDownload, harmonyFilename, harmonyFrame, harmonyRows, maxHarmonyMs, pianoBinCount, readHarmonyResult, saveHarmonyMetadata } from "./director-harmony.mjs";
 
 import { downloadScreenOcr, readScreenOcr, saveScreenOcr, screenOcrFilename, screenOcrPage, searchScreenOcrPages } from "./director-screen-ocr.mjs";
 
@@ -1017,9 +1017,10 @@ export class DirectorExtractions {
         AND (JSON_VALUE(input_json, '$.requestId') = ? OR (
           JSON_VALUE(input_json, '$.sourceFileId') = ? AND (status IN ('preparing', 'rendering')
             OR (status = 'complete' AND JSON_VALUE(input_json, '$.startMs') = ? AND JSON_VALUE(input_json, '$.endMs') = ?
-              AND JSON_VALUE(input_json, '$.tuningSignature') = ? AND JSON_VALUE(input_json, '$.harmony.chordMethod') = ?))))
+              AND JSON_VALUE(input_json, '$.tuningSignature') = ? AND JSON_VALUE(input_json, '$.harmony.chordMethod') = ?
+              AND JSON_VALUE(input_json, '$.harmony.cqt.binCount') = ?))))
       ORDER BY JSON_VALUE(input_json, '$.requestId') = ? DESC, video_job_id DESC LIMIT 1
-    `).get(harmonyTemplate, contentId, requestId, sourceFileId, startMs, endMs, tuningSignature, currentChordMethod, requestId);
+    `).get(harmonyTemplate, contentId, requestId, sourceFileId, startMs, endMs, tuningSignature, currentChordMethod, pianoBinCount, requestId);
     const replay = (row) => {
       const saved = data(row);
       if (saved.sourceFileId !== sourceFileId || saved.startMs !== startMs || saved.endMs !== endMs || saved.tuningSignature !== tuningSignature) {
@@ -1038,7 +1039,8 @@ export class DirectorExtractions {
       this.r2.signUpload(keys.harmony, { contentType: "application/json", expiresInSeconds }),
       this.r2.signUpload(keys.receipt, { contentType: "application/json", expiresInSeconds }),
     ]);
-    const input = { version: 1, requestId, sourceFileId, startMs, endMs, tuningCents, tuningSignature, chordMethod: currentChordMethod, keys,
+    const input = { version: 1, requestId, sourceFileId, startMs, endMs, tuningCents, tuningSignature, chordMethod: currentChordMethod,
+      noteBinCount: pianoBinCount, keys,
       sourceFilename: source.original_filename || `recording-${sourceFileId}`, providerEndpointId: worker.endpointId, requestedAtMs: this.now() };
     const now = new Date(input.requestedAtMs).toISOString();
     const database = this.database;

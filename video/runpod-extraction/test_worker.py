@@ -431,7 +431,8 @@ class ExtractionTest(unittest.TestCase):
             automatic = json.loads(output.read_text())
         frame_ms, _, chroma, cqt, peaks = report["frames"][36]
         self.assertEqual(frame_ms, 7836)
-        self.assertEqual(len(cqt), 252)
+        self.assertEqual(len(cqt), 88)
+        self.assertEqual(report["cqt"]["firstMidi"], 21)
         self.assertEqual(set(np.argsort(chroma)[-3:]), {0, 4, 7})
         self.assertEqual(report["cqt"]["tuningMethod"], "manual")
         self.assertAlmostEqual(report["cqt"]["effectiveA4Hz"], 452.8929841, places=4)
@@ -459,10 +460,13 @@ class ExtractionTest(unittest.TestCase):
         from harmony import tuning_from_peaks
 
         peaks = [[(440 * 2 ** (cents / 1200), -14)] for cents in [49, -49, 48, -48]]
-        cents, method = tuning_from_peaks([-20] * 4, peaks)
+        cents, method, rejected = tuning_from_peaks([-20] * 4, peaks)
+        self.assertIsNone(rejected)
         self.assertEqual(method, "estimated")
         self.assertAlmostEqual(abs(cents), 50, delta=0.1)
-        self.assertEqual(tuning_from_peaks([-90] * 4, peaks), (0, "concert_pitch_fallback"))
+        self.assertEqual(tuning_from_peaks([-90] * 4, peaks), (0, "concert_pitch_fallback", None))
+        mixed = [[(440 * 2 ** (cents / 1200), -14)] for cents in [-20, 20, -20, 20]]
+        self.assertEqual(tuning_from_peaks([-20] * 4, mixed), (0, "concert_pitch_fallback", 0))
 
     def test_rejects_odd_crop_and_other_bucket(self):
         with self.assertRaises(worker.ExtractionError):

@@ -9,6 +9,7 @@ const prefixEnding = ',"frames":[\n';
 const suffix = "]}\n";
 const labels = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 export const currentChordMethod = "contrast_continuity_v2";
+export const pianoBinCount = 88;
 const finiteRange = (value, low, high) => Number.isFinite(value) && low <= value && value <= high;
 
 export function harmonyError(message, statusCode = 422) {
@@ -41,7 +42,7 @@ export async function readHarmonyResult(r2, input, receipt) {
       if (header.version !== 1 || header.timebase !== "recording_elapsed_ms" || header.peakFftSize !== 4096
         || ["sourceFileId", "startMs", "endMs"].some((key) => header[key] !== input[key])
         || header.sampleRateHz !== sampleRate || header.hopSamples !== hop || frameCount !== expectedFrames
-        || cqt?.firstMidi !== 24 || cqt.binCount !== 252 || cqt.binsPerOctave !== 36 || cqt.referenceHz !== 440
+        || !validGrid(cqt, input)
         || !validTuning(cqt, input)
         || !Array.isArray(header.pitchClasses) || header.pitchClasses.join() !== labels.join()
         || (input.chordMethod != null && input.chordMethod !== header.chordMethod)
@@ -69,7 +70,7 @@ export async function readHarmonyResult(r2, input, receipt) {
     const [ms, level, chroma, cqtValues, peaks] = row;
     if (ms !== input.startMs + Math.round(frame * hop * 1000 / sampleRate) || !finiteRange(level, -120, 0)
       || !Array.isArray(chroma) || chroma.length !== 12 || !chroma.every((value) => finiteRange(value, 0, 1))
-      || !Array.isArray(cqtValues) || cqtValues.length !== 252 || !cqtValues.every((value) => finiteRange(value, -96, 0))
+      || !Array.isArray(cqtValues) || cqtValues.length !== header.cqt.binCount || !cqtValues.every((value) => finiteRange(value, -96, 0))
       || !Array.isArray(peaks) || peaks.length > 8 || !peaks.every((peak) =>
         Array.isArray(peak) && peak.length === 2 && finiteRange(peak[0], 27, sampleRate / 2)
           && finiteRange(peak[1], -100, 6))) throw invalid();
@@ -106,12 +107,19 @@ export async function readHarmonyResult(r2, input, receipt) {
   return { summary: { ...header, bytes }, chunks };
 }
 
+function validGrid(cqt, input) {
+  if (cqt?.referenceHz !== 440 || (input.noteBinCount != null && cqt.binCount !== input.noteBinCount)) return false;
+  return (cqt.binCount === pianoBinCount && cqt.firstMidi === 21 && cqt.binsPerOctave === 12)
+    || (cqt.binCount === 252 && cqt.firstMidi === 24 && cqt.binsPerOctave === 36);
+}
+
 function validTuning(cqt, input) {
   if (input.tuningSignature == null) return true;
-  const { tuningMethod, tuningCents, effectiveA4Hz, firstHz } = cqt;
+  const { tuningMethod, tuningCents, effectiveA4Hz, firstHz, firstMidi, rejectedTuningCents } = cqt;
   if (!finiteRange(tuningCents, -100, 100)
     || Math.abs(effectiveA4Hz - 440 * 2 ** (tuningCents / 1200)) > .01 || !Number.isFinite(effectiveA4Hz)
-    || Math.abs(firstHz - effectiveA4Hz * 2 ** ((24 - 69) / 12)) > .01 || !Number.isFinite(firstHz)) return false;
+    || Math.abs(firstHz - effectiveA4Hz * 2 ** ((firstMidi - 69) / 12)) > .01 || !Number.isFinite(firstHz)
+    || (rejectedTuningCents != null && (tuningMethod !== "concert_pitch_fallback" || !finiteRange(rejectedTuningCents, -50, 50)))) return false;
   if (input.tuningCents != null) return tuningMethod === "manual" && tuningCents === input.tuningCents;
   return (tuningMethod === "estimated" && Math.abs(tuningCents) <= 50)
     || (tuningMethod === "concert_pitch_fallback" && tuningCents === 0);

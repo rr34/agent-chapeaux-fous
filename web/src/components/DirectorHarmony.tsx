@@ -1,12 +1,14 @@
 import { formatDirectorTime } from "../director-time";
 import { useEffect, useState } from "react";
 import { useApi } from "../hooks";
+import { noteFloorDb, pianoFirstMidi, pianoNoteLevels } from "../director-harmony-notes";
 
 type Chord = { symbol: string; startMs: number; endMs: number; score: number; tentative?: boolean };
 export type Harmony = {
   id: number; sourceFileId: number; startMs: number; endMs: number;
   status: "preparing" | "rendering" | "complete" | "error" | "cancelled"; error: string | null;
-  measurements: { pitchClasses: string[]; currentChordEstimates?: boolean; cqt: { firstMidi: number; binsPerOctave: number; tuningCents?: number;
+  measurements: { pitchClasses: string[]; currentChordEstimates?: boolean; cqt: {
+    firstMidi: number; binsPerOctave: number; binCount: number; tuningCents?: number; rejectedTuningCents?: number;
     tuningMethod?: "estimated" | "manual" | "concert_pitch_fallback"; effectiveA4Hz?: number }; chordSegments: Chord[] } | null;
 };
 type Frame = { sourceMs: number; rmsDbfs: number; chroma: number[]; cqtDb: number[]; spectralPeaksHzDbfs: [number, number][] };
@@ -45,12 +47,12 @@ export function DirectorHarmony({ recordingId, positionMs, seek, list }: {
   const frame = frameView.data;
   const currentFrame = activeFrame && frame && Math.abs(activeFrame.at - frame.sourceMs) <= 24
     && !frameView.loading && !frameView.error ? frame : null;
-  const noteLevels = findings && currentFrame ? currentFrame.cqtDb.filter((_, index) => index % 3 === 0)
-    .map((level, index) => {
-      const midi = findings.cqt.firstMidi + index;
-      const middle = index * 3;
+  const noteLevels = findings && currentFrame ? pianoNoteLevels(currentFrame.cqtDb, findings.cqt)
+    .flatMap((level, index) => {
+      if (level == null || level <= noteFloorDb) return [];
+      const midi = pianoFirstMidi + index;
       return { note: `${findings.pitchClasses[midi % 12]}${Math.floor(midi / 12) - 1}`,
-        db: Math.max(level, currentFrame.cqtDb[middle - 1] ?? -96, currentFrame.cqtDb[middle + 1] ?? -96) };
+        db: level };
     }).sort((a, b) => b.db - a.db).slice(0, 8) : [];
   const failureMessage = jobs[0]?.error || (list.error || update.error ? String(list.error ?? update.error) : "");
 
@@ -66,6 +68,7 @@ export function DirectorHarmony({ recordingId, positionMs, seek, list }: {
           {completed.map(({ id, startMs, endMs, measurements }) => <option key={id} value={id}>
             {formatDirectorTime(startMs)}–{formatDirectorTime(endMs)} · {measurements?.cqt.tuningCents == null ? "A440" : centsLabel(measurements.cqt.tuningCents)}
             {!measurements?.currentChordEstimates && " · Earlier estimates"}
+            {measurements?.cqt.binCount === 252 && " · Earlier frequency grid"}
           </option>)}
         </select></label>
         <a href={`${harmonyEndpoint}/${selection.id}/download`}>Download harmony JSON</a>

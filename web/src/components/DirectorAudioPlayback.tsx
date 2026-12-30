@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { api } from "../api";
 import { analyzers, type AnalysisJob } from "./DirectorShort";
 import { harmonyEndpoint, type Harmony } from "./DirectorHarmony";
+import { averageNoteFrames, noteFloorDb, pianoFirstMidi, pianoKeyCount, pianoNoteLevels, strongestNoteIndex, type NoteFrame } from "../director-harmony-notes";
 
 type Tool = keyof typeof analyzers;
 type Value = number | null;
@@ -78,7 +79,7 @@ function usePlaybackClock(player: RefObject<HTMLMediaElement | null>) {
   return playingMs;
 }
 
-function usePlaybackWindow<T>(path: string, time: number) {
+function usePlaybackWindow<T>(path: string, time: number, warmupMs = 0) {
   const page = Math.floor(time / pageMs) * pageMs;
   const start = Math.max(0, page - historyMs - 1000);
   const end = page + pageMs + 3000;
@@ -93,7 +94,7 @@ function usePlaybackWindow<T>(path: string, time: number) {
       .catch((failure) => { if (!request.signal.aborted) setError(String(failure)); });
     return () => request.abort();
   }, [path, start, end, retry]);
-  const data = result && result.start <= Math.max(0, time - historyMs) && time <= result.end ? result.data : undefined;
+  const data = result && result.start <= Math.max(0, time - historyMs - warmupMs) && time <= result.end ? result.data : undefined;
   return { data, error, retry: () => setRetry((value) => value + 1) };
 }
 
@@ -154,11 +155,11 @@ function AudioTrace({ track, series, time }: { track: Track; series: TimedValues
 }
 
 function MetricLane({ track, description, value, children }: {
-  track: string; description: string; value: string; children: ReactNode;
+  track: string; description: string; value?: string; children: ReactNode;
 }) {
   return <div className="director-timeline-lane director-audio-lane">
     <div><strong>{track}</strong><small>{description}</small></div>
-    <div className="director-audio-lane-plot">{children}<span>{value}</span></div>
+    <div className="director-audio-lane-plot">{children}{value != null && <span>{value}</span>}</div>
   </div>;
 }
 
@@ -191,7 +192,7 @@ type Heatmap = { image: HTMLCanvasElement; firstMs: number; hopMs: number };
 
 function buildHeatmap(width: number, height: number, firstMs: number, hopMs: number,
   paint: (set: (x: number, y: number, intensity: number) => void) => void): Heatmap | undefined {
-  if (!width) return;
+  if (!width || !height) return;
   const image = document.createElement("canvas");
   image.width = width;
   image.height = height;
@@ -236,19 +237,50 @@ function HeatmapLane({ map, time, track, description, value, rowLabels }: {
   </MetricLane>;
 }
 
-function CqtWaterfall({ map, time, values, cqt, pitchClasses }: {
-  map?: Heatmap; time: number; values?: number[];
+const averagingOptions = [[0, "Instant"], [250, "0.25 s"], [500, "0.5 s"], [750, "0.75 s"], [1000, "1 s"]] as const;
+const noteMarkers = { low: "Lowest", high: "Highest", peak: "Peak" } as const;
+const emptyPiano: NoteFrame[] = [];
+type NoteMarker = keyof typeof noteMarkers;
+
+function NoteAverage({ label, value, onChange }: { label: string; value: number; onChange: (ms: number) => void }) {
+  return <label>{label}<select value={value} onChange={(event) => onChange(Number(event.currentTarget.value))}>
+    {averagingOptions.map(([ms, caption]) => <option key={ms} value={ms}>{caption}</option>)}
+  </select></label>;
+}
+
+function tuningDescription({ tuningMethod, tuningCents, rejectedTuningCents, effectiveA4Hz }: NonNullable<Harmony["measurements"]>["cqt"]) {
+  const cents = (value: number) => `${value > 0 ? "+" : ""}${value}¢`;
+  const reference = effectiveA4Hz == null ? "" : ` · A4 ${effectiveA4Hz.toFixed(2)} Hz`;
+  if (tuningMethod === "concert_pitch_fallback") {
+    return `Concert pitch fallback · 0¢ applied${reference}${rejectedTuningCents == null
+      ? " · No reliable estimate" : ` · ${cents(rejectedTuningCents)} estimate rejected`}`;
+  }
+  if (tuningCents == null) return "Tuning offset unavailable for this analysis";
+  return `${tuningMethod === "manual" ? "Manual tuning" : "Estimated tuning"} · ${cents(tuningCents)} applied${reference}`;
+}
+
+function CqtWaterfall({ frames, firstMs, hopMs, time, cqt, pitchClasses }: {
+  frames: NoteFrame[]; firstMs: number; hopMs: number; time: number;
   cqt: NonNullable<Harmony["measurements"]>["cqt"]; pitchClasses: string[];
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const binsPerNote = cqt.binsPerOctave / 12;
-  const binCount = map?.image.width ?? cqt.binsPerOctave * 7;
-  const noteCount = Math.ceil(binCount / binsPerNote);
-  const keys = useMemo(() => Array.from({ length: noteCount }, (_, index) => {
-    const midi = cqt.firstMidi + index;
+  const [waterfallMs, setWaterfallMs] = useState(0);
+  const [markerMs, setMarkerMs] = useState({ low: 500, high: 500, peak: 250 });
+  const [thresholds, setThresholds] = useState({ low: -36, high: -36 });
+  const keys = useMemo(() => Array.from({ length: pianoKeyCount }, (_, index) => {
+    const midi = pianoFirstMidi + index;
     const pitch = pitchClasses[midi % 12];
     return { note: `${pitch}${Math.floor(midi / 12) - 1}`, sharp: pitch.includes("#"), octave: midi % 12 === 0 };
-  }), [cqt.firstMidi, noteCount, pitchClasses]);
+  }), [pitchClasses]);
+  const averages = useMemo(() => new Map(
+    [...new Set([waterfallMs, markerMs.low, markerMs.high, markerMs.peak])].map((ms) =>
+      [ms, averageNoteFrames(frames, Math.max(1, Math.round(ms / hopMs)))]),
+  ), [frames, hopMs, markerMs, waterfallMs]);
+  const map = useMemo(() => buildHeatmap(pianoKeyCount, frames.length, firstMs, hopMs, (set) => {
+    averages.get(waterfallMs)?.forEach((frame, row) => frame.forEach((level, note) => {
+      if (level != null) set(note, row, (level - noteFloorDb) / -noteFloorDb);
+    }));
+  }), [averages, firstMs, frames.length, hopMs, waterfallMs]);
 
   useLayoutEffect(() => {
     const context = canvas.current?.getContext("2d");
@@ -267,22 +299,56 @@ function CqtWaterfall({ map, time, values, cqt, pitchClasses }: {
       0, top + first * pixelsPerFrame, width, sourceHeight * pixelsPerFrame);
   }, [map, time]);
 
-  const peak = values?.reduce((best, value, index) => value > values[best] ? index : best, 0);
-  const level = peak == null ? null : values?.[peak];
-  const note = peak != null && level != null && level > -96 ? keys[Math.floor(peak / binsPerNote)]?.note : null;
+  const index = currentIndex(firstMs, hopMs, frames.length, time);
+  const low = averages.get(markerMs.low)?.[index];
+  const high = averages.get(markerMs.high)?.[index];
+  const peak = averages.get(markerMs.peak)?.[index];
+  const keyIndices: Record<NoteMarker, number> = {
+    low: low?.findIndex((level) => level != null && level > thresholds.low) ?? -1,
+    high: high?.findLastIndex((level) => level != null && level > thresholds.high) ?? -1,
+    peak: peak ? strongestNoteIndex(peak) : -1,
+  };
+  const levelsByMarker = { low, high, peak };
+  const markers = Object.keys(noteMarkers) as NoteMarker[];
   return <MetricLane track="Note-frequency energy (CQT)"
-    description="Low notes on the left. New samples enter above the keys and scroll up over 10 seconds. 0 dB is the strongest bin anywhere in the analyzed clip."
-    value={level == null ? "—" : `${note ? `${note} band · ` : level <= -96 ? "≤ " : ""}${level.toFixed(1)} dB relative to clip peak`}>
+    description="Low notes on the left. New samples enter above the keys and scroll up over 10 seconds. 0 dB is the strongest band anywhere in the analyzed clip.">
     <canvas ref={canvas} width={plotWidth} height={240} className="director-cqt-waterfall" aria-hidden="true" />
-    <div className="director-cqt-keys" style={{ gridTemplateColumns: `repeat(${noteCount}, minmax(0, 1fr))` }} aria-hidden="true">
-      {keys.map(({ note, sharp, octave }) => <div key={note} title={note} data-sharp={sharp || undefined}
-        data-octave={octave || undefined}>{octave && <span>{note}</span>}</div>)}
+    <div className="director-cqt-keys" aria-hidden="true">
+      {keys.map(({ note, sharp, octave }, key) => <div key={note} title={note} data-sharp={sharp || undefined}
+        data-unmeasured={frames[0]?.[key] === null || undefined} data-octave={octave || undefined}>{octave && <span>{note}</span>}</div>)}
+      <div className="director-cqt-marker-strip">
+        {markers.map((marker) => keyIndices[marker] >= 0 && <i key={marker} data-note-marker={marker}
+          style={{ left: `${keyIndices[marker] * 100 / pianoKeyCount}%` }} />)}
+      </div>
+    </div>
+    <p className="director-cqt-tuning">{tuningDescription(cqt)}</p>
+    {cqt.binCount === 252 && <p className="object-editor-note">Earlier analysis covers C1–B7. Refresh harmony in stage 4 to measure all 88 keys.</p>}
+    <div className="director-cqt-settings">
+      <NoteAverage label="Waterfall average" value={waterfallMs} onChange={setWaterfallMs} />
+      <div className="director-cqt-readouts">
+        {markers.map((marker) => {
+          const key = keyIndices[marker];
+          const level = levelsByMarker[marker]?.[key];
+          const label = noteMarkers[marker];
+          return <fieldset key={marker} data-note-marker={marker}>
+            <legend>{label}</legend>
+            <strong>{level == null ? "—" : `${keys[key].note} · ${level.toFixed(1)} dB`}</strong>
+            {marker !== "peak" && <label>{label} threshold · {thresholds[marker]} dB
+              <input type="range" min={noteFloorDb} max={0} step={1} value={thresholds[marker]} aria-label={`${label} threshold`}
+                onChange={(event) => setThresholds({ ...thresholds, [marker]: Number(event.currentTarget.value) })} />
+            </label>}
+            <NoteAverage label={`${label} average`} value={markerMs[marker]}
+              onChange={(ms) => setMarkerMs({ ...markerMs, [marker]: ms })} />
+          </fieldset>;
+        })}
+      </div>
     </div>
   </MetricLane>;
 }
 
 function HarmonyPlayback({ job, time }: { job: Harmony; time: number }) {
-  const view = usePlaybackWindow<HarmonyWindow>(`${harmonyEndpoint}/${job.id}`, time);
+  const view = usePlaybackWindow<HarmonyWindow>(`${harmonyEndpoint}/${job.id}`, time, 1000);
+  const cqt = job.measurements?.cqt;
   const plots = useMemo(() => {
     if (!view.data) return;
     const { rows, hopMs } = view.data;
@@ -292,15 +358,13 @@ function HarmonyPlayback({ job, time }: { job: Harmony; time: number }) {
       chroma: buildHeatmap(rows.length, 12, firstMs, hopMs, (set) => {
         rows.forEach((row, x) => row[2].forEach((value, bin) => set(x, 11 - bin, value)));
       }),
-      cqt: rows.length ? buildHeatmap(rows[0][3].length, rows.length, firstMs, hopMs, (set) => {
-        rows.forEach((row, frame) => row[3].forEach((value, bin) => set(bin, frame, (value + 96) / 96)));
-      }) : undefined,
+      piano: cqt ? rows.map((row) => pianoNoteLevels(row[3], cqt)) : [],
       peaks: buildHeatmap(rows.length, 128, firstMs, hopMs, (set) => {
         rows.forEach((row, x) => row[4].forEach(([hz, db]) =>
           set(x, 127 - Math.round(127 * Math.log(hz / 27) / Math.log(11025 / 27)), (db + 100) / 106)));
       }),
     };
-  }, [view.data]);
+  }, [view.data, cqt]);
   const current = plots && view.data?.rows[currentIndex(plots.firstMs, plots.hopMs, view.data.rows.length, time)];
   const pitchClasses = job.measurements?.pitchClasses;
   const strongest = current && pitchClasses ? current[2].map((value, index) => ({ note: pitchClasses[index], value }))
@@ -315,12 +379,12 @@ function HarmonyPlayback({ job, time }: { job: Harmony; time: number }) {
       <HeatmapLane map={plots.chroma} time={time} track="Pitch-class energy"
         description="Brighter rows show stronger notes. The readout shows the strongest notes at the playhead."
         rowLabels={pitchClasses?.slice().reverse()} value={strongest || "—"} />
-      {job.measurements && <CqtWaterfall map={plots.cqt} time={time} values={current?.[3]}
-        cqt={job.measurements.cqt} pitchClasses={job.measurements.pitchClasses} />}
-      <HeatmapLane map={plots.peaks} time={time} track="Spectral peaks"
-        description="Up to eight prominent frequencies per frame. Higher frequencies appear higher and stronger peaks are brighter."
-        value={current?.[4].length ? current[4].map(([hz, db]) => `${Math.round(hz)} Hz (${db.toFixed(1)} dBFS)`).join(", ") : "—"} />
     </>}
+    {job.measurements && <CqtWaterfall frames={plots?.piano ?? emptyPiano} firstMs={plots?.firstMs ?? 0} hopMs={plots?.hopMs ?? 1}
+      time={time} cqt={job.measurements.cqt} pitchClasses={job.measurements.pitchClasses} />}
+    {plots && <HeatmapLane map={plots.peaks} time={time} track="Spectral peaks"
+        description="Up to eight prominent frequencies per frame. Higher frequencies appear higher and stronger peaks are brighter."
+        value={current?.[4].length ? current[4].map(([hz, db]) => `${Math.round(hz)} Hz (${db.toFixed(1)} dBFS)`).join(", ") : "—"} />}
     <MetricLane track="Estimated chord" description="The best matching chord and its similarity score."
       value={chord ? `${chord.symbol}${chord.tentative ? " (tentative)" : ""} · ${Math.round(chord.score * 100)}%` : "—"}>
       <div className="director-audio-chords" aria-hidden="true">
