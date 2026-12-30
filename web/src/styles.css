@@ -1692,6 +1692,12 @@ button.director-source-status:focus-visible { outline: 2px solid var(--accent); 
 .director-matte-mappings { display: grid; gap: 8px; margin-block: 8px; }
 .director-matte-mappings > fieldset { margin: 0; min-inline-size: 0; border: 1px solid var(--line); border-radius: 6px; }
 .director-matte-mappings select { max-width: min(100%, 16rem); }
+.director-matte-stripe-preview { width: min(100%, 36rem); }
+.director-matte-stripe-preview video { display: block; width: 100%; }
+.director-matte-stripe-axis { display: grid; min-height: 22px; border: 1px solid var(--line); background: var(--paper); }
+.director-matte-stripe-axis span {
+  border-inline-start: 1px solid var(--line); color: var(--muted); font-size: 10px; line-height: 20px; white-space: nowrap; text-align: center;
+}
 .director-audio-chords span[data-tentative] { border-left-style: dashed; }
 .director-audio-chords { position: relative; overflow: hidden; }
 .director-audio-chords span {

@@ -14,8 +14,8 @@ import { CharacterIcon, DirectorCastDialog, mergeCastCharacter, type Character, 
 import { CharacterMentionEditor } from "./DirectorStoryMentions";
 import { DirectorHarmony, harmonyEndpoint, type Harmony, type useDirectorHarmonyJobs } from "./DirectorHarmony";
 import type { DirectorTrack } from "./DirectorMetadata";
-import { matteMetrics, mattePatterns, type MatteMapping, type MatteMetric, type MattePattern } from "../../../src/director-audio-matte.mjs";
-import { DirectorMatteMappings } from "./DirectorMatteMappings";
+import { matteMetrics, mattePatterns, type MatteMapping, type MatteMetric, type MattePattern, type MatteStripes } from "../../../src/director-audio-matte.mjs";
+import { DirectorMatteMappings, MatteStripeAxis, type StripeSettings } from "./DirectorMatteMappings";
 import { pianoKeyCount } from "../director-harmony-notes";
 
 export type ShortRange = [number | null, number | null];
@@ -36,6 +36,7 @@ type ShortJob = {
   matteMetric?: MatteMetric;
   mattePattern?: MattePattern;
   matteMappings?: MatteMapping[];
+  matteStripes?: MatteStripes;
   matteOutputs?: { layer: "body" | "core"; fileId: number }[];
   creditsText?: string;
   guitarString?: GuitarStringSettings;
@@ -121,6 +122,9 @@ export function DirectorShort({ registry, contentId, recordingId, audioOnly, dur
   const [preview, setPreview] = useState<number | null>(null);
   const [mattePattern, setMattePattern] = useState<MattePattern>("whole");
   const [matteMappings, setMatteMappings] = useState<MatteMapping[]>([{ metric: "bass", control: "opacity", response: "smooth", amount: 100 }]);
+  const [stripeSettings, setStripeSettings] = useState<StripeSettings>({
+    source: "cqt", lowMidi: 48, highMidi: 59, blackDb: -60, whiteDb: -10, response: "instant",
+  });
   const [matteFormat, setMatteFormat] = useState<"luma" | "alpha">("luma");
   const request = useRef<{ key: string; requestId: string } | null>(null);
   const analysisRequest = useRef<{ key: string; requestId: string } | null>(null);
@@ -156,6 +160,13 @@ export function DirectorShort({ registry, contentId, recordingId, audioOnly, dur
   });
   const missingMatteTools = [...new Set(matteSources.filter(({ analysisJobId }) => analysisJobId == null).map(({ tool }) => matteAnalyzerLabels[tool]))];
   const missingPiano = matteSources.some(({ metric, analysisJobId }) => metric.startsWith("note-") && analysisJobId == null);
+  const stripes = mattePattern === "stripes";
+  const stripeOptions: MatteStripes = stripeSettings.source === "cqt"
+    ? { ...stripeSettings, source: "cqt" } : { source: "pitch-class", response: stripeSettings.response };
+  const stripeAnalysis = stripes && matteStartMs != null && matteEndMs != null
+    ? harmonyList.data?.jobs.find((job) => job.sourceFileId === recordingId && job.status === "complete" && job.measurements
+      && (stripeSettings.source === "pitch-class" || job.measurements.cqt.binCount === pianoKeyCount)
+      && job.startMs <= matteStartMs && job.endMs >= matteEndMs) : undefined;
   const automaticCredits = creditsSelected && unsetRange;
   const fullRecording = !creditsSelected && unsetRange && duration >= second && duration <= 480 * second;
   const suggestedCreditsDuration = creditsDurationMs(credits, captionStyle) * 1000;
@@ -508,8 +519,10 @@ export function DirectorShort({ registry, contentId, recordingId, audioOnly, dur
         <option value="luma">Grayscale MP4 · Matte Luma</option>
         <option value="alpha">Transparent ProRes 4444 MOV · Matte Alpha</option>
       </select></label>
-      <DirectorMatteMappings pattern={mattePattern} mappings={matteMappings} analyzerLabels={matteAnalyzerLabels} onMappings={setMatteMappings} onPattern={(pattern) => {
+      <DirectorMatteMappings pattern={mattePattern} mappings={matteMappings} analyzerLabels={matteAnalyzerLabels}
+        stripes={stripeSettings} onStripes={setStripeSettings} onMappings={setMatteMappings} onPattern={(pattern) => {
         setMattePattern(pattern);
+        if (pattern === "stripes") return;
         const next = mattePatterns[pattern].controls;
         setMatteMappings((current) => current.map((mapping, index) =>
           !next.includes(mapping.control) || (index === 0 && mapping.control === mattePatterns[mattePattern].controls[0])
@@ -518,13 +531,16 @@ export function DirectorShort({ registry, contentId, recordingId, audioOnly, dur
       <p className="object-editor-note">{matteRange && matteStartMs != null && matteEndMs != null
         ? `${unsetRange ? "Full source" : "Timeline selection"} · ${formatDirectorTime(matteStartMs)}–${formatDirectorTime(matteEndMs)}`
         : "Set In and Out on the timeline to select a range from 1 second to 8 minutes."}</p>
-      {missingMatteTools.length > 0 && <p className="object-editor-note">Run {missingMatteTools.join(", ")} in CPU analysis to save the selected metrics.</p>}
-      {missingPiano && <p className="object-editor-note">Piano bands require the 88-key harmony analysis.</p>}
+      {stripes && !stripeAnalysis && <p className="object-editor-note">The export range needs a saved {stripeSettings.source === "cqt" ? "88-key " : ""}harmony analysis.</p>}
+      {!stripes && missingMatteTools.length > 0 && <p className="object-editor-note">Run {missingMatteTools.join(", ")} in CPU analysis to save the selected metrics.</p>}
+      {!stripes && missingPiano && <p className="object-editor-note">Piano bands require the 88-key harmony analysis.</p>}
       {data?.configured === false && <p className="object-editor-note">Configure the RunPod CPU endpoint to export an audio matte.</p>}
       <div className="director-actions">
-        <button type="button" className="button" disabled={!data?.configured || !matteRange || missingMatteTools.length > 0 || busy || Boolean(active) || settingsBusy}
+        <button type="button" className="button" disabled={!data?.configured || !matteRange
+          || (stripes ? !stripeAnalysis : missingMatteTools.length > 0) || busy || Boolean(active) || settingsBusy}
           onClick={() => void submitExport({ mattePattern, matteFormat, startMs: matteStartMs, endMs: matteEndMs,
-            matteMappings: matteSources.map(({ tool: _tool, ...mapping }) => mapping) })}>
+            ...(stripes ? { matteStripes: { ...stripeOptions, analysisJobId: stripeAnalysis?.id } }
+              : { matteMappings: matteSources.map(({ tool: _tool, ...mapping }) => mapping) }) })}>
           {busy ? "Submitting…" : active ? "Export in progress…" : "Render matte"}
         </button>
       </div>
@@ -534,14 +550,23 @@ export function DirectorShort({ registry, contentId, recordingId, audioOnly, dur
         {matteJobs.map((job) => <li key={job.id}><div className="director-actions">
           <strong>{job.mattePattern ? mattePatterns[job.mattePattern].label : job.matteMetric && matteMetrics[job.matteMetric].label}
             {" · "}{formatDirectorTime(job.startMs)}–{formatDirectorTime(job.endMs)}</strong>
-          {job.matteMappings && <span>{job.matteMappings.map(({ metric }) => matteMetrics[metric].label).join(", ")}</span>}
+          {job.matteMappings?.length ? <span>{job.matteMappings.map(({ metric }) => matteMetrics[metric].label).join(", ")}</span> : null}
           <span>{job.outputFormat === "mp4" ? "Matte Luma" : "Matte Alpha"}</span>
           <span>{labels[job.status]}</span>
           {job.error && <span>{job.error}</span>}
           {job.matteOutputs?.length ? job.matteOutputs.map(({ layer, fileId }) => <a href={`/api/files/${fileId}/download`} key={layer}>
             Download {layer === "body" ? "Body" : "Core"} {job.outputFormat === "mp4" ? "MP4" : "MOV"}
           </a>) : job.outputFileId != null && <a href={`/api/files/${job.outputFileId}/download`}>Download matte {job.outputFormat === "mp4" ? "MP4" : "MOV"}</a>}
-        </div></li>)}
+          {job.matteStripes && job.outputFormat === "mp4" && job.outputFileId != null && <button type="button" className="button button--quiet"
+            aria-expanded={preview === job.id} onClick={() => setPreview(preview === job.id ? null : job.id)}>
+            {preview === job.id ? "Hide preview" : "Preview stripes"}
+          </button>}
+        </div>
+          {job.matteStripes && preview === job.id && job.outputFileId != null && <div className="director-matte-stripe-preview">
+            <video controls playsInline preload="metadata" aria-label="Rendered piano key stripes" src={`/api/files/${job.outputFileId}/preview`} />
+            <MatteStripeAxis stripes={job.matteStripes} />
+          </div>}
+        </li>)}
       </ul>}
     </> : <>
         <div className="director-actions">

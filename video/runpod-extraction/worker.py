@@ -901,15 +901,20 @@ def verify_matte(export, width, height, alpha_output):
 
 
 def render_pattern_matte(spec):
-    from audio_matte import matte_frames, matte_signals
+    from audio_matte import decode_stripe_levels, matte_frames, matte_signals, stripe_frames
 
     request_id, start, end, orientation, _ = short_render_request(spec, untimed=True)
     pattern, signals = spec.get("mattePattern"), spec.get("signals")
+    stripe_signal = spec.get("stripeSignal")
+    stripe_levels = decode_stripe_levels(stripe_signal) if pattern == "stripes" else None
     resolution, matte_format = spec.get("resolution", 1080), spec.get("matteFormat")
-    if resolution not in (420, 720, 1080) or matte_format not in ("alpha", "luma") or not matte_signals(pattern, signals):
+    valid_pattern = stripe_levels is not None if pattern == "stripes" else matte_signals(pattern, signals)
+    if resolution not in (420, 720, 1080) or matte_format not in ("alpha", "luma") or not valid_pattern:
         raise ExtractionError("Invalid audio matte pattern or mappings.")
     width, height = (resolution, resolution * 3 // 2) if orientation == "portrait" else (resolution * 3 // 2, resolution)
-    if pattern == "whole":
+    if stripe_levels is not None:
+        raw_width, raw_height = stripe_signal["stripeCount"] * 2, 2
+    elif pattern == "whole":
         raw_width = raw_height = 2
     else:
         base = {420: 240, 720: 320, 1080: 384}[resolution]
@@ -928,8 +933,9 @@ def render_pattern_matte(spec):
         exports = [root / f"matte.{extension}"]
         if core_url:
             exports.append(root / f"core.{extension}")
+        scaling = "neighbor" if stripe_levels is not None else "bilinear"
         filters = ";".join(
-            f"[0:v]crop={raw_width}:{raw_height}:{index * raw_width}:0,scale={width}:{height}:flags=bilinear[v{index}]"
+            f"[0:v]crop={raw_width}:{raw_height}:{index * raw_width}:0,scale={width}:{height}:flags={scaling}[v{index}]"
             for index in range(layer_count))
         audio_filter = "aresample=48000:async=1:first_pts=0,apad"
         try:
@@ -948,7 +954,9 @@ def render_pattern_matte(spec):
                     timeout = Timer(60 * 60, process.kill)
                     timeout.start()
                     try:
-                        for pixels in matte_frames(pattern, signals, start, duration_ms, raw_width, raw_height, alpha_output):
+                        frames = (stripe_frames(stripe_signal, stripe_levels, start, duration_ms, alpha_output)
+                                  if stripe_levels is not None else matte_frames(pattern, signals, start, duration_ms, raw_width, raw_height, alpha_output))
+                        for pixels in frames:
                             process.stdin.write(pixels)
                         process.stdin.close()
                         if process.wait():
@@ -964,6 +972,8 @@ def render_pattern_matte(spec):
             "version": 1, "requestId": request_id, "startMs": start, "endMs": end, **reports[0],
             "format": "prores-4444-alpha" if alpha_output else "mp4", "mattePattern": pattern,
         }
+        if stripe_levels is not None:
+            report["stripeCount"] = stripe_signal["stripeCount"]
         if core_url:
             core = exports[1]
             report["core"] = {**reports[1], "bytes": core.stat().st_size, "sha256": digest(core)}

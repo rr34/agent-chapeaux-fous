@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import type { Entity, RequestRecord } from "./types";
+import type { RequestRecord } from "./types";
 
 export function useRememberedGroup(
-  section: "todos" | "content",
+  section: "todos" | "content" | "things" | "journal",
   personId: number,
-  groups: readonly Entity[] | undefined,
+  availableGroupIds: readonly string[] | undefined,
 ) {
   const storageKey = `timev3:last-group:${personId}:${section}`;
   const [savedGroupId, setSavedGroupId] = useState(() => {
@@ -17,7 +17,7 @@ export function useRememberedGroup(
     try { localStorage.setItem(storageKey, groupId); }
     catch { /* The filter remains usable without browser storage. */ }
   };
-  const selectedGroupId = groups?.some((group) => group.id != null && String(group.id) === savedGroupId) ? savedGroupId : "all";
+  const selectedGroupId = availableGroupIds && !availableGroupIds.includes(savedGroupId) ? "all" : savedGroupId;
   return [selectedGroupId, selectGroup] as const;
 }
 

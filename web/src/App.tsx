@@ -1740,7 +1740,6 @@ function TodoScreen({ personId }: { personId: number }) {
   if (serverQuery) todoParameters.set("q", serverQuery);
   const { data, error, loading, reload } = useApi<{ todos: Entity[] }>(`/api/todos?${todoParameters}`);
   const { data: groupData, error: groupError, loading: groupsLoading, reload: reloadGroups } = useApi<{ groups: Entity[] }>("/api/todo-groups");
-  const [selectedGroupId, setSelectedGroupId] = useRememberedGroup("todos", personId, groupData?.groups);
   const { data: contactData } = useApi<{ contacts: Entity[] }>("/api/contacts?scope=all&limit=10000");
   const [addingTodo, setAddingTodo] = useState(false);
   const [addingGroup, setAddingGroup] = useState(false);
@@ -1765,6 +1764,7 @@ function TodoScreen({ personId }: { personId: number }) {
     label: textKey(group, "name") || "Untitled group",
     count: todoGroupCounts.get(String(group.id)) || 0,
   }));
+  const [selectedGroupId, setSelectedGroupId] = useRememberedGroup("todos", personId, todoGroupOptions.map(({ value }) => value));
   const groupTodos = selectedGroupId === "all"
     ? statusTodos
     : statusTodos.filter((todo) => String(readKey(todo, "groupId")) === selectedGroupId);
@@ -2214,10 +2214,9 @@ const genericScreens: Record<Exclude<GenericObjectKind, "video-scripts">, { eyeb
   files: { eyebrow: "Durable artifacts", title: "Files", detail: "Uploads, generated documents, and their source evidence.", url: "/api/files?limit=200", key: "files" },
 };
 
-function ThingsScreen() {
+function ThingsScreen({ personId }: { personId: number }) {
   const [filterQuery, setFilterQuery] = useState("");
   const [serverQuery, setServerQuery] = useState("");
-  const [selectedGroupId, setSelectedGroupId] = useState("all");
   const [selectedStatus, setSelectedStatus] = useState("current");
   const [addingItem, setAddingItem] = useState(false);
   const [addingGroup, setAddingGroup] = useState(false);
@@ -2239,6 +2238,7 @@ function ThingsScreen() {
     label: textKey(group, "name") || "Untitled group",
     count: thingGroupCounts.get(String(group.id)) || 0,
   }));
+  const [selectedGroupId, setSelectedGroupId] = useRememberedGroup("things", personId, thingGroupOptions.map(({ value }) => value));
   const visibleItems = items.filter((item) =>
     (selectedGroupId === "all" || String(item.groupId) === selectedGroupId)
     && matchesSearch(item, filterQuery),
@@ -2345,7 +2345,6 @@ function LibraryScreen({ selectedTag, personId, openDirector }: { selectedTag: s
   const tagOptions = tagData?.tags ?? [];
   const tagSlugs = new Map(tagOptions.map(({ label, slug }) => [label, slug]));
   const { data: groupData, error: groupError, loading: groupsLoading, reload: reloadGroups } = useApi<{ groups: Entity[] }>("/api/content-groups");
-  const [selectedGroupId, setSelectedGroupId] = useRememberedGroup("content", personId, groupData?.groups);
   const content = (data?.content || []).filter((item) =>
     !videoStatus || (item.medium === "video" && textKey(item, "contentStatus", "status") === videoStatus),
   );
@@ -2359,6 +2358,7 @@ function LibraryScreen({ selectedTag, personId, openDirector }: { selectedTag: s
     label: textKey(group, "name") || "Untitled group",
     count: libraryGroupCounts.get(String(group.id)) || 0,
   }));
+  const [selectedGroupId, setSelectedGroupId] = useRememberedGroup("content", personId, libraryGroupOptions.map(({ value }) => value));
   const visibleContent = content.filter((entity) =>
     (selectedGroupId === "all" || String(readKey(entity, "groupId")) === selectedGroupId)
     && matchesSearch(entity, filterQuery),
@@ -2724,10 +2724,9 @@ function HatsScreen() {
   return <><PageHeading eyebrow="Ways of working" title="Hats" detail={String(data?.introduction || "Name a hat when you want a particular working stance.")} /><SectionFilter query={filterQuery} onChange={setFilterQuery} onSearch={() => void reload()} searching={loading} count={visibleHats.length} noun="hat" />{loading && <Loading />}{error && <ErrorState error={error} retry={reload} />}{!loading && !visibleHats.length && <Empty>{filterQuery.trim() ? "No hats match the filter." : "No hats are available."}</Empty>}<div className="hat-grid">{visibleHats.map((hat, index) => <article className="hat-card" key={hat.id || index}><img className="hat-shape" src="/logo-outline-hat.svg" alt="" aria-hidden="true" /><h2>{textKey(hat, "title", "label", "name")}</h2><p>{textKey(hat, "description", "summary")}</p></article>)}</div></>;
 }
 
-function JournalScreen() {
+function JournalScreen({ personId }: { personId: number }) {
   const [filterQuery, setFilterQuery] = useState("");
   const [serverQuery, setServerQuery] = useState("");
-  const [selectedGroupId, setSelectedGroupId] = useState("all");
   const [addingTracker, setAddingTracker] = useState(false);
   const [addingEntryTarget, setAddingEntryTarget] = useState<number | null>(null);
   const [editingEntry, setEditingEntry] = useState<Entity | null>(null);
@@ -2750,6 +2749,11 @@ function JournalScreen() {
     }
     return [...groups].map(([value, group]) => ({ value, label: group.name, count: group.count }));
   }, [journalEntries, journalTrackers]);
+  // Search results may omit groups that still exist.
+  const availableGroupIds = serverQuery || loading || entriesLoading
+    ? undefined
+    : journalGroupOptions.map(({ value }) => value);
+  const [selectedGroupId, setSelectedGroupId] = useRememberedGroup("journal", personId, availableGroupIds);
   const visibleTrackers = journalTrackers.filter((tracker) =>
     (selectedGroupId === "all" || String(readKey(tracker, "groupId") ?? `name:${textKey(tracker, "groupName") || "Journal"}`) === selectedGroupId)
     && matchesSearch(tracker, filterQuery),
@@ -3273,11 +3277,11 @@ function Workspace({ session }: { session: WorkspaceSession }) {
   else if (view === "search") screen = <GlobalSearchScreen />;
   else if (view === "calendar") screen = <CalendarScreen generationNotice={calendarGenerationNotice} dismissGenerationNotice={() => setCalendarGenerationNotice(null)} />;
   else if (view === "todos") screen = <TodoScreen personId={personId} />;
-  else if (view === "things") screen = <ThingsScreen />;
+  else if (view === "things") screen = <ThingsScreen personId={personId} />;
   else if (contactTag !== null) screen = <ContactsScreen selectedTag={contactTag} />;
   else if (view === "hats") screen = <HatsScreen />;
   else if (view === "routine") screen = <RoutineScreen onGenerated={(message) => { setCalendarGenerationNotice(message); go("calendar"); }} />;
-  else if (view === "journal") screen = <JournalScreen />;
+  else if (view === "journal") screen = <JournalScreen personId={personId} />;
   else if (view === "account") screen = <AccountScreen usage={<UsageScreen />} />;
   else if (libraryTag !== null) screen = <LibraryScreen selectedTag={libraryTag} personId={personId} openDirector={(id) => go(id === undefined ? "director" : `director/${id}`)} />;
   else if (director) screen = <DirectorScreen key={view} {...director} />;

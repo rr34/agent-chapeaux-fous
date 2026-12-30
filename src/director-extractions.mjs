@@ -24,7 +24,8 @@ import { validateTranscription } from "./director-tracks.mjs";
 import { speechWordsInRange } from "./director-speech.mjs";
 import { analysisTools, audioMeasurementDownload, audioMeasurementRows, saveAudioMeasurements,
   stageAudioMeasurements } from "./director-audio-metadata.mjs";
-import { matteEnvelope, matteMetrics, mattePatterns, matteResponses, maxMatteMappings } from "./director-audio-matte.mjs";
+import { matteEnvelope, matteMetrics, mattePatterns, matteResponses, matteStripeLabels, matteStripeLevels,
+  maxMatteMappings, stripeResponses } from "./director-audio-matte.mjs";
 
 import { currentChordMethod, harmonyDownload, harmonyFilename, harmonyFrame, harmonyRows, maxHarmonyMs, pianoBinCount, readHarmonyResult, saveHarmonyMetadata } from "./director-harmony.mjs";
 
@@ -212,6 +213,7 @@ function publicJob(row, includeActivityRanges = true) {
     analysisJobId: input.analysisJobId ?? null, outputFormat: input.outputFormat ?? "mp4", captionStyle: input.captionStyle ?? "cartoonish",
     ...(input.matteMetric && { matteMetric: input.matteMetric }),
     ...(input.mattePattern && { mattePattern: input.mattePattern, matteMappings: input.matteMappings, matteOutputs: input.matteOutputs ?? [] }),
+    ...(input.matteStripes && { matteStripes: input.matteStripes }),
     clipOutputs: input.clipOutputs ?? [], ...(input.creditsText && { creditsText: input.creditsText }),
     ...(input.highlightColor && { highlightColor: input.highlightColor }), ...(input.guitarString && { guitarString: input.guitarString }),
     ...(input.cast && { cast: input.cast, mentions: input.mentions }) };
@@ -1172,16 +1174,18 @@ export class DirectorExtractions {
   }
 
   async createAudioMatte({ contentId, sourceFileId, analysisJobId, requestId, matteMetric, matteFormat = "luma", startMs, endMs,
-    mattePattern, matteMappings, orientation = "landscape", resolution: requestedResolution } = {}) {
+    mattePattern, matteMappings, matteStripes, orientation = "landscape", resolution: requestedResolution } = {}) {
     const resolution = exportResolution(requestedResolution);
     const legacy = mattePattern === undefined && matteMappings === undefined;
-    const mappings = legacy ? [{ metric: matteMetric, analysisJobId, control: "opacity", response: "smooth", amount: 100 }] : matteMappings;
+    const stripes = mattePattern === "stripes" ? this.normalizeMatteStripes(matteStripes) : null;
+    const mappings = stripes ? [] : legacy
+      ? [{ metric: matteMetric, analysisJobId, control: "opacity", response: "smooth", amount: 100 }] : matteMappings;
     const controls = Object.hasOwn(mattePatterns, mattePattern) ? mattePatterns[mattePattern].controls : [];
-    if (!Array.isArray(mappings) || mappings.length < 1 || mappings.length > maxMatteMappings || (!legacy && !controls.length)
+    if (!stripes && (!Array.isArray(mappings) || mappings.length < 1 || mappings.length > maxMatteMappings || (!legacy && !controls.length)
       || !mappings.every((item) => item && Object.hasOwn(matteMetrics, item.metric) && (legacy
         ? ["volume", "bass", "midrange", "treble", "onset"].includes(item.metric) : controls.includes(item.control))
         && Number.isSafeInteger(item.analysisJobId) && item.analysisJobId > 0 && Object.hasOwn(matteResponses, item.response)
-        && Number.isInteger(item.amount) && item.amount >= 1 && item.amount <= 100)) {
+        && Number.isInteger(item.amount) && item.amount >= 1 && item.amount <= 100))) {
       throw inputError("Choose a saved metric, control, response, and amount for each matte mapping.");
     }
     if (!requestIdPattern.test(requestId ?? "") || ![contentId, sourceFileId].every((id) => Number.isSafeInteger(id) && id > 0)
@@ -1205,7 +1209,8 @@ export class DirectorExtractions {
       if (!row) return null;
       const previous = data(row);
       if (Object.entries(options).some(([key, value]) => value !== previous[key])
-        || (!legacy && JSON.stringify(previous.matteMappings) !== JSON.stringify(selectedMappings))) {
+        || (!legacy && JSON.stringify(previous.matteMappings) !== JSON.stringify(selectedMappings))
+        || (stripes && JSON.stringify(previous.matteStripes) !== JSON.stringify(stripes))) {
         throw inputError("Another export is active or this request ID was already used.", 409);
       }
       return publicJob(row);
@@ -1213,6 +1218,7 @@ export class DirectorExtractions {
     const existing = replay();
     if (existing) return existing;
     const worker = this.workerForSubmission(false);
+    const stripeSignal = stripes && this.matteStripeSignal(sourceFileId, source.duration_ms, startMs, endMs, stripes);
     const windows = new Map();
     const signals = await Promise.all(selectedMappings.map(async ({ metric, analysisJobId, control, response, amount }) => {
       const tool = matteMetrics[metric].tool;
@@ -1242,7 +1248,8 @@ export class DirectorExtractions {
       this.r2.signUpload(keys.receipt, { contentType: "application/json", expiresInSeconds }),
       keys.core && this.r2.signUpload(keys.core, { contentType: alphaOutput ? captionMime : "video/mp4", expiresInSeconds }),
     ]);
-    const input = { ...options, ...(!legacy && { matteMappings: selectedMappings }), version: 1, keys, outputFormat: alphaOutput ? captionFormat : "mp4",
+    const input = { ...options, ...(!legacy && { matteMappings: selectedMappings }), ...(stripes && { matteStripes: stripes }),
+      version: 1, keys, outputFormat: alphaOutput ? captionFormat : "mp4",
       sourceFilename: source.original_filename || `recording-${sourceFileId}`, providerEndpointId: worker.endpointId, requestedAtMs: this.now() };
     const now = new Date(input.requestedAtMs).toISOString();
     let id;
@@ -1271,10 +1278,36 @@ export class DirectorExtractions {
       database.exec("ROLLBACK");
       throw error;
     }
-    const { control: _control, amount: _amount, ...legacySignal } = signals[0];
+    const { control: _control, amount: _amount, ...legacySignal } = signals[0] ?? {};
     return this.submit(id, input, { ...options, version: 1, task: "session.render-audio-matte", sourceUrl,
-      ...(legacy ? legacySignal : { signals }),
+      ...(stripes ? { stripeSignal } : legacy ? legacySignal : { signals }),
       outputUrls: { video: video.url, receipt: receipt.url, ...(core && { core: core.url }) } }, shortTemplate, now, worker);
+  }
+
+  normalizeMatteStripes(input) {
+    const { source, analysisJobId, response, lowMidi, highMidi, blackDb, whiteDb } = input ?? {};
+    if (!["cqt", "pitch-class"].includes(source) || !Number.isSafeInteger(analysisJobId) || analysisJobId < 1
+      || !Object.hasOwn(stripeResponses, response)) {
+      throw inputError("Choose a saved harmony analysis, stripe source, and response.");
+    }
+    if (source === "pitch-class") return { source, analysisJobId, response };
+    if (![lowMidi, highMidi].every(Number.isInteger) || lowMidi < 21 || highMidi > 108 || lowMidi > highMidi
+      || ![blackDb, whiteDb].every(Number.isInteger) || blackDb < -96 || whiteDb > 0 || blackDb >= whiteDb) {
+      throw inputError("Choose a piano note range and increasing black and white levels from −96 to 0 dB.");
+    }
+    return { source, analysisJobId, response, lowMidi, highMidi, blackDb, whiteDb };
+  }
+
+  matteStripeSignal(sourceFileId, durationMs, startMs, endMs, stripes) {
+    const { analysisJobId, source, lowMidi } = stripes;
+    const columns = matteStripeLabels(stripes).map((_, index) => source === "cqt" ? `note-${lowMidi + index}` : `chroma-${index}`);
+    const { rows, columns: _columns, ...timing } = this.matteHarmonyWindow(
+      sourceFileId, analysisJobId, columns, durationMs, startMs, endMs, 1024,
+    );
+    if (startMs < timing.audioStartMs || endMs > timing.audioEndMs) {
+      throw inputError("Choose an export range fully covered by the selected harmony analysis.");
+    }
+    return { ...timing, stripeCount: columns.length, levels: Buffer.from(matteStripeLevels(rows, timing.hopMs, stripes)).toString("base64") };
   }
 
   async matteMeasurementWindow(sourceFileId, analysisJobId, tool, durationMs, startMs, endMs) {
@@ -1292,7 +1325,7 @@ export class DirectorExtractions {
     return { ...window, firstFrameMs: audioStartMs + (first + 1) * hopMs, hopMs, audioStartMs, audioEndMs };
   }
 
-  matteHarmonyWindow(sourceFileId, jobId, columns, durationMs, startMs, endMs) {
+  matteHarmonyWindow(sourceFileId, jobId, columns, durationMs, startMs, endMs, lookbackMs = 24) {
     const input = this.savedHarmony(jobId);
     if (input.sourceFileId !== sourceFileId || (Number(durationMs) > 0 && endMs > Number(durationMs))
       || startMs >= input.endMs || endMs <= input.startMs) {
@@ -1313,7 +1346,7 @@ export class DirectorExtractions {
       }
       return (frame) => frame[1];
     });
-    const { rows, hopMs } = harmonyRows(this.database, jobId, input, Math.max(0, startMs - 24), endMs + 24);
+    const { rows, hopMs } = harmonyRows(this.database, jobId, input, Math.max(0, startMs - lookbackMs), endMs + 24);
     if (!rows.length) throw inputError("The selected range has no saved harmony frames.", 409);
     return { columns, rows: rows.map((frame) => indexers.map((get) => get(frame))),
       firstFrameMs: rows[0][0], hopMs, audioStartMs: input.startMs, audioEndMs: input.endMs };
@@ -2500,6 +2533,7 @@ export class DirectorExtractions {
       || (input.voiceFileId && result.hasVoice !== true)
       || (isMatte && (result.matteMetric !== input.matteMetric || result.mattePattern !== input.mattePattern
         || result.format !== input.outputFormat || result.hasAudio !== true))
+      || (input.matteStripes && result.stripeCount !== matteStripeLabels(input.matteStripes).length)
       || (input.keys.core && (!validVideoBytes(core) || core.width !== width || core.height !== height
         || !Number.isSafeInteger(core.durationMs) || Math.abs(core.durationMs - durationMs) > 34 || core.hasAudio !== true))
       || (silentOverlay && result.hasVoice !== false) || !clipReceiptsMatch

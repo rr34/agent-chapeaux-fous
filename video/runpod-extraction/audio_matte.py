@@ -1,5 +1,6 @@
 """Deterministic, grayscale matte shapes driven by measured audio envelopes."""
 
+import base64
 import math
 
 import numpy as np
@@ -36,6 +37,46 @@ def signal_value(signal, time_ms):
     position = max(0, min(len(alpha) - 1, (time_ms - signal["firstFrameMs"]) / signal["hopMs"]))
     left = int(position)
     return (alpha[left] + (position - left) * (alpha[min(left + 1, len(alpha) - 1)] - alpha[left])) / 255
+
+
+def decode_stripe_levels(signal):
+    if not isinstance(signal, dict):
+        return None
+    first, hop, start, end, count = (signal.get(key) for key in
+                                    ("firstFrameMs", "hopMs", "audioStartMs", "audioEndMs", "stripeCount"))
+    encoded = signal.get("levels")
+    max_frames = math.ceil(481_100 / (512_000 / 22_050))
+    if (any(type(value) is not int for value in (first, start, end, count)) or hop != 512_000 / 22_050
+            or not start <= first < end or not 1 <= count <= 88
+            or not isinstance(encoded, str) or len(encoded) > 4 * math.ceil(count * max_frames / 3)):
+        return None
+    try:
+        decoded = base64.b64decode(encoded, validate=True)
+    except ValueError:
+        return None
+    if not decoded or len(decoded) % count or len(decoded) > count * max_frames:
+        return None
+    return np.frombuffer(decoded, dtype=np.uint8).reshape(-1, count)
+
+
+def stripe_frames(signal, levels, start_ms, duration_ms, alpha_output):
+    # Two identical samples per stripe keep raw frames even-sized, including a one-key range.
+    width = signal["stripeCount"] * 2
+    canvas = np.full((2, width, 4), 255, dtype=np.uint8) if alpha_output else np.zeros((2, width), dtype=np.uint8)
+    for frame in range((duration_ms * 30 + 999) // 1000):
+        time_ms = start_ms + frame * 1000 / 30
+        samples = 0
+        if signal["audioStartMs"] <= time_ms < signal["audioEndMs"]:
+            index = max(0, min(len(levels) - 1, (time_ms - signal["firstFrameMs"]) / signal["hopMs"]))
+            left = int(index)
+            fraction = index - left
+            notes = levels[left] * (1 - fraction) + levels[min(left + 1, len(levels) - 1)] * fraction
+            samples = np.repeat(np.rint(notes).astype(np.uint8), 2)
+        if alpha_output:
+            canvas[:, :, 3] = samples
+        else:
+            canvas[:, :] = samples
+        yield canvas.tobytes()
 
 
 def flame_masks(x, y, phase, height, width, core_width):

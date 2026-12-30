@@ -2456,13 +2456,21 @@ Choose **Audio-reactive matte** under **7. Generate short clips** to export
 a grayscale MP4 for Premiere's **Matte Luma** mode. Choose ProRes 4444 MOV
 for **Matte Alpha** mode and a dedicated transparency channel. Both formats
 embed synchronized audio from the current timeline source, including audio-only
-uploads. Choose **Whole screen**, **Vertical gradient**, **Radial ripple**, or
-**Flame**. In each mapping, choose a saved analyzer metric or an analyzed piano band, the property it
+uploads. Choose **Whole screen**, **Vertical gradient**, **Radial ripple**,
+**Flame**, or **Piano key stripes**. In each mapping, choose a saved analyzer metric or an analyzed piano band, the property it
 controls, the response speed, and the amount. **Add mapping** lets multiple
 metrics drive a pattern. When mappings share a property, Director blends them
 by amount. Try Bass driving flame height with Onset strength driving core
 width. Flame produces synchronized **Body** and **Core** files from the same
 motion, so each region can reveal a different treatment in Premiere.
+**Piano key stripes** uses a harmony analysis covering the export range.
+Choose **Note-frequency energy (CQT)** for one full-height stripe per key
+in a selected note range. Black and white use the same dB scale across all
+keys. Choose **Pitch-class energy** for twelve fixed stripes from C through
+B on the saved relative energy scale. The stripe response can follow
+measurements directly, use an attack and release, or average over a short
+trailing window. Director labels the stripe order in the setup and MP4
+preview.
 Director uses the render size and the marked In/Out range, or the full
 source for a duration between one second and eight minutes. Completed mattes
 appear in **Generated downloads**.

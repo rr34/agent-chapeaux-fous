@@ -99,4 +99,17 @@ test("harmony stages a short range, commits time-indexed metadata, and removes o
   assert.equal(matte.hopMs, 512_000 / 22_050);
   assert.deepEqual(matte.rows[0], [-3, 0.2, -22]);
   assert.throws(() => director.matteHarmonyWindow(43, 9, ["note-60"], 20_000, 5000, 6000), /for this source/u);
+  const keys = director.matteStripeSignal(42, 20_000, 5000, 6000, {
+    analysisJobId: 9, source: "cqt", lowMidi: 60, highMidi: 62, blackDb: -60, whiteDb: 0, response: "instant",
+  });
+  assert.equal(keys.stripeCount, 3);
+  assert.deepEqual([...Buffer.from(keys.levels, "base64").subarray(0, 3)], [242, 242, 242]);
+  const pitchClasses = director.matteStripeSignal(42, 20_000, 5000, 6000, {
+    analysisJobId: 9, source: "pitch-class", response: "instant",
+  });
+  assert.equal(pitchClasses.stripeCount, 12);
+  assert.deepEqual([...Buffer.from(pitchClasses.levels, "base64").subarray(0, 12)], Array(12).fill(51));
+  await assert.rejects(director.createAudioMatte({ ...input, mattePattern: "stripes", matteStripes: {
+    analysisJobId: 9, source: "cqt", lowMidi: 72, highMidi: 60, blackDb: -60, whiteDb: 0, response: "instant",
+  } }), /note range/u);
 });

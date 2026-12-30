@@ -1,5 +1,9 @@
 const frequencyBands = ["0-80", "80-160", "160-320", "320-640", "640-1280", "1280-2560", "2560-5120", "5120-8000"];
 const pitchNames = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+export const pianoMatteNotes = Array.from({ length: 88 }, (_, index) => {
+  const midi = 21 + index;
+  return { midi, label: `${pitchNames[midi % 12]}${Math.floor(midi / 12) - 1}` };
+});
 export const matteMetrics = {
   volume: { label: "Volume", tool: "ffmpeg", columns: ["rmsDbfs"] },
   bass: { label: "Bass · 0–160 Hz", tool: "scipy", columns: ["0-80HzDb", "80-160HzDb"] },
@@ -19,10 +23,9 @@ export const matteMetrics = {
     const key = `chroma-${index}`;
     return [key, { label: `${note} · Pitch class`, tool: "harmony", columns: [key], range: [0, 1] }];
   })),
-  ...Object.fromEntries(Array.from({ length: 88 }, (_, index) => {
-    const midi = 21 + index;
+  ...Object.fromEntries(pianoMatteNotes.map(({ midi, label }) => {
     const key = `note-${midi}`;
-    return [key, { label: `${pitchNames[midi % 12]}${Math.floor(midi / 12) - 1} · Piano band`, tool: "harmony", columns: [key] }];
+    return [key, { label: `${label} · Piano band`, tool: "harmony", columns: [key] }];
   })),
 };
 
@@ -31,6 +34,7 @@ export const mattePatterns = {
   gradient: { label: "Vertical gradient", controls: ["height", "softness", "opacity"] },
   ripple: { label: "Radial ripple", controls: ["size", "speed", "opacity"] },
   flame: { label: "Flame · Body and Core", controls: ["height", "width", "speed", "core", "opacity"] },
+  stripes: { label: "Piano key stripes", controls: [] },
 };
 export const matteControls = {
   opacity: "Opacity", height: "Height", softness: "Softness", size: "Size", speed: "Speed", width: "Width", core: "Core width",
@@ -42,6 +46,39 @@ export const matteResponses = {
   slow: { label: "Slow swell", attack: 220, release: 650 },
 };
 export const maxMatteMappings = 6;
+export const stripeResponses = {
+  ...matteResponses,
+  average250: { label: "Average · 0.25 s", windowMs: 250 },
+  average500: { label: "Average · 0.5 s", windowMs: 500 },
+  average1000: { label: "Average · 1 s", windowMs: 1000 },
+};
+
+export function matteStripeLabels({ source, lowMidi, highMidi }) {
+  return source === "pitch-class" ? pitchNames : pianoMatteNotes.slice(lowMidi - 21, highMidi - 20).map(({ label }) => label);
+}
+
+export function matteStripeLevels(rows, hopMs, { source, response, blackDb, whiteDb }) {
+  const width = rows[0]?.length ?? 0;
+  const levels = new Uint8Array(rows.length * width);
+  const { attack, release, windowMs } = stripeResponses[response];
+  const window = windowMs ? Math.max(1, Math.round(windowMs / hopMs)) : 0;
+  const state = new Float64Array(width);
+  const floor = source === "pitch-class" ? 0 : blackDb;
+  const span = source === "pitch-class" ? 1 : whiteDb - blackDb;
+  const brightness = (value) => Math.max(0, Math.min(1, (value - floor) / span));
+  rows.forEach((row, frame) => row.forEach((value, stripe) => {
+    if (window) {
+      state[stripe] += value - (rows[frame - window]?.[stripe] ?? 0);
+      levels[frame * width + stripe] = Math.round(255 * brightness(state[stripe] / Math.min(window, frame + 1)));
+    } else {
+      const target = brightness(value);
+      const duration = target > state[stripe] ? attack : release;
+      state[stripe] += (target - state[stripe]) * (duration ? 1 - Math.exp(-hopMs / duration) : 1);
+      levels[frame * width + stripe] = Math.round(255 * state[stripe]);
+    }
+  }));
+  return levels;
+}
 
 export function matteEnvelope(metric, columns, rows, hopMs, response = "smooth") {
   const settings = matteMetrics[metric];
