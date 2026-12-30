@@ -882,6 +882,71 @@ def publish_short(export, video_url, receipt_url, mime, report):
     return report
 
 
+def render_audio_matte(spec):
+    request_id, start, end, orientation, _ = short_render_request(spec, untimed=True)
+    resolution = spec.get("resolution", 1080)
+    metric = spec.get("matteMetric")
+    matte_format = spec.get("matteFormat", "luma")
+    first, hop, audio_start, audio_end = (spec.get(key) for key in ("firstFrameMs", "hopMs", "audioStartMs", "audioEndMs"))
+    alpha = spec.get("alpha")
+    if (resolution not in (420, 720, 1080) or metric not in ("volume", "bass", "midrange", "treble", "onset")
+            or matte_format not in ("alpha", "luma")
+            or any(type(value) is not int for value in (first, hop, audio_start, audio_end))
+            or hop != 64 or not audio_start < audio_end or first < audio_start
+            or not isinstance(alpha, list) or not 1 <= len(alpha) <= 7504
+            or any(type(value) is not int or not 0 <= value <= 255 for value in alpha)):
+        raise ExtractionError("Invalid audio matte measurements.")
+    width, height = (resolution, resolution * 3 // 2) if orientation == "portrait" else (resolution * 3 // 2, resolution)
+    alpha_output = matte_format == "alpha"
+    pixel_format = "rgba" if alpha_output else "gray"
+    format_name = "prores-4444-alpha" if alpha_output else "mp4"
+    mime = "video/quicktime" if alpha_output else "video/mp4"
+    codecs = (["-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-c:a", "pcm_s16le"]
+              if alpha_output else ["-c:v", "libx264", "-preset", "fast", "-crf", "12", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "320k"])
+    outputs = spec.get("outputUrls") or {}
+    source_url, video_url, receipt_url = (r2_url(url) for url in (spec.get("sourceUrl"), outputs.get("video"), outputs.get("receipt")))
+    duration_ms = end - start
+    with TemporaryDirectory(prefix="director-audio-matte-") as directory:
+        root = Path(directory)
+        raw, export = root / "matte.raw", root / ("matte.mov" if alpha_output else "matte.mp4")
+        with raw.open("wb") as stream:
+            for frame in range((duration_ms * 30 + 999) // 1000):
+                timestamp = start + frame * 1000 / 30
+                opacity = 0
+                if audio_start <= timestamp < audio_end:
+                    sample = max(0, min(len(alpha) - 1, (timestamp - first) / hop))
+                    left = int(sample)
+                    opacity = round(alpha[left] + (alpha[min(left + 1, len(alpha) - 1)] - alpha[left]) * (sample - left))
+                stream.write((bytes((255, 255, 255, opacity)) if alpha_output else bytes((opacity,))) * 4)
+        try:
+            with seekable_recording(source_url) as url:
+                subprocess.run([
+                    os.environ.get("FFMPEG", "ffmpeg"), "-nostdin", "-hide_banner", "-v", "error",
+                    "-protocol_whitelist", "file,pipe", "-f", "rawvideo", "-pixel_format", pixel_format,
+                    "-video_size", "2x2", "-framerate", "30", "-i", str(raw),
+                    "-protocol_whitelist", "http,tcp", "-rw_timeout", "120000000",
+                    "-ss", str(start / 1000), "-i", url, "-t", str(duration_ms / 1000),
+                    "-map", "0:v:0", "-map", "1:a:0", "-vf", f"scale={width}:{height}:flags=neighbor",
+                    *codecs, "-af", "aresample=48000:async=1:first_pts=0,apad",
+                    "-movflags", "+faststart", str(export),
+                ], check=True, capture_output=True, timeout=60 * 60)
+        except (OSError, subprocess.SubprocessError):
+            raise ExtractionError("Could not render the matte with its source audio.") from None
+        picture, sound, duration, _ = media_probe(export)
+        valid_video = picture and ((picture.get("codec_name") == "prores" and picture.get("codec_tag_string") == "ap4h"
+                                     and re.fullmatch(r"yuva444p(?:10|12|16)le", picture.get("pix_fmt", "")))
+                                    if alpha_output else picture.get("codec_name") == "h264" and picture.get("pix_fmt") == "yuv420p")
+        if not valid_video or not sound or (picture.get("width"), picture.get("height")) != (width, height):
+            raise ExtractionError("The export did not contain the selected matte format and source audio.")
+        max_bytes = 5 * 1024 ** 3 - 1024 ** 2 if alpha_output else 512 * 1024 ** 2 - 1
+        if export.stat().st_size > max_bytes:
+            raise ExtractionError("The matte is too large. Choose a smaller render size or a shorter range.")
+        return publish_short(export, video_url, receipt_url, mime, {
+            "version": 1, "requestId": request_id, "startMs": start, "endMs": end, "durationMs": duration,
+            "width": width, "height": height, "format": format_name, "matteMetric": metric, "hasAudio": True,
+        })
+
+
 def cut_caption_media(source, output, start_ms, duration_ms, kind, delay_ms=None):
     is_video = kind == "video"
     if is_video:
@@ -1245,6 +1310,8 @@ def handler(event):
             return render_short(spec)
         if task in ("session.render-captions", "session.render-caption-outputs"):
             return render_caption_overlay(spec)
+        if task == "session.render-audio-matte":
+            return render_audio_matte(spec)
         if task == "session.analyze-audio":
             return run_audio_analysis(spec)
         if task == "session.analyze-harmony":

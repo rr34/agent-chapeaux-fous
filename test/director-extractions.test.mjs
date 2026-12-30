@@ -2,6 +2,76 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { createRunpodExtractionClient, DirectorExtractions, validateDirectorCrop } from "../src/director-extractions.mjs";
+import { matteEnvelope } from "../src/director-audio-matte.mjs";
+
+test("a matte opens quickly on an onset and releases gradually", () => {
+  const result = matteEnvelope("onset", ["onsetStrength"], [[0], [9], [0], [0]], 64);
+  assert.equal(result[0], 0);
+  assert.ok(result[1] > 230 && result[2] < result[1] && result[2] > result[3] && result[3] > 0);
+  assert.equal(matteEnvelope("bass", ["rmsDbfs"], [[-10]], 64), null);
+});
+
+test("an audio-only job exports a luma matte from saved measurements and registers the MP4", async () => {
+  const sourceFileId = 42;
+  const analysisJobId = 7;
+  const source = { media_kind: "audio", original_filename: "song.mp3", duration_ms: 3000,
+    storage_provider: "r2", storage_bucket: "test", storage_path: "song.mp3" };
+  const saved = { id: analysisJobId, input: { timing: { sourceDurationMs: 3000, audioStartMs: 0, audioDurationMs: 3000 },
+    analysis: { grid: { hopMs: 64, frameCount: 47 }, artifacts: { scipy: {} } } } };
+  let row;
+  let file;
+  const database = {
+    exec() {},
+    prepare(sql) {
+      if (sql.includes("FROM content_items")) return { get: () => ({ primary_file_id: null }) };
+      if (sql.includes("FROM content_files_join") || sql.includes("FROM files")) return { get: () => ({ file_id: sourceFileId }) };
+      if (sql.includes("INSERT INTO video_jobs")) return { get: (template, input_json, _, content_id) => {
+        row = { video_job_id: 9, content_id, template, input_json, status: "rendering" };
+        return row;
+      } };
+      return { run(outputFileId) {
+        if (sql.includes("SET status = 'complete'")) row = { ...row, status: "complete", output_file_id: outputFileId };
+      } };
+    },
+  };
+  const service = new DirectorExtractions({
+    store: { requireReady: () => database },
+    ledger: { file: () => source, r2FileByKey: () => null, registerFile: (value) => { file = value; return { fileId: 10 }; } },
+    r2: { bucket: "test", signDownload: async (key) => key,
+      signUpload: async (key, { contentType }) => ({ url: `${key}:${contentType}` }),
+      stat: async () => ({ byte_size: 500, mime_type: "video/mp4" }) },
+  });
+  service.audioAnalysisRows = (source, analysis) => {
+    assert.deepEqual([source, analysis], [sourceFileId, analysisJobId]);
+    return [{}];
+  };
+  service.analysisFiles = () => saved;
+  service.audioPlaybackRows = async (_saved, first, stop, tools) => {
+    assert.deepEqual(tools, ["scipy"]);
+    assert.equal(first, 0);
+    return [{ columns: ["0-80HzDb", "80-160HzDb"], rows: Array.from({ length: stop }, (_, i) => i < 5 ? [-60, -60] : [-20, -20]) }];
+  };
+  service.activeShortJob = () => row;
+  service.workerForSubmission = () => ({ endpointId: "cpu" });
+  service.recordEvent = () => 1;
+  service.submit = async (_id, input, spec) => ({ input, spec });
+  service.row = () => row;
+  const options = { requestId, contentId: 4, sourceFileId, analysisJobId, matteMetric: "bass", startMs: 0, endMs: 2000, resolution: 420 };
+  const { input, spec } = await service.createAudioMatte(options);
+  assert.equal(spec.task, "session.render-audio-matte");
+  assert.equal(spec.matteFormat, "luma");
+  assert.equal(spec.sourceUrl, "song.mp3");
+  assert.equal(spec.alpha[0], 0);
+  assert.ok(spec.alpha.at(-1) > 245);
+  assert.match(spec.outputUrls.video, /matte\.mp4:video\/mp4$/u);
+  assert.equal((await service.createAudioMatte(options)).id, 9);
+  await assert.rejects(service.createAudioMatte({ ...options, matteFormat: "alpha" }), { statusCode: 409 });
+  const job = await service.finishShort(9, input, { version: 1, requestId, startMs: 0, endMs: 2000,
+    width: 630, height: 420, durationMs: 2000, matteMetric: "bass", format: "mp4", hasAudio: true,
+    video: { bytes: 500, sha256: "a".repeat(64) } });
+  assert.equal(job.outputFileId, 10);
+  assert.equal(file.originalFilename, "matte-bass-luma-song-0-2000-420p.mp4");
+});
 
 test("automatic sync saves one marked tap, upgrades to a drift fit, and ignores stale captures", async () => {
   let plan = { version: 1 };

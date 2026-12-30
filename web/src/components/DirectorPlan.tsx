@@ -57,6 +57,7 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, analysisAudio
   const [shortHost, setShortHost] = useState<HTMLDivElement | null>(null);
   const [renderHost, setRenderHost] = useState<HTMLDivElement | null>(null);
   const [videoType, setVideoType] = useState<DirectorVideoType>("captions");
+  const outputType = recordingId == null && analysisAudioId != null ? "audio-matte" : videoType;
   const [captionStyle, setCaptionStyle] = useState("cartoonish");
   const [resolution, setResolution] = useState<ExportResolution>(1080);
   const includesCaptions = recordingId != null && videoType === "captions" && Object.hasOwn(exportCaptionStyles, captionStyle);
@@ -145,7 +146,8 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, analysisAudio
       recordingId={recordingId ?? analysisAudioId ?? null} audioOnly={analysisAudioId != null && recordingId == null}
       initialPositionMs={initialPositionMs} initialEndMs={initialEndMs} allowPromotion={!hasParent && recordingId != null}
       files={files} tracks={tracks} jobList={keyboardSyncJobs} screenOcrJobs={screenOcrJobs} videoActivity={videoActivity} timelineHost={timelineHost}
-      shortHost={shortHost} renderHost={renderHost} videoType={videoType} setVideoType={setVideoType}
+      shortHost={shortHost} renderHost={renderHost}
+      videoType={outputType} setVideoType={setVideoType}
       captionStyle={captionStyle} setCaptionStyle={setCaptionStyle} creditsText={studio.credits}
       orientation={studio.orientation} resolution={resolution} outputFileIds={outputFileIds} settingsBusy={!loaded || busy}
       sources={sources} extraction={extraction} gpu={gpu}
@@ -183,9 +185,11 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, analysisAudio
               setResolution(nextResolution);
             }} />
           <span className="object-editor-note" id={orientationHint}>
-            Matching MP4 clips use the source orientation and dimensions, rounding odd dimensions up to even pixels.
+            {outputType === "audio-matte" ? "Mattes export at 30 fps."
+              : "Matching MP4 clips use the source orientation and dimensions, rounding odd dimensions up to even pixels."}
           </span>
         </div>
+        {outputType !== "audio-matte" && <>
         <label>Thumbnail hook<input value={studio.hook} disabled={!loaded || busy} maxLength={200}
           onChange={(event) => setStudio({ ...studio, hook: event.target.value })} /></label>
         <label>Opening text<textarea rows={2} value={studio.opening} disabled={!loaded || busy} maxLength={300}
@@ -195,8 +199,9 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, analysisAudio
           onChange={(event) => setStudio({ ...studio, credits: event.target.value })} />
           <span className="object-editor-note">Enter one Role:Name pair per line.</span>
         </label>
+        </>}
       </div>
-      <fieldset>
+      {outputType !== "audio-matte" && <fieldset>
         <legend>Outputs</legend>
         <div className="director-actions">
           <label>Add an output
@@ -227,7 +232,7 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, analysisAudio
             </button>
           </li>)}
         </ul>}
-      </fieldset>
+      </fieldset>}
       <div className="director-actions">
         <button type="button" className="button button--quiet" disabled={!loaded || busy} onClick={() => void save()}>
           {busy ? "Saving…" : "Save output settings"}

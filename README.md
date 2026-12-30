@@ -2443,6 +2443,21 @@ See [RunPod worker deployment](#runpod-worker-deployment) for the publish
 command. Remote frame previews use `GET` from the Agent web origin in the
 bucket's CORS rule, alongside upload `PUT`, with `Range` and `Content-Type` allowed.
 
+Choose **Audio-reactive matte** under **7. Generate short clips** to export
+a grayscale MP4 for Premiere's **Matte Luma** mode. Choose ProRes 4444 MOV
+for **Matte Alpha** mode and a dedicated transparency channel. Both formats
+embed synchronized audio from the original source. The matte uses the current source in the timeline, including an
+audio-only upload. Pick Volume, Bass, Midrange, Treble, or Onset strength
+after the corresponding CPU analyzer has completed. Director maps that
+metric to the full frame's brightness or alpha with a fast attack and a
+slower release. Each metric can be exported as a separate file. Director uses the render
+size and the marked In/Out range, or the full source for a duration between
+one second and eight minutes. Completed mattes appear in **Generated downloads**.
+In Premiere, place the original footage on V1, the treated duplicate on V2,
+and the matte on V3. Apply **Track Matte Key** to V2 and choose **Video 3**
+and the mode that matches the export. Keep one copy of the embedded audio when stacking
+multiple mattes. [Adobe's Track Matte Key guide](https://helpx.adobe.com/ee/premiere-pro/how-to/add-track-matte-key.html)
+
 The new recording-based production path starts with an isolated Docker worker
 under `video/SessionWorker.Dockerfile`. Its input is an original MP4 plus a
 versioned job manifest. It uses source MP4 time in milliseconds for ranges,

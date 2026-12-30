@@ -635,9 +635,10 @@ export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, 
       <h2 id="director-analysis-stage">4. CPU analysis</h2>
       {recordingId && (audioOnly || duration > 0) && <DirectorRow title="Audio analyses">
           {audioOnly && <p className="object-editor-note">Director prepares a normalized WAV from the selected audio for the audio analyzers.</p>}
-          <DirectorShort key={recordingId} registry={registry} contentId={contentId} recordingId={recordingId} duration={duration} position={position}
+          <DirectorShort key={recordingId} registry={registry} contentId={contentId} recordingId={recordingId}
+            audioOnly={audioOnly} duration={duration} position={position}
             range={shortRange} setRange={setShortRange} seek={seek} onSaved={onTracksSaved}
-            analysisList={analysisList} harmonyList={harmonyList} runHost={analysisRunHost} controlsHost={audioOnly ? null : shortHost} renderHost={audioOnly ? null : renderHost}
+            analysisList={analysisList} harmonyList={harmonyList} runHost={analysisRunHost} controlsHost={shortHost} renderHost={renderHost}
             videoType={videoType} setVideoType={setVideoType} captionStyle={captionStyle} setCaptionStyle={setCaptionStyle}
             creditsText={creditsText} orientation={orientation} resolution={resolution} outputFileIds={outputFileIds} settingsBusy={settingsBusy}
             gpuRunning={gpuRunning} keyboardTrack={alignedKeyboardTrack}

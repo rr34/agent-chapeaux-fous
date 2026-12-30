@@ -14,10 +14,12 @@ import { CharacterIcon, DirectorCastDialog, mergeCastCharacter, type Character, 
 import { CharacterMentionEditor } from "./DirectorStoryMentions";
 import { DirectorHarmony, harmonyEndpoint, type Harmony, type useDirectorHarmonyJobs } from "./DirectorHarmony";
 import type { DirectorTrack } from "./DirectorMetadata";
+import { matteMetrics } from "../../../src/director-audio-matte.mjs";
 
 export type ShortRange = [number | null, number | null];
 export type SetSelectionPoint = (edge: 0 | 1, time?: number | null) => void;
-export type DirectorVideoType = "captions" | "highlight-reel";
+export type DirectorVideoType = "captions" | "highlight-reel" | "audio-matte";
+type MatteMetric = keyof typeof matteMetrics;
 const creditsStyles = Object.entries(exportCaptionStyles).filter(([style]) => isScrollingCreditsCaption(style));
 const storytellingCaptions = Object.entries(storyCaptionStyles)
   .filter(([style]) => !Object.hasOwn(exportCaptionStyles, style));
@@ -30,6 +32,7 @@ type ShortJob = {
   providerJobId?: string;
   outputFormat: "mp4" | "prores-4444-alpha";
   captionStyle: string;
+  matteMetric?: MatteMetric;
   creditsText?: string;
   guitarString?: GuitarStringSettings;
   highlightColor?: string;
@@ -64,9 +67,9 @@ export function useDirectorAudioAnalysisJobs(contentId: number, enabled: boolean
   return useApi<{ configured: boolean; jobs: AnalysisJob[] }>(enabled ? `${analysisEndpoint}?contentId=${contentId}${source}` : null);
 }
 
-export function DirectorShort({ registry, contentId, recordingId, duration, position, range, setRange, tracks, keyboardTrack, seek, onSaved, analysisList, harmonyList, runHost, controlsHost, renderHost, videoType, setVideoType, captionStyle, setCaptionStyle, creditsText, orientation, resolution, outputFileIds, settingsBusy, gpuRunning }: {
+export function DirectorShort({ registry, contentId, recordingId, audioOnly, duration, position, range, setRange, tracks, keyboardTrack, seek, onSaved, analysisList, harmonyList, runHost, controlsHost, renderHost, videoType, setVideoType, captionStyle, setCaptionStyle, creditsText, orientation, resolution, outputFileIds, settingsBusy, gpuRunning }: {
   registry: ReturnType<typeof useDirectorCast>;
-  contentId: number; recordingId: number; duration: number; position: number; range: ShortRange;
+  contentId: number; recordingId: number; audioOnly: boolean; duration: number; position: number; range: ShortRange;
   setRange: (range: ShortRange) => void;
   tracks: DirectorTrack[];
   keyboardTrack?: DirectorTrack;
@@ -92,8 +95,9 @@ export function DirectorShort({ registry, contentId, recordingId, duration, posi
     saved.some((job) => job.audioFileId === audioFileId && job.artifacts?.[tool])));
   const analysisRunning = analyses.find(pending);
   const analysisUpdate = useApi<{ job: AnalysisJob }>(analysisRunning ? `${analysisEndpoint}/${analysisRunning.id}` : null, 5000);
-  const jobs = data?.jobs ?? [];
-  const active = jobs.find(pending);
+  const jobs = data?.jobs.filter((job) => !job.matteMetric) ?? [];
+  const matteJobs = data?.jobs.filter((job) => job.matteMetric && job.sourceFileId === recordingId) ?? [];
+  const active = data?.jobs.find(pending);
   const update = useApi<{ job: ShortJob }>(active ? `${endpoint}/${active.id}` : null, 5000);
   const [selectedCreditsStyle, setSelectedCreditsStyle] = useState<string | null>(null);
   const [highlightColor, setHighlightColor] = useState(defaultNarrationHighlight);
@@ -110,6 +114,8 @@ export function DirectorShort({ registry, contentId, recordingId, duration, posi
   const [comparison, setComparison] = useState<Comparison | null>(null);
   const [comparing, setComparing] = useState(false);
   const [preview, setPreview] = useState<number | null>(null);
+  const [matteMetric, setMatteMetric] = useState<MatteMetric>("bass");
+  const [matteFormat, setMatteFormat] = useState<"luma" | "alpha">("luma");
   const request = useRef<{ key: string; requestId: string } | null>(null);
   const analysisRequest = useRef<{ key: string; requestId: string } | null>(null);
   const harmonyRequest = useRef<{ key: string; requestId: string } | null>(null);
@@ -129,6 +135,11 @@ export function DirectorShort({ registry, contentId, recordingId, duration, posi
   const canSubmit = videoType === "captions" && !active && !busy && !settingsBusy && data?.configured;
   const canRenderCredits = validCredits && canSubmit;
   const unsetRange = range[0] == null && range[1] == null;
+  const matteStartMs = unsetRange ? 0 : range[0] == null ? null : Math.round(range[0] / 1000);
+  const matteEndMs = unsetRange ? Math.round(duration / 1000) : range[1] == null ? null : Math.round(range[1] / 1000);
+  const matteRange = matteStartMs != null && matteEndMs != null && matteStartMs >= 0
+    && matteEndMs * 1000 <= duration && matteEndMs - matteStartMs >= 1000 && matteEndMs - matteStartMs <= 480_000;
+  const matteAnalysis = saved.find(({ artifacts }) => artifacts?.[matteMetrics[matteMetric].tool]);
   const automaticCredits = creditsSelected && unsetRange;
   const fullRecording = !creditsSelected && unsetRange && duration >= second && duration <= 480 * second;
   const suggestedCreditsDuration = creditsDurationMs(credits, captionStyle) * 1000;
@@ -288,6 +299,10 @@ export function DirectorShort({ registry, contentId, recordingId, duration, posi
       ...(mentionsSelected && { mentions }),
       ...(guitarStringSelected && { guitarString }),
       ...(colorSelected && { highlightColor }) };
+    await submitExport(output);
+  }
+
+  async function submitExport(output: object) {
     const input = { ...output, contentId, sourceFileId: recordingId, orientation, resolution };
     const key = JSON.stringify(input);
     if (request.current?.key !== key) request.current = { key, requestId: crypto.randomUUID() };
@@ -371,10 +386,13 @@ export function DirectorShort({ registry, contentId, recordingId, duration, posi
     <DirectorHarmony recordingId={recordingId} list={harmonyList} positionMs={Math.round(position / 1000)} seek={seek} />
     {controlsHost && createPortal(<>
         <div className="director-actions">
-          <label>Video type<select value={videoType} onChange={(event) =>
-            setVideoType(event.target.value === "highlight-reel" ? "highlight-reel" : "captions")}>
-            <option value="captions">Generate captions</option>
-            <option value="highlight-reel">Livestream highlight reel · Planned</option>
+          <label>Video type<select value={videoType} onChange={(event) => {
+            setFailure("");
+            setVideoType(event.target.value as DirectorVideoType);
+          }}>
+            {!audioOnly && <option value="captions">Generate captions</option>}
+            <option value="audio-matte">Audio-reactive matte</option>
+            {!audioOnly && <option value="highlight-reel">Livestream highlight reel · Planned</option>}
           </select></label>
           {videoType === "captions" && <label>Caption style<select value={captionStyle} onChange={(event) =>
             setCaptionStyle(event.target.value)}>
@@ -467,7 +485,39 @@ export function DirectorShort({ registry, contentId, recordingId, duration, posi
           {data?.configured === false && <p className="object-editor-note">Configure the RunPod CPU endpoint to render captions.</p>}
         </>}
     </>, controlsHost)}
-    {renderHost && createPortal(<>
+    {renderHost && createPortal(videoType === "audio-matte" ? <>
+      <label>Matte format<select value={matteFormat}
+        onChange={(event) => setMatteFormat(event.target.value === "alpha" ? "alpha" : "luma")}>
+        <option value="luma">Grayscale MP4 · Matte Luma</option>
+        <option value="alpha">Transparent ProRes 4444 MOV · Matte Alpha</option>
+      </select></label>
+      <p className="object-editor-note">The selected metric controls the whole frame. Both formats include synchronized source audio.</p>
+      <label>Matte metric<select value={matteMetric} onChange={(event) => setMatteMetric(event.target.value as MatteMetric)}>
+        {(Object.keys(matteMetrics) as MatteMetric[]).map((metric) => <option value={metric} key={metric}>{matteMetrics[metric].label}</option>)}
+      </select></label>
+      <p className="object-editor-note">{matteRange && matteStartMs != null && matteEndMs != null
+        ? `${unsetRange ? "Full source" : "Timeline selection"} · ${formatDirectorTime(matteStartMs)}–${formatDirectorTime(matteEndMs)}`
+        : "Set In and Out on the timeline to select a range from 1 second to 8 minutes."}</p>
+      {!matteAnalysis && <p className="object-editor-note">Run {analyzers[matteMetrics[matteMetric].tool]} in CPU analysis to save this metric.</p>}
+      {data?.configured === false && <p className="object-editor-note">Configure the RunPod CPU endpoint to export an audio matte.</p>}
+      <div className="director-actions">
+        <button type="button" className="button" disabled={!data?.configured || !matteRange || !matteAnalysis || busy || Boolean(active) || settingsBusy}
+          onClick={() => void submitExport({ matteMetric, matteFormat, startMs: matteStartMs, endMs: matteEndMs, analysisJobId: matteAnalysis?.id })}>
+          {busy ? "Submitting…" : active ? "Export in progress…" : "Render matte"}
+        </button>
+      </div>
+      {(failure || error != null || update.error != null) &&
+        <p className="inline-error" role="alert">{failure || String(error ?? update.error)}</p>}
+      {matteJobs.length > 0 && <ul className="director-jobs" aria-label="Audio matte exports" aria-live="polite">
+        {matteJobs.map((job) => <li key={job.id}><div className="director-actions">
+          <strong>{job.matteMetric && matteMetrics[job.matteMetric].label} · {formatDirectorTime(job.startMs)}–{formatDirectorTime(job.endMs)}</strong>
+          <span>{job.outputFormat === "mp4" ? "Matte Luma" : "Matte Alpha"}</span>
+          <span>{labels[job.status]}</span>
+          {job.error && <span>{job.error}</span>}
+          {job.outputFileId != null && <a href={`/api/files/${job.outputFileId}/download`}>Download matte {job.outputFormat === "mp4" ? "MP4" : "MOV"}</a>}
+        </div></li>)}
+      </ul>}
+    </> : <>
         <div className="director-actions">
           {previousRender && <span role="status">Outputs ready · #{previousRender.id}</span>}
           <button type="button" className={previousRender ? "button button--quiet" : "button"} disabled={!canRender} onClick={() => void render()}>

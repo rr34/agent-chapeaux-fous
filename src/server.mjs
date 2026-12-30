@@ -2746,7 +2746,8 @@ const server = http.createServer(async (request, response) => {
         }) : transcription === "ocr" ? directorExtractions.createScreenOcr(input)
           : transcription === "harmony" ? directorExtractions.createHarmony(input)
           : transcription === "analysis" ? directorExtractions.createAudioAnalysis(input)
-          : transcription === "short" ? directorExtractions.createShort(input, directorStory) : transcription === "sync" ? directorExtractions.sync(input)
+          : transcription === "short" ? Object.hasOwn(input, "matteMetric")
+            ? directorExtractions.createAudioMatte(input) : directorExtractions.createShort(input, directorStory) : transcription === "sync" ? directorExtractions.sync(input)
           : transcription ? directorExtractions.transcribe(input) : directorExtractions.create(input));
         sendJson(response, 202, { job });
       } else {
