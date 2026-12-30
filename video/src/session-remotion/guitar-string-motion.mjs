@@ -46,9 +46,9 @@ export function deformGuitarStringVertex(x, y, z, [phase, strength, pulse]) {
   ];
 }
 
-export function* guitarStringSurfaceBursts(word, audioAt, fixedSpacing = false) {
-  const spacing = 240;
-  const first = 320 + (word.index * 61) % 150;
+export function* guitarStringSurfaceBursts(word, audioAt, fixedSpacing = false, intense = false) {
+  const spacing = intense ? 135 : 240;
+  const first = intense ? 165 + (word.index * 61) % 95 : 320 + (word.index * 61) % 150;
   const earliest = Math.max(0, Math.ceil((word.driftAge - surfaceShardLifeMs - first) / spacing));
   for (let index = earliest; ; index++) {
     const offset = first + spacing * index;
@@ -59,7 +59,9 @@ export function* guitarStringSurfaceBursts(word, audioAt, fixedSpacing = false) 
     const audio = audioAt(born);
     const [energy, brightness, , onset] = audio;
     if (energy < 0.08 && onset < 0.12) continue;
-    yield { index, offset, age, born, audio, count: 1 + Math.floor(Math.min(3, energy * 2 + brightness * 0.4 + onset * 1.8)) };
+    const force = energy * 2 + brightness * 0.4 + onset * 1.8;
+    const count = 1 + Math.floor(intense ? Math.min(8, force * 2.5) : Math.min(3, force));
+    yield { index, offset, age, born, audio, count };
   }
 }
 
@@ -154,6 +156,11 @@ export function guitarStringV3Point(progress, timeMs) {
 export const guitarStringV3TrailScale = 2.5;
 const rippleThreshold = 0.17;
 
+export function guitarStringV3Pop(ageMs) {
+  const remaining = Math.min(1, Math.max(0, ageMs / 110)) - 1;
+  return 1 + 2.8 * remaining ** 3 + 1.8 * remaining ** 2;
+}
+
 export function guitarStringV3SpeechAt(audioAt, timeMs, fps) {
   const audio = audioAt(timeMs);
   const step = 1000 / fps;
@@ -164,9 +171,9 @@ export function guitarStringV3SpeechAt(audioAt, timeMs, fps) {
 export function guitarStringV3Ripple(timeMs, [energy, brightness, pitch, onset]) {
   const speech = Math.max(0, (energy - rippleThreshold) / (1 - rippleThreshold)) ** 0.8;
   return [
-    timeMs * 0.012 + 0.55 * pitch,
-    speech * (0.14 + 0.065 * onset),
-    Math.min(0.98, speech * (1.9 + 0.25 * brightness + 0.3 * onset)),
+    timeMs * 0.016 + 0.55 * pitch,
+    speech * (0.24 + 0.14 * onset),
+    Math.min(0.98, speech * (2.25 + 0.32 * brightness + 0.4 * onset)),
   ];
 }
 

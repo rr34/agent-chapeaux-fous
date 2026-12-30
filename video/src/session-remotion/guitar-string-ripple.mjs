@@ -64,7 +64,7 @@ export function configureRippleSurface(material, wordWidth, halfDepth) {
       .replace("#include <color_fragment>", `#include <color_fragment>
         float hue = fract(letterPosition.x / arrival.x + 0.5 - arrival.y);
         float trough = -rippleWave(letterPosition) / ${1 + secondaryHeight};
-        float band = smoothstep(0.10, 0.77, trough);
+        float band = smoothstep(0.02, 0.62, trough);
         // Draw the black stroke along the bevel of each letter, including
         // the counters, so it follows the geometry through a surface ripple.
         float edgeDistance = abs(abs(letterPosition.z) - arrival.w);

@@ -2366,7 +2366,8 @@ even intervals through pauses. **By speech timing** spaces words using the
 original gaps between spoken words. **RGB Pop** keeps v2's rainbow entrance
 and gives the letters thicker beveled sides and more visible rotation. Each
 word fades as it leaves the foreground. **v3** uses deep, beveled RGB letters
-that pop up in the lower foreground. As the words join the drifting 3D line
+that face the viewer and snap into place in the lower foreground.
+As the words join the drifting 3D line
 behind them, they grow and turn white with a thin black edge. They stay fully
 visible until they reach the end of the string, including during pauses.
 The font-size control's 100% setting uses letters 2.5 times the previous v3

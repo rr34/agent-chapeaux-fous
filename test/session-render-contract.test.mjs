@@ -8,7 +8,7 @@ import { recordedNarrationPhrases } from "../video/src/session-remotion/narratio
 import { keyboardClockMapping, lastCueAt, sessionDimensions, sessionFrames } from "../video/src/session-timeline.mjs";
 import {
   captionAudioAt, deformGuitarStringVertex, driftMs, fixedGuitarStringLandings, guitarStringPoint, guitarStringSurfaceBursts,
-  guitarStringSurfaceMotion, guitarStringV3Point, guitarStringV3Ripple, guitarStringV3SpeechAt, guitarStringV3TrailScale,
+  guitarStringSurfaceMotion, guitarStringV3Point, guitarStringV3Pop, guitarStringV3Ripple, guitarStringV3SpeechAt, guitarStringV3TrailScale,
   guitarStringWordAt, guitarStringWordsAt, transferMs,
 } from "../video/src/session-remotion/guitar-string-motion.mjs";
 import { rippleHeight } from "../video/src/session-remotion/guitar-string-ripple.mjs";
@@ -146,6 +146,20 @@ test("Guitar String v3 holds opacity through the end of the trail, even across a
     assert.equal(nearEnd.opacity, 1);
     assert.deepEqual(guitarStringWordsAt(captions, end, timing, true), []);
   }
+});
+
+test("Guitar String v3 snaps past its resting size and emits denser bursts at ripple crests", () => {
+  assert.ok(Math.abs(guitarStringV3Pop(0)) < 1e-9);
+  assert.ok(guitarStringV3Pop(65) > 1);
+  assert.equal(guitarStringV3Pop(110), 1);
+  assert.equal(guitarStringV3Pop(200), 1);
+  const word = { index: 0, driftAge: 700, landingMs: 1000 };
+  const speech = () => [0.9, 0.5, 0.1, 0.8];
+  const standard = [...guitarStringSurfaceBursts(word, speech)];
+  const intense = [...guitarStringSurfaceBursts(word, speech, false, true)];
+  assert.ok(intense[0].born < standard[0].born);
+  assert.ok(intense.length > standard.length);
+  assert.ok(intense[0].count > standard[0].count);
 });
 
 test("RGB Pop uses timed speech and Credits Scrolling accepts multiline text without cues", () => {
