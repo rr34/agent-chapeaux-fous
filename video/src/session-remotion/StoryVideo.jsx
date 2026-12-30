@@ -71,7 +71,7 @@ function FlyingChat({ message, name, highlights, lane = 2 }) {
   </div>;
 }
 
-function StoryScene({ scene, generatedVoice, highlightColor, keyboardClick, pacing }) {
+function StoryScene({ scene, generatedVoice, highlightColor, keyboardClick, pacing, renderScale }) {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const { caption, message, sender, receiver, channel, language, introduction, voice, voiceClips, words, highlights, senderLabel } = scene;
@@ -87,7 +87,7 @@ function StoryScene({ scene, generatedVoice, highlightColor, keyboardClick, paci
   };
   if (scrollingCredits) activity[caption] = <CreditsScrolling text={message} stacked={caption === "credits-scrolling-portrait"} />;
   if (isTimedGuitarCaption(caption) && scene.speech?.length) {
-    const guitarInput = { captions: scene.speech, guitarString: { fontSizePercent: 100, spacing: voiceClips ? "time" : "fixed" } };
+    const guitarInput = { captions: scene.speech, renderScale, guitarString: { fontSizePercent: 100, spacing: voiceClips ? "time" : "fixed" } };
     activity[caption] = caption === guitarStringV3Caption
       ? <GuitarStringCaptionV3 input={{ ...guitarInput, audioFeatures: scene.audioFeatures }} />
       : <GuitarStringCaptionV2 rgbPop={caption === "rgb-pop"} input={guitarInput} />;
@@ -134,7 +134,7 @@ export function StoryVideo({ input, fps }) {
         {cardFrames > 0 && <Sequence durationInFrames={cardFrames}><InteractionCard scene={scene} /></Sequence>}
         <Sequence from={cardFrames} durationInFrames={durationInFrames - cardFrames}>
           <StoryScene scene={scene} generatedVoice={generatedVoice} highlightColor={input.highlightColor}
-            keyboardClick={input.keyboardClick} pacing={input.pacing} />
+            keyboardClick={input.keyboardClick} pacing={input.pacing} renderScale={input.renderScale} />
         </Sequence>
       </Sequence>;
     })}

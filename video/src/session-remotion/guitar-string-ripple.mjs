@@ -1,7 +1,8 @@
 import { Vector3 } from "three";
 import { TessellateModifier } from "three/addons/modifiers/TessellateModifier.js";
+import { mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
 
-const tessellate = new TessellateModifier(0.22, 5);
+const tessellate = new TessellateModifier(0.30, 4);
 const primaryWave = [6.2, 2.4, 3.0];
 const secondaryWave = [-2.1, 9.0, 2.0];
 const secondaryPhase = 1.38;
@@ -27,10 +28,13 @@ const ripple = `
 
 export function rippleWordGeometry(geometry) {
   // Extruded letter faces are otherwise made of long, flat triangles.
+  geometry.deleteAttribute("uv");
   const surface = tessellate.modify(geometry);
   geometry.dispose();
-  surface.computeBoundingBox();
-  return surface;
+  const indexed = mergeVertices(surface);
+  surface.dispose();
+  indexed.computeBoundingBox();
+  return indexed;
 }
 
 export function configureRippleSurface(material) {

@@ -193,6 +193,22 @@ test("punctuation replaces edge marks and preserves contractions, repetitions, a
   assert.equal(transcriptText(data), "«Don't, don't change users’ iPhones!»");
 });
 
+test("an English range repair protects I and restores its capitalization even without a model edit", async () => {
+  const tokens = ["i", "said", "“I", "think", "i’m", "sure", "i'll", "go.”"];
+  const data = { language: "en", segments: [{ text: tokens.join(" "), words: tokens.map((word, index) => ({
+    word: index === 0 ? word : ` ${word}`, startMs: index * 100, endMs: index * 100 + 100,
+  })) }] };
+  const report = await punctuateSpeech(data, async () => [edit(1, { trailing: "," }), edit(2, { initialCase: "lowercase" })],
+    undefined, { startMs: 100, endMs: 800 });
+  assert.equal(report.changedWords, 3);
+  assert.equal(transcriptText(data), "i said, “I think I’m sure I'll go.”");
+  assert.equal(data.segments[0].words[4].word, " i’m");
+
+  const other = { language: "sv", segments: [{ text: "i dag", words: [] }] };
+  await punctuateSpeech(other, async () => []);
+  assert.equal(transcriptText(other), "i dag");
+});
+
 test("punctuation reports model HTTP failures separately from rejected transcript edits", async () => {
   const data = { segments: [{ words: [], text: "Now. Go.", startMs: 500 }] };
   const events = [];

@@ -1,6 +1,6 @@
 import React, { useLayoutEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
-import { useCurrentFrame, useVideoConfig } from "remotion";
+import { useCurrentFrame, useDelayRender, useVideoConfig } from "remotion";
 import {
   captionAudioAt, deformGuitarStringVertex, driftMs, fixedGuitarStringLandings, guitarStringCenterline, guitarStringPoint,
   guitarStringProgress, guitarStringSurfaceBursts, guitarStringSurfaceMotion, guitarStringWordAt, guitarStringWordsAt, surfaceShardLifeMs,
@@ -84,9 +84,9 @@ function configureRainbowSurface(mesh) {
   mesh.userData.wave = wave;
 }
 
-function createScene(canvas, width, height, wordsOnly, { rgbPop, surfaceRipples } = {}) {
+function createScene(canvas, width, height, wordsOnly, { rgbPop, surfaceRipples, renderScale } = {}) {
   const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
-  renderer.setSize(width, height, false);
+  renderer.setSize(Math.round(width * renderScale), Math.round(height * renderScale), false);
   renderer.setClearColor(0, 0);
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(39, width / height, 0.1, 120);
@@ -336,14 +336,22 @@ function createScene(canvas, width, height, wordsOnly, { rgbPop, surfaceRipples 
 export function GuitarStringWords({ input, frame, width, height, fps, wordsOnly = false, rgbPop = false, surfaceRipples = false }) {
   const canvas = useRef(null);
   const scene = useRef(null);
-  const { captions, audioFeatures, guitarString } = input;
+  const { cancelRender } = useDelayRender();
+  const { captions, audioFeatures, guitarString, renderScale = 1 } = input;
   const fixedSpacing = wordsOnly && guitarString?.spacing === "fixed";
   const fontScale = (guitarString?.fontSizePercent ?? 100) / 100;
   const landings = useMemo(() => fixedSpacing ? fixedGuitarStringLandings(captions) : null, [captions, fixedSpacing]);
   useLayoutEffect(() => {
-    scene.current = createScene(canvas.current, width, height, wordsOnly, { surfaceRipples });
-    return () => scene.current.dispose();
-  }, [width, height, wordsOnly, rgbPop, surfaceRipples]);
+    const element = canvas.current;
+    const renderer = createScene(element, width, height, wordsOnly, { surfaceRipples, renderScale });
+    scene.current = renderer;
+    const lost = () => cancelRender(new Error("Chromium lost the Guitar String v3 WebGL context."));
+    if (surfaceRipples) element.addEventListener("webglcontextlost", lost);
+    return () => {
+      if (surfaceRipples) element.removeEventListener("webglcontextlost", lost);
+      renderer.dispose();
+    };
+  }, [width, height, wordsOnly, rgbPop, surfaceRipples, renderScale, cancelRender]);
   useLayoutEffect(() => {
     const timeMs = frame * 1000 / fps;
     const words = guitarStringWordsAt(captions, timeMs, landings);
@@ -351,7 +359,7 @@ export function GuitarStringWords({ input, frame, width, height, fps, wordsOnly 
       (at) => captionAudioAt(audioFeatures, at, fps),
       (index, at) => guitarStringWordAt(captions, index, at, landings), fixedSpacing, fontScale,
       (index) => captions[index]?.emphasized);
-  }, [captions, audioFeatures, frame, width, height, fps, wordsOnly, rgbPop, surfaceRipples, landings, fixedSpacing, fontScale]);
+  }, [captions, audioFeatures, frame, width, height, fps, wordsOnly, rgbPop, surfaceRipples, landings, fixedSpacing, fontScale, renderScale]);
   return <canvas ref={canvas} style={{ display: "block", width: "100%", height: "100%" }} />;
 }
 

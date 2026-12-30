@@ -110,7 +110,7 @@ function AnimatedCaption({ input, start, width, height, decorations }) {
   const cue = input.captions[wordIndex];
   const word = cue && time < cue.endMs + 130 ? cue.text : "";
   const [energy, brightness, pitch, onset] = input.audioFeatures?.[frame] ?? [input.audioLevels?.[frame] ?? 0, 0, 0, 0];
-  return <SpeechWords width={width} height={height} decorations={decorations}
+  return <SpeechWords width={width} height={height} renderScale={input.renderScale} decorations={decorations}
     word={word} wordIndex={wordIndex} ageMs={cue ? time - cue.startMs : 0}
     energy={energy} brightness={brightness} pitch={pitch} onset={onset} frame={frame} />;
 }

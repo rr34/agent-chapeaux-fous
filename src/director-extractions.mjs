@@ -7,7 +7,7 @@ import { exportCaptionStyles, isRecordedSpeechCaption, isTimedGuitarCaption, sto
   supportsGuitarStringSettings } from "../video/src/session-remotion/story-caption-spec.mjs";
 import { autoClipMentions, clipMentionWords, mentionCaption, validateStoryMentions } from "../video/src/session-remotion/story-mentions.mjs";
 import { normalizeNarrationHighlight } from "../video/src/session-remotion/narration-settings.mjs";
-import { sessionDimensions } from "../video/src/session-timeline.mjs";
+import { normalizeExportResolution, sessionDimensions } from "../video/src/session-timeline.mjs";
 import { clipMentionCaptions, mainStoryTimeline, nextStoryBeatCuts, storyCaptionTiming, storyChatOverlays, storySpeechWords } from "./director-story.mjs";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -196,9 +196,11 @@ function publicJob(row, includeActivityRanges = true) {
   const outputId = row.output_file_id == null ? null : Number(row.output_file_id);
   if (row.template === syncTemplate) return publicSyncJob(row);
   if (row.template === storyTemplate) return { ...common, revision: input.revision, range: input.range ?? null, outputFileId: outputId,
+    resolution: input.resolution ?? 1080, ...(row.status === "error" && input.providerJobId && { providerJobId: input.providerJobId }),
     coverFileId: input.coverFileId ?? null, musicFileId: input.sourceFileId ?? null };
   if (row.template === shortTemplate) return { ...common, startMs: input.startMs, endMs: input.endMs,
-    orientation: input.orientation, trackId: input.trackId, trackRevision: input.trackRevision, outputFileId: outputId,
+    orientation: input.orientation, resolution: input.resolution ?? 1080, trackId: input.trackId, trackRevision: input.trackRevision, outputFileId: outputId,
+    ...(row.status === "error" && input.providerJobId && { providerJobId: input.providerJobId }),
     analysisJobId: input.analysisJobId ?? null, outputFormat: input.outputFormat ?? "mp4", captionStyle: input.captionStyle ?? "cartoonish",
     clipOutputs: input.clipOutputs ?? [], ...(input.creditsText && { creditsText: input.creditsText }),
     ...(input.highlightColor && { highlightColor: input.highlightColor }), ...(input.guitarString && { guitarString: input.guitarString }),
@@ -238,6 +240,11 @@ function publicJob(row, includeActivityRanges = true) {
 function errorSummary(error, label = "extraction") {
   const fallback = `The remote ${label} failed.`;
   return /https?:\/\//iu.test(error?.message ?? "") ? fallback : String(error?.message || fallback).slice(0, 250);
+}
+
+function exportResolution(value) {
+  try { return normalizeExportResolution(value); }
+  catch (error) { throw inputError(error.message); }
 }
 
 function validateReceipt(report, input) {
@@ -1098,7 +1105,9 @@ export class DirectorExtractions {
   }
 
   async createShort({ requestId, contentId, sourceFileId, trackId, trackRevision, analysisJobId, startMs, endMs, orientation,
-    captionStyle = "cartoonish", outputFileIds = [], guitarString, highlightColor, creditsText, mentions: mentionEdits } = {}, story) {
+    resolution: requestedResolution, captionStyle = "cartoonish", outputFileIds = [], guitarString, highlightColor, creditsText,
+    mentions: mentionEdits } = {}, story) {
+    const resolution = exportResolution(requestedResolution);
     if (typeof captionStyle !== "string" || !Object.hasOwn(exportCaptionStyles, captionStyle)) throw inputError("Choose a supported caption style.");
     const untimed = isScrollingCreditsCaption(captionStyle);
     const typing = captionStyle === "rgb-typing";
@@ -1136,7 +1145,7 @@ export class DirectorExtractions {
     }
     if (!Array.isArray(outputFileIds) || outputFileIds.length > 200 || new Set(outputFileIds).size !== outputFileIds.length
       || !outputFileIds.every((id) => Number.isSafeInteger(id) && id > 0)) throw inputError("Choose valid audio and video outputs.");
-    const options = { requestId, sourceFileId, startMs, endMs, orientation, captionStyle,
+    const options = { requestId, sourceFileId, startMs, endMs, orientation, resolution, captionStyle,
       ...(untimed ? { creditsText } : { trackId, trackRevision, ...(usesAnalysis && { analysisJobId }) }),
       ...(narrationColor && { highlightColor: narrationColor }) };
     const find = () => this.database.prepare(`
@@ -1145,7 +1154,7 @@ export class DirectorExtractions {
       ORDER BY JSON_VALUE(input_json, '$.requestId') = ? DESC, video_job_id DESC LIMIT 1
     `).get(shortTemplate, contentId, requestId, requestId);
     const replay = (row) => {
-      const previous = { captionStyle: "cartoonish", ...data(row) };
+      const previous = { captionStyle: "cartoonish", resolution: 1080, ...data(row) };
       if (Object.entries(options).some(([field, value]) => previous[field] !== value)
         || (characterMentions && JSON.stringify(previous.mentionEdits) !== JSON.stringify(mentionEdits))
         || JSON.stringify(previous.outputFileIds ?? []) !== JSON.stringify(outputFileIds)
@@ -1248,7 +1257,7 @@ export class DirectorExtractions {
         url: await this.r2.signDownload(icon.storage_path, { expiresInSeconds }),
       }))),
     ]);
-    const input = { ...options, version: 1, outputFormat: captionFormat, captionDimensions: sessionDimensions(orientation),
+    const input = { ...options, version: 1, outputFormat: captionFormat, captionDimensions: sessionDimensions(orientation, resolution),
       ...(guitarStringSettings && { guitarString: guitarStringSettings }),
       ...(preparedAnalysis && { voiceFileId: preparedAnalysis.prepared.input.audioFileId, captions }),
       ...(mentionVoice && { voiceFileId: mentionVoice.fileId, captions, mentions, cast, mentionEdits }),
@@ -1296,7 +1305,7 @@ export class DirectorExtractions {
       `).get(shortTemplate, JSON.stringify(input), now, contentId);
       id = Number(row.video_job_id);
       const event = this.recordEvent(id, "requested", "Caption render requested", "queued",
-        { sourceFileId, trackId, trackRevision, ...(usesAnalysis && { analysisJobId }), startMs, endMs, orientation, captionStyle,
+        { sourceFileId, trackId, trackRevision, ...(usesAnalysis && { analysisJobId }), startMs, endMs, orientation, resolution, captionStyle,
           outputFileIds, ...(narrationColor && { highlightColor: narrationColor }) }, sourceFileId, shortTemplate);
       database.prepare("UPDATE video_jobs SET request_event_id = ? WHERE video_job_id = ?").run(event, id);
       database.exec("COMMIT");
@@ -1305,7 +1314,7 @@ export class DirectorExtractions {
       throw error;
     }
     return this.submit(id, input, { version: 1, task: "session.render-caption-outputs", requestId,
-      startMs, endMs, orientation, captionStyle, ...(untimed ? { creditsText } : typing ? { typingCues } : { captions }),
+      startMs, endMs, orientation, resolution, captionStyle, ...(untimed ? { creditsText } : typing ? { typingCues } : { captions }),
       outputUrls: { video: video.url, receipt: receipt.url },
       ...(guitarStringSettings && { guitarString: guitarStringSettings }),
       ...(narrationColor && { highlightColor: narrationColor }),
@@ -1688,6 +1697,10 @@ export class DirectorExtractions {
         : "RunPod completed the job without a result receipt in R2.");
     }
     if (result) {
+      const detail = result.output?.error ?? result.error;
+      if (["short", "story"].includes(transcription) && typeof detail === "string" && detail.trim()) {
+        return fail(errorSummary({ message: detail }, label));
+      }
       return fail(`RunPod ended the ${label} (${result.status || "unknown"}).`);
     }
     if (this.now() > input.requestedAtMs + ttlMs) return fail(`The ${label} expired without a verified result.`);
@@ -1917,7 +1930,9 @@ export class DirectorExtractions {
 
   preparingStories = new Set();
 
-  createStory({ requestId, contentId, revision, allowPlaceholders = false, narration = true, range: requestedRange = null } = {}, { story, speech, transcriber }) {
+  createStory({ requestId, contentId, revision, resolution: requestedResolution, allowPlaceholders = false, narration = true,
+    range: requestedRange = null } = {}, { story, speech, transcriber }) {
+    const resolution = exportResolution(requestedResolution);
     if (!requestIdPattern.test(requestId ?? "") || !Number.isSafeInteger(contentId)
       || !Number.isSafeInteger(revision) || typeof allowPlaceholders !== "boolean" || typeof narration !== "boolean") {
       throw inputError("Choose a saved script revision and a render request ID.");
@@ -1939,7 +1954,7 @@ export class DirectorExtractions {
         const previous = data(prior);
         if (previous.requestId === requestId && previous.revision === revision
           && previous.narration === narration && previous.allowPlaceholders === allowPlaceholders
-          && (previous.variant ?? "full") === variant) return { job: publicJob(prior) };
+          && (previous.variant ?? "full") === variant && (previous.resolution ?? 1080) === resolution) return { job: publicJob(prior) };
         throw inputError("This story output already has an active render or that request ID was used.", 409);
       }
       const script = story.latest(contentId);
@@ -1976,7 +1991,7 @@ export class DirectorExtractions {
       const prefix = `director/${currentPersonId()}/${contentId}/stories/${requestId}`;
       const requestedAtMs = this.now();
       const now = new Date(requestedAtMs).toISOString();
-      const input = { version: 1, requestId, revision, narration, allowPlaceholders, variant, range, contentId, title: script.title,
+      const input = { version: 1, requestId, revision, resolution, narration, allowPlaceholders, variant, range, contentId, title: script.title,
         sourceFileId: script.musicFileId, orientation: script.orientation, musicTrackId: preview.musicTrackId, musicRevision: preview.musicRevision,
         story: script, scenes: preview.scenes, overlays: preview.overlays, marks, musicLoop: preview.musicLoop,
         requestedAtMs, providerEndpointId: worker.endpointId,
@@ -1986,7 +2001,7 @@ export class DirectorExtractions {
         .get(storyTemplate, JSON.stringify(input), now, contentId);
       const id = Number(row.video_job_id);
       const event = this.recordEvent(id, "requested", "Story render requested", "queued",
-        { contentId, revision, musicTrackId: preview.musicTrackId, musicRevision: preview.musicRevision, narration, range }, script.musicFileId, storyTemplate);
+        { contentId, revision, resolution, musicTrackId: preview.musicTrackId, musicRevision: preview.musicRevision, narration, range }, script.musicFileId, storyTemplate);
       database.prepare("UPDATE video_jobs SET request_event_id = ? WHERE video_job_id = ?").run(event, id);
       return { id, input, now, prefix, music, icons, job: publicJob(this.row(id, storyTemplate)) };
     });
@@ -2171,7 +2186,7 @@ export class DirectorExtractions {
       captionTextPrepared: true,
       ...(input.story.pacing && { pacing: input.story.pacing }),
       music: musicAsset?.file ?? null, ...(musicAsset && input.story.musicLoop && { musicLoop: musicLoop ?? "whole" }),
-      orientation: input.orientation };
+      orientation: input.orientation, resolution: input.resolution ?? 1080 };
     input.render = render;
     this.database.prepare("UPDATE video_jobs SET input_json = ? WHERE video_job_id = ? AND status = 'preparing'").run(JSON.stringify(input), id);
     await this.submit(id, input, { version: 1, task: "session.render-story", requestId: input.requestId, render, assets, voiceCuts,
@@ -2180,10 +2195,10 @@ export class DirectorExtractions {
 
   async finishStory(id, input, result) {
     const { width, height, durationMs, video, cover } = result ?? {};
-    const [expectedWidth, expectedHeight] = input.orientation === "portrait" ? [1080, 1620] : [1620, 1080];
+    const expected = sessionDimensions(input.orientation, input.resolution);
     const expectedDuration = input.range ? input.range.endMs - input.range.startMs : input.render?.durationMs;
     if (result?.version !== 1 || result.requestId !== input.requestId || !input.render
-      || width !== expectedWidth || height !== expectedHeight || !Number.isSafeInteger(durationMs)
+      || width !== expected.width || height !== expected.height || !Number.isSafeInteger(durationMs)
       || Math.abs(durationMs - expectedDuration) > 100
       || !Number.isSafeInteger(video?.bytes) || video.bytes < 1 || video.bytes >= 512 * 1024 ** 2
       || !/^[a-f0-9]{64}$/u.test(video.sha256 ?? "")
@@ -2202,7 +2217,8 @@ export class DirectorExtractions {
       const row = this.row(id, storyTemplate, true);
       if (!terminal.has(row.status)) {
         const base = input.title.replace(/[\\/\p{Cc}]/gu, "-").slice(0, 170);
-        const filename = input.range ? `${base}-preview-${input.range.startMs}-${input.range.endMs}` : base;
+        const size = input.resolution && input.resolution !== 1080 ? `-${input.resolution}p` : "";
+        const filename = input.range ? `${base}-preview-${input.range.startMs}-${input.range.endMs}${size}` : `${base}${size}`;
         const file = this.ledger.r2FileByKey(this.r2.bucket, input.keys.video) ?? this.ledger.registerFile({
           storagePath: input.keys.video, storageProvider: "r2", storageBucket: this.r2.bucket,
           originalFilename: `${filename}.mp4`, mimeType: "video/mp4", mediaKind: "video",
@@ -2249,7 +2265,7 @@ export class DirectorExtractions {
           && /^[a-f0-9]{64}$/u.test(clip.sha256 ?? "")
           && (kind === "audio" || [clip.width, clip.height].every((size) => Number.isSafeInteger(size) && size > 0));
       });
-    const expected = sessionDimensions(input.orientation);
+    const expected = sessionDimensions(input.orientation, input.resolution);
     const dimensionsMatch = width === expected.width && height === expected.height;
     if (result?.version !== 1 || result.requestId !== input.requestId || result.startMs !== input.startMs || result.endMs !== input.endMs
       || !dimensionsMatch || !Number.isSafeInteger(durationMs)
@@ -2282,8 +2298,9 @@ export class DirectorExtractions {
       if (!terminal.has(row.status)) {
         const stem = input.sourceFilename.replace(/\.mp4$/iu, "").slice(0, 175) || "recording";
         const captionPrefix = input.captionStyle && input.captionStyle !== "cartoonish" ? `captions-${input.captionStyle}` : "captions";
+        const size = input.resolution && input.resolution !== 1080 ? `-${input.resolution}p` : "";
         const originalFilename = captionsOnly
-          ? `${captionPrefix}-${stem}-${input.startMs}-${input.endMs}.mov`
+          ? `${captionPrefix}-${stem}-${input.startMs}-${input.endMs}${size}.mov`
           : `${stem}-short-${input.startMs}-${input.endMs}.mp4`;
         const file = this.ledger.r2FileByKey(this.r2.bucket, input.keys.video) ?? this.ledger.registerFile({
           storagePath: input.keys.video, storageProvider: "r2", storageBucket: this.r2.bucket,

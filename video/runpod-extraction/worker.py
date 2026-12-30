@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 from threading import Thread
 import time
 import wave
@@ -805,14 +805,68 @@ def short_render_captions(words, duration, limit):
     return captions
 
 
+def renderer_events(log):
+    log.seek(0, os.SEEK_END)
+    log.seek(max(0, log.tell() - 16384))
+    for line in log:
+        try:
+            event = json.loads(line)
+        except (ValueError, UnicodeError):
+            continue
+        if isinstance(event, dict):
+            yield event
+
+
+def renderer_failure(error, progress, diagnostics):
+    stages = {"preparing media", "bundling the composition", "opening the composition in Chromium",
+              "rendering the story cover", "rendering video frames", "encoding the video", "muxing the video"}
+    stage, percent = None, None
+    for event in renderer_events(progress):
+        if event.get("type") == "stage" and isinstance(event.get("name"), str) and event["name"] in stages:
+            stage, percent = event["name"], None
+        if event.get("type") == "progress" and type(event.get("percent")) is int and 0 <= event["percent"] <= 100:
+            percent = event["percent"]
+    location = f" while {stage}" if stage else ""
+    if percent is not None:
+        location += f" ({percent}%)"
+    detail = None
+    if isinstance(error, subprocess.TimeoutExpired):
+        detail = "Worker render exceeded 45 minutes."
+    elif isinstance(error, subprocess.CalledProcessError):
+        # Use only the renderer's final diagnostic. Its raw logs may include
+        # browser console messages or media URLs.
+        for event in renderer_events(diagnostics):
+            message = event.get("message")
+            if event.get("type") == "error" and isinstance(message, str):
+                clean = re.sub(r"https?://\S+", "[URL]", message, flags=re.IGNORECASE)
+                if not re.search(r"X-Amz-|Authorization\s*:", clean, flags=re.IGNORECASE):
+                    detail = next((line.strip() for line in clean.splitlines() if line.strip()), "")[:170]
+        if not detail:
+            detail = ("Renderer process was killed (SIGKILL)." if error.returncode in (-9, 137)
+                      else f"Renderer exited with code {error.returncode}.")
+    else:
+        detail = f"Could not start the renderer ({type(error).__name__})."
+    return f"Remotion failed{location}. {detail}"
+
+
 def run_session_renderer(staged, rendered, manifest):
     job = staged / "job.json"
     job.write_text(json.dumps(manifest), encoding="utf-8")
-    try:
-        subprocess.run(["node", "/worker/video/src/session-render-worker.mjs", str(job), str(staged), str(rendered)],
-                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=45 * 60)
-    except (OSError, subprocess.SubprocessError):
-        raise ExtractionError("Remotion could not render the video.") from None
+    with TemporaryFile() as progress, TemporaryFile() as diagnostics:
+        try:
+            subprocess.run(["node", "/worker/video/src/session-render-worker.mjs", str(job), str(staged), str(rendered)],
+                           check=True, stdout=progress, stderr=diagnostics, timeout=45 * 60)
+        except (OSError, subprocess.SubprocessError) as error:
+            message = renderer_failure(error, progress, diagnostics)
+            print(json.dumps({"type": "render-error", "message": message}), flush=True)
+            raise ExtractionError(message) from None
+
+
+def render_dimensions(orientation, resolution):
+    if orientation not in ("portrait", "landscape") or type(resolution) is not int or resolution not in (1080, 720, 420):
+        raise ExtractionError("Choose a portrait or landscape 1080p, 720p, or 420p render.")
+    long_edge = resolution * 3 // 2
+    return (resolution, long_edge) if orientation == "portrait" else (long_edge, resolution)
 
 
 def publish_short(export, video_url, receipt_url, mime, report):
@@ -905,6 +959,8 @@ def render_caption_overlay(spec):
     ):
         raise ExtractionError("Unknown caption style.")
     request_id, start, end, orientation, words = short_render_request(spec, silent_overlay)
+    resolution = spec.get("resolution", 1080)
+    expected_size = render_dimensions(orientation, resolution)
     output = spec.get("outputUrls") or {}
     video_url, receipt_url = (r2_url(output.get(key)) for key in ("video", "receipt"))
     duration = end - start
@@ -945,7 +1001,7 @@ def render_caption_overlay(spec):
                 raise ExtractionError("Could not cut the recorded voice for the caption MOV.") from None
         manifest = {
             "version": 1, "task": "session.render-captions", "captionStyle": style,
-            "orientation": orientation, "durationMs": duration, **style_input,
+            "orientation": orientation, "resolution": resolution, "durationMs": duration, **style_input,
         }
         if style in ("guitar-string-v2", "guitar-string-v3") and "guitarString" in spec:
             manifest["guitarString"] = spec["guitarString"]
@@ -965,7 +1021,6 @@ def render_caption_overlay(spec):
                 raise ExtractionError("Could not add recorded voice to the caption MOV.") from None
             silent.unlink()
         picture, sound, rendered_duration, _ = media_probe(export)
-        expected_size = (1080, 1620) if orientation == "portrait" else (1620, 1080)
         if (not picture or (picture.get("width"), picture.get("height")) != expected_size
                 or bool(sound) != has_voice or picture.get("codec_name") != "prores" or picture.get("codec_tag_string") != "ap4h"
                 or not re.fullmatch(r"yuva444p(?:10|12|16)le", picture.get("pix_fmt", ""))):
@@ -1127,6 +1182,7 @@ def render_story(spec):
     if (spec.get("version") != 1 or not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9-]{36}", request_id)
             or not isinstance(render, dict) or not isinstance(assets, list) or len(assets) > 1000 or not isinstance(output, dict)):
         raise ExtractionError("Invalid story render job.")
+    expected_size = render_dimensions(render.get("orientation"), render.get("resolution", 1080))
     video_url, cover_url, receipt_url = (r2_url(output.get(name)) for name in ("video", "cover", "receipt"))
     with TemporaryDirectory(prefix="director-story-") as directory:
         root = Path(directory)
@@ -1159,8 +1215,9 @@ def render_story(spec):
         expects_audio = render.get("music") or any(
             scene.get("voice") or scene.get("voiceClips") or scene.get("caption") == "rgb-typing" for scene in render["scenes"]
         )
-        if not picture or (not render.get("range") and expects_audio and not sound):
-            raise ExtractionError("The story is missing its expected media streams.")
+        if (not picture or (picture.get("width"), picture.get("height")) != expected_size
+                or (not render.get("range") and expects_audio and not sound)):
+            raise ExtractionError("The story is missing its expected frame size or media streams.")
         cover = rendered / "cover.png"
         put(cover_url, cover, "image/png")
         return publish_short(export, video_url, receipt_url, "video/mp4", {

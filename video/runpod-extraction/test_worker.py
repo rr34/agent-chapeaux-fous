@@ -1,6 +1,7 @@
 import hashlib
 import importlib.util
 from contextlib import nullcontext
+from io import BytesIO
 import json
 import math
 import os
@@ -29,10 +30,19 @@ def frame_png(width, height):
 
 
 class ExtractionTest(unittest.TestCase):
+    def test_render_failure_keeps_stage_and_safe_diagnostic(self):
+        progress = BytesIO(b'{"type":"stage","name":"encoding the video"}\n{"type":"progress","percent":45}\n')
+        diagnostics = BytesIO(b'{"type":"error","message":"Browser closed while opening https://r2.example/private?secret=123"}\n')
+        error = subprocess.CalledProcessError(1, "node")
+        self.assertEqual(worker.renderer_failure(error, progress, diagnostics),
+                         "Remotion failed while encoding the video (45%). Browser closed while opening [URL]")
+        self.assertEqual(worker.renderer_failure(subprocess.CalledProcessError(-9, "node"), progress, BytesIO()),
+                         "Remotion failed while encoding the video (45%). Renderer process was killed (SIGKILL).")
+
     def test_clip_character_mentions_stage_icons_without_audio_measurements(self):
         spec = {
             "version": 1, "task": "session.render-caption-outputs", "requestId": "a" * 36,
-            "startMs": 2000, "endMs": 3000, "orientation": "landscape", "captionStyle": "narration-3",
+            "startMs": 2000, "endMs": 3000, "orientation": "landscape", "resolution": 420, "captionStyle": "narration-3",
             "voice": {"sourceUrl": "aligned.wav", "offsetMs": 500}, "clips": [],
             "captions": [{"startMs": 100, "endMs": 500, "text": "Postgres"}],
             "mentions": [{"start": 0, "end": 8, "text": "Postgres", "characterId": "pg"}],
@@ -44,12 +54,13 @@ class ExtractionTest(unittest.TestCase):
         def render(staged, rendered, manifest):
             self.assertEqual((staged / "icon-72.svg").read_text(), "<svg>")
             self.assertEqual(manifest["durationMs"], 1000)
+            self.assertEqual(manifest["resolution"], 420)
             self.assertEqual(manifest["mentions"], spec["mentions"])
             self.assertEqual(manifest["cast"], spec["cast"])
             self.assertNotIn("audioFeatures", manifest)
             (rendered / "captions.mov").touch()
 
-        picture = {"width": 1620, "height": 1080, "codec_name": "prores", "codec_tag_string": "ap4h", "pix_fmt": "yuva444p10le"}
+        picture = {"width": 630, "height": 420, "codec_name": "prores", "codec_tag_string": "ap4h", "pix_fmt": "yuva444p10le"}
         with patch.object(worker, "r2_url", side_effect=lambda url: url), \
                 patch.object(worker, "download", side_effect=lambda url, path, size: path.write_text("<svg>")), \
                 patch.object(worker, "seekable_recording", side_effect=nullcontext), \

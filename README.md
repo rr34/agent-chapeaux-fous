@@ -2331,7 +2331,13 @@ Under **7. Generate short clips**, choose **Generate captions** or the planned
 **Livestream highlight reel**, which will use the whole current video.
 Speech caption styles render a ProRes 4444 MOV layer with alpha and normalized
 recording audio over the chosen range. Place the MOV above the matching
-footage at the start of that range. The dropdown also lists styles that use
+footage at the start of that range. **Render resolution** applies to all caption
+styles and the separate credits output. Storytelling has the same control for
+full and time-range MP4 exports. The 1080p, 720p, and 420p options set the short edge
+and preserve the selected 3:2 or 2:3 canvas. A failed render shows the available
+worker diagnostic, including the stage and progress when reported by Remotion,
+and the RunPod job ID.
+The dropdown also lists styles that use
 the Storytelling scene editor. **Narration 1** shows a whole
 phrase in white and highlights the active word in teal. **Narration 2** uses
 extruded Barlow Semi Condensed ExtraBold and an adjustable **Word highlight

@@ -12,7 +12,7 @@ import { promisify } from "node:util";
 import { bundle } from "@remotion/bundler";
 import { renderMedia, renderStill, selectComposition } from "@remotion/renderer";
 import { normalizeGuitarStringSettings } from "./session-remotion/guitar-string-motion.mjs";
-import { keyboardClockMapping, sessionFrames } from "./session-timeline.mjs";
+import { keyboardClockMapping, normalizeExportResolution, sessionDimensions, sessionFrames } from "./session-timeline.mjs";
 
 const run = promisify(execFile);
 const entryPoint = fileURLToPath(new URL("./session-remotion/index.jsx", import.meta.url));
@@ -198,7 +198,7 @@ export function normalizeCaptionRender(manifest) {
       return { ...mention, ...entry };
     });
   }
-  return { ...input, captionStyle: manifest.captionStyle,
+  return { ...input, captionStyle: manifest.captionStyle, resolution: normalizeExportResolution(manifest.resolution),
     ...(typing && { typingCues }),
     ...(untimed && { creditsText: normalizeCreditsText(manifest.creditsText) }),
     ...(characterMentions && { mentions }),
@@ -228,6 +228,7 @@ async function storyRenderInput(manifest, root) {
   const { render } = manifest;
   const durationMs = millisecond(render?.durationMs, "Runtime", 500, 480_000);
   if (!["landscape", "portrait"].includes(render.orientation)) throw new Error("Invalid story orientation.");
+  const resolution = normalizeExportResolution(render.resolution);
   if (render.pacing != null) {
     const { minimumCutMs, slowCps, fastCps } = render.pacing;
     millisecond(minimumCutMs, "Minimum cut time", 500, 480_000);
@@ -324,7 +325,7 @@ async function storyRenderInput(manifest, root) {
   if (scenes.some(({ caption }) => caption === "narration-2" || caption === mentionCaption)) {
     input.highlightColor = normalizeNarrationHighlight(render.highlightColor);
   }
-  return { input, assets };
+  return { input: { ...input, resolution }, assets };
 }
 
 function keyboardClickWav() {
@@ -357,6 +358,8 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
   if (manifest?.version !== 1 || !["session.inspect", "session.render", "session.render-captions", "session.render-story"].includes(manifest.task)) {
     throw new Error("Unknown container job version or task.");
   }
+  const stage = (name) => console.log(JSON.stringify({ type: "stage", name }));
+  stage("preparing media");
   const root = await fs.realpath(inputDirectory);
   const output = await fs.realpath(outputDirectory);
   if (output === root || output.startsWith(root + path.sep) || root.startsWith(output + path.sep)) {
@@ -374,6 +377,8 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
   }
 
   const input = story?.input ?? (captionsOnly ? normalizeCaptionRender(manifest) : normalizeSessionRender(manifest, media.durationMs));
+  const resolution = input.resolution ?? 1080;
+  const scale = resolution / 1080;
   if (source && input.style === "speech-3d" && !input.audioFeatures) input.audioLevels = await speechLevels(source, input, ffmpeg);
   if (story) await storyGuitarStringAudio(input.scenes, root, ffmpeg);
   // Stage only referenced assets. The composition can never see sibling job files.
@@ -391,6 +396,7 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
     for (const cue of input.voice ?? []) {
       filenames.add(await inputFile(root, cue.file, /\.(wav|mp3|m4a)$/iu));
     }
+    stage("bundling the composition");
     const serveUrl = await bundle({
       entryPoint,
       publicDir: assets,
@@ -420,8 +426,9 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
       input.keyboardClick = "director-keyboard-click.wav";
       await fs.writeFile(path.join(publicDirectory, input.keyboardClick), keyboardClickWav());
     }
-    const inputProps = { input, fps };
+    const inputProps = { input: { ...input, renderScale: scale }, fps };
     const selection = { serveUrl, inputProps, browserExecutable, logLevel: "warn" };
+    stage("opening the composition in Chromium");
     if (!captionsOnly && !story) {
       const cover = await selectComposition({ ...selection, id: "session-cover" });
       await renderStill({ ...selection, composition: cover, output: path.join(output, "cover.png") });
@@ -431,24 +438,35 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
     const usesWebGl = input.style === "speech-3d" && !["narration-1", "narration-2", mentionCaption, "rgb-typing"].includes(input.captionStyle)
       && !isScrollingCreditsCaption(input.captionStyle)
       || story && input.scenes.some(({ caption }) => isTimedGuitarCaption(caption));
+    const usesV3 = input.captionStyle === guitarStringV3Caption || story && input.scenes.some(({ caption }) => caption === guitarStringV3Caption);
     const renderOptions = usesWebGl
-      ? { ...selection, chromiumOptions: { gl: "swangle" }, concurrency: 2 }
+      ? { ...selection, chromiumOptions: { gl: "swangle" }, concurrency: usesV3 ? 1 : 2 }
       : selection;
     const composition = await selectComposition({ ...renderOptions, id: story ? "director-story" : captionsOnly ? "session-captions" : "session-video" });
     if (story) {
       const frame = Math.min(composition.durationInFrames - 1, Math.round((input.coverMs ?? 0) * fps / 1000));
-      await renderStill({ ...renderOptions, composition, frame, output: path.join(output, "cover.png") });
+      stage("rendering the story cover");
+      await renderStill({ ...renderOptions, composition, frame, scale, output: path.join(output, "cover.png") });
     }
     const video = captionsOnly ? "captions.mov" : "video.mp4";
     let lastProgress = -1;
     const frameRange = story && input.range ? [
       Math.round(input.range.startMs * fps / 1000), Math.round(input.range.endMs * fps / 1000) - 1,
     ] : undefined;
-    await renderMedia({ ...renderOptions, composition, frameRange,
+    let renderStage = "rendering video frames";
+    stage(renderStage);
+    await renderMedia({ ...renderOptions, composition, frameRange, scale,
       ...(captionsOnly ? { codec: "prores", proResProfile: "4444", pixelFormat: "yuva444p10le", imageFormat: "png", muted: true }
         : { codec: "h264", audioCodec: "aac" }),
       outputLocation: path.join(output, video),
-      onProgress: ({ progress }) => {
+      onProgress: ({ progress, renderedDoneIn, stitchStage }) => {
+        const nextStage = stitchStage === "muxing" ? "muxing the video"
+          : renderedDoneIn == null ? "rendering video frames" : "encoding the video";
+        if (nextStage !== renderStage) {
+          renderStage = nextStage;
+          stage(renderStage);
+          lastProgress = -1;
+        }
         const percent = Math.floor(progress * 20) * 5;
         if (percent > lastProgress) {
           lastProgress = percent;
@@ -457,7 +475,7 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
       },
     });
     return { ...media, ...(!captionsOnly && { cover: "cover.png" }), video, fps,
-      width: composition.width, height: composition.height, durationInFrames: frameRange ? frameRange[1] - frameRange[0] + 1 : composition.durationInFrames,
+      ...sessionDimensions(input.orientation, resolution), durationInFrames: frameRange ? frameRange[1] - frameRange[0] + 1 : composition.durationInFrames,
       ...(!story && { frames: sessionFrames(input, fps) }) };
   } finally {
     await fs.rm(working, { recursive: true, force: true });

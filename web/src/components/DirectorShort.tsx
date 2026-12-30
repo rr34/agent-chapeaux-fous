@@ -4,6 +4,7 @@ import { defaultNarrationHighlight } from "../../../video/src/session-remotion/n
 import { autoClipMentions, clipMentionWords, mentionCaption, timeStoryMentions,
   type StoryMention } from "../../../video/src/session-remotion/story-mentions.mjs";
 import { formatDirectorTime } from "../director-time";
+import type { ExportResolution } from "../../../video/src/session-timeline.mjs";
 import { createPortal } from "react-dom";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
@@ -11,6 +12,7 @@ import { useApi } from "../hooks";
 import { DirectorColorInput } from "./DirectorColorInput";
 import { CharacterIcon, DirectorCastDialog, mergeCastCharacter, type Character, type useDirectorCast } from "./DirectorCast";
 import { CharacterMentionEditor } from "./DirectorStoryMentions";
+import { DirectorResolutionSelect } from "./DirectorResolutionSelect";
 import { DirectorHarmony, harmonyEndpoint, type Harmony, type useDirectorHarmonyJobs } from "./DirectorHarmony";
 import type { DirectorTrack } from "./DirectorMetadata";
 
@@ -24,7 +26,9 @@ type GuitarStringSettings = { fontSizePercent: number; spacing: "fixed" | "time"
 type ShortJob = {
   id: number; sourceFileId: number; startMs: number; endMs: number; outputFileId: number | null;
   trackId?: number; trackRevision?: number; orientation: "portrait" | "landscape"; analysisJobId: number | null;
+  resolution?: ExportResolution;
   status: "preparing" | "rendering" | "complete" | "error" | "cancelled"; error: string | null;
+  providerJobId?: string;
   outputFormat: "mp4" | "prores-4444-alpha";
   captionStyle: string;
   creditsText?: string;
@@ -90,6 +94,7 @@ export function DirectorShort({ registry, contentId, recordingId, duration, posi
   const active = jobs.find(pending);
   const update = useApi<{ job: ShortJob }>(active ? `${endpoint}/${active.id}` : null, 5000);
   const [selectedCreditsStyle, setSelectedCreditsStyle] = useState<string | null>(null);
+  const [resolution, setResolution] = useState<ExportResolution>(1080);
   const [highlightColor, setHighlightColor] = useState(defaultNarrationHighlight);
   const [castOpen, setCastOpen] = useState(false);
   const [mentionEdits, setMentionEdits] = useState<ClipMentionEdits>();
@@ -157,7 +162,7 @@ export function DirectorShort({ registry, contentId, recordingId, duration, posi
     && (creditsSelected ? validCredits : captionTrack && (mentionsSelected ? mentionsReady : typingSelected || renderAnalysis));
   const previousRender = renderable && jobs.find((job) => job.status === "complete" && job.outputFileId != null
     && job.sourceFileId === recordingId && job.startMs === Math.round(start / 1000) && job.endMs === Math.round(end / 1000)
-    && job.orientation === orientation && job.captionStyle === captionStyle
+    && job.orientation === orientation && (job.resolution ?? 1080) === resolution && job.captionStyle === captionStyle
     && (creditsSelected ? job.creditsText === credits
       : captionTrack && job.trackId === captionTrack.id && job.trackRevision === captionTrack.revision
         && (typingSelected || mentionsSelected || job.analysisJobId === renderAnalysis?.id))
@@ -282,7 +287,7 @@ export function DirectorShort({ registry, contentId, recordingId, duration, posi
       ...(mentionsSelected && { mentions }),
       ...(guitarStringSelected && { guitarString }),
       ...(colorSelected && { highlightColor }) };
-    const input = { ...output, contentId, sourceFileId: recordingId, orientation };
+    const input = { ...output, contentId, sourceFileId: recordingId, orientation, resolution };
     const key = JSON.stringify(input);
     if (request.current?.key !== key) request.current = { key, requestId: crypto.randomUUID() };
     setFailure("");
@@ -377,6 +382,8 @@ export function DirectorShort({ registry, contentId, recordingId, duration, posi
               {storytellingCaptions.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
             </optgroup>
           </select></label>}
+          {videoType === "captions" && <DirectorResolutionSelect orientation={orientation} value={resolution}
+            onChange={setResolution} disabled={busy} />}
         </div>
         {videoType === "highlight-reel" ? <p className="object-editor-note">
           Uses the entire current video to assemble a sequence of short highlight clips.
@@ -490,10 +497,12 @@ export function DirectorShort({ registry, contentId, recordingId, duration, posi
           {jobs.length > 0 && <ul className="director-jobs" aria-label="Caption renders" aria-live="polite">{jobs.map((job) => <li key={job.id}>
             <div className="director-actions">
               <strong>{exportCaptionStyles[job.captionStyle] ?? exportCaptionStyles.cartoonish} · {formatDirectorTime(job.startMs)}–{formatDirectorTime(job.endMs)}</strong>
+              <span>{job.resolution ?? 1080}p</span>
               {job.highlightColor && <span>Highlight {job.highlightColor.toUpperCase()}</span>}
               {job.guitarString && <span>{job.guitarString.fontSizePercent}% · {job.guitarString.spacing === "fixed" ? "Fixed distance" : "By speech timing"}</span>}
               <span>{labels[job.status]}</span>
               {job.error && <span>{job.error}</span>}
+              {job.providerJobId && <span className="object-editor-note">RunPod job <code>{job.providerJobId}</code></span>}
               {job.sourceFileId === recordingId && <button type="button" className="button button--quiet"
                 onClick={() => setRange([job.startMs * 1000, job.endMs * 1000])}>Use In/Out points</button>}
               {job.outputFileId != null && (job.outputFormat === "prores-4444-alpha"

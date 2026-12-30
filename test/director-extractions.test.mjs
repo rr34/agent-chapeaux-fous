@@ -761,7 +761,7 @@ test("short render uses saved analysis, takes corrected words from the selected 
 
   job = null;
   const credits = { requestId, contentId: 4, sourceFileId: 42, startMs: 8500, endMs: 11_500,
-    orientation: "landscape", captionStyle: "credits-scrolling", creditsText: "Coder:Nathan Ruffing\r\nAgent:Codex" };
+    orientation: "landscape", resolution: 420, captionStyle: "credits-scrolling", creditsText: "Coder:Nathan Ruffing\r\nAgent:Codex" };
   const creditsJob = await service.createShort(credits);
   assert.equal(creditsJob.creditsText, "Coder:Nathan Ruffing\nAgent:Codex");
   assert.equal((await service.createShort(credits)).id, creditsJob.id);
@@ -771,7 +771,11 @@ test("short render uses saved analysis, takes corrected words from the selected 
   assert.equal(creditsSpec.captions, undefined);
   assert.equal(creditsSpec.analysis, undefined);
   assert.equal(creditsSpec.voice, undefined);
-  assert.deepEqual(JSON.parse(job.input_json).captionDimensions, { width: 1620, height: 1080 });
+  assert.equal(creditsSpec.resolution, 420);
+  assert.equal(creditsJob.resolution, 420);
+  assert.deepEqual(JSON.parse(job.input_json).captionDimensions, { width: 630, height: 420 });
+  await assert.rejects(service.createShort({ ...credits, resolution: 720 }), { statusCode: 409 });
+  await assert.rejects(service.createShort({ ...credits, resolution: 421 }), { statusCode: 400 });
   await assert.rejects(service.createShort({ ...credits, creditsText: "Coder:Someone else" }), { statusCode: 409 });
 
   job = null;
@@ -779,7 +783,20 @@ test("short render uses saved analysis, takes corrected words from the selected 
   assert.equal(portrait.creditsText, creditsJob.creditsText);
   assert.equal(submissions.at(-1).captionStyle, "credits-scrolling-portrait");
   assert.equal(submissions.at(-1).voice, undefined);
-  assert.deepEqual(JSON.parse(job.input_json).captionDimensions, { width: 1080, height: 1620 });
+  assert.deepEqual(JSON.parse(job.input_json).captionDimensions, { width: 420, height: 630 });
+});
+
+test("a failed RunPod caption render reports its provider diagnostic", async () => {
+  const service = new DirectorExtractions({ now: () => 1 });
+  service.receipt = async () => null;
+  service.workerForStatus = () => ({ status: async () => ({
+    status: "FAILED", error: "Remotion failed while rendering video frames and encoding (45%). Chromium closed.",
+  }) });
+  service.fail = (_id, message) => message;
+  const row = { video_job_id: 9, template: "director-speech-short-v1",
+    input_json: JSON.stringify({ providerJobId: "run-1", requestedAtMs: 0 }) };
+  assert.equal(await service.refresh(row),
+    "Remotion failed while rendering video frames and encoding (45%). Chromium closed.");
 });
 
 test("new jobs route to CPU or GPU and persist the endpoint selected at submission", async () => {

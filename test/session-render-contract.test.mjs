@@ -5,7 +5,7 @@ import { creditsRows } from "../video/src/session-remotion/credits-scroll.mjs";
 import { storyCaptionPresentation } from "../video/src/session-remotion/story-emphasis.mjs";
 import { defaultNarrationHighlight } from "../video/src/session-remotion/narration-settings.mjs";
 import { recordedNarrationPhrases } from "../video/src/session-remotion/narration-timing.mjs";
-import { keyboardClockMapping, lastCueAt, sessionFrames } from "../video/src/session-timeline.mjs";
+import { keyboardClockMapping, lastCueAt, sessionDimensions, sessionFrames } from "../video/src/session-timeline.mjs";
 import {
   captionAudioAt, deformGuitarStringVertex, driftMs, fixedGuitarStringLandings, guitarStringPoint, guitarStringSurfaceBursts,
   guitarStringSurfaceMotion, guitarStringV3Entrance, guitarStringV3Point, guitarStringV3Ripple,
@@ -105,6 +105,10 @@ test("caption overlays start at zero and cover the selection without production 
   const v3 = { ...v2, captionStyle: "guitar-string-v3", guitarString: settings };
   assert.equal(normalizeCaptionRender(v3).captionStyle, "guitar-string-v3");
   assert.deepEqual(normalizeCaptionRender(v3).guitarString, settings);
+  assert.equal(normalizeCaptionRender({ ...v3, resolution: 420 }).resolution, 420);
+  assert.deepEqual(sessionDimensions("landscape", 420), { width: 630, height: 420 });
+  assert.deepEqual(sessionDimensions("portrait", 720), { width: 720, height: 1080 });
+  assert.throws(() => normalizeCaptionRender({ ...v3, resolution: 421 }), /1080p, 720p, or 420p/);
   assert.throws(() => normalizeCaptionRender({ ...v2, guitarString: { spacing: "unknown" } }), /fixed spacing/);
   assert.throws(() => normalizeCaptionRender({ ...manifest, durationMs: 480_001 }), /480000/);
   assert.throws(() => normalizeCaptionRender({ ...manifest, captionStyle: "future" }), /Unknown caption style/);

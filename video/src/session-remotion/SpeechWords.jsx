@@ -15,13 +15,13 @@ export function createSpeechWordGeometry(word, depth = 0.25) {
   return geometry.center();
 }
 
-export function SpeechWords({ width, height, word, wordIndex, ageMs, energy, brightness, pitch, onset, frame, decorations }) {
+export function SpeechWords({ width, height, word, wordIndex, ageMs, energy, brightness, pitch, onset, frame, decorations, renderScale = 1 }) {
   const canvas = useRef(null);
   const graphics = useRef(null);
 
   useLayoutEffect(() => {
     const renderer = new THREE.WebGLRenderer({ canvas: canvas.current, alpha: true, antialias: true });
-    renderer.setSize(width, height, false);
+    renderer.setSize(Math.round(width * renderScale), Math.round(height * renderScale), false);
     const scene = new THREE.Scene();
     const viewWidth = Math.max(7, 4.6 * width / height);
     const viewHeight = viewWidth * height / width;
@@ -54,7 +54,7 @@ export function SpeechWords({ width, height, word, wordIndex, ageMs, energy, bri
       }
       renderer.dispose();
     };
-  }, [width, height, decorations]);
+  }, [width, height, decorations, renderScale]);
 
   useLayoutEffect(() => {
     const { renderer, scene, camera, viewWidth, letters, position, ripple } = graphics.current;
@@ -89,7 +89,7 @@ export function SpeechWords({ width, height, word, wordIndex, ageMs, energy, bri
     ripple.material.color.setHex(color);
     ripple.material.opacity = Math.max(0, 1 - spread) * (0.16 + energy * 0.36 + onset * 0.28);
     renderer.render(scene, camera);
-  }, [width, height, word, wordIndex, ageMs, energy, brightness, pitch, onset, frame, decorations]);
+  }, [width, height, word, wordIndex, ageMs, energy, brightness, pitch, onset, frame, decorations, renderScale]);
 
   return <canvas ref={canvas} style={{ display: "block", width: "100%", height: "100%" }} />;
 }

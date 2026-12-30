@@ -8,9 +8,11 @@ import { api } from "../api";
 import { copyText } from "../clipboard";
 import { useApi } from "../hooks";
 import { formatDirectorTime } from "../director-time";
+import type { ExportResolution } from "../../../video/src/session-timeline.mjs";
 import { DirectorCastDialog, DirectorCharacterEditor, matchesCharacter, mergeCastCharacter, type Character, type useDirectorCast } from "./DirectorCast";
 import { DirectorColorInput } from "./DirectorColorInput";
 import { DirectorStoryMentions } from "./DirectorStoryMentions";
+import { DirectorResolutionSelect } from "./DirectorResolutionSelect";
 import { DirectorTimeInput } from "./DirectorTimeInput";
 import type { TimelineFile } from "./DirectorCleanup";
 
@@ -36,8 +38,8 @@ type ChatOverlay = { timestamp: number; message: string; name: string; lane: num
 type Preview = { scenes: Scene[]; missing: Character[]; musicRevision: number | null; musicLoop: MusicRange | null;
   repeatWholeMusic?: boolean; durationMs?: number; overlays?: ChatOverlay[] };
 type StoryRange = { startMs: number; endMs: number };
-type Job = { range: StoryRange | null; id: number; revision: number; status: string; error: string | null;
-  outputFileId: number | null; coverFileId: number | null; musicFileId?: number | null };
+type Job = { range: StoryRange | null; id: number; revision: number; resolution?: ExportResolution; status: string; error: string | null;
+  outputFileId: number | null; coverFileId: number | null; musicFileId?: number | null; providerJobId?: string };
 
 const defaults: Settings = { durationMs: 10000, coverMs: 0, orientation: "landscape", musicFileId: null, musicLoop: null, musicDurationMs: null,
   narrationHighlightColor: defaultNarrationHighlight, alternating: false, pacing: null, concurrentChannels: [] };
@@ -183,6 +185,7 @@ export function DirectorStory({ contentId, files, recordingId, registry }: {
   const [notice, setNotice] = useState("");
   const [allowPlaceholders, setAllowPlaceholders] = useState(false);
   const [narration, setNarration] = useState(true);
+  const [resolution, setResolution] = useState<ExportResolution>(1080);
   const [request, setRequest] = useState<{ id: string; key: string } | null>(null);
   const [rangeStart, setRangeStart] = useState("");
   const [rangeEnd, setRangeEnd] = useState("");
@@ -415,11 +418,11 @@ export function DirectorStory({ contentId, files, recordingId, registry }: {
 
   function render(range: StoryRange | null) {
     return act(async () => {
-      const key = JSON.stringify({ revision, allowPlaceholders, narration, range });
+      const key = JSON.stringify({ revision, resolution, allowPlaceholders, narration, range });
       const id = request?.key === key ? request.id : crypto.randomUUID();
       setRequest({ id, key });
       await api<{ job: Job }>(jobsPath, {
-        method: "POST", body: JSON.stringify({ requestId: id, contentId, revision, allowPlaceholders, narration, range }),
+        method: "POST", body: JSON.stringify({ requestId: id, contentId, revision, resolution, allowPlaceholders, narration, range }),
       });
       setRequest(null);
       await jobs.reload();
@@ -683,6 +686,7 @@ export function DirectorStory({ contentId, files, recordingId, registry }: {
         }}>Review character mentions</button>}
         <label><input type="checkbox" checked={narration} onChange={(event) => { setNarration(event.target.checked); setRequest(null); }} />
           Generate spoken narration</label>
+        <DirectorResolutionSelect orientation={settings.orientation} value={resolution} onChange={setResolution} disabled={busy} />
         <button type="button" className="button button--quiet" disabled={busy || Boolean(renderStatus)}
           aria-describedby={renderStatus ? renderStatusId : undefined} onClick={() => void render(null)}>Render story MP4</button>
       </div>
@@ -703,8 +707,9 @@ export function DirectorStory({ contentId, files, recordingId, registry }: {
     {notice && <p role="status">{notice}</p>}
     {(failure || data.error != null || jobs.error != null) && <p role="alert" className="inline-error">{failure || String(data.error ?? jobs.error)}</p>}
     {jobs.data?.jobs.length ? <ul className="director-analysis-options">
-      {jobs.data.jobs.map(({ id, revision: renderedRevision, status, error, outputFileId, coverFileId, musicFileId, range: renderedRange }) => <li key={id}>
-        <span>Script revision {renderedRevision} · {status}{renderedRange &&
+      {jobs.data.jobs.map(({ id, revision: renderedRevision, resolution: renderedResolution, status, error, outputFileId, coverFileId,
+        musicFileId, providerJobId, range: renderedRange }) => <li key={id}>
+        <span>Script revision {renderedRevision} · {renderedResolution ?? 1080}p · {status}{renderedRange &&
           ` · ${formatDirectorTime(renderedRange.startMs)}–${formatDirectorTime(renderedRange.endMs)}`}</span>
         {musicFileId !== undefined && <span>Soundtrack · {musicLabel(musicFileId)}</span>}
         {outputFileId && <>
@@ -713,6 +718,7 @@ export function DirectorStory({ contentId, files, recordingId, registry }: {
         </>}
         {coverFileId && <a href={`/api/files/${coverFileId}/download`}>Download cover</a>}
         {error && <span className="inline-error">{error}</span>}
+        {providerJobId && <span className="object-editor-note">RunPod job <code>{providerJobId}</code></span>}
       </li>)}
     </ul> : null}
   </>;

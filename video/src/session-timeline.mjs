@@ -1,5 +1,13 @@
-export function sessionDimensions(orientation) {
-  return orientation === "landscape" ? { width: 1620, height: 1080 } : { width: 1080, height: 1620 };
+export const exportResolutions = [1080, 720, 420];
+
+export function normalizeExportResolution(resolution = 1080) {
+  if (!exportResolutions.includes(resolution)) throw new Error("Choose a 1080p, 720p, or 420p render.");
+  return resolution;
+}
+
+export function sessionDimensions(orientation, resolution = 1080) {
+  const longEdge = resolution * 3 / 2;
+  return orientation === "landscape" ? { width: longEdge, height: resolution } : { width: resolution, height: longEdge };
 }
 
 export function keyboardClockMapping(first, last) {
