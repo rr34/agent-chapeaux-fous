@@ -11,15 +11,15 @@ test("a matte opens quickly on an onset and releases gradually", () => {
   assert.equal(matteEnvelope("bass", ["rmsDbfs"], [[-10]], 64), null);
 });
 
-test("an audio-only job exports a luma matte from saved measurements and registers the MP4", async () => {
+for (const pattern of [null, "flame"]) test(`audio-only ${pattern ?? "legacy"} matte uses saved measurements and registers its MP4s`, async () => {
   const sourceFileId = 42;
   const analysisJobId = 7;
   const source = { media_kind: "audio", original_filename: "song.mp3", duration_ms: 3000,
     storage_provider: "r2", storage_bucket: "test", storage_path: "song.mp3" };
   const saved = { id: analysisJobId, input: { timing: { sourceDurationMs: 3000, audioStartMs: 0, audioDurationMs: 3000 },
-    analysis: { grid: { hopMs: 64, frameCount: 47 }, artifacts: { scipy: {} } } } };
+    analysis: { grid: { hopMs: 64, frameCount: 47 }, artifacts: { scipy: {}, librosa: {} } } } };
   let row;
-  let file;
+  const files = [];
   const database = {
     exec() {},
     prepare(sql) {
@@ -31,12 +31,13 @@ test("an audio-only job exports a luma matte from saved measurements and registe
       } };
       return { run(outputFileId) {
         if (sql.includes("SET status = 'complete'")) row = { ...row, status: "complete", output_file_id: outputFileId };
+        if (sql.includes("$.matteOutputs")) row.input_json = JSON.stringify({ ...JSON.parse(row.input_json), matteOutputs: JSON.parse(outputFileId) });
       } };
     },
   };
   const service = new DirectorExtractions({
     store: { requireReady: () => database },
-    ledger: { file: () => source, r2FileByKey: () => null, registerFile: (value) => { file = value; return { fileId: 10 }; } },
+    ledger: { file: () => source, r2FileByKey: () => null, registerFile: (value) => ({ fileId: files.push(value) + 9 }) },
     r2: { bucket: "test", signDownload: async (key) => key,
       signUpload: async (key, { contentType }) => ({ url: `${key}:${contentType}` }),
       stat: async () => ({ byte_size: 500, mime_type: "video/mp4" }) },
@@ -47,8 +48,9 @@ test("an audio-only job exports a luma matte from saved measurements and registe
   };
   service.analysisFiles = () => saved;
   service.audioPlaybackRows = async (_saved, first, stop, tools) => {
-    assert.deepEqual(tools, ["scipy"]);
     assert.equal(first, 0);
+    if (tools[0] === "librosa") return [{ columns: ["onsetStrength"], rows: Array.from({ length: stop }, (_, i) => [i % 6]) }];
+    assert.deepEqual(tools, ["scipy"]);
     return [{ columns: ["0-80HzDb", "80-160HzDb"], rows: Array.from({ length: stop }, (_, i) => i < 5 ? [-60, -60] : [-20, -20]) }];
   };
   service.activeShortJob = () => row;
@@ -56,21 +58,34 @@ test("an audio-only job exports a luma matte from saved measurements and registe
   service.recordEvent = () => 1;
   service.submit = async (_id, input, spec) => ({ input, spec });
   service.row = () => row;
-  const options = { requestId, contentId: 4, sourceFileId, analysisJobId, matteMetric: "bass", startMs: 0, endMs: 2000, resolution: 420 };
+  const options = { requestId, contentId: 4, sourceFileId, startMs: 0, endMs: 2000, resolution: 420,
+    ...(pattern ? { mattePattern: pattern, matteMappings: [
+      { metric: "bass", analysisJobId, control: "height", response: "smooth", amount: 100 },
+      { metric: "onset", analysisJobId, control: "core", response: "pulse", amount: 75 },
+    ] } : { analysisJobId, matteMetric: "bass" }) };
   const { input, spec } = await service.createAudioMatte(options);
   assert.equal(spec.task, "session.render-audio-matte");
   assert.equal(spec.matteFormat, "luma");
   assert.equal(spec.sourceUrl, "song.mp3");
-  assert.equal(spec.alpha[0], 0);
-  assert.ok(spec.alpha.at(-1) > 245);
+  const alpha = pattern ? spec.signals[0].alpha : spec.alpha;
+  assert.equal(alpha[0], 0);
+  assert.ok(alpha.at(-1) > 245);
+  if (pattern) {
+    assert.deepEqual(spec.signals.map(({ control, amount }) => [control, amount]), [["height", 100], ["core", 75]]);
+    assert.match(spec.outputUrls.core, /core\.mp4:video\/mp4$/u);
+  }
   assert.match(spec.outputUrls.video, /matte\.mp4:video\/mp4$/u);
   assert.equal((await service.createAudioMatte(options)).id, 9);
   await assert.rejects(service.createAudioMatte({ ...options, matteFormat: "alpha" }), { statusCode: 409 });
-  const job = await service.finishShort(9, input, { version: 1, requestId, startMs: 0, endMs: 2000,
-    width: 630, height: 420, durationMs: 2000, matteMetric: "bass", format: "mp4", hasAudio: true,
-    video: { bytes: 500, sha256: "a".repeat(64) } });
+  const media = { width: 630, height: 420, durationMs: 2000, hasAudio: true };
+  const video = { bytes: 500, sha256: "a".repeat(64) };
+  const job = await service.finishShort(9, input, { version: 1, requestId, startMs: 0, endMs: 2000, ...media, format: "mp4", video,
+    ...(pattern ? { mattePattern: pattern, core: { ...media, ...video } } : { matteMetric: "bass" }) });
   assert.equal(job.outputFileId, 10);
-  assert.equal(file.originalFilename, "matte-bass-luma-song-0-2000-420p.mp4");
+  assert.deepEqual(files.map(({ originalFilename }) => originalFilename), pattern
+    ? ["matte-flame-body-luma-song-0-2000-420p.mp4", "matte-flame-core-luma-song-0-2000-420p.mp4"]
+    : ["matte-bass-luma-song-0-2000-420p.mp4"]);
+  if (pattern) assert.deepEqual(job.matteOutputs, [{ layer: "body", fileId: 10 }, { layer: "core", fileId: 11 }]);
 });
 
 test("automatic sync saves one marked tap, upgrades to a drift fit, and ignores stale captures", async () => {

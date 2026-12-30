@@ -13,7 +13,7 @@ import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory, TemporaryFile
-from threading import Thread
+from threading import Thread, Timer
 import time
 import wave
 from urllib.error import HTTPError, URLError
@@ -882,7 +882,98 @@ def publish_short(export, video_url, receipt_url, mime, report):
     return report
 
 
+def matte_codecs(alpha_output):
+    return (["-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-c:a", "pcm_s16le"]
+            if alpha_output else ["-c:v", "libx264", "-preset", "fast", "-crf", "12", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "320k"])
+
+
+def verify_matte(export, width, height, alpha_output):
+    picture, sound, duration, _ = media_probe(export)
+    valid_video = picture and ((picture.get("codec_name") == "prores" and picture.get("codec_tag_string") == "ap4h"
+                                 and re.fullmatch(r"yuva444p(?:10|12|16)le", picture.get("pix_fmt", "")))
+                                if alpha_output else picture.get("codec_name") == "h264" and picture.get("pix_fmt") == "yuv420p")
+    if not valid_video or not sound or (picture.get("width"), picture.get("height")) != (width, height):
+        raise ExtractionError("The export did not contain the selected matte format and source audio.")
+    max_bytes = MAX_OUTPUT_BYTES if alpha_output else 512 * 1024 ** 2 - 1
+    if export.stat().st_size > max_bytes:
+        raise ExtractionError("The matte is too large. Choose a smaller render size or a shorter range.")
+    return {"width": width, "height": height, "durationMs": duration, "hasAudio": True}
+
+
+def render_pattern_matte(spec):
+    from audio_matte import matte_frames, matte_signals
+
+    request_id, start, end, orientation, _ = short_render_request(spec, untimed=True)
+    pattern, signals = spec.get("mattePattern"), spec.get("signals")
+    resolution, matte_format = spec.get("resolution", 1080), spec.get("matteFormat")
+    if resolution not in (420, 720, 1080) or matte_format not in ("alpha", "luma") or not matte_signals(pattern, signals):
+        raise ExtractionError("Invalid audio matte pattern or mappings.")
+    width, height = (resolution, resolution * 3 // 2) if orientation == "portrait" else (resolution * 3 // 2, resolution)
+    if pattern == "whole":
+        raw_width = raw_height = 2
+    else:
+        base = {420: 240, 720: 320, 1080: 384}[resolution]
+        raw_width, raw_height = (base, base * 3 // 2) if orientation == "portrait" else (base * 3 // 2, base)
+    layer_count = 2 if pattern == "flame" else 1
+    alpha_output = matte_format == "alpha"
+    extension = "mov" if alpha_output else "mp4"
+    mime = "video/quicktime" if alpha_output else "video/mp4"
+    output_urls = spec.get("outputUrls") or {}
+    source_url, video_url, receipt_url = (r2_url(url) for url in (spec.get("sourceUrl"), output_urls.get("video"), output_urls.get("receipt")))
+    core_url = r2_url(output_urls.get("core")) if layer_count == 2 else None
+    duration_ms = end - start
+
+    with TemporaryDirectory(prefix="director-pattern-matte-") as directory:
+        root = Path(directory)
+        exports = [root / f"matte.{extension}"]
+        if core_url:
+            exports.append(root / f"core.{extension}")
+        filters = ";".join(
+            f"[0:v]crop={raw_width}:{raw_height}:{index * raw_width}:0,scale={width}:{height}:flags=bilinear[v{index}]"
+            for index in range(layer_count))
+        audio_filter = "aresample=48000:async=1:first_pts=0,apad"
+        try:
+            with seekable_recording(source_url) as url, TemporaryFile() as errors:
+                command = [
+                    os.environ.get("FFMPEG", "ffmpeg"), "-nostdin", "-hide_banner", "-v", "error",
+                    "-protocol_whitelist", "file,pipe", "-f", "rawvideo", "-pixel_format", "rgba" if alpha_output else "gray",
+                    "-video_size", f"{raw_width * layer_count}x{raw_height}", "-framerate", "30", "-i", "pipe:0",
+                    "-protocol_whitelist", "http,tcp", "-rw_timeout", "120000000",
+                    "-ss", str(start / 1000), "-i", url, "-filter_complex_threads", "2", "-filter_complex", filters,
+                ]
+                for index, export in enumerate(exports):
+                    command.extend(["-map", f"[v{index}]", "-map", "1:a:0", "-t", str(duration_ms / 1000),
+                                    *matte_codecs(alpha_output), "-threads:v", "2", "-af", audio_filter, "-movflags", "+faststart", str(export)])
+                with subprocess.Popen(command, stdin=subprocess.PIPE, stderr=errors) as process:
+                    timeout = Timer(60 * 60, process.kill)
+                    timeout.start()
+                    try:
+                        for pixels in matte_frames(pattern, signals, start, duration_ms, raw_width, raw_height, alpha_output):
+                            process.stdin.write(pixels)
+                        process.stdin.close()
+                        if process.wait():
+                            raise ExtractionError("Could not encode the matte with its source audio.")
+                    finally:
+                        timeout.cancel()
+                        if process.poll() is None:
+                            process.kill()
+        except (OSError, subprocess.SubprocessError):
+            raise ExtractionError("Could not render the matte with its source audio.") from None
+        reports = [verify_matte(export, width, height, alpha_output) for export in exports]
+        report = {
+            "version": 1, "requestId": request_id, "startMs": start, "endMs": end, **reports[0],
+            "format": "prores-4444-alpha" if alpha_output else "mp4", "mattePattern": pattern,
+        }
+        if core_url:
+            core = exports[1]
+            report["core"] = {**reports[1], "bytes": core.stat().st_size, "sha256": digest(core)}
+            put(core_url, core, mime)
+        return publish_short(exports[0], video_url, receipt_url, mime, report)
+
+
 def render_audio_matte(spec):
+    if "mattePattern" in spec:
+        return render_pattern_matte(spec)
     request_id, start, end, orientation, _ = short_render_request(spec, untimed=True)
     resolution = spec.get("resolution", 1080)
     metric = spec.get("matteMetric")
@@ -901,8 +992,7 @@ def render_audio_matte(spec):
     pixel_format = "rgba" if alpha_output else "gray"
     format_name = "prores-4444-alpha" if alpha_output else "mp4"
     mime = "video/quicktime" if alpha_output else "video/mp4"
-    codecs = (["-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-c:a", "pcm_s16le"]
-              if alpha_output else ["-c:v", "libx264", "-preset", "fast", "-crf", "12", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "320k"])
+    codecs = matte_codecs(alpha_output)
     outputs = spec.get("outputUrls") or {}
     source_url, video_url, receipt_url = (r2_url(url) for url in (spec.get("sourceUrl"), outputs.get("video"), outputs.get("receipt")))
     duration_ms = end - start
@@ -932,18 +1022,10 @@ def render_audio_matte(spec):
                 ], check=True, capture_output=True, timeout=60 * 60)
         except (OSError, subprocess.SubprocessError):
             raise ExtractionError("Could not render the matte with its source audio.") from None
-        picture, sound, duration, _ = media_probe(export)
-        valid_video = picture and ((picture.get("codec_name") == "prores" and picture.get("codec_tag_string") == "ap4h"
-                                     and re.fullmatch(r"yuva444p(?:10|12|16)le", picture.get("pix_fmt", "")))
-                                    if alpha_output else picture.get("codec_name") == "h264" and picture.get("pix_fmt") == "yuv420p")
-        if not valid_video or not sound or (picture.get("width"), picture.get("height")) != (width, height):
-            raise ExtractionError("The export did not contain the selected matte format and source audio.")
-        max_bytes = 5 * 1024 ** 3 - 1024 ** 2 if alpha_output else 512 * 1024 ** 2 - 1
-        if export.stat().st_size > max_bytes:
-            raise ExtractionError("The matte is too large. Choose a smaller render size or a shorter range.")
+        media = verify_matte(export, width, height, alpha_output)
         return publish_short(export, video_url, receipt_url, mime, {
-            "version": 1, "requestId": request_id, "startMs": start, "endMs": end, "durationMs": duration,
-            "width": width, "height": height, "format": format_name, "matteMetric": metric, "hasAudio": True,
+            "version": 1, "requestId": request_id, "startMs": start, "endMs": end, **media,
+            "format": format_name, "matteMetric": metric,
         })
 
 

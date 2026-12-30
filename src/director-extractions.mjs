@@ -24,7 +24,7 @@ import { validateTranscription } from "./director-tracks.mjs";
 import { speechWordsInRange } from "./director-speech.mjs";
 import { analysisTools, audioMeasurementDownload, audioMeasurementRows, saveAudioMeasurements,
   stageAudioMeasurements } from "./director-audio-metadata.mjs";
-import { matteEnvelope, matteMetrics } from "./director-audio-matte.mjs";
+import { matteEnvelope, matteMetrics, mattePatterns, matteResponses, maxMatteMappings } from "./director-audio-matte.mjs";
 
 import { currentChordMethod, harmonyDownload, harmonyFilename, harmonyFrame, harmonyRows, maxHarmonyMs, pianoBinCount, readHarmonyResult, saveHarmonyMetadata } from "./director-harmony.mjs";
 
@@ -211,6 +211,7 @@ function publicJob(row, includeActivityRanges = true) {
     ...(row.status === "error" && input.providerJobId && { providerJobId: input.providerJobId }),
     analysisJobId: input.analysisJobId ?? null, outputFormat: input.outputFormat ?? "mp4", captionStyle: input.captionStyle ?? "cartoonish",
     ...(input.matteMetric && { matteMetric: input.matteMetric }),
+    ...(input.mattePattern && { mattePattern: input.mattePattern, matteMappings: input.matteMappings, matteOutputs: input.matteOutputs ?? [] }),
     clipOutputs: input.clipOutputs ?? [], ...(input.creditsText && { creditsText: input.creditsText }),
     ...(input.highlightColor && { highlightColor: input.highlightColor }), ...(input.guitarString && { guitarString: input.guitarString }),
     ...(input.cast && { cast: input.cast, mentions: input.mentions }) };
@@ -1171,10 +1172,20 @@ export class DirectorExtractions {
   }
 
   async createAudioMatte({ contentId, sourceFileId, analysisJobId, requestId, matteMetric, matteFormat = "luma", startMs, endMs,
-    orientation = "landscape", resolution: requestedResolution } = {}) {
+    mattePattern, matteMappings, orientation = "landscape", resolution: requestedResolution } = {}) {
     const resolution = exportResolution(requestedResolution);
-    if (!requestIdPattern.test(requestId ?? "") || ![contentId, sourceFileId, analysisJobId].every((id) => Number.isSafeInteger(id) && id > 0)
-      || !Object.hasOwn(matteMetrics, matteMetric) || !["luma", "alpha"].includes(matteFormat) || !["portrait", "landscape"].includes(orientation)
+    const legacy = mattePattern === undefined && matteMappings === undefined;
+    const mappings = legacy ? [{ metric: matteMetric, analysisJobId, control: "opacity", response: "smooth", amount: 100 }] : matteMappings;
+    const controls = Object.hasOwn(mattePatterns, mattePattern) ? mattePatterns[mattePattern].controls : [];
+    if (!Array.isArray(mappings) || mappings.length < 1 || mappings.length > maxMatteMappings || (!legacy && !controls.length)
+      || !mappings.every((item) => item && Object.hasOwn(matteMetrics, item.metric) && (legacy
+        ? ["volume", "bass", "midrange", "treble", "onset"].includes(item.metric) : controls.includes(item.control))
+        && Number.isSafeInteger(item.analysisJobId) && item.analysisJobId > 0 && Object.hasOwn(matteResponses, item.response)
+        && Number.isInteger(item.amount) && item.amount >= 1 && item.amount <= 100)) {
+      throw inputError("Choose a saved metric, control, response, and amount for each matte mapping.");
+    }
+    if (!requestIdPattern.test(requestId ?? "") || ![contentId, sourceFileId].every((id) => Number.isSafeInteger(id) && id > 0)
+      || !["luma", "alpha"].includes(matteFormat) || !["portrait", "landscape"].includes(orientation)
       || !Number.isSafeInteger(startMs) || !Number.isSafeInteger(endMs) || startMs < 0 || endMs > ttlMs
       || endMs - startMs < 1000 || endMs - startMs > 480_000) {
       throw inputError("Choose an audio metric and a matte range of 1 second to 8 minutes.");
@@ -1186,42 +1197,52 @@ export class DirectorExtractions {
       || !this.analysisSourceLinked(contentId, sourceFileId, source, item())) {
       throw inputError("Choose an attached audio file or the main video.", 404);
     }
-    const options = { requestId, sourceFileId, analysisJobId, matteMetric, matteFormat, startMs, endMs, orientation, resolution };
+    const selectedMappings = mappings.map(({ metric, analysisJobId, control, response, amount }) => ({ metric, analysisJobId, control, response, amount }));
+    const options = { requestId, sourceFileId, matteFormat, startMs, endMs, orientation, resolution,
+      ...(legacy ? { analysisJobId, matteMetric } : { mattePattern }) };
     const replay = () => {
       const row = this.activeShortJob(contentId, requestId);
       if (!row) return null;
       const previous = data(row);
-      if (Object.entries(options).some(([key, value]) => value !== previous[key])) {
+      if (Object.entries(options).some(([key, value]) => value !== previous[key])
+        || (!legacy && JSON.stringify(previous.matteMappings) !== JSON.stringify(selectedMappings))) {
         throw inputError("Another export is active or this request ID was already used.", 409);
       }
       return publicJob(row);
     };
     const existing = replay();
     if (existing) return existing;
-    const tool = matteMetrics[matteMetric].tool;
-    const saved = this.analysisFiles(this.audioAnalysisRows(sourceFileId, analysisJobId)[0]);
-    if (!saved?.input.analysis.artifacts[tool]) throw inputError("Run CPU analysis for the selected metric before exporting.", 409);
-    const { audioStartMs, audioDurationMs, sourceDurationMs } = saved.input.timing;
-    if (endMs > (Number(source.duration_ms) || sourceDurationMs) || endMs <= audioStartMs || startMs >= audioStartMs + audioDurationMs) {
-      throw inputError("Choose a range within the source that contains analyzed audio.");
-    }
     const worker = this.workerForSubmission(false);
-    const { hopMs, frameCount } = saved.input.analysis.grid;
-    const first = Math.min(frameCount - 1, Math.max(0, Math.floor((startMs - audioStartMs) / hopMs) - 1));
-    const stop = Math.min(frameCount, Math.ceil((endMs - audioStartMs) / hopMs) + 1);
-    const [{ columns, rows }] = await this.audioPlaybackRows(saved, first, Math.max(first + 1, stop), [tool]);
-    const alpha = matteEnvelope(matteMetric, columns, rows, hopMs);
-    if (!alpha) throw inputError("The saved analysis does not include this matte metric.", 409);
+    const windows = new Map();
+    const signals = await Promise.all(selectedMappings.map(async ({ metric, analysisJobId, control, response, amount }) => {
+      const tool = matteMetrics[metric].tool;
+      const key = `${analysisJobId}:${tool}`;
+      if (!windows.has(key)) {
+        const window = tool === "harmony" ? selectedMappings.filter((item) =>
+          item.analysisJobId === analysisJobId && matteMetrics[item.metric].tool === tool)
+          .flatMap((item) => matteMetrics[item.metric].columns) : null;
+        windows.set(key, window
+          ? this.matteHarmonyWindow(sourceFileId, analysisJobId, [...new Set(window)], source.duration_ms, startMs, endMs)
+          : this.matteMeasurementWindow(sourceFileId, analysisJobId, tool, source.duration_ms, startMs, endMs));
+      }
+      const { columns, rows, ...timing } = await windows.get(key);
+      const alpha = matteEnvelope(metric, columns, rows, timing.hopMs, response);
+      if (!alpha) throw inputError("The saved analysis does not include this matte metric.", 409);
+      return { control, amount, ...timing, alpha };
+    }));
     const prefix = `director/${currentPersonId()}/${contentId}/shorts/${requestId}`;
     const alphaOutput = matteFormat === "alpha";
-    const keys = { video: `${prefix}/matte.${alphaOutput ? "mov" : "mp4"}`, receipt: `${prefix}/result.json` };
+    const extension = alphaOutput ? "mov" : "mp4";
+    const keys = { video: `${prefix}/matte.${extension}`, receipt: `${prefix}/result.json`,
+      ...(mattePattern === "flame" && { core: `${prefix}/core.${extension}` }) };
     const expiresInSeconds = 36 * 60 * 60;
-    const [sourceUrl, video, receipt] = await Promise.all([
+    const [sourceUrl, video, receipt, core] = await Promise.all([
       this.r2.signDownload(source.storage_path, { expiresInSeconds }),
       this.r2.signUpload(keys.video, { contentType: alphaOutput ? captionMime : "video/mp4", expiresInSeconds }),
       this.r2.signUpload(keys.receipt, { contentType: "application/json", expiresInSeconds }),
+      keys.core && this.r2.signUpload(keys.core, { contentType: alphaOutput ? captionMime : "video/mp4", expiresInSeconds }),
     ]);
-    const input = { ...options, version: 1, keys, outputFormat: alphaOutput ? captionFormat : "mp4",
+    const input = { ...options, ...(!legacy && { matteMappings: selectedMappings }), version: 1, keys, outputFormat: alphaOutput ? captionFormat : "mp4",
       sourceFilename: source.original_filename || `recording-${sourceFileId}`, providerEndpointId: worker.endpointId, requestedAtMs: this.now() };
     const now = new Date(input.requestedAtMs).toISOString();
     let id;
@@ -1250,10 +1271,52 @@ export class DirectorExtractions {
       database.exec("ROLLBACK");
       throw error;
     }
+    const { control: _control, amount: _amount, ...legacySignal } = signals[0];
     return this.submit(id, input, { ...options, version: 1, task: "session.render-audio-matte", sourceUrl,
-      firstFrameMs: audioStartMs + (first + 1) * hopMs, hopMs, alpha,
-      audioStartMs, audioEndMs: audioStartMs + audioDurationMs,
-      outputUrls: { video: video.url, receipt: receipt.url } }, shortTemplate, now, worker);
+      ...(legacy ? legacySignal : { signals }),
+      outputUrls: { video: video.url, receipt: receipt.url, ...(core && { core: core.url }) } }, shortTemplate, now, worker);
+  }
+
+  async matteMeasurementWindow(sourceFileId, analysisJobId, tool, durationMs, startMs, endMs) {
+    const saved = this.analysisFiles(this.audioAnalysisRows(sourceFileId, analysisJobId)[0]);
+    if (!saved?.input.analysis.artifacts[tool]) throw inputError("Run CPU analysis for the selected metric before exporting.", 409);
+    const { audioStartMs, audioDurationMs, sourceDurationMs } = saved.input.timing;
+    const audioEndMs = audioStartMs + audioDurationMs;
+    if (endMs > (Number(durationMs) || sourceDurationMs) || endMs <= audioStartMs || startMs >= audioEndMs) {
+      throw inputError("Choose a range within the source that contains analyzed audio.");
+    }
+    const { hopMs, frameCount } = saved.input.analysis.grid;
+    const first = Math.min(frameCount - 1, Math.max(0, Math.floor((startMs - audioStartMs) / hopMs) - 1));
+    const stop = Math.min(frameCount, Math.ceil((endMs - audioStartMs) / hopMs) + 1);
+    const [window] = await this.audioPlaybackRows(saved, first, Math.max(first + 1, stop), [tool]);
+    return { ...window, firstFrameMs: audioStartMs + (first + 1) * hopMs, hopMs, audioStartMs, audioEndMs };
+  }
+
+  matteHarmonyWindow(sourceFileId, jobId, columns, durationMs, startMs, endMs) {
+    const input = this.savedHarmony(jobId);
+    if (input.sourceFileId !== sourceFileId || (Number(durationMs) > 0 && endMs > Number(durationMs))
+      || startMs >= input.endMs || endMs <= input.startMs) {
+      throw inputError("Choose a range covered by harmony analysis for this source.");
+    }
+    const { firstMidi, binCount } = input.harmony.cqt;
+    if (binCount !== pianoBinCount && columns.some((column) => column.startsWith("note-"))) {
+      throw inputError("Refresh harmony for 88 keys before mapping a piano band.", 409);
+    }
+    const indexers = columns.map((column) => {
+      if (column.startsWith("note-")) {
+        const index = Number(column.slice(5)) - firstMidi;
+        return (frame) => frame[3][index];
+      }
+      if (column.startsWith("chroma-")) {
+        const index = Number(column.slice(7));
+        return (frame) => frame[2][index];
+      }
+      return (frame) => frame[1];
+    });
+    const { rows, hopMs } = harmonyRows(this.database, jobId, input, Math.max(0, startMs - 24), endMs + 24);
+    if (!rows.length) throw inputError("The selected range has no saved harmony frames.", 409);
+    return { columns, rows: rows.map((frame) => indexers.map((get) => get(frame))),
+      firstFrameMs: rows[0][0], hopMs, audioStartMs: input.startMs, audioEndMs: input.endMs };
   }
 
   activeShortJob(contentId, requestId) {
@@ -1311,7 +1374,7 @@ export class DirectorExtractions {
     const find = () => this.activeShortJob(contentId, requestId);
     const replay = (row) => {
       const previous = { captionStyle: "cartoonish", resolution: 1080, ...data(row) };
-      if (previous.matteMetric || Object.entries(options).some(([field, value]) => previous[field] !== value)
+      if (previous.matteMetric || previous.mattePattern || Object.entries(options).some(([field, value]) => previous[field] !== value)
         || (characterMentions && JSON.stringify(previous.mentionEdits) !== JSON.stringify(mentionEdits))
         || JSON.stringify(previous.outputFileIds ?? []) !== JSON.stringify(outputFileIds)
         || previous.guitarString?.fontSizePercent !== guitarStringSettings?.fontSizePercent
@@ -2406,8 +2469,12 @@ export class DirectorExtractions {
   }
 
   async finishShort(id, input, result) {
-    const { width, height, durationMs, video } = result ?? {};
+    const { width, height, durationMs, video, core } = result ?? {};
     const captionsOnly = input.outputFormat === captionFormat;
+    const isMatte = Boolean(input.matteMetric || input.mattePattern);
+    const mimeType = captionsOnly ? captionMime : "video/mp4";
+    const validVideoBytes = (file) => Number.isSafeInteger(file?.bytes) && file.bytes > 0
+      && file.bytes <= (captionsOnly ? maxCaptionBytes : 512 * 1024 ** 2 - 1) && /^[a-f0-9]{64}$/u.test(file.sha256 ?? "");
     const requestedClips = input.clipRequests ?? [];
     const scrollingCredits = isScrollingCreditsCaption(input.captionStyle);
     const silentOverlay = scrollingCredits || input.captionStyle === "rgb-typing";
@@ -2431,17 +2498,24 @@ export class DirectorExtractions {
       || (input.guitarString && (result.guitarString?.fontSizePercent !== input.guitarString.fontSizePercent
         || result.guitarString?.spacing !== input.guitarString.spacing))
       || (input.voiceFileId && result.hasVoice !== true)
-      || (input.matteMetric && (result.matteMetric !== input.matteMetric || result.format !== input.outputFormat || result.hasAudio !== true))
+      || (isMatte && (result.matteMetric !== input.matteMetric || result.mattePattern !== input.mattePattern
+        || result.format !== input.outputFormat || result.hasAudio !== true))
+      || (input.keys.core && (!validVideoBytes(core) || core.width !== width || core.height !== height
+        || !Number.isSafeInteger(core.durationMs) || Math.abs(core.durationMs - durationMs) > 34 || core.hasAudio !== true))
       || (silentOverlay && result.hasVoice !== false) || !clipReceiptsMatch
-      || !Number.isSafeInteger(video?.bytes) || video.bytes < 1
-      || video.bytes > (captionsOnly ? maxCaptionBytes : 512 * 1024 ** 2 - 1)
-      || !/^[a-f0-9]{64}$/u.test(video.sha256 ?? "")) {
+      || !validVideoBytes(video)) {
       return this.fail(id, "The render did not match the requested format or range.", shortTemplate);
     }
     const object = await this.r2.stat(input.keys.video);
     if (object?.byte_size !== video.bytes || (captionsOnly && object.mime_type !== captionMime)
-      || (input.matteMetric && !captionsOnly && object.mime_type !== "video/mp4")) {
+      || (isMatte && !captionsOnly && object.mime_type !== "video/mp4")) {
       throw inputError("The rendered file could not be verified in R2.", 502);
+    }
+    if (input.keys.core) {
+      const coreObject = await this.r2.stat(input.keys.core);
+      if (coreObject?.byte_size !== core.bytes || coreObject.mime_type !== mimeType) {
+        throw inputError("The flame core matte could not be verified in R2.", 502);
+      }
     }
     for (const [index, { key, kind }] of requestedClips.entries()) {
       const object = await this.r2.stat(key);
@@ -2454,22 +2528,32 @@ export class DirectorExtractions {
     try {
       const row = this.row(id, shortTemplate, true);
       if (!terminal.has(row.status)) {
-        const stem = input.matteMetric ? audioAnalysisStem(input.sourceFilename)
+        const stem = isMatte ? audioAnalysisStem(input.sourceFilename)
           : input.sourceFilename.replace(/\.mp4$/iu, "").slice(0, 175) || "recording";
-        const captionPrefix = input.matteMetric ? `matte-${input.matteMetric}`
+        const captionPrefix = input.mattePattern ? `matte-${input.mattePattern}${input.keys.core ? "-body" : ""}`
+          : input.matteMetric ? `matte-${input.matteMetric}`
           : input.captionStyle && input.captionStyle !== "cartoonish" ? `captions-${input.captionStyle}` : "captions";
         const size = input.resolution && input.resolution !== 1080 ? `-${input.resolution}p` : "";
-        const originalFilename = input.matteMetric
+        const originalFilename = isMatte
           ? `${captionPrefix}-${input.matteFormat}-${stem}-${input.startMs}-${input.endMs}${size}.${captionsOnly ? "mov" : "mp4"}`
           : captionsOnly
           ? `${captionPrefix}-${stem}-${input.startMs}-${input.endMs}${size}.mov`
           : `${stem}-short-${input.startMs}-${input.endMs}.mp4`;
-        const file = this.ledger.r2FileByKey(this.r2.bucket, input.keys.video) ?? this.ledger.registerFile({
-          storagePath: input.keys.video, storageProvider: "r2", storageBucket: this.r2.bucket,
-          originalFilename, mimeType: captionsOnly ? captionMime : "video/mp4", mediaKind: "video",
-          sha256: video.sha256, byteSize: video.bytes, durationMs, width, height,
-        });
-        if (row.content_id != null) linkContentFile(database, row.content_id, file.fileId, "export");
+        const register = (storagePath, originalFilename, payload, durationMs) => {
+          const file = this.ledger.r2FileByKey(this.r2.bucket, storagePath) ?? this.ledger.registerFile({
+            storagePath, storageProvider: "r2", storageBucket: this.r2.bucket,
+            originalFilename, mimeType, mediaKind: "video", sha256: payload.sha256, byteSize: payload.bytes, durationMs, width, height,
+          });
+          if (row.content_id != null) linkContentFile(database, row.content_id, file.fileId, "export");
+          return file;
+        };
+        const file = register(input.keys.video, originalFilename, video, durationMs);
+        if (input.keys.core) {
+          const coreFile = register(input.keys.core, originalFilename.replace(/^matte-flame-body-/u, "matte-flame-core-"), core, core.durationMs);
+          const matteOutputs = [{ layer: "body", fileId: file.fileId }, { layer: "core", fileId: coreFile.fileId }];
+          database.prepare("UPDATE video_jobs SET input_json = JSON_SET(input_json, '$.matteOutputs', JSON_EXTRACT(?, '$')) WHERE video_job_id = ?")
+            .run(JSON.stringify(matteOutputs), id);
+        }
         const clipOutputs = requestedClips.map(({ sourceFileId, kind, sourceFilename, key }, index) => {
           const clip = clips[index];
           const base = sourceFilename.replace(/\.[^.]+$/u, "").slice(0, 170);
@@ -2490,7 +2574,7 @@ export class DirectorExtractions {
         const now = new Date(this.now()).toISOString();
         database.prepare(`UPDATE video_jobs SET status = 'complete', output_file_id = ?, error_text = NULL,
           completed_at_utc = ?, updated_at_utc = ? WHERE video_job_id = ?`).run(file.fileId, now, now, id);
-        this.recordEvent(id, "completed", input.matteMetric ? "Audio matte saved" : captionsOnly ? "Caption overlay saved" : "3D speech short saved", "complete",
+        this.recordEvent(id, "completed", isMatte ? "Audio matte saved" : captionsOnly ? "Caption overlay saved" : "3D speech short saved", "complete",
           { fileId: file.fileId, sourceFileId: input.sourceFileId, startMs: input.startMs, endMs: input.endMs, clipOutputs }, file.fileId, shortTemplate);
       }
       const job = publicJob(this.row(id, shortTemplate));

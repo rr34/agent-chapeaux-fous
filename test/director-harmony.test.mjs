@@ -94,4 +94,9 @@ test("harmony stages a short range, commits time-indexed metadata, and removes o
   assert.equal(director.compareHarmony(9, frames[129][0]).sourceMs, frames[129][0]);
   assert.deepEqual(director.compareHarmony(9, frames[129][0]).spectralPeaksHzDbfs, [[440, -15]]);
   assert.throws(() => director.compareHarmony(9, 9500), /inside the analyzed music range/u);
+  const matte = director.matteHarmonyWindow(42, 9, ["note-60", "chroma-0", "rmsDbfs"], 20_000, 5000, 6000);
+  assert.equal(matte.firstFrameMs, 5000);
+  assert.equal(matte.hopMs, 512_000 / 22_050);
+  assert.deepEqual(matte.rows[0], [-3, 0.2, -22]);
+  assert.throws(() => director.matteHarmonyWindow(43, 9, ["note-60"], 20_000, 5000, 6000), /for this source/u);
 });

@@ -2455,13 +2455,17 @@ bucket's CORS rule, alongside upload `PUT`, with `Range` and `Content-Type` allo
 Choose **Audio-reactive matte** under **7. Generate short clips** to export
 a grayscale MP4 for Premiere's **Matte Luma** mode. Choose ProRes 4444 MOV
 for **Matte Alpha** mode and a dedicated transparency channel. Both formats
-embed synchronized audio from the original source. The matte uses the current source in the timeline, including an
-audio-only upload. Pick Volume, Bass, Midrange, Treble, or Onset strength
-after the corresponding CPU analyzer has completed. Director maps that
-metric to the full frame's brightness or alpha with a fast attack and a
-slower release. Each metric can be exported as a separate file. Director uses the render
-size and the marked In/Out range, or the full source for a duration between
-one second and eight minutes. Completed mattes appear in **Generated downloads**.
+embed synchronized audio from the current timeline source, including audio-only
+uploads. Choose **Whole screen**, **Vertical gradient**, **Radial ripple**, or
+**Flame**. In each mapping, choose a saved analyzer metric or an analyzed piano band, the property it
+controls, the response speed, and the amount. **Add mapping** lets multiple
+metrics drive a pattern. When mappings share a property, Director blends them
+by amount. Try Bass driving flame height with Onset strength driving core
+width. Flame produces synchronized **Body** and **Core** files from the same
+motion, so each region can reveal a different treatment in Premiere.
+Director uses the render size and the marked In/Out range, or the full
+source for a duration between one second and eight minutes. Completed mattes
+appear in **Generated downloads**.
 In Premiere, place the original footage on V1, the treated duplicate on V2,
 and the matte on V3. Apply **Track Matte Key** to V2 and choose **Video 3**
 and the mode that matches the export. Keep one copy of the embedded audio when stacking

@@ -18,7 +18,7 @@ test("the Agent composer stays fixed and is rendered by the workspace", () => {
 });
 
 test("submitting from another screen leaves that screen open while the Agent works", () => {
-  const workspace = app.slice(app.indexOf("function Workspace()"), app.indexOf("export default function App()"));
+  const workspace = app.slice(app.indexOf("function Workspace("), app.indexOf("export default function App()"));
   const submittedStart = workspace.indexOf("onSubmitted={(request) =>");
   const submitted = workspace.slice(submittedStart, workspace.indexOf("  />{traceRequestId", submittedStart));
   assert.match(submitted, /setOptimisticRequests/);

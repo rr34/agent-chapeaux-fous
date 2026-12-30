@@ -1689,6 +1689,9 @@ button.director-source-status:focus-visible { outline: 2px solid var(--accent); 
 .director-cqt-readouts label { display: grid; gap: 2px; }
 .director-cqt-readouts input[type="range"] { width: 100%; min-width: 0; margin: 0; }
 .director-cqt-settings select { padding: 3px 5px; font-size: inherit; }
+.director-matte-mappings { display: grid; gap: 8px; margin-block: 8px; }
+.director-matte-mappings > fieldset { margin: 0; min-inline-size: 0; border: 1px solid var(--line); border-radius: 6px; }
+.director-matte-mappings select { max-width: min(100%, 16rem); }
 .director-audio-chords span[data-tentative] { border-left-style: dashed; }
 .director-audio-chords { position: relative; overflow: hidden; }
 .director-audio-chords span {

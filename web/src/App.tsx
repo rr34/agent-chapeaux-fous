@@ -1,6 +1,6 @@
 import { FormEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, downloadAuthenticated, previewAuthenticated } from "./api";
-import { useApi, localToday, useRequestFeed } from "./hooks";
+import { useApi, localToday, useRememberedGroup, useRequestFeed } from "./hooks";
 import { CalendarGrid, DailyPaper, DayTimeline } from "./components/DailyPaper";
 import { MilestoneTimer } from "./components/MilestoneTimer";
 import { Empty, ErrorState, Loading } from "./components/State";
@@ -585,18 +585,24 @@ function mondayOnOrBeforeForPreview(localDate: string) {
   return instant.toISOString().slice(0, 10);
 }
 
-function AccessGate({ children }: { children: ReactNode }) {
-  const [sessionReady, setSessionReady] = useState(false);
+type WorkspaceSession = {
+  person: { personId: number; experience: "full" | "light" };
+  awimAdminEnabled?: boolean;
+  clockAdminEnabled?: boolean;
+};
+
+function AccessGate() {
+  const [session, setSession] = useState<WorkspaceSession | null>(null);
   useEffect(() => {
-    void fetch("/api/auth/session", { cache: "no-store" }).then(async (session) => {
-      if (!session.ok) { location.replace("/api/auth/start"); return; }
-      setSessionReady(true);
+    void fetch("/api/auth/session", { cache: "no-store" }).then(async (response) => {
+      if (!response.ok) { location.replace("/api/auth/start"); return; }
+      setSession(await response.json() as WorkspaceSession);
     }).catch(() => location.replace("/api/auth/start"));
   }, []);
-  if (!sessionReady) {
+  if (!session) {
     return <main className="token-gate"><section className="token-card"><p>Opening Time v3 Agent…</p></section></main>;
   }
-  return <>{children}</>;
+  return <Workspace session={session} />;
 }
 
 interface TraceEvent extends Entity {
@@ -1724,9 +1730,8 @@ function CalendarScreen({ generationNotice, dismissGenerationNotice }: {
   </>;
 }
 
-function TodoScreen() {
+function TodoScreen({ personId }: { personId: number }) {
   const [showCompleted, setShowCompleted] = useState(false);
-  const [selectedGroupId, setSelectedGroupId] = useState("all");
   const [selectedContactId, setSelectedContactId] = useState("all");
   const [filterQuery, setFilterQuery] = useState("");
   const [serverQuery, setServerQuery] = useState("");
@@ -1735,6 +1740,7 @@ function TodoScreen() {
   if (serverQuery) todoParameters.set("q", serverQuery);
   const { data, error, loading, reload } = useApi<{ todos: Entity[] }>(`/api/todos?${todoParameters}`);
   const { data: groupData, error: groupError, loading: groupsLoading, reload: reloadGroups } = useApi<{ groups: Entity[] }>("/api/todo-groups");
+  const [selectedGroupId, setSelectedGroupId] = useRememberedGroup("todos", personId, groupData?.groups);
   const { data: contactData } = useApi<{ contacts: Entity[] }>("/api/contacts?scope=all&limit=10000");
   const [addingTodo, setAddingTodo] = useState(false);
   const [addingGroup, setAddingGroup] = useState(false);
@@ -2304,10 +2310,9 @@ function libraryTagHref(slug: string) {
   return slug ? `#content?${new URLSearchParams({ tag: slug })}` : "#content";
 }
 
-function LibraryScreen({ selectedTag, openDirector }: { selectedTag: string; openDirector: (contentId?: number) => void }) {
+function LibraryScreen({ selectedTag, personId, openDirector }: { selectedTag: string; personId: number; openDirector: (contentId?: number) => void }) {
   const [filterQuery, setFilterQuery] = useState("");
   const [serverQuery, setServerQuery] = useState("");
-  const [selectedGroupId, setSelectedGroupId] = useState("all");
   const [videoLength, setVideoLength] = useState<LibraryVideoLength>("all");
   const [videoStatus, setVideoStatus] = useState("");
   const [videoLimits, setVideoLimits] = useState(loadLibraryVideoLimits);
@@ -2340,6 +2345,7 @@ function LibraryScreen({ selectedTag, openDirector }: { selectedTag: string; ope
   const tagOptions = tagData?.tags ?? [];
   const tagSlugs = new Map(tagOptions.map(({ label, slug }) => [label, slug]));
   const { data: groupData, error: groupError, loading: groupsLoading, reload: reloadGroups } = useApi<{ groups: Entity[] }>("/api/content-groups");
+  const [selectedGroupId, setSelectedGroupId] = useRememberedGroup("content", personId, groupData?.groups);
   const content = (data?.content || []).filter((item) =>
     !videoStatus || (item.medium === "video" && textKey(item, "contentStatus", "status") === videoStatus),
   );
@@ -3140,15 +3146,13 @@ function DirectorScreen({ contentId, startMs, endMs, sourceId }: { contentId?: s
   </>;
 }
 
-function Workspace() {
+function Workspace({ session }: { session: WorkspaceSession }) {
   const [view, setView] = useState(workspaceView);
   const director = directorRoute(view);
   const libraryTag = libraryRoute(view);
   const contactTag = contactTagRoute(view);
   const activeSection = contactTag === null ? view : "contacts";
-  const [experience, setExperience] = useState<"full" | "light" | null>(null);
-  const [awimAdminEnabled, setAwimAdminEnabled] = useState(false);
-  const [clockAdminEnabled, setClockAdminEnabled] = useState(false);
+  const { person: { personId, experience }, awimAdminEnabled, clockAdminEnabled } = session;
   const musicPlayer = useWebMusicPlayer(view === "music");
   const [calendarGenerationNotice, setCalendarGenerationNotice] = useState<string | null>(null);
   const [agentDraft, setAgentDraft] = useState("");
@@ -3165,21 +3169,6 @@ function Workspace() {
     const sync = () => setView(workspaceView());
     window.addEventListener("hashchange", sync);
     return () => window.removeEventListener("hashchange", sync);
-  }, []);
-  useEffect(() => {
-    let active = true;
-    void fetch("/api/auth/session", { cache: "no-store" }).then(async (response) => {
-      if (!response.ok) throw new Error("Token mode");
-      return response.json() as Promise<{ person?: { experience?: "full" | "light" }; awimAdminEnabled?: boolean; clockAdminEnabled?: boolean }>;
-    }).then((session) => {
-      if (active) {
-        setExperience(session.person?.experience || "full");
-        setAwimAdminEnabled(session.awimAdminEnabled === true);
-        setClockAdminEnabled(session.clockAdminEnabled === true);
-      }
-    })
-      .catch(() => { if (active) setExperience("full"); });
-    return () => { active = false; };
   }, []);
   const visibleNavigation = experience === "light"
     ? navigation.filter(([id]) => id === "contacts" || id === "correspondence" || id === "account")
@@ -3283,18 +3272,18 @@ function Workspace() {
   />;
   else if (view === "search") screen = <GlobalSearchScreen />;
   else if (view === "calendar") screen = <CalendarScreen generationNotice={calendarGenerationNotice} dismissGenerationNotice={() => setCalendarGenerationNotice(null)} />;
-  else if (view === "todos") screen = <TodoScreen />;
+  else if (view === "todos") screen = <TodoScreen personId={personId} />;
   else if (view === "things") screen = <ThingsScreen />;
   else if (contactTag !== null) screen = <ContactsScreen selectedTag={contactTag} />;
   else if (view === "hats") screen = <HatsScreen />;
   else if (view === "routine") screen = <RoutineScreen onGenerated={(message) => { setCalendarGenerationNotice(message); go("calendar"); }} />;
   else if (view === "journal") screen = <JournalScreen />;
   else if (view === "account") screen = <AccountScreen usage={<UsageScreen />} />;
-  else if (libraryTag !== null) screen = <LibraryScreen selectedTag={libraryTag} openDirector={(id) => go(id === undefined ? "director" : `director/${id}`)} />;
+  else if (libraryTag !== null) screen = <LibraryScreen selectedTag={libraryTag} personId={personId} openDirector={(id) => go(id === undefined ? "director" : `director/${id}`)} />;
   else if (director) screen = <DirectorScreen key={view} {...director} />;
   else if (view === "awim") screen = awimAdminEnabled || clockAdminEnabled
-    ? <AwimScreen captureEnabled={awimAdminEnabled} clockAdminEnabled={clockAdminEnabled} />
-    : <Empty>{experience === null ? "Checking administration access…" : "AWIM and Clock Admin access is unavailable."}</Empty>;
+    ? <AwimScreen captureEnabled={awimAdminEnabled === true} clockAdminEnabled={clockAdminEnabled === true} />
+    : <Empty>AWIM and Clock Admin access is unavailable.</Empty>;
   else if (view === "files") screen = <FilesScreen />;
   else if (view === "music") screen = <MusicScreen player={musicPlayer} />;
   else if (view === "correspondence") screen = <CorrespondenceScreen />;
@@ -3324,5 +3313,5 @@ export default function App() {
   }
   const isPaper = new URLSearchParams(location.search).get("paper") === "daily";
   if (isPaper) return <DailyPaperRoute />;
-  return <AccessGate><Workspace /></AccessGate>;
+  return <AccessGate />;
 }
