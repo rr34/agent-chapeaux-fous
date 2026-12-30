@@ -209,8 +209,8 @@ function buildHeatmap(width: number, height: number, firstMs: number, hopMs: num
   return { image, firstMs, hopMs };
 }
 
-function HeatmapLane({ map, time, track, description, value }: {
-  map?: Heatmap; time: number; track: string; description: string; value: string;
+function HeatmapLane({ map, time, track, description, value, rowLabels }: {
+  map?: Heatmap; time: number; track: string; description: string; value: string; rowLabels?: string[];
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   useLayoutEffect(() => {
@@ -227,7 +227,10 @@ function HeatmapLane({ map, time, track, description, value }: {
     context.drawImage(map.image, 0, 0, sourceWidth, map.image.height, left, 0, right - left, height);
   }, [map, time]);
   return <MetricLane track={track} description={description} value={value}>
-    <canvas ref={canvas} width={plotWidth} height={80} data-heatmap aria-hidden="true" />
+    {rowLabels ? <div className="director-pitch-heatmap">
+      <canvas ref={canvas} width={plotWidth} height={240} data-heatmap aria-hidden="true" />
+      <div aria-hidden="true">{rowLabels.map((note) => <span key={note}>{note}</span>)}</div>
+    </div> : <canvas ref={canvas} width={plotWidth} height={80} data-heatmap aria-hidden="true" />}
   </MetricLane>;
 }
 
@@ -252,8 +255,10 @@ function HarmonyPlayback({ job, time }: { job: Harmony; time: number }) {
     };
   }, [view.data]);
   const current = plots && view.data?.rows[currentIndex(plots.firstMs, plots.hopMs, view.data.rows.length, time)];
-  const strongest = current ? Math.max(...current[2]) : 0;
-  const pitchClass = current && strongest > 0 ? job.measurements?.pitchClasses[current[2].indexOf(strongest)] : null;
+  const pitchClasses = job.measurements?.pitchClasses;
+  const strongest = current && pitchClasses ? current[2].map((value, index) => ({ note: pitchClasses[index], value }))
+    .filter(({ value }) => value >= .1).sort((a, b) => b.value - a.value).slice(0, 3)
+    .map(({ note, value }) => `${note} ${Math.round(value * 100)}%`).join(" · ") : "";
   const chord = job.measurements?.chordSegments.find(({ startMs, endMs }) => startMs <= time && time < endMs);
   return <section className="director-audio-group">
     <h4>Music harmony</h4>
@@ -261,8 +266,8 @@ function HarmonyPlayback({ job, time }: { job: Harmony; time: number }) {
     {plots && <>
       <AudioTrace track={metrics.rmsDbfs} series={plots.level} time={time} />
       <HeatmapLane map={plots.chroma} time={time} track="Pitch-class energy"
-        description="Energy across the 12 note names. C is at the bottom, B at the top."
-        value={pitchClass ? `${pitchClass} · ${Math.round(strongest * 100)}%` : "—"} />
+        description="Brighter rows show stronger notes. The readout shows the strongest notes at the playhead."
+        rowLabels={pitchClasses?.slice().reverse()} value={strongest || "—"} />
       <HeatmapLane map={plots.cqt} time={time} track="Note-frequency energy (CQT)"
         description="Energy in 252 bins from C1 to B7, low to high, relative to the analyzed clip’s peak."
         value={current ? `${Math.max(...current[3]).toFixed(1)} dB` : "—"} />
@@ -271,13 +276,14 @@ function HarmonyPlayback({ job, time }: { job: Harmony; time: number }) {
         value={current?.[4].length ? current[4].map(([hz, db]) => `${Math.round(hz)} Hz (${db.toFixed(1)} dBFS)`).join(", ") : "—"} />
     </>}
     <MetricLane track="Estimated chord" description="The best matching chord and its similarity score."
-      value={chord ? `${chord.symbol} · ${Math.round(chord.score * 100)}%` : "—"}>
+      value={chord ? `${chord.symbol}${chord.tentative ? " (tentative)" : ""} · ${Math.round(chord.score * 100)}%` : "—"}>
       <div className="director-audio-chords" aria-hidden="true">
         {job.measurements?.chordSegments.filter(({ startMs, endMs }) => endMs > time - historyMs && startMs < time)
-          .map(({ symbol, startMs, endMs }) => {
+          .map(({ symbol, startMs, endMs, tentative }) => {
             const left = Math.max(0, timeX(startMs, time)) * 100 / plotWidth;
             const right = Math.min(plotWidth, timeX(endMs, time)) * 100 / plotWidth;
-            return <span key={startMs} style={{ left: `${left}%`, width: `${right - left}%` }}>{symbol}</span>;
+            return <span key={startMs} data-tentative={tentative || undefined}
+              style={{ left: `${left}%`, width: `${right - left}%` }}>{symbol}{tentative && "?"}</span>;
           })}
       </div>
     </MetricLane>

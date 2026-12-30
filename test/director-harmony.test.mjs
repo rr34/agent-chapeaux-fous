@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { DirectorExtractions } from "../src/director-extractions.mjs";
+import { currentChordMethod } from "../src/director-harmony.mjs";
 
 test("harmony stages a short range, commits time-indexed metadata, and removes only temporary assets", async () => {
   const input = { requestId: "c9e68d36-77cd-4b70-bd4d-5e8c1205194f",
@@ -73,7 +74,8 @@ test("harmony stages a short range, commits time-indexed metadata, and removes o
     cqt: { firstMidi: 24, firstHz: 440 * 2 ** ((24 - 69) / 12), binCount: 252, binsPerOctave: 36,
       referenceHz: 440, tuningMethod: "estimated", tuningCents: 0, effectiveA4Hz: 440 },
     pitchClasses: ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"],
-    chordSegments: [{ symbol: "C", startMs: 5000, endMs: 9500, score: 0.94 }] };
+    chordMethod: currentChordMethod,
+    chordSegments: [{ symbol: "C", startMs: 5000, endMs: 9500, score: 0.94, tentative: false }] };
   const frames = Array.from({ length: frameCount }, (_, i) => [5000 + Math.round(i * 512000 / 22050),
     -22, Array.from({ length: 12 }, () => 0.2), Array.from({ length: 252 }, () => -3), [[440, -15]]]);
   resultBytes = Buffer.from(JSON.stringify(header).slice(0, -1) + ',"frames":[\n' + frames.map(JSON.stringify).join("\n,") + "\n]}\n");
@@ -82,6 +84,7 @@ test("harmony stages a short range, commits time-indexed metadata, and removes o
     harmony: { bytes: resultBytes.length, sha256: createHash("sha256").update(resultBytes).digest("hex") } });
   assert.equal(result.status, "complete");
   assert.deepEqual(result.measurements.chordSegments, header.chordSegments);
+  assert.equal(result.measurements.currentChordEstimates, true);
   assert.equal(result.measurements.cqt.tuningMethod, "estimated");
   assert.deepEqual([...metadata.keys()], [0, 128]);
   assert.match(compiled[0].search, /chromagram/u);

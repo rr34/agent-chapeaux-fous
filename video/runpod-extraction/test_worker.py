@@ -442,6 +442,19 @@ class ExtractionTest(unittest.TestCase):
         self.assertEqual([(chord["symbol"], chord["startMs"], chord["endMs"])
                           for chord in report["chordSegments"]], [("C", 7000, 9000)])
 
+    @unittest.skipUnless(importlib.util.find_spec("numpy"), "NumPy is not installed")
+    def test_chords_follow_tonal_changes_above_a_shared_chroma_floor(self):
+        import numpy as np
+        from harmony import estimate_chords
+
+        chroma = np.full((12, 80), .58)
+        chroma[[0, 4, 7], :32] = np.array([1, .89, .78])[:, None]
+        chroma[11, :32] = .76
+        chroma[[2, 5, 9], 32:64] = np.array([1, .87, .81])[:, None]
+        chords = estimate_chords(chroma, np.full(80, -24), 1000, 2858)
+        self.assertEqual([(chord["symbol"], chord["endMs"], chord["tentative"]) for chord in chords],
+                         [("Cmaj7", 1743, True), ("Dm", 2486, False)])
+
     def test_tuning_handles_peaks_on_both_sides_of_the_semitone_boundary(self):
         from harmony import tuning_from_peaks
 

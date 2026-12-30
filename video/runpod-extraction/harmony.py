@@ -10,6 +10,7 @@ FFT = 4096
 FIRST_MIDI = 24
 BINS_PER_OCTAVE = 36
 BIN_COUNT = 252
+CHORD_METHOD = "contrast_continuity_v2"
 PITCH_CLASSES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 CHORDS = {
     "": (0, 4, 7), "m": (0, 3, 7), "dim": (0, 3, 6),
@@ -36,25 +37,42 @@ def estimate_chords(chroma, levels, start_ms, end_ms):
         if not voiced.any():
             continue
         profile = chroma[:, first:stop][:, voiced].mean(axis=1)
+        # Remove the shared chroma floor from a dense mix before matching.
+        profile = np.maximum(0, profile - np.percentile(profile, 25))
+        strongest = float(profile.max())
         norm = np.linalg.norm(profile)
-        if not norm:
+        if strongest < .10 or np.count_nonzero(profile >= strongest * .16) < 3:
             continue
-        ranked = sorted(((float(profile[list(classes)].sum() / (math.sqrt(len(classes)) * norm)), roots)
-                         for classes, roots in templates.items()), reverse=True, key=lambda item: item[0])
-        similarity, roots = ranked[0]
-        if similarity < .72 or similarity - ranked[1][0] < .025:
-            continue
-        _, symbol = max(roots, key=lambda candidate: profile[candidate[0]])
         start = start_ms + round(first * HOP * 1000 / SAMPLE_RATE)
         end = min(end_ms, start_ms + round(stop * HOP * 1000 / SAMPLE_RATE))
         if end <= start:
             continue
+        previous = segments[-1]["symbol"] if segments and segments[-1]["endMs"] == start else None
+        candidates = []
+        for classes, roots in templates.items():
+            notes = profile[list(classes)]
+            if float(notes.min()) < strongest * .12:
+                continue
+            similarity = float(notes.sum() / (math.sqrt(len(classes)) * norm))
+            if similarity < .68:
+                continue
+            for root, symbol in roots:
+                rank = similarity + .04 * float(profile[root]) / strongest - (.015 if len(classes) > 3 else 0)
+                candidates.append((rank, similarity, symbol))
+        if not candidates:
+            continue
+        candidates.sort(reverse=True)
+        preferred = next((candidate for candidate in candidates if candidate[2] == previous), None)
+        best = candidates[0]
+        rank, similarity, symbol = preferred if preferred and best[0] - preferred[0] < .035 else best
+        alternative = next((candidate for candidate in candidates if candidate[2] != symbol), None)
+        tentative = similarity < .78 or (alternative is not None and rank - alternative[0] < .035)
         score = round(min(1, similarity), 3)
-        if segments and segments[-1]["symbol"] == symbol and segments[-1]["endMs"] == start:
+        if previous == symbol and segments[-1]["tentative"] == tentative:
             segments[-1]["endMs"] = end
             segments[-1]["score"] = min(segments[-1]["score"], score)
         else:
-            segments.append({"symbol": symbol, "startMs": start, "endMs": end, "score": score})
+            segments.append({"symbol": symbol, "startMs": start, "endMs": end, "score": score, "tentative": tentative})
     return segments
 
 
@@ -148,7 +166,7 @@ def write_harmony(wav, output, source_id, start_ms, end_ms, tuning_cents=None):
               "timebase": "recording_elapsed_ms", "librosaVersion": librosa.__version__,
               "sampleRateHz": rate, "hopSamples": HOP, "frameCount": count, "peakFftSize": FFT,
               "pitchClasses": PITCH_CLASSES, "chromaReference": "frame_max",
-              "peakWindow": "hann", "peakLimit": 8, "chordMethod": "pitch_class_template_similarity",
+              "peakWindow": "hann", "peakLimit": 8, "chordMethod": CHORD_METHOD,
               "cqt": {"firstMidi": FIRST_MIDI, "firstHz": first_hz, "binsPerOctave": BINS_PER_OCTAVE,
                       "binCount": BIN_COUNT, "referenceHz": 440, "effectiveA4Hz": 440 * correction,
                       "tuningCents": cents, "tuningMethod": tuning_method,

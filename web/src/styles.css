@@ -1636,6 +1636,13 @@ button.director-source-status:focus-visible { outline: 2px solid var(--accent); 
   background: repeating-linear-gradient(to right, transparent 0 calc(20% - 1px), var(--line) calc(20% - 1px) 20%), var(--paper);
 }
 .director-audio-lane-plot canvas[data-heatmap] { height: 80px; }
+.director-pitch-heatmap { display: grid; grid-template-columns: 2rem minmax(0, 1fr); }
+.director-pitch-heatmap canvas[data-heatmap] { grid-area: 1 / 2; height: 240px; }
+.director-pitch-heatmap > div {
+  grid-area: 1 / 1; display: grid; grid-template-rows: repeat(12, 1fr); align-items: center;
+  padding-inline-end: 6px; text-align: end; color: var(--muted); font-size: 12px;
+}
+.director-audio-chords span[data-tentative] { border-left-style: dashed; }
 .director-audio-chords { position: relative; overflow: hidden; }
 .director-audio-chords span {
   position: absolute; top: 4px; bottom: 4px; overflow: hidden; white-space: nowrap;

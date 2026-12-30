@@ -190,8 +190,9 @@ export function DirectorShort({ registry, contentId, recordingId, audioOnly, dur
   const musicKey = `0:${musicEnd}`;
   const harmonies = harmonyList.data?.jobs.filter((job) => job.sourceFileId === recordingId) ?? [];
   const harmonyRunning = harmonies.some(pending);
-  const harmonyReady = musicRange && harmonies.some((job) =>
-    job.status === "complete" && job.startMs === 0 && job.endMs === musicEnd);
+  const completeHarmony = musicRange ? harmonies.filter((job) =>
+    job.status === "complete" && job.startMs === 0 && job.endMs === musicEnd) : [];
+  const harmonyReady = completeHarmony.some((job) => job.measurements?.currentChordEstimates);
   const harmonyAvailable = musicRange && harmonyList.data?.configured && !harmonyRunning && !harmonyReady;
   const runHarmony = harmonyAvailable && selectedHarmony === musicKey;
   const selectedTools = analysisTools.filter((tool) => !results.some((result) => result.tool === tool) && !excludedTools.includes(tool));
@@ -345,7 +346,7 @@ export function DirectorShort({ registry, contentId, recordingId, audioOnly, dur
         <label className="object-editor-check">
           <input type="checkbox" checked={!!runHarmony} disabled={!harmonyAvailable || analyzing}
             onChange={(event) => setSelectedHarmony(event.target.checked ? musicKey : null)} />
-          Analyze short harmony
+          {completeHarmony.length > 0 && !harmonyReady ? "Refresh chord estimates" : "Analyze short harmony"}
           {harmonyReady && <strong className="director-analysis-saved">Saved</strong>}
           {harmonyRunning && <span>On RunPod</span>}
         </label>

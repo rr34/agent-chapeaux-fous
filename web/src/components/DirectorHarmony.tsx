@@ -2,11 +2,11 @@ import { formatDirectorTime } from "../director-time";
 import { useEffect, useState } from "react";
 import { useApi } from "../hooks";
 
-type Chord = { symbol: string; startMs: number; endMs: number; score: number };
+type Chord = { symbol: string; startMs: number; endMs: number; score: number; tentative?: boolean };
 export type Harmony = {
   id: number; sourceFileId: number; startMs: number; endMs: number;
   status: "preparing" | "rendering" | "complete" | "error" | "cancelled"; error: string | null;
-  measurements: { pitchClasses: string[]; cqt: { firstMidi: number; binsPerOctave: number; tuningCents?: number;
+  measurements: { pitchClasses: string[]; currentChordEstimates?: boolean; cqt: { firstMidi: number; binsPerOctave: number; tuningCents?: number;
     tuningMethod?: "estimated" | "manual" | "concert_pitch_fallback"; effectiveA4Hz?: number }; chordSegments: Chord[] } | null;
 };
 type Frame = { sourceMs: number; rmsDbfs: number; chroma: number[]; cqtDb: number[]; spectralPeaksHzDbfs: [number, number][] };
@@ -65,6 +65,7 @@ export function DirectorHarmony({ recordingId, positionMs, seek, list }: {
         }}>
           {completed.map(({ id, startMs, endMs, measurements }) => <option key={id} value={id}>
             {formatDirectorTime(startMs)}–{formatDirectorTime(endMs)} · {measurements?.cqt.tuningCents == null ? "A440" : centsLabel(measurements.cqt.tuningCents)}
+            {!measurements?.currentChordEstimates && " · Earlier estimates"}
           </option>)}
         </select></label>
         <a href={`${harmonyEndpoint}/${selection.id}/download`}>Download harmony JSON</a>
@@ -98,7 +99,7 @@ export function DirectorHarmony({ recordingId, positionMs, seek, list }: {
           <button type="button" className="button button--quiet" onClick={() => {
             seek(chord.startMs * 1000);
             setFrameRequest({ id: selection.id, at: chord.startMs });
-          }}>{chord.symbol} · {formatDirectorTime(chord.startMs)}–{formatDirectorTime(chord.endMs)}</button>
+          }}>{chord.symbol}{chord.tentative && " (tentative)"} · {formatDirectorTime(chord.startMs)}–{formatDirectorTime(chord.endMs)}</button>
         </li>)}</ul> : <p>No clear chord estimates in this range.</p>}
       </details>
     </>}

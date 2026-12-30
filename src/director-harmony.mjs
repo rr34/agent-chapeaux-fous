@@ -8,6 +8,7 @@ export const maxHarmonyMs = 480_000;
 const prefixEnding = ',"frames":[\n';
 const suffix = "]}\n";
 const labels = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+export const currentChordMethod = "contrast_continuity_v2";
 const finiteRange = (value, low, high) => Number.isFinite(value) && low <= value && value <= high;
 
 export function harmonyError(message, statusCode = 422) {
@@ -43,12 +44,14 @@ export async function readHarmonyResult(r2, input, receipt) {
         || cqt?.firstMidi !== 24 || cqt.binCount !== 252 || cqt.binsPerOctave !== 36 || cqt.referenceHz !== 440
         || !validTuning(cqt, input)
         || !Array.isArray(header.pitchClasses) || header.pitchClasses.join() !== labels.join()
+        || (input.chordMethod != null && input.chordMethod !== header.chordMethod)
         || !Array.isArray(chordSegments) || chordSegments.length > Math.ceil(frameCount / 16)
         || !chordSegments.every((chord, index) => chord && typeof chord.symbol === "string"
           && /^(?:[ACDFG]#?|[BE])(?:maj7|m7|m|dim|aug|sus[24]|7)?$/u.test(chord.symbol)
           && Number.isSafeInteger(chord.startMs) && Number.isSafeInteger(chord.endMs)
           && chord.startMs >= (chordSegments[index - 1]?.endMs ?? input.startMs)
-          && chord.endMs > chord.startMs && chord.endMs <= input.endMs && finiteRange(chord.score, 0, 1))) throw invalid();
+          && chord.endMs > chord.startMs && chord.endMs <= input.endMs && finiteRange(chord.score, 0, 1)
+          && (header.chordMethod !== currentChordMethod || typeof chord.tentative === "boolean"))) throw invalid();
       lines.push(line);
       return;
     }

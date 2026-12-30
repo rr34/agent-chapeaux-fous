@@ -2185,8 +2185,12 @@ per semitone, up to eight spectral peaks in Hz per frame, and RMS level.
 Frame timestamps use the recording clock. Director estimates a consistent
 tuning offset from spectral peaks and centers the note bins on that offset.
 The JSON preserves the effective
-A4 reference, and spectral peaks retain their measured frequencies. Estimated chord spans include
-their template similarity scores. In Director, inspect a frame at the
+A4 reference, and spectral peaks retain their measured frequencies. Director reduces
+the shared pitch-class floor in dense mixes and favors continuity where local
+chord matches are close. The chord spans include their template similarity
+scores and mark close or weak matches as tentative. After upgrading, use
+**Refresh chord estimates** in stage 4 to reanalyze a previously saved source.
+In Director, inspect a frame at the
 playhead or seek to an estimated chord. Download the original JSON for
 all time samples and the frequency grid. Director saves the results as
 searchable recording metadata and removes the temporary R2 uploads
