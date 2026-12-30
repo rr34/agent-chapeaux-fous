@@ -229,8 +229,55 @@ function HeatmapLane({ map, time, track, description, value, rowLabels }: {
   return <MetricLane track={track} description={description} value={value}>
     {rowLabels ? <div className="director-pitch-heatmap">
       <canvas ref={canvas} width={plotWidth} height={240} data-heatmap aria-hidden="true" />
-      <div aria-hidden="true">{rowLabels.map((note) => <span key={note}>{note}</span>)}</div>
+      {(["history", "playhead"] as const).map((edge) => <div key={edge} data-edge={edge} aria-hidden="true">
+        {rowLabels.map((note) => <span key={note}>{note}</span>)}
+      </div>)}
     </div> : <canvas ref={canvas} width={plotWidth} height={80} data-heatmap aria-hidden="true" />}
+  </MetricLane>;
+}
+
+function CqtWaterfall({ map, time, values, cqt, pitchClasses }: {
+  map?: Heatmap; time: number; values?: number[];
+  cqt: NonNullable<Harmony["measurements"]>["cqt"]; pitchClasses: string[];
+}) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const binsPerNote = cqt.binsPerOctave / 12;
+  const binCount = map?.image.width ?? cqt.binsPerOctave * 7;
+  const noteCount = Math.ceil(binCount / binsPerNote);
+  const keys = useMemo(() => Array.from({ length: noteCount }, (_, index) => {
+    const midi = cqt.firstMidi + index;
+    const pitch = pitchClasses[midi % 12];
+    return { note: `${pitch}${Math.floor(midi / 12) - 1}`, sharp: pitch.includes("#"), octave: midi % 12 === 0 };
+  }), [cqt.firstMidi, noteCount, pitchClasses]);
+
+  useLayoutEffect(() => {
+    const context = canvas.current?.getContext("2d");
+    if (!context) return;
+    const { width, height } = context.canvas;
+    context.clearRect(0, 0, width, height);
+    if (!map) return;
+    const top = height * (1 - (time - map.firstMs) / historyMs);
+    const pixelsPerFrame = height * map.hopMs / historyMs;
+    const bottom = Math.min(height, top + map.image.height * pixelsPerFrame);
+    if (bottom <= Math.max(0, top)) return;
+    const first = Math.max(0, Math.floor(-top / pixelsPerFrame));
+    const sourceHeight = Math.min(map.image.height, (bottom - top) / pixelsPerFrame) - first;
+    context.imageSmoothingEnabled = false;
+    context.drawImage(map.image, 0, first, map.image.width, sourceHeight,
+      0, top + first * pixelsPerFrame, width, sourceHeight * pixelsPerFrame);
+  }, [map, time]);
+
+  const peak = values?.reduce((best, value, index) => value > values[best] ? index : best, 0);
+  const level = peak == null ? null : values?.[peak];
+  const note = peak != null && level != null && level > -96 ? keys[Math.floor(peak / binsPerNote)]?.note : null;
+  return <MetricLane track="Note-frequency energy (CQT)"
+    description="Low notes on the left. New samples enter above the keys and scroll up over 10 seconds. 0 dB is the strongest bin anywhere in the analyzed clip."
+    value={level == null ? "—" : `${note ? `${note} band · ` : level <= -96 ? "≤ " : ""}${level.toFixed(1)} dB relative to clip peak`}>
+    <canvas ref={canvas} width={plotWidth} height={240} className="director-cqt-waterfall" aria-hidden="true" />
+    <div className="director-cqt-keys" style={{ gridTemplateColumns: `repeat(${noteCount}, minmax(0, 1fr))` }} aria-hidden="true">
+      {keys.map(({ note, sharp, octave }) => <div key={note} title={note} data-sharp={sharp || undefined}
+        data-octave={octave || undefined}>{octave && <span>{note}</span>}</div>)}
+    </div>
   </MetricLane>;
 }
 
@@ -245,9 +292,9 @@ function HarmonyPlayback({ job, time }: { job: Harmony; time: number }) {
       chroma: buildHeatmap(rows.length, 12, firstMs, hopMs, (set) => {
         rows.forEach((row, x) => row[2].forEach((value, bin) => set(x, 11 - bin, value)));
       }),
-      cqt: buildHeatmap(rows.length, 252, firstMs, hopMs, (set) => {
-        rows.forEach((row, x) => row[3].forEach((value, bin) => set(x, 251 - bin, (value + 96) / 96)));
-      }),
+      cqt: rows.length ? buildHeatmap(rows[0][3].length, rows.length, firstMs, hopMs, (set) => {
+        rows.forEach((row, frame) => row[3].forEach((value, bin) => set(bin, frame, (value + 96) / 96)));
+      }) : undefined,
       peaks: buildHeatmap(rows.length, 128, firstMs, hopMs, (set) => {
         rows.forEach((row, x) => row[4].forEach(([hz, db]) =>
           set(x, 127 - Math.round(127 * Math.log(hz / 27) / Math.log(11025 / 27)), (db + 100) / 106)));
@@ -268,9 +315,8 @@ function HarmonyPlayback({ job, time }: { job: Harmony; time: number }) {
       <HeatmapLane map={plots.chroma} time={time} track="Pitch-class energy"
         description="Brighter rows show stronger notes. The readout shows the strongest notes at the playhead."
         rowLabels={pitchClasses?.slice().reverse()} value={strongest || "—"} />
-      <HeatmapLane map={plots.cqt} time={time} track="Note-frequency energy (CQT)"
-        description="Energy in 252 bins from C1 to B7, low to high, relative to the analyzed clip’s peak."
-        value={current ? `${Math.max(...current[3]).toFixed(1)} dB` : "—"} />
+      {job.measurements && <CqtWaterfall map={plots.cqt} time={time} values={current?.[3]}
+        cqt={job.measurements.cqt} pitchClasses={job.measurements.pitchClasses} />}
       <HeatmapLane map={plots.peaks} time={time} track="Spectral peaks"
         description="Up to eight prominent frequencies per frame. Higher frequencies appear higher and stronger peaks are brighter."
         value={current?.[4].length ? current[4].map(([hz, db]) => `${Math.round(hz)} Hz (${db.toFixed(1)} dBFS)`).join(", ") : "—"} />
