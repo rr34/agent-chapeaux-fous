@@ -12,7 +12,6 @@ import { useApi } from "../hooks";
 import { DirectorColorInput } from "./DirectorColorInput";
 import { CharacterIcon, DirectorCastDialog, mergeCastCharacter, type Character, type useDirectorCast } from "./DirectorCast";
 import { CharacterMentionEditor } from "./DirectorStoryMentions";
-import { DirectorResolutionSelect } from "./DirectorResolutionSelect";
 import { DirectorHarmony, harmonyEndpoint, type Harmony, type useDirectorHarmonyJobs } from "./DirectorHarmony";
 import type { DirectorTrack } from "./DirectorMetadata";
 
@@ -63,7 +62,7 @@ export function useDirectorAudioAnalysisJobs(contentId: number, enabled: boolean
   return useApi<{ configured: boolean; jobs: AnalysisJob[] }>(enabled ? `${analysisEndpoint}?contentId=${contentId}` : null);
 }
 
-export function DirectorShort({ registry, contentId, recordingId, duration, position, range, setRange, tracks, keyboardTrack, seek, onSaved, analysisList, harmonyList, runHost, controlsHost, renderHost, videoType, setVideoType, captionStyle, setCaptionStyle, creditsText, orientation, outputFileIds, settingsBusy, gpuRunning }: {
+export function DirectorShort({ registry, contentId, recordingId, duration, position, range, setRange, tracks, keyboardTrack, seek, onSaved, analysisList, harmonyList, runHost, controlsHost, renderHost, videoType, setVideoType, captionStyle, setCaptionStyle, creditsText, orientation, resolution, outputFileIds, settingsBusy, gpuRunning }: {
   registry: ReturnType<typeof useDirectorCast>;
   contentId: number; recordingId: number; duration: number; position: number; range: ShortRange;
   setRange: (range: ShortRange) => void;
@@ -73,7 +72,7 @@ export function DirectorShort({ registry, contentId, recordingId, duration, posi
   runHost: HTMLDivElement | null; controlsHost: HTMLDivElement | null; renderHost: HTMLDivElement | null;
   videoType: DirectorVideoType; setVideoType: (value: DirectorVideoType) => void;
   captionStyle: string; setCaptionStyle: (style: string) => void; creditsText: string;
-  orientation: "portrait" | "landscape"; settingsBusy: boolean;
+  orientation: "portrait" | "landscape"; resolution: ExportResolution; settingsBusy: boolean;
   outputFileIds: number[];
   gpuRunning: boolean;
   analysisList: ReturnType<typeof useDirectorAudioAnalysisJobs>; harmonyList: ReturnType<typeof useDirectorHarmonyJobs>;
@@ -94,7 +93,6 @@ export function DirectorShort({ registry, contentId, recordingId, duration, posi
   const active = jobs.find(pending);
   const update = useApi<{ job: ShortJob }>(active ? `${endpoint}/${active.id}` : null, 5000);
   const [selectedCreditsStyle, setSelectedCreditsStyle] = useState<string | null>(null);
-  const [resolution, setResolution] = useState<ExportResolution>(1080);
   const [highlightColor, setHighlightColor] = useState(defaultNarrationHighlight);
   const [castOpen, setCastOpen] = useState(false);
   const [mentionEdits, setMentionEdits] = useState<ClipMentionEdits>();
@@ -382,8 +380,6 @@ export function DirectorShort({ registry, contentId, recordingId, duration, posi
               {storytellingCaptions.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
             </optgroup>
           </select></label>}
-          {videoType === "captions" && <DirectorResolutionSelect orientation={orientation} value={resolution}
-            onChange={setResolution} disabled={busy} />}
         </div>
         {videoType === "highlight-reel" ? <p className="object-editor-note">
           Uses the entire current video to assemble a sequence of short highlight clips.

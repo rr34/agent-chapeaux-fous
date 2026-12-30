@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { DirectorClipDrafts, type ClipDraft } from "./DirectorClipDrafts";
 import { useDirectorCast } from "./DirectorCast";
+import { DirectorRenderSizeSelect } from "./DirectorRenderSizeSelect";
+import type { ExportResolution } from "../../../video/src/session-timeline.mjs";
 import { DirectorStory } from "./DirectorStory";
 import { api } from "../api";
 import { useApi } from "../hooks";
@@ -56,6 +58,7 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
   const [renderHost, setRenderHost] = useState<HTMLDivElement | null>(null);
   const [videoType, setVideoType] = useState<DirectorVideoType>("captions");
   const [captionStyle, setCaptionStyle] = useState("cartoonish");
+  const [resolution, setResolution] = useState<ExportResolution>(1080);
   const includesCaptions = recordingId != null && videoType === "captions" && Object.hasOwn(exportCaptionStyles, captionStyle);
   const creditsSelected = includesCaptions && isScrollingCreditsCaption(captionStyle);
   const orientationHint = useId();
@@ -143,7 +146,7 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
       files={files} tracks={tracks} jobList={keyboardSyncJobs} screenOcrJobs={screenOcrJobs} videoActivity={videoActivity} timelineHost={timelineHost}
       shortHost={shortHost} renderHost={renderHost} videoType={videoType} setVideoType={setVideoType}
       captionStyle={captionStyle} setCaptionStyle={setCaptionStyle} creditsText={studio.credits}
-      orientation={studio.orientation} outputFileIds={outputFileIds} settingsBusy={!loaded || busy}
+      orientation={studio.orientation} resolution={resolution} outputFileIds={outputFileIds} settingsBusy={!loaded || busy}
       sources={sources} extraction={extraction} gpu={gpu}
       keyboardId={syncTrackId} saved={data.plan?.studio}
       onTracksSaved={onTracksSaved} onReload={() => void reload()} onClipPromoted={onClipPromoted} />}
@@ -172,18 +175,16 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
         }} />}
       <div className="director-operation" ref={setShortHost} />
       <div className="object-editor-grid">
-        <label>Generated output orientation
-          <select value={studio.orientation} disabled={!loaded || busy} aria-describedby={orientationHint} onChange={(event) => {
-            const orientation = event.target.value === "landscape" ? "landscape" : "portrait";
-            setStudio((current) => ({ ...current, orientation }));
-          }}>
-            <option value="portrait">Portrait (2:3)</option>
-            <option value="landscape">Landscape (3:2)</option>
-          </select>
-          <span id={orientationHint}>
+        <div>
+          <DirectorRenderSizeSelect orientation={studio.orientation} resolution={resolution} disabled={!loaded || busy}
+            descriptionId={orientationHint} onChange={(orientation, nextResolution) => {
+              setStudio((current) => ({ ...current, orientation }));
+              setResolution(nextResolution);
+            }} />
+          <span className="object-editor-note" id={orientationHint}>
             Matching MP4 clips use the source orientation and dimensions, rounding odd dimensions up to even pixels.
           </span>
-        </label>
+        </div>
         <label>Thumbnail hook<input value={studio.hook} disabled={!loaded || busy} maxLength={200}
           onChange={(event) => setStudio({ ...studio, hook: event.target.value })} /></label>
         <label>Opening text<textarea rows={2} value={studio.opening} disabled={!loaded || busy} maxLength={300}

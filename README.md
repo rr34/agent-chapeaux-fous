@@ -2331,10 +2331,11 @@ Under **7. Generate short clips**, choose **Generate captions** or the planned
 **Livestream highlight reel**, which will use the whole current video.
 Speech caption styles render a ProRes 4444 MOV layer with alpha and normalized
 recording audio over the chosen range. Place the MOV above the matching
-footage at the start of that range. **Render resolution** applies to all caption
+footage at the start of that range. **Render size** applies to all caption
 styles and the separate credits output. Storytelling has the same control for
-full and time-range MP4 exports. The 1080p, 720p, and 420p options set the short edge
-and preserve the selected 3:2 or 2:3 canvas. A failed render shows the available
+full and time-range MP4 exports. Choose 1080p, 720p, or 420p under either the
+Portrait (2:3) or Landscape (3:2) group. The resolution sets the short edge.
+A failed render shows the available
 worker diagnostic, including the stage and progress when reported by Remotion,
 and the RunPod job ID.
 The dropdown also lists styles that use
@@ -2364,12 +2365,12 @@ the letters recede. The words also roll slowly around the line. For v2,
 even intervals through pauses. **By speech timing** spaces words using the
 original gaps between spoken words. **RGB Pop** keeps v2's rainbow entrance
 and gives the letters thicker beveled sides and more visible rotation. Each
-word fades as it leaves the foreground. **v3** uses larger grayscale letters.
-New words appear at a moving point on screen, then join a drifting 3D line
-with one end in the foreground and the other in the background. Speech drives
-shaded ripples on the letter surfaces and breaks fragments away from ripple
-crests. The line itself drifts independently of speech. The same font size
-and spacing controls apply to v3.
+word fades as it leaves the foreground. **v3** uses a fixed RGB word entrance.
+As the words join the drifting 3D line behind it, they grow and turn white.
+The font-size control's 100% setting uses letters 2.5 times the previous v3
+trail size. Above the speech threshold, dark ripples cross the white letters
+and throw off larger fragments. The line itself drifts independently of speech.
+The same spacing controls apply to v3.
 
 **Human Typing · RGB** renders a silent ProRes 4444 MOV layer from the
 synchronized keyboard capture. With the keyboard capture selected under
@@ -2397,9 +2398,7 @@ and **Out**, and use **Render outputs**.
 The API sends this plain text as `creditsText`. Speech caption jobs send
 timed `captions` entries with `text`, `startMs`, and `endMs`.
 
-**Generated output orientation** sets the canvas for all caption styles to
-1080 × 1620 in portrait (2:3) or 1620 × 1080 in landscape (3:2).
-Director requires these exact caption dimensions when accepting a render.
+Director verifies the caption dimensions against the selected render size.
 Scale the caption layer in your editor for higher-resolution footage.
 Matching MP4 clips use the source orientation and dimensions, rounding odd
 dimensions up to even pixels. The planned livestream highlight reel will

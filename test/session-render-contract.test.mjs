@@ -8,7 +8,7 @@ import { recordedNarrationPhrases } from "../video/src/session-remotion/narratio
 import { keyboardClockMapping, lastCueAt, sessionDimensions, sessionFrames } from "../video/src/session-timeline.mjs";
 import {
   captionAudioAt, deformGuitarStringVertex, driftMs, fixedGuitarStringLandings, guitarStringPoint, guitarStringSurfaceBursts,
-  guitarStringSurfaceMotion, guitarStringV3Entrance, guitarStringV3Point, guitarStringV3Ripple,
+  guitarStringSurfaceMotion, guitarStringV3Point, guitarStringV3Ripple, guitarStringV3SpeechAt, guitarStringV3TrailScale,
   guitarStringWordAt, guitarStringWordsAt, transferMs,
 } from "../video/src/session-remotion/guitar-string-motion.mjs";
 import { rippleHeight } from "../video/src/session-remotion/guitar-string-ripple.mjs";
@@ -120,12 +120,16 @@ test("Guitar String v3 drifts in depth and drives surface motion from speech", (
   assert.ok(start.depth < end.depth);
   assert.notDeepEqual(start, guitarStringV3Point(0, 3400));
   assert.notDeepEqual(end, guitarStringV3Point(1, 3400));
-  assert.notDeepEqual(guitarStringV3Entrance(1200), guitarStringV3Entrance(3400));
+  assert.equal(guitarStringV3TrailScale, 2.5);
   const middle = guitarStringV3Point(0.5, 1200);
   assert.ok(Math.abs(middle.x - (start.x + end.x) / 2) < 1e-9);
   assert.ok(Math.abs(middle.y - (start.y + end.y) / 2) < 1e-9);
   const quiet = guitarStringV3Ripple(1200, [0, 0, 0, 0]);
   const spoken = guitarStringV3Ripple(1200, [0.9, 0.4, 0, 0.75]);
+  assert.deepEqual(quiet.slice(1), [0, 0]);
+  assert.deepEqual(guitarStringV3Ripple(1200, [0.18, 0.5, 0, 1]).slice(1), [0, 0]);
+  assert.deepEqual(guitarStringV3SpeechAt((at) => at === 1200 ? [0.9, 0.5, 0, 1] : [0.03, 0, 0, 0], 1200, 30), [0, 0, 0, 0]);
+  assert.deepEqual(guitarStringV3SpeechAt(() => [0.9, 0.5, 0, 1], 1200, 30), [0.9, 0.5, 0, 1]);
   assert.ok(Math.abs(rippleHeight(0.3, 0.15, 0.18, spoken)) > Math.abs(rippleHeight(0.3, 0.15, 0.18, quiet)));
   assert.notEqual(rippleHeight(0.3, 0.15, 0.18, spoken), rippleHeight(0.55, 0.15, 0.18, spoken));
 });

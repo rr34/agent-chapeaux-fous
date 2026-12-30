@@ -147,16 +147,22 @@ export function guitarStringV3Point(progress, timeMs) {
   };
 }
 
-export function guitarStringV3Entrance(timeMs) {
-  const seconds = timeMs / 1000;
-  return { x: 0.73 * Math.sin(seconds * 0.63 + 0.2), y: 0.73 * Math.sin(seconds * 0.86 + 0.9) };
+export const guitarStringV3TrailScale = 2.5;
+const rippleThreshold = 0.22;
+
+export function guitarStringV3SpeechAt(audioAt, timeMs, fps) {
+  const audio = audioAt(timeMs);
+  const step = 1000 / fps;
+  const nearby = Math.max(timeMs >= step ? audioAt(timeMs - step)[0] : 0, audioAt(timeMs + step)[0]);
+  return audio[0] > rippleThreshold && nearby > rippleThreshold ? audio : quiet;
 }
 
 export function guitarStringV3Ripple(timeMs, [energy, brightness, pitch, onset]) {
+  const speech = Math.max(0, (energy - rippleThreshold) / (1 - rippleThreshold));
   return [
     timeMs * 0.012 + 0.55 * pitch,
-    0.012 + 0.10 * energy + 0.065 * onset,
-    0.32 + 0.32 * energy + 0.18 * brightness + 0.18 * onset,
+    speech * (0.14 + 0.065 * onset),
+    Math.min(0.98, speech * (1.9 + 0.25 * brightness + 0.3 * onset)),
   ];
 }
 

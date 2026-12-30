@@ -12,7 +12,7 @@ import type { ExportResolution } from "../../../video/src/session-timeline.mjs";
 import { DirectorCastDialog, DirectorCharacterEditor, matchesCharacter, mergeCastCharacter, type Character, type useDirectorCast } from "./DirectorCast";
 import { DirectorColorInput } from "./DirectorColorInput";
 import { DirectorStoryMentions } from "./DirectorStoryMentions";
-import { DirectorResolutionSelect } from "./DirectorResolutionSelect";
+import { DirectorRenderSizeSelect } from "./DirectorRenderSizeSelect";
 import { DirectorTimeInput } from "./DirectorTimeInput";
 import type { TimelineFile } from "./DirectorCleanup";
 
@@ -477,9 +477,11 @@ export function DirectorStory({ contentId, files, recordingId, registry }: {
       {chronologyError && <p role="alert" className="inline-error">{chronologyError}</p>}
     </section>}
     <div className="object-editor-grid">
-      <label>Orientation <select value={settings.orientation} disabled={busy} onChange={(event) => {
-        change("orientation", event.target.value === "portrait" ? "portrait" : "landscape");
-      }}><option value="landscape">Landscape (3:2)</option><option value="portrait">Portrait (2:3)</option></select></label>
+      <DirectorRenderSizeSelect orientation={settings.orientation} resolution={resolution} disabled={busy}
+        onChange={(orientation, nextResolution) => {
+          if (orientation !== settings.orientation) change("orientation", orientation);
+          setResolution(nextResolution);
+        }} />
       <label>Music track <select value={settings.musicFileId ?? ""} disabled={busy} onChange={(event) =>
         { change("musicFileId", event.target.value ? Number(event.target.value) : null);
           change("musicLoop", event.target.value ? "whole" : null); change("musicDurationMs", null); }}>
@@ -686,7 +688,6 @@ export function DirectorStory({ contentId, files, recordingId, registry }: {
         }}>Review character mentions</button>}
         <label><input type="checkbox" checked={narration} onChange={(event) => { setNarration(event.target.checked); setRequest(null); }} />
           Generate spoken narration</label>
-        <DirectorResolutionSelect orientation={settings.orientation} value={resolution} onChange={setResolution} disabled={busy} />
         <button type="button" className="button button--quiet" disabled={busy || Boolean(renderStatus)}
           aria-describedby={renderStatus ? renderStatusId : undefined} onClick={() => void render(null)}>Render story MP4</button>
       </div>

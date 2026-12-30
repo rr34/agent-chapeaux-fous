@@ -1,4 +1,5 @@
 import { formatDirectorTime, normalizeDirectorTime, parseDirectorTime } from "../director-time";
+import type { ExportResolution } from "../../../video/src/session-timeline.mjs";
 import { createDirectorFrameIndex } from "../director-frames";
 import { DirectorTimeInput } from "./DirectorTimeInput";
 import { useEffect, useMemo, useRef, useState, useId, type HTMLAttributes, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
@@ -115,14 +116,14 @@ const timelineTime = (value: number) => formatDirectorTime(value / 1000);
 const failureMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 type PlaybackFocus = Pick<HTMLAttributes<HTMLElement>, "onFocus" | "onBlur" | "onKeyDown">;
 
-export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, files, tracks, saved, jobList, screenOcrJobs, videoActivity, timelineHost, shortHost, renderHost, videoType, setVideoType, captionStyle, setCaptionStyle, creditsText, orientation, outputFileIds, settingsBusy, sources, extraction, gpu, keyboardId, onReload, onTracksSaved, initialPositionMs, initialEndMs, allowPromotion, onClipPromoted }: {
+export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, files, tracks, saved, jobList, screenOcrJobs, videoActivity, timelineHost, shortHost, renderHost, videoType, setVideoType, captionStyle, setCaptionStyle, creditsText, orientation, resolution, outputFileIds, settingsBusy, sources, extraction, gpu, keyboardId, onReload, onTracksSaved, initialPositionMs, initialEndMs, allowPromotion, onClipPromoted }: {
   gpuRunning: boolean; registry: ReturnType<typeof useDirectorCast>; contentId: number; recordingId: number | null; files: TimelineFile[]; tracks: DirectorTrack[]; saved?: CleanupState;
   jobList: KeyboardSyncJobs; keyboardId: number | null;
   videoActivity: VideoActivity[];
   timelineHost: HTMLElement | null; shortHost: HTMLDivElement | null; renderHost: HTMLDivElement | null;
   videoType: DirectorVideoType; setVideoType: (value: DirectorVideoType) => void;
   captionStyle: string; setCaptionStyle: (style: string) => void; creditsText: string;
-  orientation: "portrait" | "landscape"; settingsBusy: boolean;
+  orientation: "portrait" | "landscape"; resolution: ExportResolution; settingsBusy: boolean;
   outputFileIds: number[];
   sources: TimelineSources; extraction: (runHost: HTMLDivElement | null) => ReactNode;
   gpu: ReactNode; screenOcrJobs: ReturnType<typeof useDirectorScreenOcrJobs>;
@@ -623,7 +624,7 @@ export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, 
             range={shortRange} setRange={setShortRange} seek={seek} onSaved={onTracksSaved}
             analysisList={analysisList} harmonyList={harmonyList} runHost={analysisRunHost} controlsHost={shortHost} renderHost={renderHost}
             videoType={videoType} setVideoType={setVideoType} captionStyle={captionStyle} setCaptionStyle={setCaptionStyle}
-            creditsText={creditsText} orientation={orientation} outputFileIds={outputFileIds} settingsBusy={settingsBusy}
+            creditsText={creditsText} orientation={orientation} resolution={resolution} outputFileIds={outputFileIds} settingsBusy={settingsBusy}
             gpuRunning={gpuRunning} keyboardTrack={alignedKeyboardTrack}
             tracks={speechTracks.map(({ track }) => track).filter(({ id, revision }) =>
               activities[id]?.revision === revision && activities[id].recording?.fileId === recordingId)} />
