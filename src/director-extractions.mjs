@@ -214,6 +214,7 @@ function publicJob(row, includeActivityRanges = true) {
     ...(input.matteMetric && { matteMetric: input.matteMetric }),
     ...(input.mattePattern && { mattePattern: input.mattePattern, matteMappings: input.matteMappings, matteOutputs: input.matteOutputs ?? [] }),
     ...(input.matteStripes && { matteStripes: input.matteStripes }),
+    ...(input.matteLayers && { matteLayers: input.matteLayers, matteOutputs: input.matteOutputs ?? [] }),
     clipOutputs: input.clipOutputs ?? [], ...(input.creditsText && { creditsText: input.creditsText }),
     ...(input.highlightColor && { highlightColor: input.highlightColor }), ...(input.guitarString && { guitarString: input.guitarString }),
     ...(input.cast && { cast: input.cast, mentions: input.mentions }) };
@@ -1174,20 +1175,15 @@ export class DirectorExtractions {
   }
 
   async createAudioMatte({ contentId, sourceFileId, analysisJobId, requestId, matteMetric, matteFormat = "luma", startMs, endMs,
-    mattePattern, matteMappings, matteStripes, orientation = "landscape", resolution: requestedResolution } = {}) {
+    mattePattern, matteMappings, matteStripes, matteLayers, orientation = "landscape", resolution: requestedResolution } = {}) {
     const resolution = exportResolution(requestedResolution);
-    const legacy = mattePattern === undefined && matteMappings === undefined;
-    const stripes = mattePattern === "stripes" ? this.normalizeMatteStripes(matteStripes) : null;
-    const mappings = stripes ? [] : legacy
-      ? [{ metric: matteMetric, analysisJobId, control: "opacity", response: "smooth", amount: 100 }] : matteMappings;
-    const controls = Object.hasOwn(mattePatterns, mattePattern) ? mattePatterns[mattePattern].controls : [];
-    if (!stripes && (!Array.isArray(mappings) || mappings.length < 1 || mappings.length > maxMatteMappings || (!legacy && !controls.length)
-      || !mappings.every((item) => item && Object.hasOwn(matteMetrics, item.metric) && (legacy
-        ? ["volume", "bass", "midrange", "treble", "onset"].includes(item.metric) : controls.includes(item.control))
-        && Number.isSafeInteger(item.analysisJobId) && item.analysisJobId > 0 && Object.hasOwn(matteResponses, item.response)
-        && Number.isInteger(item.amount) && item.amount >= 1 && item.amount <= 100))) {
-      throw inputError("Choose a saved metric, control, response, and amount for each matte mapping.");
-    }
+    const layers = matteLayers === undefined ? null : this.normalizeMatteLayers(matteLayers);
+    const legacy = !layers && mattePattern === undefined && matteMappings === undefined;
+    const stripes = !layers && mattePattern === "stripes" ? this.normalizeMatteStripes(matteStripes) : null;
+    const selectedMappings = layers ? layers.flatMap((layer) => layer.mappings ?? []) : stripes ? [] : this.normalizeMatteMappings(
+      legacy ? [{ metric: matteMetric, analysisJobId, control: "opacity", response: "smooth", amount: 100 }] : matteMappings,
+      legacy ? "whole" : mattePattern, legacy,
+    );
     if (!requestIdPattern.test(requestId ?? "") || ![contentId, sourceFileId].every((id) => Number.isSafeInteger(id) && id > 0)
       || !["luma", "alpha"].includes(matteFormat) || !["portrait", "landscape"].includes(orientation)
       || !Number.isSafeInteger(startMs) || !Number.isSafeInteger(endMs) || startMs < 0 || endMs > ttlMs
@@ -1201,15 +1197,15 @@ export class DirectorExtractions {
       || !this.analysisSourceLinked(contentId, sourceFileId, source, item())) {
       throw inputError("Choose an attached audio file or the main video.", 404);
     }
-    const selectedMappings = mappings.map(({ metric, analysisJobId, control, response, amount }) => ({ metric, analysisJobId, control, response, amount }));
     const options = { requestId, sourceFileId, matteFormat, startMs, endMs, orientation, resolution,
-      ...(legacy ? { analysisJobId, matteMetric } : { mattePattern }) };
+      ...(layers ? {} : legacy ? { analysisJobId, matteMetric } : { mattePattern }) };
     const replay = () => {
       const row = this.activeShortJob(contentId, requestId);
       if (!row) return null;
       const previous = data(row);
       if (Object.entries(options).some(([key, value]) => value !== previous[key])
-        || (!legacy && JSON.stringify(previous.matteMappings) !== JSON.stringify(selectedMappings))
+        || (layers ? JSON.stringify(previous.matteLayers) !== JSON.stringify(layers)
+          : previous.matteLayers || (!legacy && JSON.stringify(previous.matteMappings) !== JSON.stringify(selectedMappings)))
         || (stripes && JSON.stringify(previous.matteStripes) !== JSON.stringify(stripes))) {
         throw inputError("Another export is active or this request ID was already used.", 409);
       }
@@ -1220,7 +1216,8 @@ export class DirectorExtractions {
     const worker = this.workerForSubmission(false);
     const stripeSignal = stripes && this.matteStripeSignal(sourceFileId, source.duration_ms, startMs, endMs, stripes);
     const windows = new Map();
-    const signals = await Promise.all(selectedMappings.map(async ({ metric, analysisJobId, control, response, amount }) => {
+    const signals = new Map(await Promise.all(selectedMappings.map(async (mapping) => {
+      const { metric, analysisJobId, control, response, amount } = mapping;
       const tool = matteMetrics[metric].tool;
       const key = `${analysisJobId}:${tool}`;
       if (!windows.has(key)) {
@@ -1234,21 +1231,38 @@ export class DirectorExtractions {
       const { columns, rows, ...timing } = await windows.get(key);
       const alpha = matteEnvelope(metric, columns, rows, timing.hopMs, response);
       if (!alpha) throw inputError("The saved analysis does not include this matte metric.", 409);
-      return { control, amount, ...timing, alpha };
-    }));
+      return [mapping, { control, amount, ...timing, alpha }];
+    })));
     const prefix = `director/${currentPersonId()}/${contentId}/shorts/${requestId}`;
     const alphaOutput = matteFormat === "alpha";
     const extension = alphaOutput ? "mov" : "mp4";
     const keys = { video: `${prefix}/matte.${extension}`, receipt: `${prefix}/result.json`,
-      ...(mattePattern === "flame" && { core: `${prefix}/core.${extension}` }) };
+      ...(!layers && mattePattern === "flame" && { core: `${prefix}/core.${extension}` }) };
     const expiresInSeconds = 36 * 60 * 60;
-    const [sourceUrl, video, receipt, core] = await Promise.all([
+    const mimeType = alphaOutput ? captionMime : "video/mp4";
+    const layerJobs = layers?.map(({ pattern, mappings, stripes }, index) => {
+      const video = index === 0 ? keys.video : `${prefix}/matte-${index + 1}.${extension}`;
+      const core = pattern === "flame" ? `${prefix}/matte-${index + 1}-core.${extension}` : null;
+      return { mattePattern: pattern, keys: { video, ...(core && { core }) },
+        ...(stripes ? { stripeSignal: this.matteStripeSignal(sourceFileId, source.duration_ms, startMs, endMs, stripes) }
+          : { signals: mappings.map((mapping) => signals.get(mapping)) }) };
+    });
+    const [sourceUrl, video, receipt, core, renderedLayers] = await Promise.all([
       this.r2.signDownload(source.storage_path, { expiresInSeconds }),
-      this.r2.signUpload(keys.video, { contentType: alphaOutput ? captionMime : "video/mp4", expiresInSeconds }),
+      !layers && this.r2.signUpload(keys.video, { contentType: mimeType, expiresInSeconds }),
       this.r2.signUpload(keys.receipt, { contentType: "application/json", expiresInSeconds }),
-      keys.core && this.r2.signUpload(keys.core, { contentType: alphaOutput ? captionMime : "video/mp4", expiresInSeconds }),
+      keys.core && this.r2.signUpload(keys.core, { contentType: mimeType, expiresInSeconds }),
+      layerJobs && Promise.all(layerJobs.map(async ({ keys, ...job }) => ({
+        ...job, outputUrls: Object.fromEntries(await Promise.all(Object.entries(keys).map(async ([name, key]) =>
+          [name, (await this.r2.signUpload(key, { contentType: mimeType, expiresInSeconds })).url]))),
+      }))),
     ]);
-    const input = { ...options, ...(!legacy && { matteMappings: selectedMappings }), ...(stripes && { matteStripes: stripes }),
+    const layerPayload = renderedLayers ? Buffer.from(JSON.stringify(renderedLayers)) : null;
+    // Leave room for request metadata under the RunPod /run payload limit.
+    if (layerPayload?.length >= 9_000_000) keys.matteManifest = `${prefix}/matte-input.json`;
+    const input = { ...options, ...(layers ? { matteLayers: layers } : !legacy && { matteMappings: selectedMappings }),
+      ...(stripes && { matteStripes: stripes }),
+      ...(layerJobs && { matteLayerKeys: layerJobs.map((job) => job.keys) }),
       version: 1, keys, outputFormat: alphaOutput ? captionFormat : "mp4",
       sourceFilename: source.original_filename || `recording-${sourceFileId}`, providerEndpointId: worker.endpointId, requestedAtMs: this.now() };
     const now = new Date(input.requestedAtMs).toISOString();
@@ -1271,17 +1285,69 @@ export class DirectorExtractions {
         INSERT INTO video_jobs (renderer, template, status, input_json, started_at_utc, content_id)
         VALUES ('remotion', ?, 'preparing', ?, ?, ?) RETURNING video_job_id
       `).get(shortTemplate, JSON.stringify(input), now, contentId).video_job_id);
-      const event = this.recordEvent(id, "requested", "Audio matte export requested", "queued", options, sourceFileId, shortTemplate);
+      const event = this.recordEvent(id, "requested", "Audio matte export requested", "queued",
+        { ...options, ...(layers && { patterns: layers.map((layer) => layer.pattern) }) }, sourceFileId, shortTemplate);
       database.prepare("UPDATE video_jobs SET request_event_id = ? WHERE video_job_id = ?").run(event, id);
       database.exec("COMMIT");
     } catch (error) {
       database.exec("ROLLBACK");
       throw error;
     }
-    const { control: _control, amount: _amount, ...legacySignal } = signals[0] ?? {};
-    return this.submit(id, input, { ...options, version: 1, task: "session.render-audio-matte", sourceUrl,
-      ...(stripes ? { stripeSignal } : legacy ? legacySignal : { signals }),
-      outputUrls: { video: video.url, receipt: receipt.url, ...(core && { core: core.url }) } }, shortTemplate, now, worker);
+    const { control: _control, amount: _amount, ...legacySignal } = signals.get(selectedMappings[0]) ?? {};
+    let stagedLayers;
+    if (keys.matteManifest) {
+      try {
+        await this.r2.putBuffer(keys.matteManifest, layerPayload, "application/json");
+        stagedLayers = { bytes: layerPayload.length, sha256: createHash("sha256").update(layerPayload).digest("hex"),
+          url: await this.r2.signDownload(keys.matteManifest, { expiresInSeconds }) };
+      } catch {
+        const failed = this.fail(id, "Could not stage the matte measurements.", shortTemplate);
+        await this.removeMatteManifest(id, keys.matteManifest);
+        return failed;
+      }
+    }
+    const job = await this.submit(id, input, { ...options, version: 1, task: "session.render-audio-matte", sourceUrl,
+      ...(stagedLayers ? { stagedMatteLayers: stagedLayers } : layers ? { matteLayers: renderedLayers }
+        : stripes ? { stripeSignal } : legacy ? legacySignal : { signals: [...signals.values()] }),
+      outputUrls: { receipt: receipt.url, ...(video && { video: video.url }), ...(core && { core: core.url }) } }, shortTemplate, now, worker);
+    if (keys.matteManifest && terminal.has(job.status)) await this.removeMatteManifest(id, keys.matteManifest);
+    return job;
+  }
+
+  async removeMatteManifest(id, key) {
+    try {
+      await this.r2.remove(key);
+      this.database.prepare(`UPDATE video_jobs SET input_json = JSON_REMOVE(input_json, '$.keys.matteManifest')
+        WHERE video_job_id = ? AND template = ? AND status IN ('complete', 'error', 'cancelled')`).run(id, shortTemplate);
+    } catch {
+      // A later status read can retry cleanup.
+    }
+  }
+
+  normalizeMatteMappings(mappings, pattern, legacy = false) {
+    const controls = Object.hasOwn(mattePatterns, pattern) ? mattePatterns[pattern].controls : [];
+    if (!Array.isArray(mappings) || mappings.length < 1 || mappings.length > maxMatteMappings
+      || !mappings.every((item) => item && Object.hasOwn(matteMetrics, item.metric) && controls.includes(item.control)
+        && (!legacy || ["volume", "bass", "midrange", "treble", "onset"].includes(item.metric))
+        && Number.isSafeInteger(item.analysisJobId) && item.analysisJobId > 0 && Object.hasOwn(matteResponses, item.response)
+        && Number.isInteger(item.amount) && item.amount >= 1 && item.amount <= 100)) {
+      throw inputError("Choose a saved metric, control, response, and amount for each matte mapping.");
+    }
+    return mappings.map(({ metric, analysisJobId, control, response, amount }) => ({ metric, analysisJobId, control, response, amount }));
+  }
+
+  normalizeMatteLayers(layers) {
+    if (!Array.isArray(layers) || !layers.length || layers.length > maxMatteMappings
+      || layers.some((layer) => !layer || !Object.hasOwn(mattePatterns, layer.pattern))) {
+      throw inputError("Choose a pattern for each matte mapping.");
+    }
+    const normalized = layers.map(({ pattern, mappings, stripes }) => pattern === "stripes"
+      ? { pattern, stripes: this.normalizeMatteStripes(stripes) }
+      : { pattern, mappings: this.normalizeMatteMappings(mappings, pattern) });
+    if (normalized.reduce((count, layer) => count + (layer.mappings?.length ?? 1), 0) > maxMatteMappings) {
+      throw inputError(`Use up to ${maxMatteMappings} matte mappings.`);
+    }
+    return normalized;
   }
 
   normalizeMatteStripes(input) {
@@ -1407,7 +1473,7 @@ export class DirectorExtractions {
     const find = () => this.activeShortJob(contentId, requestId);
     const replay = (row) => {
       const previous = { captionStyle: "cartoonish", resolution: 1080, ...data(row) };
-      if (previous.matteMetric || previous.mattePattern || Object.entries(options).some(([field, value]) => previous[field] !== value)
+      if (previous.matteMetric || previous.mattePattern || previous.matteLayers || Object.entries(options).some(([field, value]) => previous[field] !== value)
         || (characterMentions && JSON.stringify(previous.mentionEdits) !== JSON.stringify(mentionEdits))
         || JSON.stringify(previous.outputFileIds ?? []) !== JSON.stringify(outputFileIds)
         || previous.guitarString?.fontSizePercent !== guitarStringSettings?.fontSizePercent
@@ -1889,6 +1955,7 @@ export class DirectorExtractions {
     }
     const row = this.row(id, templateFor(transcription));
     if (terminal.has(row.status)) {
+      if (transcription === "short" && data(row).keys?.matteManifest) await this.removeMatteManifest(id, data(row).keys.matteManifest);
       if (transcription === "analysis" && data(row).audioStagingPending) await this.removeAudioStaging(id, data(row));
       if (transcription === "harmony" && data(row).harmonyStagingPending) await this.removeHarmonyStaging(id, data(row));
       if (transcription === "ocr" && data(row).ocrStagingPending) await this.removeScreenOcrStaging(id, data(row));
@@ -1907,16 +1974,24 @@ export class DirectorExtractions {
     const transcription = typeFor(row.template);
     const label = jobKinds[row.template];
     const verify = () => this.receipt(input, transcription);
-    const finish = (receipt) => {
+    const finish = async (receipt) => {
       if (transcription === "sync") return this.finishSync(id, input, receipt);
       if (transcription === "story") return this.finishStory(id, input, receipt);
-      if (transcription === "short") return this.finishShort(id, input, receipt);
+      if (transcription === "short") {
+        const job = await this.finishShort(id, input, receipt);
+        if (input.keys?.matteManifest && terminal.has(job.status)) await this.removeMatteManifest(id, input.keys.matteManifest);
+        return job;
+      }
       if (transcription === "analysis") return this.finishAudioAnalysis(id, input, receipt);
       if (transcription === "harmony") return this.finishHarmony(id, input, receipt);
       if (transcription === "ocr") return this.finishScreenOcr(id, input, receipt);
       return transcription ? this.finishTranscription(id, input, receipt) : this.finish(id, input, receipt);
     };
-    const fail = (message) => this.fail(id, message, row.template);
+    const fail = async (message) => {
+      const job = this.fail(id, message, row.template);
+      if (transcription === "short" && input.keys?.matteManifest) await this.removeMatteManifest(id, input.keys.matteManifest);
+      return job;
+    };
     const receipt = await verify();
     const gpuTiming = reportsGpuTiming(row.template);
     if (receipt && !gpuTiming) return finish(receipt);
@@ -2502,6 +2577,7 @@ export class DirectorExtractions {
   }
 
   async finishShort(id, input, result) {
+    if (input.matteLayers) return this.finishMatteLayers(id, input, result);
     const { width, height, durationMs, video, core } = result ?? {};
     const captionsOnly = input.outputFormat === captionFormat;
     const isMatte = Boolean(input.matteMetric || input.mattePattern);
@@ -2610,6 +2686,73 @@ export class DirectorExtractions {
           completed_at_utc = ?, updated_at_utc = ? WHERE video_job_id = ?`).run(file.fileId, now, now, id);
         this.recordEvent(id, "completed", isMatte ? "Audio matte saved" : captionsOnly ? "Caption overlay saved" : "3D speech short saved", "complete",
           { fileId: file.fileId, sourceFileId: input.sourceFileId, startMs: input.startMs, endMs: input.endMs, clipOutputs }, file.fileId, shortTemplate);
+      }
+      const job = publicJob(this.row(id, shortTemplate));
+      database.exec("COMMIT");
+      return job;
+    } catch (error) {
+      database.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  async finishMatteLayers(id, input, result) {
+    const { startMs, endMs, resolution, orientation, matteLayers, matteLayerKeys, matteFormat, outputFormat } = input;
+    const duration = endMs - startMs;
+    const { width, height } = sessionDimensions(orientation, resolution);
+    const alpha = outputFormat === captionFormat;
+    const mimeType = alpha ? captionMime : "video/mp4";
+    const validMedia = (item, file) => item?.width === width && item.height === height && item.hasAudio === true
+      && Number.isSafeInteger(item.durationMs) && Math.abs(item.durationMs - duration) <= (alpha ? 34 : 150)
+      && Number.isSafeInteger(file?.bytes) && file.bytes > 0 && file.bytes <= (alpha ? maxCaptionBytes : 512 * 1024 ** 2 - 1)
+      && /^[a-f0-9]{64}$/u.test(file.sha256 ?? "");
+    const receipts = result?.layers;
+    if (result?.version !== 1 || result.requestId !== input.requestId || result.startMs !== startMs || result.endMs !== endMs
+      || !Array.isArray(receipts) || receipts.length !== matteLayers.length || !matteLayers.every(({ pattern, stripes }, index) => {
+        const item = receipts[index];
+        return item?.mattePattern === pattern && item.format === outputFormat && validMedia(item, item.video)
+          && (pattern !== "flame" || validMedia(item.core, item.core) && Math.abs(item.core.durationMs - item.durationMs) <= 34)
+          && (!stripes || item.stripeCount === matteStripeLabels(stripes).length);
+      })) {
+      return this.fail(id, "The mattes did not match the requested patterns, format, or range.", shortTemplate);
+    }
+    const outputs = matteLayers.flatMap(({ pattern }, index) => {
+      const keys = matteLayerKeys[index];
+      const item = receipts[index];
+      const video = { ...item.video, storagePath: keys.video, pattern, index, durationMs: item.durationMs, layer: keys.core ? "body" : "matte" };
+      return keys.core ? [video, { ...item.core, storagePath: keys.core, pattern, index, layer: "core" }] : [video];
+    });
+    await Promise.all(outputs.map(async ({ storagePath, bytes }) => {
+      const object = await this.r2.stat(storagePath);
+      if (object?.byte_size !== bytes || object.mime_type !== mimeType) {
+        throw inputError("A rendered matte could not be verified in R2.", 502);
+      }
+    }));
+    const database = this.database;
+    database.exec("START TRANSACTION");
+    try {
+      const row = this.row(id, shortTemplate, true);
+      if (!terminal.has(row.status)) {
+        const stem = audioAnalysisStem(input.sourceFilename);
+        const extension = alpha ? "mov" : "mp4";
+        const size = resolution && resolution !== 1080 ? `-${resolution}p` : "";
+        const files = outputs.map(({ storagePath, pattern, index, durationMs, layer, sha256, bytes }) => {
+          const name = `matte-${pattern}-${index + 1}${layer === "matte" ? "" : `-${layer}`}`;
+          const originalFilename = `${name}-${matteFormat}-${stem}-${startMs}-${endMs}${size}.${extension}`;
+          const file = this.ledger.r2FileByKey(this.r2.bucket, storagePath) ?? this.ledger.registerFile({
+            storagePath, storageProvider: "r2", storageBucket: this.r2.bucket, originalFilename,
+            mimeType, mediaKind: "video", sha256, byteSize: bytes, durationMs, width, height,
+          });
+          if (row.content_id != null) linkContentFile(database, row.content_id, file.fileId, "export");
+          return { pattern, index, layer, fileId: file.fileId };
+        });
+        const fileId = files[0].fileId;
+        const now = new Date(this.now()).toISOString();
+        database.prepare(`UPDATE video_jobs SET status = 'complete', output_file_id = ?, error_text = NULL,
+          input_json = JSON_SET(input_json, '$.matteOutputs', JSON_EXTRACT(?, '$')),
+          completed_at_utc = ?, updated_at_utc = ? WHERE video_job_id = ?`).run(fileId, JSON.stringify(files), now, now, id);
+        this.recordEvent(id, "completed", "Audio mattes saved", "complete",
+          { fileId, sourceFileId: input.sourceFileId, startMs, endMs, matteOutputs: files }, fileId, shortTemplate);
       }
       const job = publicJob(this.row(id, shortTemplate));
       database.exec("COMMIT");

@@ -238,7 +238,7 @@ function HeatmapLane({ map, time, track, description, value, rowLabels }: {
 }
 
 const averagingOptions = [[0, "Instant"], [250, "0.25 s"], [500, "0.5 s"], [750, "0.75 s"], [1000, "1 s"]] as const;
-const noteMarkers = { low: "Lowest", high: "Highest", peak: "Peak" } as const;
+const noteMarkers = { low: "Lowest", peak: "Peak", high: "Highest" } as const;
 const emptyPiano: NoteFrame[] = [];
 type NoteMarker = keyof typeof noteMarkers;
 

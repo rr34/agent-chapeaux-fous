@@ -245,6 +245,9 @@ export function createR2Storage({
       }));
       return result.Body;
     },
+    async putBuffer(key, body, contentType) {
+      await s3.send(new PutObjectCommand({ ...target(key), Body: body, ContentType: mimeType(contentType) }));
+    },
     async stat(key) {
       const result = await head(key);
       return result ? fileMetadata(bucket, key, result) : null;

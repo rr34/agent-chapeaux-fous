@@ -876,9 +876,10 @@ def render_dimensions(orientation, resolution):
 def publish_short(export, video_url, receipt_url, mime, report):
     report["video"] = {"bytes": export.stat().st_size, "sha256": digest(export)}
     put(video_url, export, mime)
-    receipt = export.with_name("receipt.json")
-    receipt.write_text(json.dumps(report), encoding="utf-8")
-    put(receipt_url, receipt, "application/json")
+    if receipt_url:
+        receipt = export.with_name("receipt.json")
+        receipt.write_text(json.dumps(report), encoding="utf-8")
+        put(receipt_url, receipt, "application/json")
     return report
 
 
@@ -900,7 +901,7 @@ def verify_matte(export, width, height, alpha_output):
     return {"width": width, "height": height, "durationMs": duration, "hasAudio": True}
 
 
-def render_pattern_matte(spec):
+def render_pattern_matte(spec, publish_receipt=True):
     from audio_matte import decode_stripe_levels, matte_frames, matte_signals, stripe_frames
 
     request_id, start, end, orientation, _ = short_render_request(spec, untimed=True)
@@ -924,7 +925,8 @@ def render_pattern_matte(spec):
     extension = "mov" if alpha_output else "mp4"
     mime = "video/quicktime" if alpha_output else "video/mp4"
     output_urls = spec.get("outputUrls") or {}
-    source_url, video_url, receipt_url = (r2_url(url) for url in (spec.get("sourceUrl"), output_urls.get("video"), output_urls.get("receipt")))
+    source_url, video_url = (r2_url(url) for url in (spec.get("sourceUrl"), output_urls.get("video")))
+    receipt_url = r2_url(output_urls.get("receipt")) if publish_receipt else None
     core_url = r2_url(output_urls.get("core")) if layer_count == 2 else None
     duration_ms = end - start
 
@@ -982,6 +984,34 @@ def render_pattern_matte(spec):
 
 
 def render_audio_matte(spec):
+    if "stagedMatteLayers" in spec:
+        manifest = spec["stagedMatteLayers"]
+        if (not isinstance(manifest, dict) or type(manifest.get("bytes")) is not int
+                or not 0 < manifest["bytes"] <= 20 * 1024 ** 2
+                or not isinstance(manifest.get("sha256"), str) or not re.fullmatch(r"[a-f0-9]{64}", manifest["sha256"])):
+            raise ExtractionError("Invalid staged matte measurements.")
+        with TemporaryDirectory(prefix="director-matte-input-") as directory:
+            path = Path(directory) / "matte-input.json"
+            download(r2_url(manifest.get("url")), path, manifest["bytes"])
+            if digest(path) != manifest["sha256"]:
+                raise ExtractionError("The staged matte measurements did not match the job.")
+            spec = {**spec, "matteLayers": json.loads(path.read_text(encoding="utf-8"))}
+    if "matteLayers" in spec:
+        request_id, start, end, _, _ = short_render_request(spec, untimed=True)
+        layers = spec["matteLayers"]
+        if not isinstance(layers, list) or not 1 <= len(layers) <= 6 or any(not isinstance(layer, dict) for layer in layers):
+            raise ExtractionError("Choose one or more matte layers to render.")
+        receipt_url = r2_url((spec.get("outputUrls") or {}).get("receipt"))
+        reports = []
+        for layer in layers:
+            request = {**spec, **{key: layer.get(key) for key in ("mattePattern", "stripeSignal", "signals", "outputUrls")}}
+            reports.append(render_pattern_matte(request, publish_receipt=False))
+        report = {"version": 1, "requestId": request_id, "startMs": start, "endMs": end, "layers": reports}
+        with TemporaryDirectory(prefix="director-matte-receipt-") as directory:
+            receipt = Path(directory) / "receipt.json"
+            receipt.write_text(json.dumps(report), encoding="utf-8")
+            put(receipt_url, receipt, "application/json")
+        return report
     if "mattePattern" in spec:
         return render_pattern_matte(spec)
     request_id, start, end, orientation, _ = short_render_request(spec, untimed=True)

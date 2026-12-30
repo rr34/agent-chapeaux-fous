@@ -1671,8 +1671,8 @@ button.director-source-status:focus-visible { outline: 2px solid var(--accent); 
   background: var(--marker-color); box-shadow: 0 0 0 1px #262626;
 }
 [data-note-marker="low"] { --marker-color: #ff9c42; --marker-offset: 1px; }
-[data-note-marker="high"] { --marker-color: #56b2ff; --marker-offset: 8px; }
-[data-note-marker="peak"] { --marker-color: #dc83f0; --marker-offset: 15px; }
+[data-note-marker="peak"] { --marker-color: #dc83f0; --marker-offset: 8px; }
+[data-note-marker="high"] { --marker-color: #56b2ff; --marker-offset: 15px; }
 .director-cqt-tuning { margin: 5px 0 0; color: var(--muted); }
 .director-cqt-settings { display: grid; gap: 8px; margin-block-start: 8px; }
 .director-cqt-settings > label { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }

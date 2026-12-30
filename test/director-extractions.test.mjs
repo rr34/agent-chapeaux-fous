@@ -11,7 +11,7 @@ test("a matte opens quickly on an onset and releases gradually", () => {
   assert.equal(matteEnvelope("bass", ["rmsDbfs"], [[-10]], 64), null);
 });
 
-for (const pattern of [null, "flame"]) test(`audio-only ${pattern ?? "legacy"} matte uses saved measurements and registers its MP4s`, async () => {
+for (const pattern of [null, "flame", "multiple"]) test(`audio-only ${pattern ?? "legacy"} matte uses saved measurements and registers its MP4s`, async () => {
   const sourceFileId = 42;
   const analysisJobId = 7;
   const source = { media_kind: "audio", original_filename: "song.mp3", duration_ms: 3000,
@@ -29,9 +29,12 @@ for (const pattern of [null, "flame"]) test(`audio-only ${pattern ?? "legacy"} m
         row = { video_job_id: 9, content_id, template, input_json, status: "rendering" };
         return row;
       } };
-      return { run(outputFileId) {
+      return { run(outputFileId, outputs) {
         if (sql.includes("SET status = 'complete'")) row = { ...row, status: "complete", output_file_id: outputFileId };
-        if (sql.includes("$.matteOutputs")) row.input_json = JSON.stringify({ ...JSON.parse(row.input_json), matteOutputs: JSON.parse(outputFileId) });
+        if (sql.includes("$.matteOutputs")) {
+          const matteOutputs = JSON.parse(sql.includes("SET status = 'complete'") ? outputs : outputFileId);
+          row.input_json = JSON.stringify({ ...JSON.parse(row.input_json), matteOutputs });
+        }
       } };
     },
   };
@@ -58,34 +61,62 @@ for (const pattern of [null, "flame"]) test(`audio-only ${pattern ?? "legacy"} m
   service.recordEvent = () => 1;
   service.submit = async (_id, input, spec) => ({ input, spec });
   service.row = () => row;
+  const matteMappings = [
+    { metric: "bass", analysisJobId, control: "height", response: "smooth", amount: 100 },
+    { metric: "onset", analysisJobId, control: "core", response: "pulse", amount: 75 },
+  ];
+  const multiple = pattern === "multiple";
   const options = { requestId, contentId: 4, sourceFileId, startMs: 0, endMs: 2000, resolution: 420,
-    ...(pattern ? { mattePattern: pattern, matteMappings: [
-      { metric: "bass", analysisJobId, control: "height", response: "smooth", amount: 100 },
-      { metric: "onset", analysisJobId, control: "core", response: "pulse", amount: 75 },
-    ] } : { analysisJobId, matteMetric: "bass" }) };
+    ...(multiple ? { matteLayers: [{ pattern: "flame", mappings: matteMappings },
+      { pattern: "ripple", mappings: [{ ...matteMappings[1], control: "size" }] }] }
+      : pattern ? { mattePattern: pattern, matteMappings } : { analysisJobId, matteMetric: "bass" }) };
   const { input, spec } = await service.createAudioMatte(options);
   assert.equal(spec.task, "session.render-audio-matte");
   assert.equal(spec.matteFormat, "luma");
   assert.equal(spec.sourceUrl, "song.mp3");
-  const alpha = pattern ? spec.signals[0].alpha : spec.alpha;
+  const firstLayer = multiple ? spec.matteLayers[0] : spec;
+  const alpha = pattern ? firstLayer.signals[0].alpha : spec.alpha;
   assert.equal(alpha[0], 0);
   assert.ok(alpha.at(-1) > 245);
   if (pattern) {
-    assert.deepEqual(spec.signals.map(({ control, amount }) => [control, amount]), [["height", 100], ["core", 75]]);
-    assert.match(spec.outputUrls.core, /core\.mp4:video\/mp4$/u);
+    assert.deepEqual(firstLayer.signals.map(({ control, amount }) => [control, amount]), [["height", 100], ["core", 75]]);
+    assert.match(firstLayer.outputUrls.core, /core\.mp4:video\/mp4$/u);
   }
-  assert.match(spec.outputUrls.video, /matte\.mp4:video\/mp4$/u);
+  assert.match(firstLayer.outputUrls.video, /matte\.mp4:video\/mp4$/u);
+  if (multiple) assert.equal(spec.matteLayers[1].signals[0].control, "size");
   assert.equal((await service.createAudioMatte(options)).id, 9);
   await assert.rejects(service.createAudioMatte({ ...options, matteFormat: "alpha" }), { statusCode: 409 });
   const media = { width: 630, height: 420, durationMs: 2000, hasAudio: true };
   const video = { bytes: 500, sha256: "a".repeat(64) };
-  const job = await service.finishShort(9, input, { version: 1, requestId, startMs: 0, endMs: 2000, ...media, format: "mp4", video,
-    ...(pattern ? { mattePattern: pattern, core: { ...media, ...video } } : { matteMetric: "bass" }) });
+  const output = { ...media, format: "mp4", video };
+  const flame = { ...output, mattePattern: "flame", core: { ...media, ...video } };
+  const job = await service.finishShort(9, input, { version: 1, requestId, startMs: 0, endMs: 2000,
+    ...(multiple ? { layers: [flame, { ...output, mattePattern: "ripple" }] }
+      : pattern ? flame : { ...output, matteMetric: "bass" }) });
   assert.equal(job.outputFileId, 10);
-  assert.deepEqual(files.map(({ originalFilename }) => originalFilename), pattern
+  assert.deepEqual(files.map(({ originalFilename }) => originalFilename), multiple
+    ? ["matte-flame-1-body-luma-song-0-2000-420p.mp4", "matte-flame-1-core-luma-song-0-2000-420p.mp4", "matte-ripple-2-luma-song-0-2000-420p.mp4"]
+    : pattern
     ? ["matte-flame-body-luma-song-0-2000-420p.mp4", "matte-flame-core-luma-song-0-2000-420p.mp4"]
     : ["matte-bass-luma-song-0-2000-420p.mp4"]);
-  if (pattern) assert.deepEqual(job.matteOutputs, [{ layer: "body", fileId: 10 }, { layer: "core", fileId: 11 }]);
+  if (multiple) assert.deepEqual(job.matteOutputs.map(({ pattern, index, layer }) => [pattern, index, layer]),
+    [["flame", 0, "body"], ["flame", 0, "core"], ["ripple", 1, "matte"]]);
+  else if (pattern) assert.deepEqual(job.matteOutputs, [{ layer: "body", fileId: 10 }, { layer: "core", fileId: 11 }]);
+  if (multiple) {
+    row = undefined;
+    let staged;
+    service.r2.putBuffer = async (key, payload) => { staged = { key, payload }; };
+    service.matteStripeSignal = () => ({ stripeCount: 88, levels: "A".repeat(9_000_000) });
+    const { spec: stagedSpec } = await service.createAudioMatte({ ...options, matteLayers: [
+      ...options.matteLayers, { pattern: "stripes", stripes: {
+        analysisJobId, source: "cqt", lowMidi: 21, highMidi: 108, blackDb: -60, whiteDb: 0, response: "instant",
+      } },
+    ] });
+    assert.equal(stagedSpec.matteLayers, undefined);
+    assert.equal(stagedSpec.stagedMatteLayers.bytes, staged.payload.length);
+    assert.equal(stagedSpec.stagedMatteLayers.url, staged.key);
+    assert.equal(stagedSpec.stagedMatteLayers.sha256, createHash("sha256").update(staged.payload).digest("hex"));
+  }
 });
 
 test("automatic sync saves one marked tap, upgrades to a drift fit, and ignores stale captures", async () => {
