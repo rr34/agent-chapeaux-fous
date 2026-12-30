@@ -145,14 +145,32 @@ export function* harmonyDownload(database, id, frameCount) {
   for (let first = 0; first < frameCount; first += framesPerChunk) yield harmonyChunk(database, id, first);
 }
 
+function readHarmonyFrames(database, id, first, stop) {
+  const rows = [];
+  for (let index = first; index < stop;) {
+    const chunkStart = Math.floor(index / framesPerChunk) * framesPerChunk;
+    let chunk = harmonyChunk(database, id, chunkStart);
+    if (chunkStart === 0) chunk = chunk.slice(chunk.indexOf(prefixEnding) + prefixEnding.length);
+    const lines = chunk.split("\n");
+    for (const end = Math.min(stop, chunkStart + framesPerChunk); index < end; index += 1) {
+      rows.push(JSON.parse(lines[index - chunkStart].replace(/^,/u, "")));
+    }
+  }
+  return rows;
+}
+
+export function harmonyRows(database, id, input, startMs, endMs) {
+  const hopMs = hop * 1000 / sampleRate;
+  const first = Math.max(0, Math.floor((startMs - input.startMs) / hopMs));
+  const stop = Math.min(input.harmony.frameCount, Math.ceil((endMs - input.startMs) / hopMs) + 1);
+  return { hopMs, rows: readHarmonyFrames(database, id, first, stop).filter(([ms]) => ms >= startMs && ms <= endMs) };
+}
+
 export function harmonyFrame(database, id, input, sourceMs) {
   if (!Number.isSafeInteger(sourceMs) || sourceMs < input.startMs || sourceMs >= input.endMs) {
     throw harmonyError("Move the playhead inside the analyzed music range.", 400);
   }
   const index = Math.min(input.harmony.frameCount - 1, Math.round((sourceMs - input.startMs) * sampleRate / (hop * 1000)));
-  const first = Math.floor(index / framesPerChunk) * framesPerChunk;
-  let chunk = harmonyChunk(database, id, first);
-  if (first === 0) chunk = chunk.slice(chunk.indexOf(prefixEnding) + prefixEnding.length);
-  const [frameMs, rmsDbfs, chroma, cqtDb, spectralPeaksHzDbfs] = JSON.parse(chunk.split("\n")[index - first].replace(/^,/u, ""));
+  const [[frameMs, rmsDbfs, chroma, cqtDb, spectralPeaksHzDbfs]] = readHarmonyFrames(database, id, index, index + 1);
   return { sourceMs: frameMs, rmsDbfs, chroma, cqtDb, spectralPeaksHzDbfs };
 }

@@ -45,8 +45,8 @@ type ClipTranscript = {
 type ClipMentionEdits = { key: string; reviewed: StoryMention[]; dismissed: StoryMention[] };
 export const analyzers = { ffmpeg: "FFmpeg", scipy: "SciPy", librosa: "librosa", analyserNode: "AnalyserNode" };
 type AnalysisTool = keyof typeof analyzers;
-type AnalysisJob = Pick<ShortJob, "id" | "sourceFileId" | "status" | "error"> & {
-  audioFileId: number | null; storedAsMetadata?: boolean; tools: AnalysisTool[];
+export type AnalysisJob = Pick<ShortJob, "id" | "sourceFileId" | "status" | "error"> & {
+  audioFileId: number | null; audioStartMs: number | null; storedAsMetadata?: boolean; tools: AnalysisTool[];
   artifacts: Partial<Record<AnalysisTool, { fileId?: number }>> | null;
 };
 type Comparison = { sourceMs: number; measurements: { tool: AnalysisTool; columns: string[]; values: (number | null)[] }[] };

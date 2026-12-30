@@ -193,6 +193,19 @@ test("punctuation replaces edge marks and preserves contractions, repetitions, a
   assert.equal(transcriptText(data), "«Don't, don't change users’ iPhones!»");
 });
 
+test("punctuation uses plain hyphens around an interjection and preserves hyphens in words", async () => {
+  const data = { segments: [{ words: [], text: 'The first "actually, second" command-line flag is --offset -5.' }] };
+  const transport = { async runTurn({ outputSchema }) {
+    const { trailing } = outputSchema.properties.edits.items.properties;
+    assert.match("-", new RegExp(trailing.pattern, "u"));
+    return { text: { edits: [edit(2, { trailing: "-" }), edit(3, { leading: "" }), edit(4, { trailing: "-" }),
+      edit(8, { leading: "" }), edit(9, { leading: "" })] } };
+  } };
+  const report = await punctuateSpeech(data, (batch) => punctuateDirectorBatch({ transport, batch, ledger: { append() {} } }));
+  assert.equal(report.skippedWords, 0);
+  assert.equal(transcriptText(data), "The first- actually, second- command-line flag is --offset -5.");
+});
+
 test("an English range repair protects I and restores its capitalization even without a model edit", async () => {
   const tokens = ["i", "said", "“I", "think", "i’m", "sure", "i'll", "go.”"];
   const data = { language: "en", segments: [{ text: tokens.join(" "), words: tokens.map((word, index) => ({

@@ -25,7 +25,7 @@ import { speechWordsInRange } from "./director-speech.mjs";
 import { analysisTools, audioMeasurementDownload, audioMeasurementRows, saveAudioMeasurements,
   stageAudioMeasurements } from "./director-audio-metadata.mjs";
 
-import { harmonyDownload, harmonyFilename, harmonyFrame, maxHarmonyMs, readHarmonyResult, saveHarmonyMetadata } from "./director-harmony.mjs";
+import { harmonyDownload, harmonyFilename, harmonyFrame, harmonyRows, maxHarmonyMs, readHarmonyResult, saveHarmonyMetadata } from "./director-harmony.mjs";
 
 import { downloadScreenOcr, readScreenOcr, saveScreenOcr, screenOcrFilename, screenOcrPage, searchScreenOcrPages } from "./director-screen-ocr.mjs";
 
@@ -92,6 +92,12 @@ const requestIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 const runIdPattern = /^[a-z0-9_-]{1,160}$/iu;
 const executionTimeoutMs = 60 * 60 * 1000;
 const ttlMs = 24 * 60 * 60 * 1000;
+function validatePlaybackWindow(startMs, endMs) {
+  if (!Number.isSafeInteger(startMs) || !Number.isSafeInteger(endMs) || startMs < 0
+    || endMs <= startMs || endMs > ttlMs + 30_000 || endMs - startMs > 30_000) {
+    throw inputError("Choose an audio playback window of up to 30 seconds.");
+  }
+}
 const extractsAudio = (input) => input.extractAudio ?? (input.extractCrop !== false);
 
 function inputError(message, statusCode = 400) {
@@ -213,6 +219,7 @@ function publicJob(row, includeActivityRanges = true) {
   if (row.template === analysisTemplate) return { ...common, audioFileId: input.audioFileId ?? null,
     tools: input.tools ?? analysisTools,
     artifacts: input.analysis?.artifacts ?? null, storedAsMetadata: input.analysis?.storage === "metadata",
+    audioStartMs: input.timing?.audioStartMs ?? null,
     sourceDurationMs: input.timing?.sourceDurationMs ?? null };
   if (row.template === transcriptTemplate) {
     return { ...common, transcriptFileId: outputId, trackId: input.trackId ?? null, wordCount: input.wordCount ?? null,
@@ -632,8 +639,27 @@ export class DirectorExtractions {
     if (sourceMs < audioStartMs || sourceMs >= audioStartMs + audioDurationMs) {
       throw inputError("The playhead is outside the analyzed audio.");
     }
-    const { grid, artifacts } = saved.input.analysis;
+    const { grid } = saved.input.analysis;
     const index = Math.max(0, Math.min(grid.frameCount - 1, Math.round((sourceMs - audioStartMs) / grid.hopMs) - 1));
+    const measurements = await this.audioPlaybackRows(saved, index, index + 1);
+    return { sourceMs: audioStartMs + (index + 1) * grid.hopMs,
+      measurements: measurements.map(({ tool, columns, rows }) => ({ tool, columns, values: rows[0] })) };
+  }
+
+  async audioPlaybackWindow(id, startMs, endMs) {
+    validatePlaybackWindow(startMs, endMs);
+    const saved = this.analysisFiles(this.row(id, analysisTemplate));
+    if (!saved) throw inputError("The recording audio analysis is unavailable.", 404);
+    const { audioStartMs } = saved.input.timing;
+    const { hopMs, frameCount } = saved.input.analysis.grid;
+    const first = Math.max(0, Math.min(frameCount, Math.ceil((startMs - audioStartMs) / hopMs) - 1));
+    const stop = Math.max(first, Math.min(frameCount, Math.floor((endMs - audioStartMs) / hopMs)));
+    const measurements = await this.audioPlaybackRows(saved, first, stop);
+    return { firstFrameMs: audioStartMs + (first + 1) * hopMs, hopMs, measurements };
+  }
+
+  async audioPlaybackRows(saved, first, stop) {
+    const { grid, artifacts } = saved.input.analysis;
     const read = async (key, start, end) => {
       const chunks = [];
       let bytes = 0;
@@ -645,23 +671,27 @@ export class DirectorExtractions {
       if (bytes !== end - start + 1) throw inputError("Audio analysis was incomplete.", 502);
       return Buffer.concat(chunks).toString("utf8");
     };
-    const measurements = await Promise.all(analysisTools.filter((tool) => artifacts[tool]).map(async (tool) => {
+    return Promise.all(analysisTools.filter((tool) => artifacts[tool]).map(async (tool) => {
       if (saved.input.analysis.storage === "metadata") {
-        const [values] = audioMeasurementRows(this.database, id, tool, artifacts[tool], index, index + 1);
-        return { tool, columns: artifacts[tool].columns, values };
+        return { tool, columns: artifacts[tool].columns,
+          rows: audioMeasurementRows(this.database, saved.id, tool, artifacts[tool], first, stop) };
       }
       const { frameDataOffset } = artifacts[tool];
       const key = saved.files[tool].storage_path;
-      const beginning = frameDataOffset + index * grid.rowBytes;
-      const [header, row] = await Promise.all([read(key, 0, frameDataOffset - 1), read(key, beginning, beginning + grid.rowBytes - 1)]);
+      const beginning = frameDataOffset + first * grid.rowBytes;
+      const [header, body] = await Promise.all([read(key, 0, frameDataOffset - 1),
+        stop > first ? read(key, beginning, frameDataOffset + stop * grid.rowBytes - 1) : ""]);
       const { columns } = JSON.parse(header.replace(/,"frames":\[\n$/u, "}"));
-      const values = JSON.parse(row.replace(/^[ ,]+/u, ""));
-      if (!Array.isArray(columns) || !Array.isArray(values) || columns.length !== values.length) {
+      const rows = Array.from({ length: stop - first }, (_, index) => {
+        const offset = index * grid.rowBytes;
+        return JSON.parse(body.slice(offset, offset + grid.rowBytes).replace(/^[ ,]+/u, ""));
+      });
+      if (!Array.isArray(columns) || !rows.every((values) => Array.isArray(values) && columns.length === values.length
+        && values.every((value) => value === null || Number.isFinite(value)))) {
         throw inputError("Saved audio measurements could not be read.", 502);
       }
-      return { tool, columns, values };
+      return { tool, columns, rows };
     }));
-    return { sourceMs: audioStartMs + (index + 1) * grid.hopMs, measurements };
   }
 
   async createAudioAnalysis({ requestId, contentId, sourceFileId, tools: selection = analysisTools } = {}) {
@@ -1033,6 +1063,12 @@ export class DirectorExtractions {
 
   compareHarmony(id, sourceMs) {
     return harmonyFrame(this.database, id, this.savedHarmony(id), sourceMs);
+  }
+
+  harmonyPlaybackWindow(id, startMs, endMs) {
+    validatePlaybackWindow(startMs, endMs);
+    const input = this.savedHarmony(id);
+    return harmonyRows(this.database, id, input, startMs, endMs);
   }
 
   captionClipSources(contentId, sourceFileId, outputFileIds, startMs, endMs, plan) {

@@ -2684,15 +2684,23 @@ const server = http.createServer(async (request, response) => {
         : directorExtractions.searchScreenOcrPages(id, query));
       return;
     }
-    const audioComparisonRoute = /^\/api\/director\/(audio-analysis|harmony)\/(\d+)\/frame$/u.exec(url.pathname);
+    const audioComparisonRoute = /^\/api\/director\/(audio-analysis|harmony)\/(\d+)\/(frame|window)$/u.exec(url.pathname);
     if (request.method === "GET" && audioComparisonRoute) {
       if (request.timev3Auth?.person.experience !== "full") {
         throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
       }
       if (!directorExtractions) throw Object.assign(new Error("Audio analysis needs a configured R2 bucket."), { statusCode: 503 });
+      const id = Number(audioComparisonRoute[2]);
+      if (audioComparisonRoute[3] === "window") {
+        const startMs = Number(url.searchParams.get("startMs") ?? NaN);
+        const endMs = Number(url.searchParams.get("endMs") ?? NaN);
+        sendJson(response, 200, audioComparisonRoute[1] === "harmony"
+          ? directorExtractions.harmonyPlaybackWindow(id, startMs, endMs)
+          : await directorExtractions.audioPlaybackWindow(id, startMs, endMs));
+        return;
+      }
       const rawSourceMs = url.searchParams.get("sourceMs");
       const sourceMs = rawSourceMs == null ? NaN : Number(rawSourceMs);
-      const id = Number(audioComparisonRoute[2]);
       sendJson(response, 200, audioComparisonRoute[1] === "harmony"
         ? directorExtractions.compareHarmony(id, sourceMs) : await directorExtractions.compareAudioAnalysis(id, sourceMs));
       return;

@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { speechOriginalWords, speechWorkingWord } from "./director-speech.mjs";
 
-const punctuationMarks = String.raw`.,!?¿¡;:…。，！？；：“”"«»()\[\]`;
+const punctuationMarks = String.raw`.,!?¿¡;:…—。，！？；：“”"«»()\[\]`;
+const trailingMarks = `${punctuationMarks}-`;
 const leadingPunctuation = new RegExp(`^[${punctuationMarks}]*`, "u");
-const trailingPunctuation = new RegExp(`[${punctuationMarks}]*$`, "u");
-const nonPunctuation = new RegExp(`[^${punctuationMarks}]`, "u");
+const trailingPunctuation = new RegExp(`[${trailingMarks}]*$`, "u");
+const invalidLeadingMark = new RegExp(`[^${punctuationMarks}]`, "u");
+const invalidTrailingMark = new RegExp(`[^${trailingMarks}]`, "u");
 const englishFirstPerson = /^i(?:['’](?:m|d|ll|ve))?$/iu;
 const caseChanges = ["keep", "capitalize", "lowercase"];
 const contextWords = 24;
@@ -12,15 +14,16 @@ const batchWords = 240;
 const batchCharacters = 8000;
 const batchTimeoutMs = 120_000;
 
-function validPunctuation(value) {
-  return value === null || (value.length <= 8 && !nonPunctuation.test(value));
+function validPunctuation(value, invalidMark) {
+  return value === null || (value.length <= 8 && !invalidMark.test(value));
 }
 
 function applyPunctuation(source, { leading, trailing, initialCase = "keep" } = {}, english) {
   const prefix = source.match(leadingPunctuation)[0];
-  if (prefix === source) return source;
-  const suffix = source.match(trailingPunctuation)[0];
-  const word = source.slice(prefix.length, source.length - suffix.length);
+  const body = source.slice(prefix.length);
+  const suffix = body.match(trailingPunctuation)[0];
+  if (suffix === body) return source;
+  const word = body.slice(0, body.length - suffix.length);
   if (english && englishFirstPerson.test(word)) {
     return (leading ?? prefix) + "I" + word.slice(1) + (trailing ?? suffix);
   }
@@ -101,7 +104,7 @@ export async function punctuateSpeech(data, punctuate, onProgress = () => {}, ra
     for (const [index, source] of original.entries()) {
       const edit = byPosition.get(index + 1);
       if (!edit && !english) continue;
-      if (edit && (!validPunctuation(edit.leading) || !validPunctuation(edit.trailing))) {
+      if (edit && (!validPunctuation(edit.leading, invalidLeadingMark) || !validPunctuation(edit.trailing, invalidTrailingMark))) {
         skip(start + index, start + index + 1, "invalid_punctuation");
         continue;
       }
@@ -137,12 +140,12 @@ export async function punctuateSpeech(data, punctuate, onProgress = () => {}, ra
   return { changedWords, skippedBatches, skippedWords, failedBatches, totalWords, modelRequests, issues };
 }
 
-const punctuationSchema = { type: ["string", "null"], pattern: `^[${punctuationMarks}]{0,8}$` };
+const punctuationSchema = (marks) => ({ type: ["string", "null"], pattern: `^[${marks}]{0,8}$` });
 const outputSchema = {
   type: "object", additionalProperties: false, required: ["edits"],
   properties: { edits: { type: "array", items: {
     type: "object", additionalProperties: false, required: ["position", "leading", "trailing", "initialCase"],
-    properties: { position: { type: "integer" }, leading: punctuationSchema, trailing: punctuationSchema,
+    properties: { position: { type: "integer" }, leading: punctuationSchema(punctuationMarks), trailing: punctuationSchema(trailingMarks),
       initialCase: { type: "string", enum: caseChanges } },
   } } },
 };
@@ -165,6 +168,7 @@ export async function punctuateDirectorBatch({ transport, model, ledger, content
         + "For leading and trailing punctuation, use null to keep the current marks, an empty string to remove them, or the complete new marks to set that edge. For initialCase use keep, capitalize, or lowercase to control the first letter. "
         + "Use before and after to tell whether the passage starts or ends mid-sentence. Preserve the spoken wording verbatim, including fillers, repetitions, false starts, and fragments. Preserve spellings, acronyms, names, internal punctuation, and standalone punctuation. "
         + "The supplied periods and capitalization may come from speech pauses and are unreliable. Remove false sentence breaks, including consecutive one-word fragments. If you remove a false sentence break, lowercase the next word only if it was capitalized because of that break. In English, always capitalize the pronoun I and its contractions, including mid-sentence. "
+        + "Use a single plain hyphen (-) for abrupt cutoffs or self-interruptions. For a distinct aside, use one plain hyphen at each boundary. Attach each interruption mark as trailing punctuation on the preceding word. Preserve hyphens that belong to a word or fragment. Reserve quotation marks for quoted material. "
         + 'For example, words [[1,"Keep."],[2,"Going."]] become {"edits":[{"position":1,"leading":null,"trailing":"","initialCase":"keep"},{"position":2,"leading":null,"trailing":null,"initialCase":"lowercase"}]}. '
         + "Use syntax and meaning to identify complete thoughts across pauses. A pause or the edge of this batch does not by itself end a sentence.",
     });

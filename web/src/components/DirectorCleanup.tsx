@@ -16,6 +16,7 @@ import { DirectorTextSearch } from "./DirectorTextSearch";
 import type { ScreenTextSource, TextReveal } from "../director-text-sources";
 import { analyzers, DirectorShort, useDirectorAudioAnalysisJobs, type DirectorVideoType, type SetSelectionPoint, type ShortRange } from "./DirectorShort";
 import { useDirectorHarmonyJobs } from "./DirectorHarmony";
+import { DirectorAudioPlayback } from "./DirectorAudioPlayback";
 import type { useDirectorCast } from "./DirectorCast";
 import { DirectorClipPromotion } from "./DirectorClipDrafts";
 import type { useDirectorScreenOcrJobs } from "./DirectorScreenOcr";
@@ -583,6 +584,8 @@ export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, 
       {!recordingId && <p className="object-editor-note">Attach a video source to establish the recording clock.</p>}
       {playbackError && <p className="inline-error" role="alert">{playbackError}</p>}
       <Timeline duration={duration} position={position} groups={laneGroups} sources={sources} seek={seek}
+        audioPlayback={recordingId == null ? null : <DirectorAudioPlayback key={recordingId} recordingId={recordingId}
+          player={video} positionMs={position / 1000} jobs={analysisList.data?.jobs} harmonies={harmonyList.data?.jobs} />}
         playbackFocus={playbackFocus} shortcutsActive={shortcutsActive}
         shortRange={shortRange} setShortRange={setShortRange} setPoint={setPoint} seekControls={recordingId ? <>
       <button className="button button--quiet" type="button"
@@ -669,8 +672,9 @@ export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, 
   </>;
 }
 
-function Timeline({ duration, position, groups, sources, seek, shortRange, setShortRange, setPoint, seekControls, playbackFocus, shortcutsActive }: {
+function Timeline({ duration, position, groups, sources, seek, shortRange, setShortRange, setPoint, seekControls, playbackFocus, shortcutsActive, audioPlayback }: {
   duration: number; position: number; groups: LaneGroup[]; sources: TimelineSources; seekControls: ReactNode;
+  audioPlayback: ReactNode;
   seek: (time: number) => void; shortRange: ShortRange; setShortRange: (value: ShortRange) => void;
   setPoint: SetSelectionPoint;
   playbackFocus: PlaybackFocus; shortcutsActive: boolean;
@@ -892,5 +896,6 @@ function Timeline({ duration, position, groups, sources, seek, shortRange, setSh
       <h3>{title}</h3>
       {lanes.map(renderLane)}
     </section>)}
+    {audioPlayback}
   </div>;
 }

@@ -2163,6 +2163,12 @@ video's metadata, then removes the staging objects. Only the WAV gets a
 Files entry. The analyzers share a 64 ms grid on the recording clock.
 Search metadata tracks by analyzer or measurement name, compare the
 nearest frame at the playhead, or download the full original JSON.
+Expand **Audio metrics playback** below the timeline tracks to watch each
+saved measurement scroll through the last ten seconds. The lanes show
+current values, units, and explanations as the main video or analyzed WAV
+plays. Saved harmony adds pitch-class, note-frequency, and spectral-peak
+heatmaps, plus estimated chords. Director reads short windows of saved
+measurements as you play or seek.
 Completed analysis is reusable for the same recording. For older jobs,
 **Move analysis files to metadata** verifies and imports their existing
 JSON before retiring those Files entries and removing the R2 copies.
@@ -2372,7 +2378,8 @@ behind them, they grow and turn white with a thin black edge. They stay fully
 visible until they reach the end of the string, including during pauses.
 The font-size control's 100% setting uses letters 2.5 times the previous v3
 trail size. Above the speech threshold, dark ripples cross the white letters
-and throw off larger fragments. The line itself drifts independently of speech.
+and throw off larger fragments. Both ends roam across the frame independently
+of speech, with the origin near the viewer and the destination farther back.
 The same spacing controls apply to v3.
 
 **Human Typing · RGB** renders a silent ProRes 4444 MOV layer from the

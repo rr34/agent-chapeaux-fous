@@ -349,7 +349,10 @@ test("audio analysis verifies, stores searchable chunks, and deletes only stagin
       },
     },
     r2: { bucket: "test", stat: async (key) => ({ byte_size: buffers.get(key).length }),
-      async open(key) { return [buffers.get(key).subarray(0, 257), buffers.get(key).subarray(257)]; },
+      async open(key, range) {
+        const body = range ? buffers.get(key).subarray(range.start, range.end + 1) : buffers.get(key);
+        return [body.subarray(0, 257), body.subarray(257)];
+      },
       async remove(key) { assert.ok(committed); removed.push(key); } },
     store: { requireReady: () => ({
       exec(sql) { if (sql === "COMMIT") committed = true; },
@@ -395,6 +398,13 @@ test("audio analysis verifies, stores searchable chunks, and deletes only stagin
   const comparison = await service.compareAudioAnalysis(9, receipt.sourceDurationMs - 1);
   assert.equal(comparison.sourceMs, receipt.sourceDurationMs);
   assert.deepEqual(comparison.measurements.map(({ values }) => values[0]), [2048, 2049, 2050, 2051]);
+  const boundary = receipt.sourceDurationMs - 64;
+  const window = await service.audioPlaybackWindow(9, boundary - 1, boundary + 64);
+  assert.equal(window.firstFrameMs, boundary);
+  assert.equal(window.hopMs, 64);
+  assert.deepEqual(window.measurements.map(({ rows }) => rows), [[[2047], [2048]], [[2048], [2049]], [[2049], [2050]], [[2050], [2051]]]);
+  assert.deepEqual((await service.audioPlaybackWindow(9, 0, 300)).measurements[0], { tool: "ffmpeg", columns: ["value"], rows: [] });
+  await assert.rejects(service.audioPlaybackWindow(9, 0, 30_001), { statusCode: 400 });
   const download = service.downloadAudioAnalysis(9, "scipy");
   assert.equal(download.bytes, buffers.get(input.keys.scipy).length);
   assert.equal([...download.chunks].join(""), buffers.get(input.keys.scipy).toString("utf8"));
@@ -410,6 +420,7 @@ test("audio analysis verifies, stores searchable chunks, and deletes only stagin
   row = { ...row, video_job_id: 10, completed_at_utc: "2026-12-02T00:00:00.000Z", input_json: JSON.stringify({
     ...input, audioFileId: 1, analysis: { grid, artifacts: legacyArtifacts }, timing: { sourceDurationMs, audioDurationMs, audioStartMs },
   }) };
+  assert.deepEqual(await service.audioPlaybackWindow(10, boundary - 1, boundary + 64), window);
   removed.length = 0;
   committed = false;
   activeShort = true;
@@ -430,6 +441,25 @@ test("audio analysis verifies, stores searchable chunks, and deletes only stagin
   assert.deepEqual(Object.keys(selected.artifacts), ["scipy"]);
   assert.deepEqual((await service.compareAudioAnalysis(11, 364)).measurements.map(({ tool }) => tool), ["scipy"]);
   assert.throws(() => service.downloadAudioAnalysis(11, "ffmpeg"), /unavailable/u);
+});
+
+test("harmony playback reads the saved recording times across metadata chunks", () => {
+  const startMs = 2000;
+  const hopMs = 512_000 / 22_050;
+  const frame = (index) => [startMs + Math.round(index * hopMs), -24, [1], [-10], [[220, -16]]];
+  const line = (index) => (index ? "," : "") + JSON.stringify(frame(index)) + "\n";
+  const chunks = new Map([
+    [0, '{"version":1,"frames":[\n' + Array.from({ length: 128 }, (_, index) => line(index)).join("")],
+    [128, line(128) + line(129) + "]}\n"],
+  ]);
+  const service = new DirectorExtractions({ store: { requireReady: () => ({
+    prepare: () => ({ get: (_jobId, first) => ({ original_text: chunks.get(first) }) }),
+  }) } });
+  service.savedHarmony = () => ({ startMs, endMs: startMs + 3100, harmony: { frameCount: 130 } });
+  const endMs = frame(128)[0];
+  assert.deepEqual(service.harmonyPlaybackWindow(7, frame(127)[0], endMs), { hopMs, rows: [frame(127), frame(128)] });
+  assert.deepEqual(service.harmonyPlaybackWindow(7, 0, startMs - 1).rows, []);
+  assert.equal(service.compareHarmony(7, endMs).sourceMs, endMs);
 });
 
 test("audio analysis submits only missing selections and reuses the saved WAV", async () => {

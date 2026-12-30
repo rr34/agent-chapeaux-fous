@@ -1615,3 +1615,28 @@ button.director-source-status:focus-visible { outline: 2px solid var(--accent); 
 .director-story-preview--agent { align-content: start; justify-items: stretch; text-align: left; }
 .director-story-preview--agent p { white-space: pre-wrap; overflow: auto; min-height: 0; }
 .director-story video { width: min(100%, 40rem); }
+
+.director-audio-playback > summary { cursor: pointer; font-size: 15px; font-weight: 650; }
+.director-audio-tracks, .director-audio-group { display: grid; gap: 7px; min-width: 0; }
+.director-audio-tracks { margin-top: 8px; }
+.director-audio-preview { display: grid; gap: 4px; justify-items: start; font-size: 13px; }
+.director-audio-preview audio { width: min(100%, 24rem); }
+.director-audio-group h4 { margin: 4px 0 0; font-size: 13px; }
+.director-audio-times { cursor: auto; font-size: 12px; }
+.director-audio-lane { font-size: 13px; line-height: 1.3; }
+.director-audio-lane-plot { min-width: 0; }
+.director-audio-lane-plot > span { display: block; text-align: end; font-variant-numeric: tabular-nums; color: var(--muted); }
+.director-audio-lane-plot canvas, .director-audio-chords {
+  display: block;
+  width: 100%;
+  height: 32px;
+  color: var(--olive-dark);
+  border-right: 1px solid var(--muted);
+  background: repeating-linear-gradient(to right, transparent 0 calc(20% - 1px), var(--line) calc(20% - 1px) 20%), var(--paper);
+}
+.director-audio-lane-plot canvas[data-heatmap] { height: 80px; }
+.director-audio-chords { position: relative; overflow: hidden; }
+.director-audio-chords span {
+  position: absolute; top: 4px; bottom: 4px; overflow: hidden; white-space: nowrap;
+  text-align: center; align-content: center; background: var(--olive-soft); border-left: 1px solid var(--olive-dark);
+}

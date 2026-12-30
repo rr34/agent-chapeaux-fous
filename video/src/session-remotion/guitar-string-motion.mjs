@@ -142,10 +142,13 @@ export function guitarStringCenterline(progress) {
 
 export function guitarStringV3Point(progress, timeMs) {
   const seconds = timeMs / 1000;
-  const originX = -0.58 + 0.25 * Math.sin(seconds * 0.51);
-  const originY = -0.48 - 0.24 * Math.sin(seconds * 0.39 + 0.8);
-  const destinationX = 0.58 + 0.22 * Math.sin(seconds * 0.43 + 0.9);
-  const destinationY = 0.49 + 0.28 * Math.sin(seconds * 0.47 + 1.7);
+  const originAngle = seconds * 0.57 - 2.36;
+  // Keep a visible screen-space span while both ends sweep around the frame.
+  const destinationAngle = originAngle + Math.PI + 0.34 * Math.sin(seconds * 0.31 + 0.6);
+  const originX = 0.75 * Math.cos(originAngle) + 0.06 * Math.sin(seconds * 0.79 + 0.3);
+  const originY = 0.75 * Math.sin(originAngle) + 0.08 * Math.sin(seconds * 0.62);
+  const destinationX = 0.79 * Math.cos(destinationAngle) + 0.06 * Math.sin(seconds * 0.63 + 1.1);
+  const destinationY = 0.75 * Math.sin(destinationAngle) + 0.07 * Math.sin(seconds * 0.71 + 1.7);
   return {
     x: originX + (destinationX - originX) * progress,
     y: originY + (destinationY - originY) * progress,

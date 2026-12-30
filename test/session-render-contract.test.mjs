@@ -136,6 +136,25 @@ test("Guitar String v3 drifts in depth and drives surface motion from speech", (
   assert.notEqual(rippleHeight(0.3, 0.15, 0.18, spoken), rippleHeight(0.55, 0.15, 0.18, spoken));
 });
 
+test("both Guitar String v3 ends roam the screen at their original depths", () => {
+  const times = Array.from({ length: 48 }, (_, index) => index * 250);
+  for (const [progress, depth] of [[0, 14], [1, 56]]) {
+    const points = times.map((time) => guitarStringV3Point(progress, time));
+    const quadrants = new Set(points.map(({ x, y }) => `${Math.sign(x)},${Math.sign(y)}`));
+    assert.equal(quadrants.size, 4);
+    for (const axis of ["x", "y"]) {
+      assert.ok(points.some((point) => point[axis] > 0.65));
+      assert.ok(points.some((point) => point[axis] < -0.65));
+    }
+    assert.ok(points.every((point) => point.depth === depth));
+  }
+  for (const time of times) {
+    const near = guitarStringV3Point(0, time);
+    const far = guitarStringV3Point(1, time);
+    assert.ok(Math.hypot(near.x - far.x, near.y - far.y) > 1);
+  }
+});
+
 test("Guitar String v3 holds opacity through the end of the trail, even across a pause", () => {
   const captions = [{ text: "One", startMs: 0, endMs: 240 }];
   const landings = fixedGuitarStringLandings(captions);
