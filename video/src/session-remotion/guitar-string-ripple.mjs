@@ -1,4 +1,4 @@
-import { Vector3 } from "three";
+import { Vector3, Vector4 } from "three";
 import { TessellateModifier } from "three/addons/modifiers/TessellateModifier.js";
 import { mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
 
@@ -44,9 +44,9 @@ export function rippleWordGeometry(geometry) {
   return indexed;
 }
 
-export function configureRippleSurface(material, wordWidth) {
+export function configureRippleSurface(material, wordWidth, halfDepth) {
   const speechRipple = { value: new Vector3() };
-  const arrival = { value: new Vector3(wordWidth, 0, 0) };
+  const arrival = { value: new Vector4(wordWidth, 0, 0, halfDepth - 0.018) };
   material.onBeforeCompile = (shader) => {
     shader.uniforms.speechRipple = speechRipple;
     shader.uniforms.arrival = arrival;
@@ -54,7 +54,7 @@ export function configureRippleSurface(material, wordWidth) {
       .replace("#include <common>", `#include <common>\n${ripple}`)
       .replace("#include <begin_vertex>", `#include <begin_vertex>
         letterPosition = position;
-        letterNormal = normal;
+        letterNormal = normalMatrix * normal;
         // Use the same displacement on both sides of a beveled edge, where
         // the two faces can have different normals at the same point.
         transformed.z += speechRipple.y * rippleWave(position);
@@ -65,9 +65,16 @@ export function configureRippleSurface(material, wordWidth) {
         float hue = fract(letterPosition.x / arrival.x + 0.5 - arrival.y);
         float trough = -rippleWave(letterPosition) / ${1 + secondaryHeight};
         float band = smoothstep(0.10, 0.77, trough);
-        vec3 trail = vec3(1.0 - band * speechRipple.z);
-        float bevel = 0.58 + 0.42 * abs(normalize(letterNormal).z);
-        diffuseColor.rgb *= mix(guitarStringRainbow(hue) * bevel, trail, arrival.z);
+        // Draw the black stroke along the bevel of each letter, including
+        // the counters, so it follows the geometry through a surface ripple.
+        float edgeDistance = abs(abs(letterPosition.z) - arrival.w);
+        float edge = 1.0 - smoothstep(0.006, 0.011 + 0.5 * fwidth(letterPosition.z), edgeDistance);
+        vec3 trail = vec3((1.0 - band * speechRipple.z) * (1.0 - edge));
+        vec3 normalDirection = normalize(letterNormal);
+        vec3 key = normalize(vec3(-0.44, 0.62, 0.64));
+        float light = 0.25 + 0.85 * max(0.0, dot(normalDirection, key));
+        float gleam = 0.20 * pow(max(0.0, dot(normalDirection, normalize(key + vec3(0.0, 0.0, 1.0)))), 24.0);
+        diffuseColor.rgb *= mix(guitarStringRainbow(hue) * light + gleam, trail, arrival.z);
       `);
   };
   return { speech: speechRipple.value, arrival: arrival.value };

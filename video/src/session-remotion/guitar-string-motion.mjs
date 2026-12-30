@@ -80,21 +80,25 @@ export function fixedGuitarStringLandings(captions) {
   });
 }
 
-function fixedGuitarStringTrail(landings, timeMs) {
+function fixedGuitarStringTrail(landings, timeMs, solidTrail) {
   if (!landings) return null;
   const last = lastCueAt(landings, timeMs);
   const landing = landings[last];
   if (!landing) return { last, lineStart: 0, advance: 0, opacity: 1 };
   const age = timeMs - landing.startMs;
   const next = landings[last + 1]?.startMs ?? Infinity;
-  const step = Math.min(1, age / Math.min(fixedAdvanceMs, next - landing.startMs));
+  const advanceMs = Math.min(fixedAdvanceMs, next - landing.startMs);
+  const step = Math.min(1, age / advanceMs);
+  const drain = solidTrail && next - landing.startMs >= driftMs
+    ? guitarStringProgress(Math.max(0, Math.min(1, (age - advanceMs) / (driftMs - advanceMs)))) : 0;
   return {
-    last, lineStart: landing.lineStart, advance: step * step * (3 - 2 * step),
-    opacity: Math.max(0, Math.min(1, (1 - age / driftMs) / 0.24)),
+    last, lineStart: landing.lineStart,
+    advance: step * step * (3 - 2 * step) + drain * (1 / fixedWordStep - 1),
+    opacity: solidTrail ? 1 : Math.max(0, Math.min(1, (1 - age / driftMs) / 0.24)),
   };
 }
 
-function wordAt(captions, index, timeMs, trail) {
+function wordAt(captions, index, timeMs, trail, solidTrail) {
   const cue = captions[index];
   const landingMs = guitarStringLanding(captions, index);
   const driftAge = timeMs - landingMs;
@@ -105,26 +109,26 @@ function wordAt(captions, index, timeMs, trail) {
   };
   if (trail && driftAge >= 0) {
     const progress = (trail.last - index + trail.advance) * fixedWordStep;
-    const opacity = trail.opacity * Math.min(1, (1 - progress) / 0.24);
-    return index >= trail.lineStart && opacity > 0 ? { ...word, progress, opacity } : null;
+    const opacity = solidTrail ? 1 : trail.opacity * Math.min(1, (1 - progress) / 0.24);
+    return index >= trail.lineStart && progress < 1 && opacity > 0 ? { ...word, progress, opacity } : null;
   }
   if (driftAge >= driftMs) return null;
   const elapsed = Math.max(0, driftAge / driftMs);
-  return { ...word, progress: guitarStringProgress(elapsed), opacity: Math.min(1, (1 - elapsed) / 0.24) };
+  return { ...word, progress: guitarStringProgress(elapsed), opacity: solidTrail ? 1 : Math.min(1, (1 - elapsed) / 0.24) };
 }
 
-export function guitarStringWordAt(captions, index, timeMs, landings) {
-  return wordAt(captions, index, timeMs, fixedGuitarStringTrail(landings, timeMs));
+export function guitarStringWordAt(captions, index, timeMs, landings, solidTrail = false) {
+  return wordAt(captions, index, timeMs, fixedGuitarStringTrail(landings, timeMs, solidTrail), solidTrail);
 }
 
-export function guitarStringWordsAt(captions, timeMs, landings = null) {
+export function guitarStringWordsAt(captions, timeMs, landings = null, solidTrail = false) {
   const last = lastCueAt(captions, timeMs + 0.01);
-  const trail = fixedGuitarStringTrail(landings, timeMs);
+  const trail = fixedGuitarStringTrail(landings, timeMs, solidTrail);
   const oldest = trail ? Math.max(trail.lineStart, trail.last - Math.ceil(1 / fixedWordStep))
     : lastCueAt(captions, timeMs - maxCenterMs - transferMs - driftMs);
   const words = [];
   for (let index = Math.max(0, oldest, last - maxVisibleWords + 1); index <= last; index++) {
-    const word = wordAt(captions, index, timeMs, trail);
+    const word = wordAt(captions, index, timeMs, trail, solidTrail);
     if (word) words.push(word);
   }
   return words;
@@ -148,7 +152,7 @@ export function guitarStringV3Point(progress, timeMs) {
 }
 
 export const guitarStringV3TrailScale = 2.5;
-const rippleThreshold = 0.22;
+const rippleThreshold = 0.17;
 
 export function guitarStringV3SpeechAt(audioAt, timeMs, fps) {
   const audio = audioAt(timeMs);
@@ -158,7 +162,7 @@ export function guitarStringV3SpeechAt(audioAt, timeMs, fps) {
 }
 
 export function guitarStringV3Ripple(timeMs, [energy, brightness, pitch, onset]) {
-  const speech = Math.max(0, (energy - rippleThreshold) / (1 - rippleThreshold));
+  const speech = Math.max(0, (energy - rippleThreshold) / (1 - rippleThreshold)) ** 0.8;
   return [
     timeMs * 0.012 + 0.55 * pitch,
     speech * (0.14 + 0.065 * onset),

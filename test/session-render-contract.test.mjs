@@ -127,11 +127,25 @@ test("Guitar String v3 drifts in depth and drives surface motion from speech", (
   const quiet = guitarStringV3Ripple(1200, [0, 0, 0, 0]);
   const spoken = guitarStringV3Ripple(1200, [0.9, 0.4, 0, 0.75]);
   assert.deepEqual(quiet.slice(1), [0, 0]);
-  assert.deepEqual(guitarStringV3Ripple(1200, [0.18, 0.5, 0, 1]).slice(1), [0, 0]);
+  assert.deepEqual(guitarStringV3Ripple(1200, [0.12, 0.5, 0, 1]).slice(1), [0, 0]);
+  assert.ok(guitarStringV3Ripple(1200, [0.20, 0.5, 0, 0.1])[1] > 0);
+  assert.deepEqual(guitarStringV3SpeechAt(() => [0.20, 0.5, 0, 0.1], 1200, 30), [0.20, 0.5, 0, 0.1]);
   assert.deepEqual(guitarStringV3SpeechAt((at) => at === 1200 ? [0.9, 0.5, 0, 1] : [0.03, 0, 0, 0], 1200, 30), [0, 0, 0, 0]);
   assert.deepEqual(guitarStringV3SpeechAt(() => [0.9, 0.5, 0, 1], 1200, 30), [0.9, 0.5, 0, 1]);
   assert.ok(Math.abs(rippleHeight(0.3, 0.15, 0.18, spoken)) > Math.abs(rippleHeight(0.3, 0.15, 0.18, quiet)));
   assert.notEqual(rippleHeight(0.3, 0.15, 0.18, spoken), rippleHeight(0.55, 0.15, 0.18, spoken));
+});
+
+test("Guitar String v3 holds opacity through the end of the trail, even across a pause", () => {
+  const captions = [{ text: "One", startMs: 0, endMs: 240 }];
+  const landings = fixedGuitarStringLandings(captions);
+  const end = landings[0].startMs + driftMs;
+  for (const timing of [null, landings]) {
+    const [nearEnd] = guitarStringWordsAt(captions, end - 100, timing, true);
+    assert.ok(nearEnd.progress > 0.97);
+    assert.equal(nearEnd.opacity, 1);
+    assert.deepEqual(guitarStringWordsAt(captions, end, timing, true), []);
+  }
 });
 
 test("RGB Pop uses timed speech and Credits Scrolling accepts multiline text without cues", () => {

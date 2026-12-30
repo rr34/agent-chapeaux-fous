@@ -156,13 +156,13 @@ function createScene(canvas, width, height, wordsOnly, { rgbPop, surfaceRipples,
     const path = pathAt(word.progress);
     const mix = word.mix;
     const entranceDepth = 11;
-    positionOnScreen(target.position, mix * path.x, THREE.MathUtils.lerp(0.01, path.y + 0.021, mix),
+    positionOnScreen(target.position, mix * path.x, THREE.MathUtils.lerp(-0.48, path.y + 0.021, mix),
       THREE.MathUtils.lerp(entranceDepth, path.depth, mix));
     const fit = halfHeightAtUnitDepth * camera.aspect / textWidth;
     const entranceSize = Math.min(1.15 * entranceDepth / 20, 1.5 * entranceDepth * fit);
     const trailSize = Math.min(1.05, 0.87 * path.depth * fit) * guitarStringV3TrailScale * fontScale;
     target.scale.setScalar(THREE.MathUtils.lerp(entranceSize, trailSize, mix));
-    target.rotation.set(0.065, 0.06, 0);
+    target.rotation.set(THREE.MathUtils.lerp(0.19, 0.065, mix), THREE.MathUtils.lerp(-0.48, 0.06, mix), 0);
     if (mix > 0) alignWordWithPath(target, word, pathAt, Math.max(0, word.driftAge) * (2 * Math.PI / 15_000));
   }
 
@@ -275,14 +275,14 @@ function createScene(canvas, width, height, wordsOnly, { rgbPop, surfaceRipples,
       let mesh = meshes.get(word.index);
       if (!mesh || mesh.userData.text !== word.text) {
         if (mesh) removeWord(word.index, mesh);
-        const letters = createSpeechWordGeometry(word.text, surfaceRipples ? 0.36 : rgbPop ? 0.68 : 0.25);
+        const letters = createSpeechWordGeometry(word.text, surfaceRipples ? 0.64 : rgbPop ? 0.68 : 0.25);
         mesh = new THREE.Mesh(surfaceRipples ? rippleWordGeometry(letters) : letters,
           surfaceRipples ? new THREE.MeshBasicMaterial({ transparent: true, toneMapped: false })
             : new THREE.MeshStandardMaterial({ roughness: 0.43, metalness: 0.12, transparent: true }));
         mesh.userData.text = word.text;
         const box = mesh.geometry.boundingBox;
         mesh.userData.textWidth = Math.max(1, box.max.x - box.min.x);
-        if (surfaceRipples) mesh.userData.ripple = configureRippleSurface(mesh.material, mesh.userData.textWidth);
+        if (surfaceRipples) mesh.userData.ripple = configureRippleSurface(mesh.material, mesh.userData.textWidth, box.max.z);
         else if (wordsOnly) configureRainbowSurface(mesh);
         meshes.set(word.index, mesh);
         scene.add(mesh);
@@ -359,11 +359,11 @@ export function GuitarStringWords({ input, frame, width, height, fps, wordsOnly 
   }, [width, height, wordsOnly, rgbPop, surfaceRipples, renderScale, cancelRender]);
   useLayoutEffect(() => {
     const timeMs = frame * 1000 / fps;
-    const words = guitarStringWordsAt(captions, timeMs, landings);
+    const words = guitarStringWordsAt(captions, timeMs, landings, surfaceRipples);
     const audioAt = (at) => captionAudioAt(audioFeatures, at, fps);
     scene.current.draw(rgbPop ? words.filter(({ mix }) => mix < 1) : words, timeMs,
       surfaceRipples ? (at) => guitarStringV3SpeechAt(audioAt, at, fps) : audioAt,
-      (index, at) => guitarStringWordAt(captions, index, at, landings), fixedSpacing, fontScale,
+      (index, at) => guitarStringWordAt(captions, index, at, landings, surfaceRipples), fixedSpacing, fontScale,
       (index) => captions[index]?.emphasized);
   }, [captions, audioFeatures, frame, width, height, fps, wordsOnly, rgbPop, surfaceRipples, landings, fixedSpacing, fontScale, renderScale]);
   return <canvas ref={canvas} style={{ display: "block", width: "100%", height: "100%" }} />;
