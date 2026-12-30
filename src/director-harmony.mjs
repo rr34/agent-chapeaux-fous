@@ -129,7 +129,7 @@ export function saveHarmonyMetadata(database, id, input, result) {
 }
 
 export function harmonyFilename(input) {
-  return `${input.sourceFilename.replace(/\.mp4$/iu, "").slice(0, 155)}-harmony-${input.startMs}-${input.endMs}.json`;
+  return `${input.sourceFilename.replace(/\.(?:mp4|mp3|m4a|wav)$/iu, "").slice(0, 155)}-harmony-${input.startMs}-${input.endMs}.json`;
 }
 
 function harmonyChunk(database, id, first) {

@@ -30,8 +30,8 @@ High-Performance Computing:RunPod CPU/CPU
 Math:Python
 UI:Vite React`;
 
-export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files, exportFiles, keyboardSyncJobs, screenOcrJobs, videoActivity, syncTrackId, sources, extraction, gpu, videoReview, onTracksSaved, deletedTrackId, detachedSource, sourceRevision, initialPositionMs, initialEndMs, parentSource, parentSourceVersion, hasParent, onClipPromoted }: {
-  gpuRunning: boolean; contentId: number; recordingId: number | null; tracks: DirectorTrack[]; files: TimelineFile[];
+export function DirectorPlan({ gpuRunning, contentId, recordingId, analysisAudioId, tracks, files, exportFiles, keyboardSyncJobs, screenOcrJobs, videoActivity, syncTrackId, sources, extraction, gpu, videoReview, onTracksSaved, deletedTrackId, detachedSource, sourceRevision, initialPositionMs, initialEndMs, parentSource, parentSourceVersion, hasParent, onClipPromoted }: {
+  gpuRunning: boolean; contentId: number; recordingId: number | null; analysisAudioId?: number; tracks: DirectorTrack[]; files: TimelineFile[];
   exportFiles: TimelineFile[]; keyboardSyncJobs: KeyboardSyncJobs;
   videoActivity: VideoActivity[];
   sourceRevision: number;
@@ -141,8 +141,9 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, tracks, files
       {!data && error == null && <p role="status">Loading timeline…</p>}
       <div ref={setTimelineHost} />
     </section>
-    {data && <DirectorCleanup key={recordingId} gpuRunning={gpuRunning} registry={registry} contentId={contentId} recordingId={recordingId}
-      initialPositionMs={initialPositionMs} initialEndMs={initialEndMs} allowPromotion={!hasParent}
+    {data && <DirectorCleanup key={recordingId ?? analysisAudioId} gpuRunning={gpuRunning} registry={registry} contentId={contentId}
+      recordingId={recordingId ?? analysisAudioId ?? null} audioOnly={analysisAudioId != null && recordingId == null}
+      initialPositionMs={initialPositionMs} initialEndMs={initialEndMs} allowPromotion={!hasParent && recordingId != null}
       files={files} tracks={tracks} jobList={keyboardSyncJobs} screenOcrJobs={screenOcrJobs} videoActivity={videoActivity} timelineHost={timelineHost}
       shortHost={shortHost} renderHost={renderHost} videoType={videoType} setVideoType={setVideoType}
       captionStyle={captionStyle} setCaptionStyle={setCaptionStyle} creditsText={studio.credits}

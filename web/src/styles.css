@@ -1324,6 +1324,7 @@ button.request-object-reference { display: inline; margin: 0; padding: 0; appear
 }
 .director-text-source-select select { max-width: min(28rem, 100%); }
 .director-player-layout { display: grid; gap: 12px; min-width: 0; align-items: start; }
+.director-player-layout > audio { width: min(100%, 36rem); }
 .director-player-layout[data-text="true"] { grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); }
 .director-player-text {
   display: grid; align-content: start; gap: 8px; min-width: 0; max-height: clamp(18rem, 42dvh, 38rem);
@@ -1431,7 +1432,7 @@ button.director-source-status:focus-visible { outline: 2px solid var(--accent); 
 }
 .director-timeline-bar { position: relative; cursor: crosshair; padding: 0; min-height: 24px; overflow: hidden; touch-action: pan-y; user-select: none; }
 .director-timeline-labels:focus, .director-timeline-bar:focus,
-.director-player-layout > video:focus, .director-playback-shortcuts > div:focus {
+.director-player-layout > :is(video, audio):focus, .director-playback-shortcuts > div:focus {
   outline: 2px solid var(--accent); outline-offset: 2px;
 }
 .director-timeline-bar:disabled { cursor: default; }

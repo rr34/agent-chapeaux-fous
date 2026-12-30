@@ -46,7 +46,8 @@ type ClipMentionEdits = { key: string; reviewed: StoryMention[]; dismissed: Stor
 export const analyzers = { ffmpeg: "FFmpeg", scipy: "SciPy", librosa: "librosa", analyserNode: "AnalyserNode" };
 type AnalysisTool = keyof typeof analyzers;
 export type AnalysisJob = Pick<ShortJob, "id" | "sourceFileId" | "status" | "error"> & {
-  audioFileId: number | null; audioStartMs: number | null; storedAsMetadata?: boolean; tools: AnalysisTool[];
+  audioFileId: number | null; audioStartMs: number | null; sourceDurationMs: number | null;
+  storedAsMetadata?: boolean; tools: AnalysisTool[];
   artifacts: Partial<Record<AnalysisTool, { fileId?: number }>> | null;
 };
 type Comparison = { sourceMs: number; measurements: { tool: AnalysisTool; columns: string[]; values: (number | null)[] }[] };
@@ -58,8 +59,9 @@ const pending = ({ status }: Pick<ShortJob, "status">) => status === "preparing"
 const second = 1_000_000;
 const analysisTools = Object.keys(analyzers) as AnalysisTool[];
 
-export function useDirectorAudioAnalysisJobs(contentId: number, enabled: boolean) {
-  return useApi<{ configured: boolean; jobs: AnalysisJob[] }>(enabled ? `${analysisEndpoint}?contentId=${contentId}` : null);
+export function useDirectorAudioAnalysisJobs(contentId: number, enabled: boolean, sourceFileId?: number) {
+  const source = sourceFileId == null ? "" : `&sourceFileId=${sourceFileId}`;
+  return useApi<{ configured: boolean; jobs: AnalysisJob[] }>(enabled ? `${analysisEndpoint}?contentId=${contentId}${source}` : null);
 }
 
 export function DirectorShort({ registry, contentId, recordingId, duration, position, range, setRange, tracks, keyboardTrack, seek, onSaved, analysisList, harmonyList, runHost, controlsHost, renderHost, videoType, setVideoType, captionStyle, setCaptionStyle, creditsText, orientation, resolution, outputFileIds, settingsBusy, gpuRunning }: {
@@ -77,7 +79,8 @@ export function DirectorShort({ registry, contentId, recordingId, duration, posi
   gpuRunning: boolean;
   analysisList: ReturnType<typeof useDirectorAudioAnalysisJobs>; harmonyList: ReturnType<typeof useDirectorHarmonyJobs>;
 }) {
-  const { data, error, reload, setData } = useApi<{ configured: boolean; jobs: ShortJob[] }>(`${endpoint}?contentId=${contentId}`);
+  const { data, error, reload, setData } = useApi<{ configured: boolean; jobs: ShortJob[] }>(
+    controlsHost || renderHost ? `${endpoint}?contentId=${contentId}` : null);
   const analyses = analysisList.data?.jobs.filter((job) => job.sourceFileId === recordingId) ?? [];
   const saved = analyses.filter((job) => job.status === "complete" && job.artifacts);
   const results = analysisTools.flatMap((tool) => {
@@ -172,7 +175,7 @@ export function DirectorShort({ registry, contentId, recordingId, duration, posi
     && outputFileIds.length === (job.clipOutputs?.length ?? 0)
     && outputFileIds.every((id) => job.clipOutputs?.some(({ sourceFileId }) => sourceFileId === id)));
   const musicEnd = Math.round(duration / 1000);
-  const musicRange = musicEnd >= 1000 && duration < 480 * second;
+  const musicRange = musicEnd >= 1000 && musicEnd <= 480_000;
   const musicKey = `0:${musicEnd}`;
   const harmonies = harmonyList.data?.jobs.filter((job) => job.sourceFileId === recordingId) ?? [];
   const harmonyRunning = harmonies.some(pending);

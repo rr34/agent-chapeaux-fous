@@ -16,7 +16,7 @@ const passagesPerPage = 12;
 const emptySegments: SpeechSegment[] = [];
 
 export function DirectorSpeechTranscript({ contentId, sources, player, seek, onSaved, reveal, clearReveal }: {
-  contentId: number; sources: SpeechSource[]; player: RefObject<HTMLVideoElement | null>;
+  contentId: number; sources: SpeechSource[]; player: RefObject<HTMLMediaElement | null>;
   seek: (microseconds: number) => void; onSaved: () => Promise<void>;
   reveal?: TextReveal | null; clearReveal?: () => void;
 }) {

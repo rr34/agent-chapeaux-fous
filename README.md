@@ -2152,20 +2152,24 @@ has no measurable loudness. Normalization preserves the WAV timing and
 applies to the derivative.
 
 **Run CPU analysis** runs the checked audio analyzers across the full main
-recording. FFmpeg, SciPy, librosa, and Chromium AnalyserNode are selected by
-default. Saved measurements are marked **Saved** and skipped in later runs.
-The worker reuses the saved normalized WAV from extraction or an earlier
-analysis when available, or extracts and normalizes the recording on demand.
+video or an attached audio file. In an audio-only item, Director opens the
+attached audio in the timeline player. Use **Audio analysis source** to
+choose a file when several are attached. Stage 4 accepts MP3, WAV, and M4A
+uploads directly. FFmpeg, SciPy, librosa, and Chromium AnalyserNode are
+selected by default. Saved measurements are marked **Saved** and skipped
+in later runs. The worker reuses the saved normalized WAV from extraction
+or an earlier analysis when available, or decodes and normalizes the source
+on demand.
 The selected analyzers upload their JSON measurements to
 temporary R2 keys with a size and hash receipt. Director verifies the
 uploads, commits the original text in time-indexed chunks on the source
-video's metadata, then removes the staging objects. Only the WAV gets a
+file's metadata, then removes the staging objects. Only the WAV gets a
 Files entry. The analyzers share a 64 ms grid on the recording clock.
 Search metadata tracks by analyzer or measurement name, compare the
 nearest frame at the playhead, or download the full original JSON.
 Expand **Audio metrics playback** below the timeline tracks to watch each
 saved measurement scroll through the last ten seconds. The lanes show
-current values, units, and explanations as the main video or analyzed WAV
+current values, units, and explanations as the main video, source audio, or analyzed WAV
 plays. Saved harmony adds pitch-class, note-frequency, and spectral-peak
 heatmaps, plus estimated chords. Director reads short windows of saved
 measurements as you play or seek.
@@ -2174,9 +2178,8 @@ Completed analysis is reusable for the same recording. For older jobs,
 JSON before retiring those Files entries and removing the R2 copies.
 
 **Analyze short harmony** under **4. CPU analysis**
-is optional and starts unchecked. It analyzes the full main recording when
-it is at least one second and under eight minutes. The worker reads the
-main recording's audio and measures
+is optional and starts unchecked. It analyzes the selected source when it
+is one second to eight minutes long. The worker reads its audio and measures
 the 12 pitch classes, 252 constant-Q bins from C1 through B7 at three bins
 per semitone, up to eight spectral peaks in Hz per frame, and RMS level.
 Frame timestamps use the recording clock. Director estimates a consistent

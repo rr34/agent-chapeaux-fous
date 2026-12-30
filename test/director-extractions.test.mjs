@@ -501,6 +501,52 @@ test("audio analysis submits only missing selections and reuses the saved WAV", 
   assert.deepEqual(Object.keys(submitted[0].outputUrls), ["audio", "receipt", "scipy"]);
 });
 
+test("Director submits both CPU analyses for an attached MP3 without a primary video", async () => {
+  let linked = true;
+  const sourceFileId = 42;
+  const row = { video_job_id: 7, status: "rendering", template: "director-audio-analysis-v1",
+    input_json: JSON.stringify({ sourceFileId }) };
+  const database = {
+    exec() {},
+    prepare(sql) {
+      if (sql.includes("FROM content_items")) return { get: () => ({ primary_file_id: null }) };
+      if (sql.includes("FROM content_files_join")) return { get: (contentId, fileId) => linked && contentId === 4 && fileId === sourceFileId };
+      if (sql.includes("FROM files")) return { get: () => ({ file_id: sourceFileId }) };
+      if (sql.includes("INSERT INTO video_jobs")) return { get: () => ({ video_job_id: 10 }) };
+      if (sql.includes("UPDATE video_jobs")) return { run() {} };
+      if (sql.includes("FROM video_jobs")) return { get: () => null, all: () => [] };
+      throw new Error(sql);
+    },
+  };
+  const service = new DirectorExtractions({
+    store: { requireReady: () => database },
+    ledger: { file: () => ({ media_kind: "audio", mime_type: "audio/mpeg", original_filename: "track.mp3",
+      byte_size: 1000, duration_ms: 3000, storage_provider: "r2", storage_bucket: "test", storage_path: "track.mp3" }) },
+    r2: { bucket: "test", stat: async () => ({ byte_size: 1000 }), signDownload: async (key) => key,
+      signUpload: async (key) => ({ url: key }) },
+  });
+  service.audioAnalysisRows = () => [row];
+  service.workerForSubmission = () => ({ endpointId: "cpu" });
+  service.recordEvent = () => 1;
+  service.submit = async (_id, input, spec) => ({ input, spec });
+  const options = { requestId, contentId: 4, sourceFileId };
+  assert.equal(service.list(4, "analysis", sourceFileId)[0].id, 7);
+  linked = false;
+  await assert.rejects(service.createAudioAnalysis(options), { statusCode: 409 });
+  await assert.rejects(service.createHarmony({ ...options, startMs: 0, endMs: 3000 }), { statusCode: 409 });
+  assert.throws(() => service.list(4, "analysis", sourceFileId), { statusCode: 404 });
+  linked = true;
+  service.audioAnalysisRows = () => [];
+  const analysis = await service.createAudioAnalysis(options);
+  assert.equal(analysis.spec.sourceUrl, "track.mp3");
+  assert.equal(analysis.input.sourceFilename, "track.mp3");
+  assert.equal(analysis.spec.audioSource, undefined);
+  assert.match(analysis.spec.outputUrls.audio, /normalized\.wav$/u);
+  const harmony = await service.createHarmony({ ...options, startMs: 0, endMs: 3000 });
+  assert.equal(harmony.spec.sourceMimeType, "audio/mpeg");
+  assert.equal(harmony.spec.sourceUrl, "track.mp3");
+});
+
 test("typing exports use the current keyboard alignment without submitting voice or raw capture data", async () => {
   const alignment = { trackId: 9, trackRevision: 2, recordingFileId: 42, first: { keyboardUs: 0, sourceUs: 1_000_000 } };
   const track = { id: 9, kind: "keyboard", revision: 3, timingRevision: 2, data: {} };

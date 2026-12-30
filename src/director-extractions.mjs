@@ -82,6 +82,7 @@ function transcriptionVocabulary(terms, facts) {
 }
 const maxAudioBytes = 4 * 1024 ** 3;
 const audioMimeTypes = ["audio/wav", "audio/x-wav", "audio/mpeg", "audio/mp3", "audio/mp4", "audio/x-m4a"];
+const audioAnalysisStem = (filename) => filename.replace(/\.(?:mp4|mp3|m4a|wav)$/iu, "").slice(0, 160) || "recording";
 const maxSourceBytes = 32 * 1024 ** 3;
 const terminal = new Set(["complete", "error", "cancelled"]);
 const activeRemote = new Set(["IN_QUEUE", "IN_PROGRESS"]);
@@ -346,7 +347,7 @@ export class DirectorExtractions {
     return row;
   }
 
-  list(contentId = null, transcription = false) {
+  list(contentId = null, transcription = false, analysisSourceId = null) {
     const id = contentId === null ? null : Number(contentId);
     if (id !== null && (!Number.isSafeInteger(id) || id < 1)) throw inputError("Invalid content ID.");
     if (transcription === "sync") return this.database.prepare(`
@@ -356,12 +357,17 @@ export class DirectorExtractions {
     `).all(id, syncTemplate, template).map(publicSyncJob);
     if (transcription === "analysis") {
       const recording = this.database.prepare("SELECT primary_file_id FROM content_items WHERE content_id = ?").get(id);
-      if (recording?.primary_file_id == null) return [];
+      const sourceId = analysisSourceId == null ? Number(recording?.primary_file_id) : Number(analysisSourceId);
+      if (!sourceId && analysisSourceId == null) return [];
+      if (analysisSourceId != null && (!Number.isSafeInteger(sourceId) || sourceId < 1
+        || !this.analysisSourceLinked(id, sourceId, this.ledger.file(sourceId), recording))) {
+        throw inputError("Choose an attached audio source or the main video.", 404);
+      }
       const attached = this.database.prepare(`
         SELECT * FROM video_jobs WHERE template = ? AND content_id = ? AND status = 'complete'
         ORDER BY video_job_id DESC LIMIT 30
       `).all(analysisTemplate, id);
-      const rows = [...this.audioAnalysisRows(Number(recording.primary_file_id)), ...attached];
+      const rows = [...this.audioAnalysisRows(sourceId), ...attached.filter((row) => analysisSourceId == null || data(row).sourceFileId === sourceId)];
       return [...new Map(rows.map((row) => [row.video_job_id, row])).values()]
         .sort((a, b) => Number(b.video_job_id) - Number(a.video_job_id))
         .filter((row) => row.status !== "complete" || this.analysisFiles(row)).map((row) => publicJob(row));
@@ -381,6 +387,16 @@ export class DirectorExtractions {
         AND (? IS NULL OR video_job_id = ?)
       ORDER BY status IN ('preparing', 'rendering') DESC, status = 'complete' DESC, video_job_id DESC LIMIT 30
     `).all(analysisTemplate, sourceFileId, analysisJobId, analysisJobId);
+  }
+
+  analysisSourceLinked(contentId, sourceFileId, source, item, lock = false) {
+    if (!item || !source || source.purged_at_utc) return false;
+    if (Number(item.primary_file_id) === sourceFileId) return true;
+    return source.media_kind === "audio" && Boolean(this.database.prepare(`
+      SELECT 1 FROM content_files_join WHERE content_id = ? AND file_id = ?
+        AND file_role IN ('source_audio', 'extracted_audio')
+      ${lock ? "FOR UPDATE" : ""}
+    `).get(contentId, sourceFileId));
   }
 
   latestVideoActivityJobs(contentId) {
@@ -627,7 +643,7 @@ export class DirectorExtractions {
       throw inputError("Saved audio measurements are unavailable.", 404);
     }
     const { grid, artifacts } = input.analysis;
-    return { filename: `${input.sourceFilename.replace(/\.mp4$/iu, "").slice(0, 160)}-${tool}-audio-analysis.json`,
+    return { filename: `${audioAnalysisStem(input.sourceFilename)}-${tool}-audio-analysis.json`,
       bytes: artifacts[tool].bytes, chunks: audioMeasurementDownload(this.database, id, tool, grid.frameCount) };
   }
 
@@ -705,11 +721,12 @@ export class DirectorExtractions {
     const requestedTools = analysisTools.filter((tool) => selection.includes(tool));
     const source = this.ledger.file(sourceFileId);
     const sourceBytes = Number(source?.byte_size);
-    if (!source || source.media_kind !== "video" || source.mime_type !== "video/mp4" || source.purged_at_utc
+    const audioOnly = source?.media_kind === "audio" && audioMimeTypes.includes(source.mime_type);
+    if (!(audioOnly || source?.media_kind === "video" && source.mime_type === "video/mp4") || source.purged_at_utc
       || source.storage_provider !== "r2" || source.storage_bucket !== this.r2.bucket || !Number.isSafeInteger(sourceBytes)
-      || sourceBytes < 1 || sourceBytes > maxSourceBytes) throw inputError("Choose an uploaded MP4 recording in R2.");
-    const current = () => this.database.prepare("SELECT primary_file_id FROM content_items WHERE content_id = ?").get(contentId);
-    if (Number(current()?.primary_file_id) !== sourceFileId) throw inputError("The main source video changed.", 409);
+      || sourceBytes < 1 || sourceBytes > maxSourceBytes) throw inputError("Choose an uploaded MP4, MP3, WAV, or M4A stored in R2.");
+    const item = this.database.prepare("SELECT primary_file_id FROM content_items WHERE content_id = ?").get(contentId);
+    if (!this.analysisSourceLinked(contentId, sourceFileId, source, item)) throw inputError("The selected source is no longer attached.", 409);
     const find = () => {
       const rows = this.audioAnalysisRows(sourceFileId);
       const replay = rows.find((row) => data(row).requestId === requestId);
@@ -741,7 +758,7 @@ export class DirectorExtractions {
     const extracted = saved && validNormalization(saved.input.audioNormalization)
       ? { fileId: saved.input.audioFileId, file: saved.files.audio, timing: saved.input.timing,
         audioNormalization: saved.input.audioNormalization }
-      : this.keyboardSyncAudio(contentId, sourceFileId, undefined);
+      : audioOnly ? null : this.keyboardSyncAudio(contentId, sourceFileId, undefined);
     const reusableAudio = extracted?.file.mime_type === "audio/wav" && validNormalization(extracted.audioNormalization)
       && Number.isSafeInteger(extracted.timing.audioDurationMs) && Number.isSafeInteger(extracted.timing.sourceDurationMs)
       && /^[a-f0-9]{64}$/u.test(extracted.file.sha256 ?? "") ? extracted : null;
@@ -758,7 +775,7 @@ export class DirectorExtractions {
     ]);
     const audioSource = reusableAudio ? { fileId: reusableAudio.fileId, bytes: Number(reusableAudio.file.byte_size),
       sha256: reusableAudio.file.sha256, timing: reusableAudio.timing, normalization: reusableAudio.audioNormalization } : null;
-    const input = { version: 1, requestId, sourceFileId, requestedTools, tools, sourceFilename: source.original_filename || `recording-${sourceFileId}.mp4`,
+    const input = { version: 1, requestId, sourceFileId, requestedTools, tools, sourceFilename: source.original_filename || `recording-${sourceFileId}`,
       ...(audioSource && { audioSource }),
       keys, providerEndpointId: worker.endpointId, requestedAtMs: this.now() };
     const now = new Date(input.requestedAtMs).toISOString();
@@ -768,7 +785,9 @@ export class DirectorExtractions {
     try {
       const item = database.prepare("SELECT primary_file_id FROM content_items WHERE content_id = ? FOR UPDATE").get(contentId);
       const lockedSource = database.prepare("SELECT file_id FROM files WHERE file_id = ? AND purged_at_utc IS NULL FOR UPDATE").get(sourceFileId);
-      if (!lockedSource || Number(item?.primary_file_id) !== sourceFileId) throw inputError("The main source video changed.", 409);
+      if (!lockedSource || !this.analysisSourceLinked(contentId, sourceFileId, source, item, true)) {
+        throw inputError("The selected source is no longer attached.", 409);
+      }
       const rechecked = find();
       if (rechecked.existing) {
         database.exec("COMMIT");
@@ -980,10 +999,13 @@ export class DirectorExtractions {
     }
     const tuningSignature = tuningCents === null ? "auto" : String(tuningCents);
     const source = this.ledger.file(sourceFileId);
-    if (!source || source.media_kind !== "video" || source.mime_type !== "video/mp4"
+    const audioOnly = source?.media_kind === "audio" && audioMimeTypes.includes(source.mime_type);
+    if (!(audioOnly || source?.media_kind === "video" && source.mime_type === "video/mp4")
       || source.storage_provider !== "r2" || source.storage_bucket !== this.r2.bucket || source.purged_at_utc) {
-      throw inputError("Choose an uploaded MP4 recording in R2.", 404);
+      throw inputError("Choose an uploaded MP4, MP3, WAV, or M4A stored in R2.", 404);
     }
+    const item = this.database.prepare("SELECT primary_file_id FROM content_items WHERE content_id = ?").get(contentId);
+    if (!this.analysisSourceLinked(contentId, sourceFileId, source, item)) throw inputError("The selected source is no longer attached.", 409);
     if (source.duration_ms != null && endMs > Number(source.duration_ms)) {
       throw inputError("Choose a range within the recording.");
     }
@@ -1014,7 +1036,7 @@ export class DirectorExtractions {
       this.r2.signUpload(keys.receipt, { contentType: "application/json", expiresInSeconds }),
     ]);
     const input = { version: 1, requestId, sourceFileId, startMs, endMs, tuningCents, tuningSignature, keys,
-      sourceFilename: source.original_filename || `recording-${sourceFileId}.mp4`, providerEndpointId: worker.endpointId, requestedAtMs: this.now() };
+      sourceFilename: source.original_filename || `recording-${sourceFileId}`, providerEndpointId: worker.endpointId, requestedAtMs: this.now() };
     const now = new Date(input.requestedAtMs).toISOString();
     const database = this.database;
     let id;
@@ -1023,8 +1045,10 @@ export class DirectorExtractions {
       const item = database.prepare(`SELECT primary_file_id, parent_content_id, director_json FROM content_items
         WHERE content_id = ? FOR UPDATE`).get(contentId);
       const currentFile = database.prepare("SELECT file_id FROM files WHERE file_id = ? AND purged_at_utc IS NULL FOR UPDATE").get(sourceFileId);
-      if (Number(item?.primary_file_id) !== sourceFileId || !currentFile) throw inputError("The main source video changed.", 409);
-      const range = item.parent_content_id == null ? null : JSON.parse(item.director_json ?? "null")?.source;
+      if (!currentFile || !this.analysisSourceLinked(contentId, sourceFileId, source, item, true)) {
+        throw inputError("The selected source is no longer attached.", 409);
+      }
+      const range = audioOnly || item.parent_content_id == null ? null : JSON.parse(item.director_json ?? "null")?.source;
       if (range && (startMs < range.startMs || endMs > range.endMs)) throw inputError("Choose a range within this clip.");
       const existing = find();
       if (existing) {
@@ -1045,7 +1069,8 @@ export class DirectorExtractions {
       throw error;
     }
     return this.submit(id, input, { version: 1, task: "session.analyze-harmony", requestId, sourceFileId,
-      startMs, endMs, tuningCents, sourceUrl, outputUrls: { harmony: harmony.url, receipt: receipt.url } }, harmonyTemplate, now, worker);
+      startMs, endMs, tuningCents, sourceUrl, ...(audioOnly && { sourceMimeType: source.mime_type }),
+      outputUrls: { harmony: harmony.url, receipt: receipt.url } }, harmonyTemplate, now, worker);
   }
 
   savedHarmony(id) {
@@ -2584,7 +2609,7 @@ export class DirectorExtractions {
         const row = this.row(id, analysisTemplate, true);
         const previous = data(row);
         if (legacy ? row.status === "complete" && previous.analysis?.storage !== "metadata" : !terminal.has(row.status)) {
-          const stem = input.sourceFilename.replace(/\.mp4$/iu, "").slice(0, 160) || "recording";
+          const stem = audioAnalysisStem(input.sourceFilename);
           const audio = saveAudio(row, stem);
           for (const tool of tools) saveAudioMeasurements(database, id, input.sourceFileId, stem, tool, staged[tool]);
           const analysis = { grid, storage: "metadata", artifacts: Object.fromEntries(tools.map((tool) => {

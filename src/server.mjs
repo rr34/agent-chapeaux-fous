@@ -2721,7 +2721,8 @@ const server = http.createServer(async (request, response) => {
         sendJson(response, 200, {
           configured: Boolean(directorExtractions && (transcription === true || transcription === "ocr" ? runpodTranscription : runpodExtraction)),
           transcriptionConfigured: Boolean(directorExtractions && runpodTranscription),
-          jobs: directorExtractions?.list(contentId, transcription) ?? [],
+          jobs: directorExtractions?.list(contentId, transcription,
+            transcription === "analysis" ? url.searchParams.get("sourceFileId") : null) ?? [],
           ...(!transcription && contentId != null && { videoActivityJobs: directorExtractions?.latestVideoActivityJobs(contentId) ?? [] }),
           sources: (transcription === true ? directorExtractions?.audioSources(contentId) : !transcription ? directorExtractions?.sources(contentId) : []) ?? [],
         });

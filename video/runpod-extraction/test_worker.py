@@ -156,6 +156,43 @@ class ExtractionTest(unittest.TestCase):
         self.assertEqual(tuple(report["artifacts"]), selected_tools)
         self.assertEqual([call.args[0] for call in upload.call_args_list], [*selected_tools, "receipt"])
 
+    def test_audio_analysis_decodes_a_source_with_no_video_stream(self):
+        source = b"compressed audio fixture"
+        timing = {"sourceDurationMs": 3000, "audioDurationMs": 2980, "audioStartMs": 0,
+                  "audioNormalization": {"gainDb": 0, "targetLufs": -16, "integratedLufs": None}}
+
+        def download(url, path, size):
+            self.assertEqual((url, size), ("track.mp3", len(source)))
+            path.write_bytes(source)
+
+        def extract(path, crops, audio, probe, normalize):
+            self.assertEqual(path.read_bytes(), source)
+            self.assertFalse(crops)
+            self.assertIsNone(probe[0])
+            self.assertTrue(normalize)
+            audio.write_bytes(b"normalized WAV")
+            return timing
+
+        def analyze(audio, work, source_id, start, tools):
+            self.assertEqual((audio.read_bytes(), source_id, start, tools), (b"normalized WAV", 42, 0, ("ffmpeg",)))
+            measurements = work / "ffmpeg.json"
+            measurements.write_text("{}")
+            return {"hopMs": 64}, {"ffmpeg": {"path": measurements, "frameDataOffset": 1}}
+
+        with (patch.object(worker, "r2_url", side_effect=lambda value: value),
+              patch.object(worker, "download", side_effect=download),
+              patch.object(worker, "media_probe", return_value=(None, {"codec_type": "audio"}, 3000, 0)),
+              patch.object(worker, "extract", side_effect=extract),
+              patch.object(worker, "put") as upload,
+              patch.object(audio_analysis, "analyze_audio", side_effect=analyze)):
+            report = worker.run_audio_analysis({
+                "version": 1, "requestId": "c9e68d36-77cd-4b70-bd4d-5e8c1205194f",
+                "sourceFileId": 42, "sourceBytes": len(source), "sourceUrl": "track.mp3",
+                "tools": ["ffmpeg"], "outputUrls": {"ffmpeg": "frames", "audio": "wav", "receipt": "receipt"},
+            })
+        self.assertEqual(report["audioDurationMs"], 2980)
+        self.assertEqual([call.args[0] for call in upload.call_args_list], ["frames", "wav", "receipt"])
+
     @unittest.skipUnless(importlib.util.find_spec("scipy"), "SciPy is not installed")
     def test_scipy_only_produces_one_measurement_track(self):
         with TemporaryDirectory() as directory:

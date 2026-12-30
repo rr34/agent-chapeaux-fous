@@ -266,6 +266,7 @@ export function CodingSessionEditor({ content, initialPositionMs, initialEndMs, 
   const [recordingUrl, setRecordingUrl] = useState("");
   const [uploadedRecordingId, setUploadedRecordingId] = useState<number | null>(null);
   const [attachedId, setAttachedId] = useState(content.primaryFileId);
+  const [analysisAudioId, setAnalysisAudioId] = useState<number | null>(null);
   const attachedFile = useRef(content.primaryFileId);
   const [attachError, setAttachError] = useState("");
   const attaching = useRef(false);
@@ -393,6 +394,7 @@ export function CodingSessionEditor({ content, initialPositionMs, initialEndMs, 
 
   async function attachAudio(fileId: number) {
     await api(`/api/content-items/${contentId}/director-audio`, { method: "PUT", body: JSON.stringify({ fileId }) });
+    setAnalysisAudioId(fileId);
     await refreshAll();
   }
 
@@ -468,6 +470,12 @@ export function CodingSessionEditor({ content, initialPositionMs, initialEndMs, 
     file.mediaKind === "video" && (["recording", "face_crop", "primary"].includes(file.role) || file.fileId === attachedId))
     .sort((left, right) => Number(right.fileId === attachedId) - Number(left.fileId === attachedId));
   const audioSources = attachedFiles.filter((file) => file.mediaKind === "audio");
+  const primaryAudio = audioSources.find(({ fileId }) => fileId === attachedId);
+  const videoRecordingId = primaryAudio ? null : attachedId;
+  const audioAnalysisSources = audioSources.filter(({ role, fileId }) => role === "source_audio" || fileId === attachedId);
+  const analysisAudio = videoRecordingId == null
+    ? audioAnalysisSources.find(({ fileId }) => fileId === analysisAudioId) ?? primaryAudio ?? audioAnalysisSources[0]
+    : undefined;
   const screenCrops = videoSources.filter((file) => file.screenCrop);
   const screenOcrJobs = useDirectorScreenOcrJobs(contentId, screenCrops.length > 0);
   const textFiles = attachedFiles.filter((file) => ["keyboard_capture", "transcript", "summary"].includes(file.role));
@@ -574,13 +582,20 @@ export function CodingSessionEditor({ content, initialPositionMs, initialEndMs, 
     {query && searchResults.loading && <span role="status">Searching tracks…</span>}
     {query && searchResults.error != null && <p className="inline-error" role="alert">{String(searchResults.error)}</p>}
     {videoSources.length > 0 && <label><span id="director-master-clock">Master clock</span>
-      <select aria-labelledby="director-master-clock" value={attachedId ?? ""} disabled={videoSourceBusy} onChange={(event) => {
+      <select aria-labelledby="director-master-clock" value={videoRecordingId ?? ""} disabled={videoSourceBusy} onChange={(event) => {
         if (event.target.value) void changeVideoSource(Number(event.target.value), "clock");
       }}>
-        {attachedId == null && <option value="">Choose a video</option>}
+        {videoRecordingId == null && <option value="">Choose a video</option>}
         {videoSources.map(({ fileId, title, filename, screenCrop, role, uploadedVideo }) => <option value={fileId} key={fileId}>
           {(role !== "face_crop" || uploadedVideo) && `${screenCrop ? "Screen capture" : role === "face_crop" ? "Face video" : "Recording"} · `}
           {title || filename || `File #${fileId}`}
+        </option>)}
+      </select>
+    </label>}
+    {analysisAudio && audioAnalysisSources.length > 1 && <label>Audio analysis source
+      <select value={analysisAudio.fileId} onChange={(event) => setAnalysisAudioId(Number(event.target.value))}>
+        {audioAnalysisSources.map(({ fileId, filename, title }) => <option key={fileId} value={fileId}>
+          {title || filename || `Audio #${fileId}`}
         </option>)}
       </select>
     </label>}
@@ -629,13 +644,14 @@ export function CodingSessionEditor({ content, initialPositionMs, initialEndMs, 
         </div>;
       })}
     </section>}
-    <DirectorPlan gpuRunning={gpuRunning} contentId={contentId} recordingId={attachedId} tracks={tracks} files={attachedFiles} exportFiles={exportFiles}
+    <DirectorPlan gpuRunning={gpuRunning} contentId={contentId} recordingId={videoRecordingId} analysisAudioId={analysisAudio?.fileId}
+      tracks={tracks} files={attachedFiles} exportFiles={exportFiles}
       parentSource={parentSource} parentSourceVersion={content.parentSourceVersion} hasParent={Boolean(content.original)}
       onClipPromoted={onClipPromoted}
       videoReview={(content.hasTranscript || tracks.some(({ kind }) => kind === "speech")) &&
         <DirectorVideoReview contentId={contentId} onSuggestions={onSuggestions} />}
-      initialPositionMs={attachedId === content.primaryFileId ? initialPositionMs : undefined}
-      initialEndMs={attachedId === content.primaryFileId ? initialEndMs : undefined}
+      initialPositionMs={(videoRecordingId ?? analysisAudio?.fileId) === content.primaryFileId ? initialPositionMs : undefined}
+      initialEndMs={(videoRecordingId ?? analysisAudio?.fileId) === content.primaryFileId ? initialEndMs : undefined}
       keyboardSyncJobs={keyboardSyncJobs} screenOcrJobs={screenOcrJobs} videoActivity={videoActivity}
       sources={{ controls: sourceControls, onUpload: openUpload, actions: sourceActions, search: matches,
         title: (track) => <DirectorTrackTitle endpoint={tracksUrl} track={track}

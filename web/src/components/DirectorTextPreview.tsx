@@ -78,7 +78,7 @@ function PageControls({ page, pages, follow, timed, changePage, setFollow }: {
 export function DirectorTrackTextPreview({ contentId, track, keyboardTime, alignedKeyboard,
   player, hasRecording, ...playback }: Playback & {
   contentId: number; track: DirectorTrack; keyboardTime?: (time: number) => number;
-  alignedKeyboard?: DirectorTrack; player: RefObject<HTMLVideoElement | null>; hasRecording: boolean;
+  alignedKeyboard?: DirectorTrack; player: RefObject<HTMLMediaElement | null>; hasRecording: boolean;
 }) {
   const { reveal, position, seek, clearReveal } = playback;
   const path = trackTextUrl(contentId, track.id, track.revision);

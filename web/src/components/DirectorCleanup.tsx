@@ -2,7 +2,7 @@ import { formatDirectorTime, normalizeDirectorTime, parseDirectorTime } from "..
 import type { ExportResolution } from "../../../video/src/session-timeline.mjs";
 import { createDirectorFrameIndex } from "../director-frames";
 import { DirectorTimeInput } from "./DirectorTimeInput";
-import { useEffect, useMemo, useRef, useState, useId, type HTMLAttributes, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useId, type HTMLAttributes, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { keyboardClock, type Anchor } from "../../../src/director-keyboard-clock.mjs";
 import { api } from "../api";
@@ -117,8 +117,8 @@ const timelineTime = (value: number) => formatDirectorTime(value / 1000);
 const failureMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 type PlaybackFocus = Pick<HTMLAttributes<HTMLElement>, "onFocus" | "onBlur" | "onKeyDown">;
 
-export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, files, tracks, saved, jobList, screenOcrJobs, videoActivity, timelineHost, shortHost, renderHost, videoType, setVideoType, captionStyle, setCaptionStyle, creditsText, orientation, resolution, outputFileIds, settingsBusy, sources, extraction, gpu, keyboardId, onReload, onTracksSaved, initialPositionMs, initialEndMs, allowPromotion, onClipPromoted }: {
-  gpuRunning: boolean; registry: ReturnType<typeof useDirectorCast>; contentId: number; recordingId: number | null; files: TimelineFile[]; tracks: DirectorTrack[]; saved?: CleanupState;
+export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, audioOnly, files, tracks, saved, jobList, screenOcrJobs, videoActivity, timelineHost, shortHost, renderHost, videoType, setVideoType, captionStyle, setCaptionStyle, creditsText, orientation, resolution, outputFileIds, settingsBusy, sources, extraction, gpu, keyboardId, onReload, onTracksSaved, initialPositionMs, initialEndMs, allowPromotion, onClipPromoted }: {
+  gpuRunning: boolean; registry: ReturnType<typeof useDirectorCast>; contentId: number; recordingId: number | null; audioOnly: boolean; files: TimelineFile[]; tracks: DirectorTrack[]; saved?: CleanupState;
   jobList: KeyboardSyncJobs; keyboardId: number | null;
   videoActivity: VideoActivity[];
   timelineHost: HTMLElement | null; shortHost: HTMLDivElement | null; renderHost: HTMLDivElement | null;
@@ -147,7 +147,9 @@ export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, 
   const [stillLimit, setStillLimit] = useState(20);
   const [extractionRunHost, setExtractionRunHost] = useState<HTMLDivElement | null>(null);
   const [analysisRunHost, setAnalysisRunHost] = useState<HTMLDivElement | null>(null);
-  const video = useRef<HTMLVideoElement>(null);
+  const media = useRef<HTMLMediaElement>(null);
+  const setMedia = useCallback((element: HTMLMediaElement | null) => { media.current = element; }, []);
+  const Player = audioOnly ? "audio" : "video";
   const initialSeek = useRef(initialPositionMs == null ? null : initialPositionMs / 1000);
   const frameIndex = useRef<ReturnType<typeof createDirectorFrameIndex> | null>(null);
   const frameSteps = useRef<Promise<void> | null>(null);
@@ -170,13 +172,14 @@ export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, 
   const updateJobs = jobList.setData;
   const active = files.find((file) => file.fileId === recordingId);
 
-  const duration = (active?.durationMs ?? (detectedDuration || latest?.sourceDurationMs || 0)) * 1000;
+  const analysisList = useDirectorAudioAnalysisJobs(contentId, Boolean(recordingId), audioOnly ? recordingId ?? undefined : undefined);
+  const harmonyList = useDirectorHarmonyJobs(contentId, Boolean(recordingId));
+  const analyzedDuration = analysisList.data?.jobs.find((job) => job.sourceFileId === recordingId && job.status === "complete")?.sourceDurationMs;
+  const duration = (active?.durationMs ?? (detectedDuration || analyzedDuration || latest?.sourceDurationMs || 0)) * 1000;
   const startMs = shortRange[0] == null ? null : Math.round(shortRange[0] / 1000);
   const endMs = shortRange[1] == null ? null : Math.round(shortRange[1] / 1000);
   const clipRange = startMs != null && endMs != null && startMs >= 0 && endMs > startMs
     && (duration === 0 || endMs * 1000 <= duration) ? { startMs, endMs } : null;
-  const analysisList = useDirectorAudioAnalysisJobs(contentId, Boolean(recordingId));
-  const harmonyList = useDirectorHarmonyJobs(contentId, Boolean(recordingId));
   const skipUs = parseDirectorTime(skipInterval) * 1000;
   const canSkip = Number.isSafeInteger(skipUs) && skipUs > 0;
   const activityKey = tracks.filter(({ kind }) => kind === "speech" || kind === "keyboard")
@@ -243,7 +246,7 @@ export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, 
     window.cancelAnimationFrame(previewFrame.current);
   }
 
-  function finishRangePreview(player: HTMLVideoElement) {
+  function finishRangePreview(player: HTMLMediaElement) {
     const end = previewEnd.current;
     if (end == null || player.currentTime < end) return;
     stopRangePreview();
@@ -253,7 +256,7 @@ export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, 
   }
 
   function playRange() {
-    const player = video.current;
+    const player = media.current;
     const [start, end] = shortRange;
     if (!player || start == null || end == null || start >= end) return;
     setPlaybackError("");
@@ -261,53 +264,53 @@ export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, 
     const stopAt = end / usPerSecond;
     previewEnd.current = stopAt;
     const check = () => {
-      if (previewEnd.current !== stopAt || video.current !== player) return;
+      if (previewEnd.current !== stopAt || media.current !== player) return;
       finishRangePreview(player);
       if (previewEnd.current !== null) previewFrame.current = window.requestAnimationFrame(check);
     };
     previewFrame.current = window.requestAnimationFrame(check);
     void player.play().catch(() => {
-      if (previewEnd.current !== stopAt || video.current !== player) return;
+      if (previewEnd.current !== stopAt || media.current !== player) return;
       stopRangePreview();
       setPlaybackError("Could not play the marked range.");
     });
   }
 
   function seek(us: number, frameStep = false) {
-    if (!video.current) return;
+    if (!media.current) return;
     if (!frameStep) {
       stopRangePreview();
       seekVersion.current += 1;
       frameSteps.current = null;
     }
     const time = Math.max(0, duration > 0 ? Math.min(duration, us) : us) / usPerSecond;
-    if (video.current.readyState > 0) video.current.currentTime = time;
-    else { pendingSeek.current = time; video.current.load(); }
+    if (media.current.readyState > 0) media.current.currentTime = time;
+    else { pendingSeek.current = time; media.current.load(); }
     setPosition(time * usPerSecond);
   }
 
   function skip(direction: -1 | 1) {
-    const player = video.current;
+    const player = media.current;
     if (!player || !canSkip) return;
     const currentUs = Math.round((pendingSeek.current ?? player.currentTime) * usPerSecond);
     seek(currentUs + direction * skipUs);
   }
 
   function stepFrames(count: number) {
-    const player = video.current;
-    if (!recordingId || !player?.paused || !Number.isFinite(player.duration) || player.duration <= 0) return;
+    const player = media.current;
+    if (audioOnly || !recordingId || !player?.paused || !Number.isFinite(player.duration) || player.duration <= 0) return;
     const version = seekVersion.current;
     const run = async () => {
-      if (version !== seekVersion.current || video.current !== player || !player.paused) return;
+      if (version !== seekVersion.current || media.current !== player || !player.paused) return;
       const time = player.currentTime;
       frameIndex.current ??= createDirectorFrameIndex(recordingId);
       try {
         const target = await frameIndex.current.step(time, count, player.duration);
-        if (version === seekVersion.current && player === video.current && player.paused && player.currentTime === time && target != null) {
+        if (version === seekVersion.current && player === media.current && player.paused && player.currentTime === time && target != null) {
           seek(target, true);
         }
       } catch {
-        if (version === seekVersion.current && player === video.current) {
+        if (version === seekVersion.current && player === media.current) {
           frameIndex.current?.dispose();
           frameIndex.current = null;
           setPlaybackError("Could not read frame timing for this recording.");
@@ -320,17 +323,19 @@ export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, 
   }
 
   const setPoint: SetSelectionPoint = (edge, time) => {
-    const target = time === undefined ? (pendingSeek.current ?? video.current?.currentTime ?? 0) * usPerSecond : time;
+    const target = time === undefined ? (pendingSeek.current ?? media.current?.currentTime ?? 0) * usPerSecond : time;
     const value = target == null || !Number.isFinite(target) ? null
       : Math.round(Math.max(0, Math.min(duration, target)) / 1000) * 1000;
     setShortRange(([start, end]) => edge === 0 ? [value, end] : [start, value]);
   };
 
   function onPlaybackKey(event: KeyboardEvent<HTMLElement>) {
-    const player = video.current;
+    const player = media.current;
     if (!player || event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
     const key = event.key.toLowerCase();
-    if (![" ", "arrowleft", "arrowright", ",", ".", "<", ">", "i", "o"].includes(key)) return;
+    const keys = audioOnly ? [" ", "arrowleft", "arrowright", "i", "o"]
+      : [" ", "arrowleft", "arrowright", ",", ".", "<", ">", "i", "o"];
+    if (!keys.includes(key)) return;
     event.preventDefault();
     setPlaybackError("");
     if (key === " ") {
@@ -357,7 +362,7 @@ export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, 
 
   function seekForReview(us: number) {
     seek(us);
-    const player = video.current;
+    const player = media.current;
     if (player) {
       const rect = player.getBoundingClientRect();
       if (rect.top < 0 || rect.bottom > window.innerHeight) player.scrollIntoView({ block: "center" });
@@ -377,7 +382,7 @@ export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, 
     const main = file.fileId === recordingId;
     let kind: LaneKind | undefined;
     if (file.role === "face_crop") kind = file.screenCrop ? "screen" : "face";
-    else if (main) kind = "main";
+    else if (main) kind = audioOnly ? "sourceAudio" : "main";
     else if (["recording", "primary"].includes(file.role) && file.mediaKind === "video") kind = "previousRecording";
     else if (file.mediaKind === "audio") kind = file.role === "extracted_audio" ? "extractedAudio" : "sourceAudio";
     const range = main && duration > 0 ? [0, duration] as Range : mediaCoverage(file);
@@ -386,7 +391,7 @@ export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, 
     const isCrop = kind === "face" || kind === "screen";
     const method = isCrop ? file.uploadedVideo ? "upload" : "generate" : sourceMethod(kind);
     const useFileTitle = isCrop && !file.uploadedVideo;
-    addLane(kind, { key: `file:${file.fileId}`, label: kind && !useFileTitle ? laneLabels[kind] : name,
+    addLane(kind, { key: `file:${file.fileId}`, label: main && audioOnly ? "Main source audio" : kind && !useFileTitle ? laneLabels[kind] : name,
       fileId: file.fileId, uploadKind: kind ? sourceUploads[kind] : file.role === "keyboard_capture" ? "keyboard" : undefined,
       detail: [kind && !useFileTitle && name, main && "Master clock", !range && timing].filter(Boolean).join(" · "), ranges: range ? [range] : [] }, method);
   }
@@ -424,7 +429,10 @@ export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, 
       addLane(tool, { key: `analysis:${job.id}:${tool}`, label: laneLabels[tool], detail: `Job #${job.id}`,
         downloadHref: job.storedAsMetadata ? `/api/director/audio-analysis/${job.id}/download/${tool}`
           : job.artifacts[tool].fileId ? `/api/files/${job.artifacts[tool].fileId}/download` : undefined,
-        fileId: job.audioFileId, ranges: [], coverage: mediaCoverage(files.find(({ fileId }) => fileId === job.audioFileId)) });
+        fileId: audioOnly ? job.sourceFileId : job.audioFileId, ranges: [],
+        coverage: audioOnly && job.audioStartMs != null && job.sourceDurationMs != null
+          ? [Math.max(0, job.audioStartMs) * 1000, job.sourceDurationMs * 1000]
+          : mediaCoverage(files.find(({ fileId }) => fileId === job.audioFileId)) });
     }
   }
   const harmonyAudioFileId = (analysisList.data?.jobs.find((job) => job.sourceFileId === recordingId && job.status === "complete")?.audioFileId
@@ -433,7 +441,7 @@ export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, 
     if (job.sourceFileId !== recordingId || job.status !== "complete" || !job.measurements) continue;
     addLane("harmony", { key: `harmony:${job.id}`, label: laneLabels.harmony, detail: `Job #${job.id}`,
       downloadHref: `/api/director/harmony/${job.id}/download`,
-      fileId: harmonyAudioFileId, ranges: [], coverage: [job.startMs * 1000, job.endMs * 1000] });
+      fileId: audioOnly ? recordingId : harmonyAudioFileId, ranges: [], coverage: [job.startMs * 1000, job.endMs * 1000] });
   }
   const speechTracks: { track: DirectorTrack; offsetMs: number }[] = [];
   for (const track of tracks) {
@@ -483,7 +491,7 @@ export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, 
     });
   }
   const extractedAudio = sourceLanes("extractedAudio");
-  if (!harmonyAudioFileId && lanesByKind.has("harmony") && extractedAudio[0].present) {
+  if (!audioOnly && !harmonyAudioFileId && lanesByKind.has("harmony") && extractedAudio[0].present) {
     extractedAudio.unshift({ ...missingLane("extractedAudio", "master"), detail: "Master clock audio" });
   }
   const laneGroups: LaneGroup[] = [
@@ -500,7 +508,8 @@ export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, 
       lanes: [...extractedAudio.map((lane, index) => ({
         ...lane, children: childLanes(lane, ["speech", "ffmpeg", "scipy", "librosa", "analyserNode", "harmony", "audio_analysis"], index === 0),
       })), ...sourceLanes("sourceAudio").map((lane) => ({
-        ...lane, children: childLanes(lane, ["speech", "music_marks"]),
+        ...lane, children: childLanes(lane, audioOnly && lane.fileId === recordingId
+          ? ["speech", "music_marks", "ffmpeg", "scipy", "librosa", "analyserNode", "harmony"] : ["speech", "music_marks"]),
       }))],
     },
     { title: "Text metadata", lanes: [...sourceLanes("keyboard", "chat", "terminal", "text"), ...otherLanes] },
@@ -511,6 +520,7 @@ export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, 
   const selectedSpeech = speechTracks.find(({ track }) => track.id === selectedTextTrack?.id);
   const previewingText = Boolean(selectedTextTrack || selectedScreenText);
   const hasTextSources = textTracks.length > 0 || screenTextSources.length > 0;
+  const textPreviewLabel = audioOnly ? "Text beside audio" : "Text beside video";
   const reveal = textReveal?.source === textSource && textReveal.revision === selectedTextTrack?.revision ? textReveal : null;
   const previewPlayback = { position, seek, reveal, query: textQuery, clearReveal: () => setTextReveal(null) };
   const imported = selectedTextTrack?.kind === "chat" || selectedTextTrack?.kind === "terminal" || selectedTextTrack?.kind === "text";
@@ -523,14 +533,14 @@ export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, 
         contentId={contentId} tracks={textTracks} screens={screenTextSources}
         onClear={() => { setTextQuery(""); setTextReveal(null); }}
         onOpen={(result) => {
-          video.current?.pause();
+          media.current?.pause();
           setTextSource(result.source);
           setTextQuery(result.query);
           setTextReveal({ ...result });
-          video.current?.scrollIntoView({ block: "nearest" });
+          media.current?.scrollIntoView({ block: "nearest" });
         }} />}
       {hasTextSources && <label className="director-text-source-select">
-        <span id={textSourceLabel}>Text beside video</span>
+        <span id={textSourceLabel}>{textPreviewLabel}</span>
         <select aria-labelledby={textSourceLabel} value={previewingText ? textSource : ""} onChange={(event) => {
           setTextReveal(null);
           setTextSource(event.target.value);
@@ -541,7 +551,8 @@ export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, 
         </select>
       </label>}
       <div className="director-player-layout" data-text={Boolean(recordingId && previewingText)}>
-        {recordingId && <video key={recordingId} ref={video} controls tabIndex={0} preload="metadata" aria-label="Main source video"
+        {recordingId && <Player key={recordingId} ref={setMedia} controls tabIndex={0} preload="metadata"
+          aria-label={audioOnly ? "Main source audio" : "Main source video"}
           src={`/api/files/${recordingId}/preview`} {...playbackFocus}
           onClick={(event) => event.currentTarget.focus({ preventScroll: true })}
           onLoadedMetadata={(event) => {
@@ -561,7 +572,7 @@ export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, 
             finishRangePreview(player);
             setPosition(Math.round(player.currentTime * usPerSecond));
           }} />}
-        {previewingText && <section className="director-player-text" aria-label="Text beside video">
+        {previewingText && <section className="director-player-text" aria-label={textPreviewLabel}>
           {selectedTextTrack?.id === alignedKeyboardTrack?.id && alignedKeyboardTrack && <div className="director-actions">
             <button type="button" className="button button--quiet" onClick={() => {
               setVideoType("captions");
@@ -572,20 +583,20 @@ export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, 
             }}>Set up typing caption</button>
           </div>}
           {selectedSpeech && <DirectorSpeechTranscript key={selectedSpeech.track.id} contentId={contentId} sources={[selectedSpeech]}
-            player={video} seek={seek} onSaved={onTracksSaved} reveal={reveal} clearReveal={previewPlayback.clearReveal} />}
+            player={media} seek={seek} onSaved={onTracksSaved} reveal={reveal} clearReveal={previewPlayback.clearReveal} />}
           {selectedTextTrack && !selectedSpeech && <DirectorTrackTextPreview key={selectedTextTrack.id}
-            {...previewPlayback} contentId={contentId} track={selectedTextTrack} player={video}
+            {...previewPlayback} contentId={contentId} track={selectedTextTrack} player={media}
             alignedKeyboard={markerTrack} hasRecording={recordingId != null}
             keyboardTime={markerTrack || currentAlignment?.trackId === selectedTextTrack.id ? savedClock?.at : undefined} />}
           {selectedScreenText && <DirectorScreenTextPreview key={selectedScreenText.id}
             {...previewPlayback} source={selectedScreenText} />}
         </section>}
       </div>
-      {!recordingId && <p className="object-editor-note">Attach a video source to establish the recording clock.</p>}
+      {!recordingId && <p className="object-editor-note">Attach a video or audio file to establish the playback clock.</p>}
       {playbackError && <p className="inline-error" role="alert">{playbackError}</p>}
-      <Timeline duration={duration} position={position} groups={laneGroups} sources={sources} seek={seek}
+      <Timeline duration={duration} position={position} groups={laneGroups} sources={sources} seek={seek} audioOnly={audioOnly}
         audioPlayback={recordingId == null ? null : <DirectorAudioPlayback key={recordingId} recordingId={recordingId}
-          player={video} positionMs={position / 1000} jobs={analysisList.data?.jobs} harmonies={harmonyList.data?.jobs} />}
+          player={media} positionMs={position / 1000} jobs={analysisList.data?.jobs} harmonies={harmonyList.data?.jobs} />}
         playbackFocus={playbackFocus} shortcutsActive={shortcutsActive}
         shortRange={shortRange} setShortRange={setShortRange} setPoint={setPoint} seekControls={recordingId ? <>
       <button className="button button--quiet" type="button"
@@ -622,10 +633,11 @@ export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, 
     </section>
     <section className="director-workflow-stage" aria-labelledby="director-analysis-stage">
       <h2 id="director-analysis-stage">4. CPU analysis</h2>
-      {recordingId && duration > 0 && <DirectorRow title="Audio analyses">
+      {recordingId && (audioOnly || duration > 0) && <DirectorRow title="Audio analyses">
+          {audioOnly && <p className="object-editor-note">Director prepares a normalized WAV from the selected audio for the audio analyzers.</p>}
           <DirectorShort key={recordingId} registry={registry} contentId={contentId} recordingId={recordingId} duration={duration} position={position}
             range={shortRange} setRange={setShortRange} seek={seek} onSaved={onTracksSaved}
-            analysisList={analysisList} harmonyList={harmonyList} runHost={analysisRunHost} controlsHost={shortHost} renderHost={renderHost}
+            analysisList={analysisList} harmonyList={harmonyList} runHost={analysisRunHost} controlsHost={audioOnly ? null : shortHost} renderHost={audioOnly ? null : renderHost}
             videoType={videoType} setVideoType={setVideoType} captionStyle={captionStyle} setCaptionStyle={setCaptionStyle}
             creditsText={creditsText} orientation={orientation} resolution={resolution} outputFileIds={outputFileIds} settingsBusy={settingsBusy}
             gpuRunning={gpuRunning} keyboardTrack={alignedKeyboardTrack}
@@ -659,7 +671,7 @@ export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, 
           </details>)}
         </div>}
         {speechTracks.length > 0 && !selectedSpeech && <DirectorSpeechTranscript contentId={contentId} sources={speechTracks}
-          player={video} seek={seek} onSaved={onTracksSaved} />}
+          player={media} seek={seek} onSaved={onTracksSaved} />}
         {speechTracks.length === 0 && tracks.some(({ id, kind }) => kind === "speech" && activities[id]) &&
           <p className="object-editor-note">Transcribe the recording’s extracted audio to review words in sync with the video.</p>}
         {activityFailure && <p className="object-editor-note" role="status">{activityFailure}</p>}
@@ -672,9 +684,9 @@ export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, 
   </>;
 }
 
-function Timeline({ duration, position, groups, sources, seek, shortRange, setShortRange, setPoint, seekControls, playbackFocus, shortcutsActive, audioPlayback }: {
+function Timeline({ duration, position, groups, sources, seek, shortRange, setShortRange, setPoint, seekControls, playbackFocus, shortcutsActive, audioPlayback, audioOnly }: {
   duration: number; position: number; groups: LaneGroup[]; sources: TimelineSources; seekControls: ReactNode;
-  audioPlayback: ReactNode;
+  audioPlayback: ReactNode; audioOnly: boolean;
   seek: (time: number) => void; shortRange: ShortRange; setShortRange: (value: ShortRange) => void;
   setPoint: SetSelectionPoint;
   playbackFocus: PlaybackFocus; shortcutsActive: boolean;
@@ -840,12 +852,14 @@ function Timeline({ duration, position, groups, sources, seek, shortRange, setSh
         }}>
           <summary className="button button--quiet">Playback shortcuts</summary>
           <div ref={shortcutGuide} tabIndex={-1} role="region" aria-label="Playback shortcut guide" {...playbackFocus}>
-            <p>Click the video, ruler, or a track bar to use these keys.</p>
+            <p>Click the player, ruler, or a track bar to use these keys.</p>
             <dl>
               <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Back or forward by the skip interval</dd>
               <dt><kbd>Space</kbd></dt><dd>Play or pause</dd>
-              <dt><kbd>,</kbd> <kbd>.</kbd></dt><dd>Back or forward one frame while paused</dd>
-              <dt><kbd>&lt;</kbd> <kbd>&gt;</kbd></dt><dd>Back or forward five frames while paused</dd>
+              {!audioOnly && <>
+                <dt><kbd>,</kbd> <kbd>.</kbd></dt><dd>Back or forward one frame while paused</dd>
+                <dt><kbd>&lt;</kbd> <kbd>&gt;</kbd></dt><dd>Back or forward five frames while paused</dd>
+              </>}
               <dt><kbd>I</kbd> <kbd>O</kbd></dt><dd>Set the In or Out point at the playhead</dd>
             </dl>
           </div>

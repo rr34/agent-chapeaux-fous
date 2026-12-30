@@ -628,13 +628,17 @@ def run_harmony_analysis(spec):
     with TemporaryDirectory(prefix="director-harmony-") as directory:
         root = Path(directory)
         audio, result, receipt = (root / name for name in ("selection.wav", "harmony.json", "result.json"))
+        filters = f"aresample={SAMPLE_RATE}:async=1:first_pts=0"
+        if spec.get("sourceMimeType") in ("audio/mpeg", "audio/mp3"):
+            # An MP3's reported duration can include encoder delay and end padding.
+            filters += ",apad=pad_dur=0.06"
         try:
             with seekable_recording(source_url) as url:
                 subprocess.run([
                     os.environ.get("FFMPEG", "ffmpeg"), "-nostdin", "-hide_banner", "-v", "error",
                     "-protocol_whitelist", "http,tcp", "-rw_timeout", "120000000",
                     "-ss", str(start / 1000), "-i", url, "-t", str((end - start) / 1000),
-                    "-map", "0:a:0", "-vn", "-af", f"aresample={SAMPLE_RATE}:async=1:first_pts=0",
+                    "-map", "0:a:0", "-vn", "-af", filters,
                     "-ac", "1", "-c:a", "pcm_s16le", str(audio),
                 ], check=True, capture_output=True, timeout=300)
             write_harmony(audio, result, source_id, start, end, tuning_cents)
@@ -666,12 +670,12 @@ def run_audio_analysis(spec):
     saved = spec.get("audioSource")
     with TemporaryDirectory(prefix="director-audio-analysis-") as directory:
         work = Path(directory)
-        recording, audio = work / "recording.mp4", work / "normalized.wav"
+        recording, audio = work / "recording.media", work / "normalized.wav"
         if saved is None:
             download(source_url, recording, size)
             probe = media_probe(recording)
-            if probe[0] is None or not 0 < probe[2] <= 86_400_000:
-                raise ExtractionError("Choose a recording with a known duration of up to 24 hours.")
+            if probe[1] is None or not 0 < probe[2] <= 86_400_000:
+                raise ExtractionError("Choose an audio file or recording with audio and a known duration of up to 24 hours.")
             timing = extract(recording, {}, audio, probe, True)
             recording.unlink()
             audio_file = {"bytes": audio.stat().st_size, "sha256": digest(audio)}
