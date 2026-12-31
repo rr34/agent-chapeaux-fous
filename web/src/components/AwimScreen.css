@@ -26,7 +26,46 @@
   .awim-batch-save { grid-column: auto; justify-self: start; }
 }
 .awim-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.awim-coordinates { grid-column: 1 / -1; }
+.awim-coordinate-row, .awim-angle-row {
+  display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 16px; align-items: start;
+}
+.awim-elevation-row, .awim-reference-row {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: start;
+}
+.awim-angle-row h4, .awim-azimuth h5 { margin: 0; }
+.awim-angle-row .awim-stack, .awim-coordinate-row .awim-stack { align-content: start; }
+.awim-compass {
+  --awim-pivot-fill: color-mix(in srgb, var(--accent) 18%, transparent);
+  width: min(100%, 410px); aspect-ratio: 1; position: relative; place-self: center;
+  display: grid; place-items: center; font-variant-numeric: tabular-nums;
+}
+.awim-compass-ring { position: absolute; inset: 11%; border-radius: 50%; border: 1px solid var(--line); background: var(--surface); }
+.awim-compass-tick {
+  position: absolute; width: 1px; background: var(--muted); translate: -50% 0; transform-origin: top;
+}
+.awim-compass-slice { position: absolute; inset: 17%; border-radius: 50%; pointer-events: none; }
+.awim-compass-ray-wrap { position: absolute; inset: 0; pointer-events: none; }
+.awim-compass-ray { position: absolute; top: 17%; bottom: 50%; left: calc(50% - 1px); width: 2px; background: var(--accent); }
+.awim-compass-ray::before {
+  content: ""; position: absolute; left: -3px; top: -3px; width: 8px; height: 8px;
+  border: 1px solid var(--accent); border-radius: 50%; background: var(--paper);
+}
+.awim-compass-direction, .awim-screen button.awim-compass-choice { position: absolute; translate: -50% -50%; }
+.awim-compass-direction { font-size: .76rem; font-weight: 750; color: var(--muted); }
+.awim-screen button.awim-compass-choice { padding: 0 4px; min-width: 38px; min-height: 38px; font-size: .78rem; }
+.awim-compass-center {
+  z-index: 1; min-width: 92px; display: grid; justify-items: center; padding: 6px 12px;
+  border: 1px solid var(--line); border-radius: 9px; background: var(--paper);
+}
+.awim-compass-center strong { font-size: 1.65rem; }
+.awim-compass-center span { font-size: .75rem; color: var(--muted); }
+@media (max-width: 700px) {
+  .awim-angle-row { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 480px) {
+  .awim-coordinate-row { grid-template-columns: minmax(0, 1fr) minmax(0, .6fr); gap: 8px; }
+  .awim-elevation-row, .awim-reference-row { gap: 6px; }
+}
 .awim-screen label { display: grid; gap: 5px; font-size: .9rem; font-weight: 650; min-width: 0; }
 .awim-screen select, .awim-screen input:not([type="checkbox"]), .awim-screen textarea, .awim-screen output {
   min-width: 0; width: 100%; min-height: 38px; border: 1px solid var(--theme-border); border-radius: 7px;

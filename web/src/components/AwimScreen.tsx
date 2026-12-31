@@ -1,3 +1,5 @@
+import { azimuthChanges, isReferenceShape, readAzimuthDraft } from "../../../mobile/src/awimAzimuth";
+import { AwimWebAzimuth } from "./AwimWebAzimuth";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api } from "../api";
 import { copyText } from "../clipboard";
@@ -29,7 +31,6 @@ type ScannedPhoto = Photo & {
 const numericFields = [
   ["TerrainElevation", "Terrain elevation (m)"],
   ["PhotoAGL", "Height above ground (m)"], ["PhotoMSL", "Elevation above sea level (m)"],
-  ["Artifae", "Artifae (°)"],
 ] as const;
 const textFields = [["SiteName", "Site name"], ["PointName", "Point name"], ["Description", "Description"],
   ["PhotoAGLDescription", "Height description"]] as const;
@@ -62,6 +63,7 @@ function PhotoEditor({ photo, busy, save, onDirty }: {
   photo: Photo; busy: boolean; save: (changes: Record<string, unknown>) => Promise<void>; onDirty: (dirty: boolean) => void;
 }) {
   const [draft, setDraft] = useState(photo.measurements);
+  const [azimuth, setAzimuth] = useState(() => readAzimuthDraft(photo.measurements));
   const [copied, setCopied] = useState("");
   const { Latitude: savedLatitude, Longitude: savedLongitude } = photo.measurements;
   const savedCoordinates = savedLatitude != null || savedLongitude != null ? `${savedLatitude ?? ""}, ${savedLongitude ?? ""}` : "";
@@ -73,7 +75,7 @@ function PhotoEditor({ photo, busy, save, onDirty }: {
   const invalidCoordinates = coordinates !== savedCoordinates && parsedCoordinates === null;
   const coordinatePair = parsedCoordinates?.Latitude != null && parsedCoordinates.Longitude != null
     ? `${parsedCoordinates.Latitude}, ${parsedCoordinates.Longitude}` : "";
-  const changes: Record<string, unknown> = {};
+  const changes: Record<string, string | number | null> = {};
   if (parsedCoordinates && (
     parsedCoordinates.Latitude !== (savedLatitude == null ? null : Number(savedLatitude))
     || parsedCoordinates.Longitude !== (savedLongitude == null ? null : Number(savedLongitude))
@@ -84,7 +86,7 @@ function PhotoEditor({ photo, busy, save, onDirty }: {
     const value = String(draft[key] ?? "").trim() || null;
     if (value !== (photo.measurements[key] ?? null)) changes[key] = value;
   }
-  for (const [key] of numericFields) {
+  for (const [key] of [...numericFields, ["Artifae"]] as const) {
     const value = String(draft[key] ?? "").trim();
     const previous = photo.measurements[key];
     if ((value === "" ? null : Number(value)) !== (previous == null ? null : Number(previous))) {
@@ -92,64 +94,66 @@ function PhotoEditor({ photo, busy, save, onDirty }: {
     }
   }
   if ("Artifae" in changes) changes.ArtSource = changes.Artifae === null ? null : "direct from user";
-  const azimuth = String(draft.Azimuth ?? "").trim();
-  const editedAzimuth = azimuth === "" ? null : Number(azimuth);
-  const savedAzimuth = photo.measurements.Azimuth;
-  if (editedAzimuth !== (savedAzimuth == null ? null : Number(savedAzimuth))) {
-    changes.Azimuth = editedAzimuth;
-    changes.AzSource = editedAzimuth === null ? null : "direct from user";
+  let azimuthError = "";
+  try {
+    Object.assign(changes, azimuthChanges(photo.measurements, azimuth));
+  } catch (failure) {
+    azimuthError = errorText(failure);
   }
-  const dirty = invalidCoordinates || Object.keys(changes).length > 0;
+  const dirty = invalidCoordinates || !!azimuthError || Object.keys(changes).length > 0;
   useEffect(() => { onDirty(dirty); }, [dirty, onDirty]);
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (dirty && !invalidCoordinates) void save(changes);
+    if (!disabled && dirty && !invalidCoordinates && !azimuthError) void save(changes);
   };
   return <form className="awim-stack" onSubmit={submit}>
     <div className="awim-fields">
       {textFields.slice(0, 2).map(([key, label]) => <label key={key}>{label}
         <input maxLength={100} value={draft[key] ?? ""} disabled={disabled} onChange={(event) => set(key, event.target.value)} />
       </label>)}
-      <label className="awim-coordinates">Coordinates (latitude, longitude)
-        <input value={coordinates} onChange={(event) => { setCoordinates(event.target.value); setCopied(""); }}
-          disabled={disabled} placeholder="40.30327863292333, -83.0624692314013" spellCheck={false}
-          aria-invalid={invalidCoordinates} aria-describedby={invalidCoordinates ? coordinatesHintId : undefined} />
-        {invalidCoordinates && <span id={coordinatesHintId} className="awim-error">
-          Enter latitude from −90 to 90 and longitude from −180 to 180, separated by a comma.
-        </span>}
-      </label>
+    </div>
+    <div className="awim-coordinate-row">
+      <div className="awim-stack">
+        <label>Coordinates (latitude, longitude)
+          <input value={coordinates} onChange={(event) => { setCoordinates(event.target.value); setCopied(""); }}
+            disabled={disabled} placeholder="40.30327863292333, -83.0624692314013" spellCheck={false}
+            aria-invalid={invalidCoordinates} aria-describedby={invalidCoordinates ? coordinatesHintId : undefined} />
+          {invalidCoordinates && <span id={coordinatesHintId} className="awim-error">
+            Enter latitude from −90 to 90 and longitude from −180 to 180, separated by a comma.
+          </span>}
+        </label>
+        <div className="awim-actions">
+          <button type="button" disabled={!coordinatePair} onClick={() => {
+            void copyText(coordinatePair).then(() => setCopied("Coordinates copied.")).catch((error) => setCopied(errorText(error)));
+          }}>Copy coordinates</button>
+          {!!copied && <span role="status">{copied}</span>}
+        </div>
+      </div>
+      <label>Distance from center (m)<output>{photo.distanceFromCenter ?? "—"}</output></label>
+    </div>
+    <div className="awim-elevation-row">
       {numericFields.map(([key, label]) => <label key={key}>{label}
         <input type="number" step="any" value={draft[key] ?? ""} disabled={disabled}
-          min={key === "Artifae" ? -90 : -12000}
-          max={key === "Artifae" ? 90 : 12000}
-          onChange={(event) => set(key, event.target.value)} />
+          min={-12000} max={12000} onChange={(event) => set(key, event.target.value)} />
       </label>)}
-      <label>Distance from center (m)<output>{photo.distanceFromCenter ?? "—"}</output></label>
-      <label>Azimuth (°)
-        <input type="number" min={0} max={360} step="any" value={draft.Azimuth ?? ""} disabled={disabled} onChange={(event) => {
-          const input = event.currentTarget;
-          input.setCustomValidity(input.valueAsNumber >= 360 ? "Enter an azimuth below 360°." : "");
-          set("Azimuth", input.value);
-        }} />
-      </label>
-      {photo.measurements.AzSource === "offset from reference object" && <>
-        <label>Reference object name<output>{photo.measurements.AzRefObj_Name ?? "—"}</output></label>
-        <label>Guessed direction (°)<output>{photo.measurements.AzRefObj_GuessAz ?? "—"}</output></label>
-        <label>Snapped azimuth (°)<output>{photo.measurements.AzRefObj_SnappedAz ?? "—"}</output></label>
-        {photo.measurements.AzRefObj_OneSideActualAz != null &&
-          <label>Offset (°)<output>{photo.measurements.AzRefObj_OneSideActualAz}</output></label>}
-      </>}
     </div>
-    <div className="awim-actions">
-      <button type="button" disabled={!coordinatePair} onClick={() => {
-        void copyText(coordinatePair).then(() => setCopied("Coordinates copied.")).catch((error) => setCopied(errorText(error)));
-      }}>Copy coordinates</button>
-      {!!copied && <span role="status">{copied}</span>}
+    <div className="awim-angle-row">
+      <div className="awim-stack">
+        <AwimWebAzimuth draft={azimuth} update={setAzimuth} fields={{ ...photo.measurements, ...changes }} disabled={disabled} />
+        {!!azimuthError && <p role="alert" className="awim-error">{azimuthError}</p>}
+      </div>
+      <section className="awim-stack">
+        <h4>Artifae</h4>
+        <label>Angle above or below level (°)
+          <input type="number" step="any" min={-90} max={90} value={draft.Artifae ?? ""}
+            disabled={disabled} onChange={(event) => set("Artifae", event.target.value)} />
+        </label>
+      </section>
     </div>
     {textFields.slice(2).map(([key, label]) => <label key={key}>{label}
       <textarea maxLength={10000} rows={2} value={draft[key] ?? ""} disabled={disabled} onChange={(event) => set(key, event.target.value)} />
     </label>)}
-    {!photo.basename && <button className="awim-primary" disabled={busy || !dirty || invalidCoordinates}>Save photo details</button>}
+    {!photo.basename && <button className="awim-primary" disabled={busy || !dirty || invalidCoordinates || !!azimuthError}>Save photo details</button>}
   </form>;
 }
 
@@ -191,9 +195,11 @@ function ShootReview({ shoot: initial, batchPicker, centers, openClock, calibrat
   const [dirty, setDirty] = useState(false);
   const abort = useRef(new AbortController());
   const photo = shoot.photos.find((item) => item.photoId === photoId);
-  const needsOffset = photo && !photo.basename && photo.measurements.AzSource === "offset from reference object"
-    && photo.measurements.AzRefObj_Shape === "rectangle" && photo.measurements.AzRefObj_GuessAz != null
-    && photo.measurements.AzRefObj_OneSideActualAz == null && photo.measurements.AzRefObj_SnappedAz == null;
+  const needsOffset = photo && !photo.basename && readAzimuthDraft(photo.measurements).source === "pivot_from_ref_obj"
+    && isReferenceShape(photo.measurements.AzRefObj_Shape) && photo.measurements.AzRefObj_GuessAz != null
+    && photo.measurements.AzRefObj_OneSideActualAz == null && photo.measurements.AzRefObj_SnappedAz == null
+    && photo.measurements.RefTripod_BeforePivot != null && photo.measurements.RefTripod_AfterPivot != null
+    && (photo.measurements.RefTripodDirectionPivoted === "left" || photo.measurements.RefTripodDirectionPivoted === "right");
   const canAttach = !!photo && !photo.basename;
   const sharedLocations = new Set(shoot.photos.map((item) => item.locationId));
   const uniformCenter = sharedLocations.size > 1 ? "mixed" : String(shoot.photos[0]?.locationId ?? "");
