@@ -10,14 +10,56 @@ export type AzimuthReading = {
   rotation: number;
 } | { kind: 'direct'; angle: number };
 
+export const azimuthSources = {
+  pivot_from_ref_obj: 'Pivot from reference object',
+  celestial_body_in_photo: 'Celestial body in photo',
+  user_direct_entry: 'Direct entry',
+  camera_latlong_and_pixel_coords_of_point_in_photo_with_latlong: 'Camera and reference point coordinates',
+  known_azimuth_to_pixel_in_photo: 'Known azimuth to a pixel in the photo',
+} as const;
+export type AzimuthSource = keyof typeof azimuthSources;
+const shapeLabels = { line: 'Line', triangle: 'Triangle', rectangle: 'Rectangle', pentagon: 'Pentagon' } as const;
+const shapeSides = { line: 2, triangle: 3, rectangle: 4, pentagon: 5 } as const;
+export type ReferenceShape = keyof typeof shapeSides;
+
+export function parseReferencePoint(value: string, point: number) {
+  if (!value.trim()) return null;
+  const parts = value.split(',').map((part) => part.trim());
+  const [latitude, longitude] = parts.map(Number);
+  if (parts.length !== 2 || parts.some((part) => !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/u.test(part))
+    || latitude === undefined || longitude === undefined || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) {
+    throw new Error(`Enter point ${point} as latitude, longitude. Latitude must be within ±90° and longitude within ±180°.`);
+  }
+  return { latitude, longitude };
+}
+
 const degrees = (radians: number) => radians * 180 / Math.PI;
 const normalize = (angle: number) => ((angle % 360) + 360) % 360;
 const round = (number: number) => Math.round(number * 100) / 100;
+const storedBearing = (angle: number) => round(normalize(round(angle)));
+
+export function referenceSideBearings(offset: number, shape: ReferenceShape) {
+  const sides = shapeSides[shape];
+  return Array.from({ length: sides }, (_, index) => storedBearing(offset + index * 360 / sides));
+}
+
+export function referenceMeasurements(reading: Extract<AzimuthReading, { kind: 'reference' }>) {
+  const deferred = reading.offset === null;
+  return {
+    AzRefObj_OneSideActualAz: reading.offset,
+    AzRefObj_GuessAz: deferred ? reading.bearing : null,
+    AzRefObj_SnappedAz: deferred ? null : reading.bearing,
+    Azimuth: deferred ? null : storedBearing(reading.bearing + reading.rotation),
+    RefTripodDirectionPivoted: reading.rotation < 0 ? 'left' : 'right',
+    RefTripod_BeforePivot: 0,
+    RefTripod_AfterPivot: Math.abs(reading.rotation),
+  };
+}
+
 export function parseReferenceOffset(text: string) {
   const angle = text.trim() ? Number(text) : NaN;
-  return Math.abs(angle) < 360 ? round(normalize(round(angle))) : null;
+  return Math.abs(angle) < 360 ? storedBearing(angle) : null;
 }
-const bearings = [0, 90, 180, 270] as const;
 const directions = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
 const ticks = Array.from({ length: 36 }, (_, index) => index * 10);
 const radians = (angle: number) => angle * Math.PI / 180;
@@ -32,17 +74,48 @@ function rosePosition(angle: number, radius: number): { left: DimensionValue; to
   };
 }
 
-function CompassRose({ snapReference, offsetUnknown, heading, canSnap, canFreeze, onSnap, onFreeze }: {
+function Choice<T extends string>({ label, value, options, onChange, compact }: {
+  label: string;
+  value: T;
+  options: Record<T, string>;
+  onChange: (value: T) => void;
+  compact?: boolean;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  return <View style={compact && styles.shapeChoice}>
+    <Pressable accessibilityRole="button" accessibilityLabel={`${label}, ${options[value]}`}
+      accessibilityState={{ expanded }} style={[styles.input, styles.choiceButton]}
+      onPress={() => { Keyboard.dismiss(); setExpanded(!expanded); }}>
+      <Text style={styles.choiceText}>{options[value]} ⌄</Text>
+    </Pressable>
+    {expanded && <View style={styles.choiceOptions}>
+      {(Object.keys(options) as T[]).map((option) => <Pressable key={option} accessibilityRole="radio"
+        accessibilityState={{ checked: option === value }} style={styles.choiceOption}
+        onPress={() => { setExpanded(false); onChange(option); }}>
+        <Text style={[styles.choiceText, option === value && styles.selectedChoice]}>{options[option]}</Text>
+      </Pressable>)}
+    </View>}
+  </View>;
+}
+
+function CompassRose({ snapReference, shape, offsetUnknown, anchor, pivot, canSnap, canFreeze, onSnap, onFreeze }: {
   snapReference: number | null;
+  shape: ReferenceShape;
   offsetUnknown: boolean;
-  heading: number | null;
+  anchor: number | null;
+  pivot: number;
   canSnap: boolean;
   canFreeze: boolean;
   onSnap: (bearing: number) => void;
   onFreeze: () => void;
 }) {
-  const angle = heading === null ? null : normalize(Math.round(heading * 10) / 10).toFixed(1);
-  const rotation = heading ?? 0;
+  const rotation = anchor === null ? 0 : anchor + round(pivot);
+  const pivotAngle = Math.abs(round(pivot));
+  const angle = anchor === null ? null : offsetUnknown ? pivotAngle : storedBearing(rotation);
+  const freezeLabel = offsetUnknown ? 'Freeze pivot angle' : 'Freeze azimuth';
+  const pivotDirection = pivotAngle === 0 ? '' : pivot < 0 ? ' left' : ' right';
+  const arc = Math.min(pivotAngle, 360);
+  const arcSegments = Math.ceil(arc / 4);
   return <View style={styles.rose}>
     <View pointerEvents="none" style={[StyleSheet.absoluteFill, { transform: [{ rotate: `${-rotation}deg` }] }]}>
       <View style={styles.roseRing} />
@@ -51,41 +124,56 @@ function CompassRose({ snapReference, offsetUnknown, heading, canSnap, canFreeze
         <View style={[styles.tick, bearing % 30 === 0 && styles.majorTick]} />
       </View>)}
     </View>
-    {directions.map((direction, index) => offsetUnknown ? <Pressable key={direction} accessibilityRole="button"
-      accessibilityLabel={`Snap to ${direction}, ${index * 45} degrees`} disabled={!canSnap} onPress={() => onSnap(index * 45)}
+    {directions.map((direction, index) => offsetUnknown && anchor === null ? <Pressable key={direction} accessibilityRole="button"
+      accessibilityLabel={`Guess ${direction}, ${index * 45} degrees`} disabled={!canSnap} onPress={() => onSnap(index * 45)}
       style={[styles.directionButton, rosePosition(index * 45 - rotation, 38), !canSnap && styles.disabled]}>
       <Text style={styles.roseBearing}>{direction}</Text>
     </Pressable> : <View key={direction} pointerEvents="none"
       style={[styles.roseDirection, rosePosition(index * 45 - rotation, 45)]}>
       <Text style={index % 2 === 0 ? styles.cardinal : styles.intercardinal}>{direction}</Text>
     </View>)}
-    {snapReference !== null && bearings.map((cardinalBearing) => {
-      const bearing = round(normalize(snapReference + 90 * Math.round((cardinalBearing - snapReference) / 90)));
-      return <Pressable key={cardinalBearing} accessibilityRole="button"
+    {snapReference !== null && anchor === null && referenceSideBearings(snapReference, shape).map((bearing) =>
+      <Pressable key={bearing} accessibilityRole="button"
         accessibilityLabel={`Snap to ${bearing} degrees`} accessibilityState={{ disabled: !canSnap }}
         disabled={!canSnap} onPress={() => onSnap(bearing)}
         style={[styles.roseButton, rosePosition(bearing - rotation, 30), !canSnap && styles.disabled]}>
         <Text style={styles.snapLabel}>Snap to</Text>
         <Text style={styles.roseBearing}>{bearing}°</Text>
-      </Pressable>;
-    })}
-    <Pressable accessibilityRole="button" accessibilityLabel={angle === null ? 'Freeze azimuth' : `Freeze azimuth at ${angle} degrees`}
+      </Pressable>)}
+    {anchor !== null && <>
+      <View pointerEvents="none" style={[styles.pivotMark, rosePosition(0, 35)]} />
+      {Array.from({ length: arcSegments }, (_, index) => <View key={index} pointerEvents="none"
+        style={[styles.pivotArc, rosePosition(-Math.sign(pivot) * arc * (index + 1) / arcSegments, 35)]} />)}
+      <View pointerEvents="none" style={[styles.pivotMark, styles.startMark, rosePosition(-pivot, 35)]} />
+      <Text style={styles.pivotReading} accessibilityLabel={`${offsetUnknown ? 'Guessed' : 'Snapped'} starting azimuth ${anchor} degrees. Pivot ${pivotAngle} degrees${pivotDirection}.`}>
+        {offsetUnknown ? 'Guess' : 'Snap'} {anchor}° · Pivot {pivotAngle}°{pivotDirection}
+      </Text>
+    </>}
+    <Pressable accessibilityRole="button"
+      accessibilityLabel={angle === null ? freezeLabel : `${freezeLabel} at ${angle} degrees${offsetUnknown ? pivotDirection : ''}`}
       accessibilityState={{ disabled: !canFreeze }} disabled={!canFreeze} onPress={onFreeze}
       style={[styles.roseCenter, !canFreeze && styles.disabled]}>
       <Text style={styles.roseReading} adjustsFontSizeToFit numberOfLines={1}>{angle === null ? '—' : `${angle}°`}</Text>
-      <Text style={styles.snapLabel}>Freeze azimuth</Text>
+      <Text style={styles.snapLabel}>{freezeLabel}</Text>
     </Pressable>
   </View>;
 }
 
 export function AwimMeasurements({
-  referenceName, setReferenceName, reference, setReference, offsetUnknown, setOffsetUnknown, azimuth, setAzimuth, artifae, setArtifae,
+  source, setSource, referenceName, setReferenceName, shape, setShape, reference, setReference,
+  referencePoints, setReferencePoints, offsetUnknown, setOffsetUnknown, azimuth, setAzimuth, artifae, setArtifae,
   reverseArtifae, artifaeSignDisabled, toggleArtifaeSign,
 }: {
+  source: AzimuthSource;
+  setSource: (value: AzimuthSource) => void;
   referenceName: string;
   setReferenceName: (value: string) => void;
+  shape: ReferenceShape;
+  setShape: (value: ReferenceShape) => void;
   reference: string;
   setReference: (value: string) => void;
+  referencePoints: [string, string];
+  setReferencePoints: (value: [string, string]) => void;
   offsetUnknown: boolean;
   setOffsetUnknown: (value: boolean) => void;
   azimuth: AzimuthReading | null;
@@ -168,7 +256,7 @@ export function AwimMeasurements({
             setAnchor(null);
             turn.current = 0;
             setLive(0);
-            setNotice('The phone tilted. Lay it flat and snap to an azimuth again.');
+            setNotice('The phone tilted. Lay it flat and select a starting azimuth again.');
           }
         } else {
           // Use the axis across the phone, 90° from the top-edge azimuth orientation.
@@ -201,7 +289,7 @@ export function AwimMeasurements({
               turn.current = 0;
               setAnchor(null);
               setLive(0);
-              setNotice('Motion readings paused. Align and snap to an azimuth again.');
+              setNotice('Motion readings paused. Select a starting azimuth again.');
             }
             return;
           }
@@ -232,49 +320,83 @@ export function AwimMeasurements({
     changeMode(null);
   };
   const manualAngle = manual.trim() === '' ? NaN : Number(manual);
-  const capturedAngle = azimuth?.kind === 'direct' ? azimuth.angle
-    : azimuth ? normalize(round(azimuth.bearing + azimuth.rotation)) : null;
+  const usesReference = source === 'pivot_from_ref_obj';
+  const usesCoordinates = source === 'camera_latlong_and_pixel_coords_of_point_in_photo_with_latlong';
+  const snapModeLabel = offsetUnknown ? 'Ref azimuth unknown: defer snap' : 'Ref azimuth known: snap now';
+  const capturedAngle = azimuth?.kind === 'reference' ? referenceMeasurements(azimuth).Azimuth : azimuth?.angle;
   const measuredArtifae = live === null ? null : (reverseArtifae ? -live : live);
   return <View style={styles.section}>
-    <Text style={styles.label}>Azimuth{capturedAngle === null ? '' : azimuth?.kind === 'reference' && azimuth.offset === null
-      ? ` · approx. ${capturedAngle.toFixed(1)}°` : ` · ${capturedAngle.toFixed(1)}°`}</Text>
-    <View style={styles.referenceRow}>
-      <Text style={[styles.hint, styles.referenceLabel]}>Reference object name</Text>
-      <TextInput accessibilityLabel="Reference object name" style={[styles.input, styles.flex]}
-        value={referenceName} maxLength={100} autoCorrect={false} autoCapitalize="none" onChangeText={setReferenceName} />
-      <Text style={styles.hint}>Offset</Text>
-      <TextInput accessibilityLabel="Reference offset from north in degrees" placeholder="°" placeholderTextColor={colors.dim}
-        style={[styles.input, styles.offsetInput, offsetUnknown && styles.disabled]} keyboardType="decimal-pad"
-        value={offsetUnknown ? '' : reference} editable={!offsetUnknown}
-        onChangeText={(value) => { setReference(decimalText(value)); changeOffset(); }} />
-    </View>
-    <View style={styles.row}>
-      <Pressable accessibilityRole="switch" accessibilityLabel="Offset unknown" accessibilityState={{ checked: offsetUnknown }}
-        onPress={() => { Keyboard.dismiss(); setOffsetUnknown(!offsetUnknown); changeOffset(); }}
-        style={[styles.button, offsetUnknown && styles.primary]}>
-        <Text style={styles.buttonText}>{`Offset unknown · ${offsetUnknown ? 'On' : 'Off'}`}</Text>
-      </Pressable>
-      {mode !== 'azimuth' && <Button title="Measure azimuth" disabled={known === null && !offsetUnknown}
-        onPress={() => { Keyboard.dismiss(); changeMode('azimuth'); }} />}
-    </View>
-    {mode === 'azimuth' && <>
-      <Text style={styles.hint}>{anchor !== null
-        ? 'Keep the phone flat and point its top edge where you want to measure. Tap the center reading to freeze it.'
-        : offsetUnknown ? 'Lay the phone flat along the reference. Tap the closest compass direction.'
-          : known === null ? 'Enter the reference offset in degrees.'
-            : 'Lay the phone flat with its top edge along the reference. Snap to the azimuth you are facing.'}</Text>
-      <CompassRose snapReference={known} offsetUnknown={offsetUnknown}
-        heading={anchor === null ? null : anchor + (live ?? 0)}
-        canSnap={flat && gyroReady} canFreeze={anchor !== null && flat}
-        onSnap={snap} onFreeze={freeze} />
-      <Button title="Cancel azimuth measurement" onPress={() => changeMode(null)} />
+    <Text style={styles.label}>Azimuth{capturedAngle == null ? '' : ` · ${capturedAngle.toFixed(1)}°`}</Text>
+    <Text style={styles.hint}>Azimuth source</Text>
+    <Choice label="Azimuth source" value={source} options={azimuthSources} onChange={(value) => {
+      if (value === source) return;
+      setSource(value);
+      setAzimuth(null);
+      setManual('');
+      changeMode(null);
+    }} />
+    {usesReference && <>
+      <Text style={styles.subheading}>Step 1 · Reference object details</Text>
+      <View style={styles.referenceRow}>
+        <TextInput accessibilityLabel="Reference object name" placeholder="Name" placeholderTextColor={colors.dim}
+          style={[styles.input, styles.flex]}
+          value={referenceName} maxLength={100} autoCorrect={false} autoCapitalize="none" onChangeText={setReferenceName} />
+        <Choice compact label="Reference object shape" value={shape} options={shapeLabels}
+          onChange={(value) => { if (value !== shape) { setShape(value); changeOffset(); } }} />
+        <Text style={[styles.hint, styles.fieldLabel]}>Offset</Text>
+        <TextInput accessibilityLabel="Reference offset from north in degrees" placeholder="°" placeholderTextColor={colors.dim}
+          style={[styles.input, styles.offsetInput, offsetUnknown && styles.disabled]} keyboardType="decimal-pad"
+          value={offsetUnknown ? '' : reference} editable={!offsetUnknown}
+          onChangeText={(value) => { setReference(decimalText(value)); changeOffset(); }} />
+      </View>
     </>}
-    <View style={styles.row}>
-      <TextInput accessibilityLabel="Manual azimuth" placeholder="Manual azimuth (°)" placeholderTextColor={colors.dim}
-        style={[styles.input, styles.flex]} keyboardType="decimal-pad" value={manual} onChangeText={(value) => setManual(decimalText(value))} />
-      <Button title="Use angle" disabled={!Number.isFinite(manualAngle) || manualAngle < 0 || manualAngle >= 360}
-        onPress={() => { setAzimuth({ kind: 'direct', angle: manualAngle }); setManual(''); changeMode(null); }} />
-    </View>
+    {(usesReference || usesCoordinates) && <View style={styles.referenceRow}>
+      <Text style={[styles.hint, styles.fieldLabel]}>Lat, Long</Text>
+      <Text style={[styles.hint, styles.fieldLabel]}>1</Text>
+      <TextInput accessibilityLabel={usesCoordinates ? 'Camera latitude, longitude' : 'Point 1 latitude, longitude'}
+        style={[styles.input, styles.flex]} value={referencePoints[0]} autoCorrect={false}
+        keyboardType={Platform.OS === 'ios' ? 'numbers-and-punctuation' : 'default'}
+        onChangeText={(value) => setReferencePoints([value, referencePoints[1]])} />
+      <Text style={[styles.hint, styles.fieldLabel]}>2</Text>
+      <TextInput accessibilityLabel={usesCoordinates ? 'Reference point latitude, longitude' : 'Point 2 latitude, longitude'}
+        style={[styles.input, styles.flex]} value={referencePoints[1]} autoCorrect={false}
+        keyboardType={Platform.OS === 'ios' ? 'numbers-and-punctuation' : 'default'}
+        onChangeText={(value) => setReferencePoints([referencePoints[0], value])} />
+    </View>}
+    {usesReference ? <>
+      <Text style={styles.subheading}>Steps 2–3 · Snap and Pivot</Text>
+      <View style={styles.row}>
+        <Pressable accessibilityRole="switch" accessibilityLabel={snapModeLabel} accessibilityState={{ checked: offsetUnknown }}
+          onPress={() => { Keyboard.dismiss(); setOffsetUnknown(!offsetUnknown); changeOffset(); }}
+          style={[styles.button, offsetUnknown && styles.primary]}>
+          <Text style={styles.buttonText}>{snapModeLabel}</Text>
+        </Pressable>
+        {mode !== 'azimuth' && <Button title="Measure azimuth" disabled={known === null && !offsetUnknown}
+          onPress={() => { Keyboard.dismiss(); changeMode('azimuth'); }} />}
+      </View>
+      {mode !== 'azimuth' && azimuth?.kind === 'reference' && <Text style={styles.hint}>
+        {azimuth.offset === null ? `Guess ${azimuth.bearing}° · Snap deferred` : `Snapped to ${azimuth.bearing}°`}
+        {` · Pivot ${Math.abs(azimuth.rotation)}°${azimuth.rotation === 0 ? '' : azimuth.rotation < 0 ? ' left' : ' right'}`}
+      </Text>}
+      {mode === 'azimuth' && <>
+        <Text style={styles.hint}>{offsetUnknown ? 'Guess starting azimuth' : 'Snap to starting azimuth'}</Text>
+        <CompassRose snapReference={known} shape={shape} offsetUnknown={offsetUnknown}
+          anchor={anchor} pivot={live ?? 0}
+          canSnap={flat && gyroReady} canFreeze={anchor !== null && flat}
+          onSnap={snap} onFreeze={freeze} />
+        <View style={styles.row}>
+          {anchor !== null && <Button title={offsetUnknown ? 'Guess again' : 'Snap again'} onPress={resetAnchor} />}
+          <Button title="Cancel azimuth measurement" onPress={() => changeMode(null)} />
+        </View>
+      </>}
+    </> : <>
+      <View style={styles.row}>
+        <TextInput accessibilityLabel="Known photo azimuth" placeholder="Known photo azimuth (°)" placeholderTextColor={colors.dim}
+          style={[styles.input, styles.flex]} keyboardType="decimal-pad" value={manual} onChangeText={(value) => setManual(decimalText(value))} />
+        <Button title="Use angle" disabled={!Number.isFinite(manualAngle) || manualAngle < 0 || manualAngle >= 360}
+          onPress={() => { setAzimuth({ kind: 'direct', angle: storedBearing(manualAngle) }); setManual(''); changeMode(null); }} />
+      </View>
+    </>}
     <Text style={styles.label}>Artifae</Text>
     <View style={styles.row}>
       <TextInput accessibilityLabel="Artifae in degrees" placeholder="Angle above or below level (°)" placeholderTextColor={colors.dim}
@@ -316,13 +438,20 @@ export function Button({ title, onPress, disabled, primary, accessibilityLabel }
 const styles = StyleSheet.create({
   section: { gap: 8 },
   label: { color: colors.ink, fontSize: 17, fontWeight: '700', marginTop: 8 },
+  subheading: { color: colors.ink, fontSize: 15, fontWeight: '700', marginTop: 4 },
   hint: { color: colors.muted, lineHeight: 20 },
   input: { color: colors.ink, borderWidth: 1, borderColor: colors.border, borderRadius: 8, paddingHorizontal: 10, minHeight: 44 },
   row: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   readingRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  referenceRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  referenceLabel: { maxWidth: 92 },
-  offsetInput: { width: 70 },
+  referenceRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 6 },
+  fieldLabel: { minHeight: 44, textAlignVertical: 'center', paddingVertical: 12 },
+  offsetInput: { width: 54 },
+  shapeChoice: { width: 104 },
+  choiceButton: { justifyContent: 'center' },
+  choiceText: { color: colors.ink, fontSize: 14 },
+  choiceOptions: { borderRadius: 8, backgroundColor: colors.elevated, marginTop: 4 },
+  choiceOption: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 10 },
+  selectedChoice: { color: colors.gold, fontWeight: '700' },
   flex: { flex: 1, minWidth: 0 },
   button: { backgroundColor: colors.elevated, borderRadius: 8, minHeight: 46, justifyContent: 'center', paddingHorizontal: 12, alignItems: 'center' },
   primary: { backgroundColor: colors.accentPressed },
@@ -343,6 +472,13 @@ const styles = StyleSheet.create({
   directionButton: { position: 'absolute', width: 44, height: 44, marginLeft: -22, marginTop: -22, borderRadius: 10,
     borderWidth: 1, borderColor: colors.border, backgroundColor: colors.elevated, alignItems: 'center', justifyContent: 'center' },
   snapLabel: { color: colors.muted, fontSize: 10, lineHeight: 12, textAlign: 'center' },
+  pivotArc: { position: 'absolute', width: 4, height: 4, marginLeft: -2, marginTop: -2, borderRadius: 2,
+    backgroundColor: colors.gold },
+  pivotMark: { position: 'absolute', width: 10, height: 10, marginLeft: -5, marginTop: -5, borderRadius: 5,
+    backgroundColor: colors.gold },
+  startMark: { backgroundColor: colors.surface, borderColor: colors.gold, borderWidth: 2 },
+  pivotReading: { position: 'absolute', bottom: '22%', color: colors.gold, backgroundColor: colors.surface,
+    borderRadius: 6, paddingHorizontal: 6, paddingVertical: 3, fontSize: 13, fontWeight: '700' },
   roseBearing: { color: colors.gold, fontSize: 13, fontWeight: '700', fontVariant: ['tabular-nums'] },
   roseCenter: { width: 100, minHeight: 58, borderRadius: 10, backgroundColor: colors.elevated,
     justifyContent: 'center', alignItems: 'center' },

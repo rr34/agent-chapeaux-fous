@@ -4,7 +4,10 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { requireOptionalNativeModule } from 'expo';
 import * as SecureStore from 'expo-secure-store';
 import { ApiError, requestJson } from './api';
-import { AwimMeasurements, Button, parseReferenceOffset, type AzimuthReading } from './AwimMeasurements';
+import {
+  AwimMeasurements, Button, azimuthSources, parseReferenceOffset, parseReferencePoint, referenceMeasurements,
+  type AzimuthReading, type AzimuthSource, type ReferenceShape,
+} from './AwimMeasurements';
 import { colors } from './theme';
 import type { ConnectionSettings } from './types';
 
@@ -46,9 +49,13 @@ const bracketKey = (key: string, slug: string) => `${key}.bracket.${slug}`;
 const artifaeSignKey = 'time-v3.awim.reverse-artifae';
 
 function lastReference(photos: Photo[]) {
-  const name = photos.at(-1)?.measurements.AzRefObj_Name;
-  return [...photos].reverse().find(({ measurements }) => measurements.AzRefObj_Name === name
-    && (measurements.AzRefObj_OneSideActualAz != null || measurements.AzSource === 'offset from reference object'))?.measurements;
+  return [...photos].reverse().find(({ measurements }) =>
+    measurements.AzRefObj_OneSideActualAz != null || measurements.AzSource === 'pivot_from_ref_obj'
+    || measurements.AzSource === 'offset from reference object')?.measurements;
+}
+
+function referencePointText(latitude: Fields[string] | undefined, longitude: Fields[string] | undefined) {
+  return latitude == null || longitude == null ? '' : `${latitude}, ${longitude}`;
 }
 
 function shootValues(draft: ShootDraft): ShootSettings {
@@ -123,10 +130,41 @@ function Field({ label, value, onChange, keyboardType = 'default', maxLength }: 
   </View>;
 }
 
+function SavedMeasurements({ fields }: { fields: Fields }) {
+  const degrees = (value: Fields[string] | undefined) => value == null ? '' : `${value}°`;
+  const source = valueOf(fields.AzSource);
+  const before = fields.RefTripod_BeforePivot;
+  const after = fields.RefTripod_AfterPivot;
+  const pivot = before != null && after != null ? Math.abs(Number(after) - Number(before)).toFixed(2) : '';
+  const entries = [
+    ['Site name', fields.SiteName],
+    ['Point name', fields.PointName],
+    ['Azimuth source', azimuthSources[source as AzimuthSource] ?? source],
+    ['Reference object', fields.AzRefObj_Name],
+    ['Shape', fields.AzRefObj_Shape],
+    ['Offset', degrees(fields.AzRefObj_OneSideActualAz)],
+    ['Lat, Long 1', referencePointText(fields.AzRefObj_Pt1Latitude, fields.AzRefObj_Pt1Longitude)],
+    ['Lat, Long 2', referencePointText(fields.AzRefObj_Pt2Latitude, fields.AzRefObj_Pt2Longitude)],
+    ['Guessed starting azimuth', degrees(fields.AzRefObj_GuessAz)],
+    ['Snapped starting azimuth', degrees(fields.AzRefObj_SnappedAz)],
+    ['Pivot', pivot && `${pivot}° ${valueOf(fields.RefTripodDirectionPivoted)}`],
+    ['Azimuth', degrees(fields.Azimuth) || (fields.AzRefObj_GuessAz != null ? 'Snap deferred' : '')],
+    ['Artifae', degrees(fields.Artifae)],
+    ['Photo coordinates', referencePointText(fields.Latitude, fields.Longitude)],
+  ];
+  return <View style={styles.savedMeasurements}>
+    {entries.map(([label, value]) => value == null || value === '' ? null : <View key={label} style={styles.savedMeasurement}>
+      <Text style={styles.label}>{label}</Text>
+      <Text style={styles.hint}>{value}</Text>
+    </View>)}
+  </View>;
+}
+
 function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onClose: () => void }) {
   const [shoots, setShoots] = useState<ShootListItem[]>([]);
   const [townCenters, setTownCenters] = useState<Set<number>>(() => new Set());
   const [shoot, setShoot] = useState<Shoot | null>(null);
+  const [savedPhotoIndex, setSavedPhotoIndex] = useState<number | null>(null);
   const [bracketSize, setBracketSize] = useState(1);
   const [editShoot, setEditShoot] = useState<{ slug: string; original: ShootSettings } | null>(null);
   const [setup, setSetup] = useState<ShootDraft | null>(null);
@@ -143,8 +181,11 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
   const [first, setFirst] = useState('');
   const [site, setSite] = useState('');
   const [point, setPoint] = useState('');
+  const [azimuthSource, setAzimuthSource] = useState<AzimuthSource>('pivot_from_ref_obj');
   const [referenceName, setReferenceName] = useState('');
+  const [referenceShape, setReferenceShape] = useState<ReferenceShape>('rectangle');
   const [reference, setReference] = useState('');
+  const [referencePoints, setReferencePoints] = useState<[string, string]>(['', '']);
   const [offsetUnknown, setOffsetUnknown] = useState(false);
   const [azimuth, setAzimuth] = useState<AzimuthReading | null>(null);
   const [artifae, setArtifae] = useState('');
@@ -167,21 +208,33 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
     return Number.isInteger(stored) && stored >= 1 && stored <= 999 ? stored : next.defaultBracketSize;
   };
 
+  const restoreReference = (fields: Fields | undefined) => {
+    const shape = fields?.AzRefObj_Shape;
+    setReferenceShape(shape === 'line' || shape === 'triangle' || shape === 'pentagon' ? shape : 'rectangle');
+    setReference(valueOf(fields?.AzRefObj_OneSideActualAz));
+    setOffsetUnknown(fields?.AzRefObj_GuessAz != null && fields.AzRefObj_OneSideActualAz == null);
+    setReferencePoints([
+      referencePointText(fields?.AzRefObj_Pt1Latitude, fields?.AzRefObj_Pt1Longitude),
+      referencePointText(fields?.AzRefObj_Pt2Latitude, fields?.AzRefObj_Pt2Longitude),
+    ]);
+  };
+
   const openShoot = async (next: Shoot) => {
     const size = await captureBracketSize(next);
     const recent = next.photos.at(-1)?.measurements;
     Keyboard.dismiss();
     setShoot(next);
+    setSavedPhotoIndex(null);
     setSetup(null);
     setBracketSize(size);
     setLast(nextFrame(next, size));
     setFirst('');
     setSite(valueOf(recent?.SiteName));
     setPoint(valueOf(recent?.PointName));
-    setReferenceName(valueOf(recent?.AzRefObj_Name));
-    const previous = lastReference(next.photos);
-    setReference(valueOf(previous?.AzRefObj_OneSideActualAz));
-    setOffsetUnknown(!!previous && previous.AzRefObj_OneSideActualAz == null);
+    const previousReference = lastReference(next.photos);
+    setReferenceName(valueOf(previousReference?.AzRefObj_Name));
+    setAzimuthSource('pivot_from_ref_obj');
+    restoreReference(previousReference);
     setAzimuth(null);
     setArtifae('');
   };
@@ -300,15 +353,16 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
     const photos = reopened.photos.some((item) => item.photoId === photo.photoId) ? reopened.photos : [...reopened.photos, photo];
     const updated = { ...reopened, photos };
     setShoot(updated);
+    setSavedPhotoIndex(null);
     setBracketSize(size);
     setSetup(null);
     setSite(valueOf(photo.measurements.SiteName));
     setPoint(valueOf(photo.measurements.PointName));
-    setReferenceName(valueOf(photo.measurements.AzRefObj_Name));
     if (reopened !== shoot) {
-      const offset = photo.measurements.AzRefObj_OneSideActualAz;
-      setReference(valueOf(offset));
-      setOffsetUnknown(photo.measurements.AzSource === 'offset from reference object' && offset == null);
+      const previousReference = lastReference(photos);
+      setAzimuthSource('pivot_from_ref_obj');
+      setReferenceName(valueOf(previousReference?.AzRefObj_Name));
+      restoreReference(previousReference);
     }
     setLast(nextFrame(updated, size));
     setFirst('');
@@ -321,7 +375,7 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
     const recordedAtUtc = new Date(savingSince).toISOString();
     void run(async () => {
       if (pending) return send(pending, savingSince);
-      if (!shoot || !key) return;
+      if (!shoot || !key || savedPhotoIndex !== null) return;
       if (!/^\d+$/u.test(last) || last.length > shoot.frameDigits || (first && (!/^\d+$/u.test(first) || first.length > shoot.frameDigits))) {
         throw new Error(`Enter a frame ID with up to ${shoot.frameDigits} digits.`);
       }
@@ -331,10 +385,14 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
       if (altitude !== null && (!Number.isFinite(altitude) || Math.abs(altitude) > 90)) {
         throw new Error('Artifae must be between −90° and 90°.');
       }
-      const offset = offsetUnknown ? null : parseReferenceOffset(reference);
-      if (!offsetUnknown && reference.trim() && offset === null) {
-        throw new Error('Enter a reference offset between −360° and 360°, or switch on Offset unknown.');
+      const usesReference = azimuthSource === 'pivot_from_ref_obj';
+      const usesCoordinates = usesReference || azimuthSource === 'camera_latlong_and_pixel_coords_of_point_in_photo_with_latlong';
+      const offset = usesReference && !offsetUnknown ? parseReferenceOffset(reference) : null;
+      if (usesReference && !offsetUnknown && reference.trim() && offset === null) {
+        throw new Error('Enter a reference offset between −360° and 360°, or choose “Ref azimuth unknown: defer snap.”');
       }
+      const point1 = usesCoordinates ? parseReferencePoint(referencePoints[0], 1) : null;
+      const point2 = usesCoordinates ? parseReferencePoint(referencePoints[1], 2) : null;
       const filename = cameraFilename(shoot, last);
       Keyboard.dismiss();
       setSavingFilename(filename);
@@ -359,12 +417,16 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
         bracketSize,
         ...(first ? { firstFrameId: first } : {}),
         ...(locationId != null && townCenters.has(locationId) ? { locationId } : {}),
-        ...(azimuth ? { azimuthReading: azimuth } : {}),
         measurements: {
           SiteName: site.trim() || null,
           PointName: point.trim() || null,
-          AzRefObj_Name: referenceName.trim() || null,
-          ...(azimuth?.kind !== 'reference' && offset !== null ? { AzRefObj_OneSideActualAz: offset } : {}),
+          AzSource: azimuthSource,
+          ...(azimuth?.kind === 'direct' ? { Azimuth: azimuth.angle } : {}),
+          ...(usesReference ? { AzRefObj_Name: referenceName.trim() || null, AzRefObj_Shape: referenceShape } : {}),
+          ...(offset === null ? {} : { AzRefObj_OneSideActualAz: offset }),
+          ...(azimuth?.kind === 'reference' ? referenceMeasurements(azimuth) : {}),
+          ...(point1 ? { AzRefObj_Pt1Latitude: point1.latitude, AzRefObj_Pt1Longitude: point1.longitude } : {}),
+          ...(point2 ? { AzRefObj_Pt2Latitude: point2.latitude, AzRefObj_Pt2Longitude: point2.longitude } : {}),
           ...(altitude === null ? {} : { Artifae: altitude, ArtSource: 'direct from user' }),
           ...coordinates,
         },
@@ -388,6 +450,9 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
   const pendingFrames = pending && rangeText(pendingFirst ? pendingFirst.padStart(pendingWidth, '0') : '',
     pending.capture.lastFrameId.padStart(pendingWidth, '0'));
   const lastSaved = shoot?.photos.at(-1)?.cameraReference;
+  const savedPhotoCount = shoot?.photos.length ?? 0;
+  const savedPhoto = savedPhotoIndex === null ? undefined : shoot?.photos[savedPhotoIndex];
+  const displayedPhoto = savedPhoto?.cameraReference ?? lastSaved;
   const showingSave = !!pending || !!savingFilename;
   return <SafeAreaView style={styles.page}>
     <View style={styles.header}><Text style={styles.title}>AWIM</Text><Button title="Close" disabled={busy} onPress={onClose} /></View>
@@ -424,38 +489,57 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
             <Text style={[styles.heading, styles.shootTitle]}>{shoot.name}</Text>
             <Button title="Back to shoots" disabled={busy} onPress={() => { Keyboard.dismiss(); setShoot(null); setNotice(''); }} />
           </View>
-          {lastSaved && <View style={styles.savedPhoto}>
-            <Text style={styles.success}>Last photo saved</Text>
+          {displayedPhoto && <View style={styles.savedPhoto}>
+            <Text style={styles.success} accessibilityLiveRegion="polite">
+              {savedPhotoIndex === null ? 'Last photo saved' : `Saved photo ${savedPhotoIndex + 1} of ${savedPhotoCount}`}
+            </Text>
             <View style={styles.savedDetails}>
-              <Text style={[styles.heading, styles.savedDetail]}>{cameraFilename(lastSaved.filenameFormat ?? shoot, lastSaved.lastFrameId)}</Text>
-              {lastSaved.firstFrameId !== lastSaved.lastFrameId &&
-                <Text style={[styles.hint, styles.savedDetail]}>({rangeText(lastSaved.firstFrameId, lastSaved.lastFrameId)})</Text>}
+              <Text style={[styles.heading, styles.savedDetail]}>
+                {cameraFilename(displayedPhoto.filenameFormat ?? shoot, displayedPhoto.lastFrameId)}
+              </Text>
+              {!savedPhoto && displayedPhoto.firstFrameId !== displayedPhoto.lastFrameId &&
+                <Text style={[styles.hint, styles.savedDetail]}>({rangeText(displayedPhoto.firstFrameId, displayedPhoto.lastFrameId)})</Text>}
             </View>
           </View>}
+          <Text style={styles.label}>HDR bracket</Text>
           <View style={styles.bracketRow}>
-            <Text style={styles.label}>HDR bracket</Text>
-            <TextInput accessibilityLabel="First frame" value={first} placeholder={firstShown || 'First'}
+            <Button title="Previous" accessibilityLabel="Previous saved photo"
+              disabled={busy || savedPhotoCount === 0 || savedPhotoIndex === 0}
+              onPress={() => {
+                Keyboard.dismiss();
+                setSavedPhotoIndex((index) => Math.max(0, (index ?? savedPhotoCount) - 1));
+              }} />
+            <TextInput accessibilityLabel="First frame" value={savedPhoto?.cameraReference.firstFrameId ?? first}
+              editable={!savedPhoto} placeholder={firstShown || 'First'}
               placeholderTextColor={firstShown ? colors.ink : colors.dim} style={styles.frameInput} keyboardType="number-pad"
-              maxLength={width} onChangeText={setFirst} />
+              maxLength={savedPhoto ? undefined : width} onChangeText={setFirst} />
             <Text style={styles.label}>–</Text>
-            <TextInput accessibilityLabel="Last frame" value={last} placeholder="Last" placeholderTextColor={colors.dim}
-              style={styles.frameInput} keyboardType="number-pad" maxLength={width} onChangeText={setLast} />
+            <TextInput accessibilityLabel="Last frame" value={savedPhoto?.cameraReference.lastFrameId ?? last}
+              editable={!savedPhoto} placeholder="Last" placeholderTextColor={colors.dim}
+              style={styles.frameInput} keyboardType="number-pad" maxLength={savedPhoto ? undefined : width} onChangeText={setLast} />
+            <Button title="Next" accessibilityLabel={savedPhotoIndex === savedPhotoCount - 1 ? 'Return to new photo' : 'Next saved photo'}
+              disabled={busy || savedPhotoIndex === null}
+              onPress={() => setSavedPhotoIndex((index) => index !== null && index + 1 < savedPhotoCount ? index + 1 : null)} />
           </View>
-          <Field label="Site name" value={site} onChange={setSite} maxLength={100} />
-          <Field label="Point name" value={point} onChange={setPoint} maxLength={100} />
-          <AwimMeasurements referenceName={referenceName} setReferenceName={setReferenceName}
-            reference={reference} setReference={setReference} offsetUnknown={offsetUnknown} setOffsetUnknown={setOffsetUnknown}
-            azimuth={azimuth}
-            setAzimuth={setAzimuth} artifae={artifae} setArtifae={setArtifae} reverseArtifae={reverseArtifae}
-            artifaeSignDisabled={busy} toggleArtifaeSign={toggleArtifaeSign} />
-          <Pressable accessibilityRole="checkbox" accessibilityLabel="Save phone GPS with each photo"
-            accessibilityState={{ checked: autoGps }} style={styles.checkboxRow} onPress={() => setAutoGps((value) => !value)}>
-            <View style={[styles.checkbox, autoGps && styles.checkedBox]}>
-              {autoGps && <Text style={styles.checkmark}>✓</Text>}
-            </View>
-            <Text style={styles.label}>Save phone GPS with each photo</Text>
-          </Pressable>
-          <Button title="Record photo" primary disabled={busy || !last} onPress={recordNow} />
+          {savedPhoto ? <SavedMeasurements fields={savedPhoto.measurements} /> : <>
+            <Field label="Site name" value={site} onChange={setSite} maxLength={100} />
+            <Field label="Point name" value={point} onChange={setPoint} maxLength={100} />
+            <AwimMeasurements source={azimuthSource} setSource={setAzimuthSource}
+              referenceName={referenceName} setReferenceName={setReferenceName} shape={referenceShape} setShape={setReferenceShape}
+              referencePoints={referencePoints} setReferencePoints={setReferencePoints}
+              reference={reference} setReference={setReference} offsetUnknown={offsetUnknown} setOffsetUnknown={setOffsetUnknown}
+              azimuth={azimuth}
+              setAzimuth={setAzimuth} artifae={artifae} setArtifae={setArtifae} reverseArtifae={reverseArtifae}
+              artifaeSignDisabled={busy} toggleArtifaeSign={toggleArtifaeSign} />
+            <Pressable accessibilityRole="checkbox" accessibilityLabel="Save phone GPS with each photo"
+              accessibilityState={{ checked: autoGps }} style={styles.checkboxRow} onPress={() => setAutoGps((value) => !value)}>
+              <View style={[styles.checkbox, autoGps && styles.checkedBox]}>
+                {autoGps && <Text style={styles.checkmark}>✓</Text>}
+              </View>
+              <Text style={styles.label}>Save phone GPS with each photo</Text>
+            </Pressable>
+            <Button title="Record photo" primary disabled={busy || !last} onPress={recordNow} />
+          </>}
         </> : <>
           <Button title="New shoot" primary disabled={busy || !key} onPress={() => { createSlug.current = ''; setSetup(blankSetup); setNotice(''); }} />
           {shoots.map((item) => <View key={item.slug} style={styles.shootRow}>
@@ -491,6 +575,8 @@ const styles = StyleSheet.create({
   savedPhoto: { backgroundColor: colors.surface, borderRadius: 8, padding: 12, gap: 4 },
   savedDetails: { flexDirection: 'row', alignItems: 'baseline', gap: 8 },
   savedDetail: { flexShrink: 1, minWidth: 0 },
+  savedMeasurements: { gap: 12 },
+  savedMeasurement: { gap: 3 },
   bracketRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   frameInput: { flex: 1, minWidth: 0, color: colors.ink, borderWidth: 1, borderColor: colors.border,
     borderRadius: 7, paddingHorizontal: 4, paddingVertical: 0, minHeight: 40, textAlign: 'center', fontVariant: ['tabular-nums'] },
