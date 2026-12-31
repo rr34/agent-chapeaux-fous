@@ -12,6 +12,8 @@ export const mattePatterns: Record<MattePattern, { label: string; controls: Matt
 export const matteControls: Record<MatteControl, string>;
 export const matteResponses: Record<MatteResponse, { label: string; attack: number; release: number }>;
 export const maxMatteMappings: number;
+export const harmonyEndToleranceMs: number;
+export function harmonyCoversMatte(analysisStartMs: number, analysisEndMs: number, startMs: number, endMs: number, sourceEndMs: number): boolean;
 export type MatteStripeResponse = MatteResponse | "average250" | "average500" | "average1000";
 export type MatteStripes = { response: MatteStripeResponse } & (
   { source: "pitch-class" } | { source: "cqt"; lowMidi: number; highMidi: number; blackDb: number; whiteDb: number }

@@ -175,7 +175,7 @@ export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, 
   const analysisList = useDirectorAudioAnalysisJobs(contentId, Boolean(recordingId), audioOnly ? recordingId ?? undefined : undefined);
   const harmonyList = useDirectorHarmonyJobs(contentId, Boolean(recordingId));
   const analyzedDuration = analysisList.data?.jobs.find((job) => job.sourceFileId === recordingId && job.status === "complete")?.sourceDurationMs;
-  const duration = (active?.durationMs ?? (detectedDuration || analyzedDuration || latest?.sourceDurationMs || 0)) * 1000;
+  const duration = (active?.durationMs ?? analyzedDuration ?? latest?.sourceDurationMs ?? detectedDuration) * 1000;
   const startMs = shortRange[0] == null ? null : Math.round(shortRange[0] / 1000);
   const endMs = shortRange[1] == null ? null : Math.round(shortRange[1] / 1000);
   const clipRange = startMs != null && endMs != null && startMs >= 0 && endMs > startMs

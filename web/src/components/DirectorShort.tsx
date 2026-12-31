@@ -14,7 +14,7 @@ import { CharacterIcon, DirectorCastDialog, mergeCastCharacter, type Character, 
 import { CharacterMentionEditor } from "./DirectorStoryMentions";
 import { DirectorHarmony, harmonyEndpoint, type Harmony, type useDirectorHarmonyJobs } from "./DirectorHarmony";
 import type { DirectorTrack } from "./DirectorMetadata";
-import { matteMetrics, mattePatterns, type MatteMapping, type MatteMetric, type MattePattern, type MatteStripes } from "../../../src/director-audio-matte.mjs";
+import { harmonyCoversMatte, harmonyEndToleranceMs, matteMetrics, mattePatterns, type MatteMapping, type MatteMetric, type MattePattern, type MatteStripes } from "../../../src/director-audio-matte.mjs";
 import { defaultMatteMapping, DirectorMatteMappings, MatteStripeAxis, type MatteMappingDraft } from "./DirectorMatteMappings";
 import { pianoKeyCount } from "../director-harmony-notes";
 
@@ -143,11 +143,13 @@ export function DirectorShort({ registry, contentId, recordingId, audioOnly, dur
   const canSubmit = videoType === "captions" && !active && !busy && !settingsBusy && data?.configured;
   const canRenderCredits = validCredits && canSubmit;
   const unsetRange = range[0] == null && range[1] == null;
+  const sourceEndMs = Math.floor(duration / 1000);
+  const harmonySources = harmonyList.data?.jobs.filter((job) => job.sourceFileId === recordingId && job.status === "complete" && job.measurements) ?? [];
+  const hasPianoBands = harmonySources.some((job) => job.measurements?.cqt.binCount === pianoKeyCount);
   const matteStartMs = unsetRange ? 0 : range[0] == null ? null : Math.round(range[0] / 1000);
-  const matteEndMs = unsetRange ? Math.round(duration / 1000) : range[1] == null ? null : Math.round(range[1] / 1000);
+  const matteEndMs = unsetRange ? sourceEndMs : range[1] == null ? null : Math.round(range[1] / 1000);
   const matteRange = matteStartMs != null && matteEndMs != null && matteStartMs >= 0
     && matteEndMs * 1000 <= duration && matteEndMs - matteStartMs >= 1000 && matteEndMs - matteStartMs <= 480_000;
-  const harmonySources = harmonyList.data?.jobs.filter((job) => job.sourceFileId === recordingId && job.status === "complete" && job.measurements);
   const matteLayers: MatteLayer[] = [];
   const missingMatteTools = new Set<string>();
   let missingPiano = false;
@@ -156,24 +158,27 @@ export function DirectorShort({ registry, contentId, recordingId, audioOnly, dur
     if (pattern === "stripes") {
       const stripeOptions: MatteStripes = stripes.source === "cqt" ? { ...stripes, source: "cqt" }
         : { source: "pitch-class", response: stripes.response };
-      const analysisJobId = matteStartMs != null && matteEndMs != null ? harmonySources?.find((job) =>
-        (stripes.source === "pitch-class" || job.measurements?.cqt.binCount === pianoKeyCount)
-        && job.startMs <= matteStartMs && job.endMs >= matteEndMs)?.id : undefined;
+      const compatible = harmonySources.filter((job) =>
+        stripes.source === "pitch-class" || job.measurements?.cqt.binCount === pianoKeyCount);
+      const analysisJobId = matteStartMs != null && matteEndMs != null
+        ? (compatible.find((job) => job.startMs <= matteStartMs && job.endMs >= matteEndMs)
+          ?? compatible.find((job) => harmonyCoversMatte(job.startMs, job.endMs, matteStartMs, matteEndMs, sourceEndMs)))?.id
+        : undefined;
       if (analysisJobId == null) {
         missingStripes = true;
-        if (stripes.source === "cqt") missingPiano = true;
+        if (stripes.source === "cqt" && !hasPianoBands) missingPiano = true;
       }
       matteLayers.push({ pattern, stripes: { ...stripeOptions, analysisJobId } });
       continue;
     }
     const { tool } = matteMetrics[metric];
     const analysisJobId = tool === "harmony"
-      ? harmonySources?.find((job) => (!metric.startsWith("note-") || job.measurements?.cqt.binCount === pianoKeyCount)
+      ? harmonySources.find((job) => (!metric.startsWith("note-") || job.measurements?.cqt.binCount === pianoKeyCount)
         && (matteStartMs == null || job.endMs > matteStartMs) && (matteEndMs == null || job.startMs < matteEndMs))?.id
       : saved.find(({ artifacts }) => artifacts?.[tool])?.id;
     if (analysisJobId == null) {
       missingMatteTools.add(matteAnalyzerLabels[tool]);
-      if (metric.startsWith("note-")) missingPiano = true;
+      if (metric.startsWith("note-") && !hasPianoBands) missingPiano = true;
     }
     const mapping = { metric, control, response, amount, analysisJobId };
     const layer = matteLayers.find((layer) => layer.pattern === pattern);
@@ -225,13 +230,13 @@ export function DirectorShort({ registry, contentId, recordingId, audioOnly, dur
       && job.cast?.every(({ id, revision }) => byId.get(id)?.revision === revision)))
     && outputFileIds.length === (job.clipOutputs?.length ?? 0)
     && outputFileIds.every((id) => job.clipOutputs?.some(({ sourceFileId }) => sourceFileId === id)));
-  const musicEnd = Math.round(duration / 1000);
+  const musicEnd = sourceEndMs;
   const musicRange = musicEnd >= 1000 && musicEnd <= 480_000;
   const musicKey = `0:${musicEnd}`;
   const harmonies = harmonyList.data?.jobs.filter((job) => job.sourceFileId === recordingId) ?? [];
   const harmonyRunning = harmonies.some(pending);
   const completeHarmony = musicRange ? harmonies.filter((job) =>
-    job.status === "complete" && job.startMs === 0 && job.endMs === musicEnd) : [];
+    job.status === "complete" && job.startMs === 0 && Math.abs(job.endMs - musicEnd) <= harmonyEndToleranceMs) : [];
   const harmonyReady = completeHarmony.some((job) => job.measurements?.currentChordEstimates && job.measurements.cqt.binCount === pianoKeyCount);
   const harmonyAvailable = musicRange && harmonyList.data?.configured && !harmonyRunning && !harmonyReady;
   const runHarmony = harmonyAvailable && selectedHarmony === musicKey;

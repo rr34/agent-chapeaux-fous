@@ -579,6 +579,25 @@ test("harmony playback reads the saved recording times across metadata chunks", 
   assert.equal(service.compareHarmony(7, endMs).sourceMs, endMs);
 });
 
+test("piano stripes retain the full export duration when a saved harmony endpoint is 35 ms short", () => {
+  const service = new DirectorExtractions({});
+  const sourceEndMs = 113267;
+  const analysisEndMs = 113232;
+  const hopMs = 512_000 / 22_050;
+  service.matteHarmonyWindow = () => ({
+    rows: [[-30], [-20]], columns: ["note-60"], firstFrameMs: analysisEndMs - 40, hopMs,
+    audioStartMs: 0, audioEndMs: analysisEndMs,
+  });
+  const stripes = { analysisJobId: 114, source: "cqt", lowMidi: 60, highMidi: 60, blackDb: -60, whiteDb: 0, response: "instant" };
+  const signal = service.matteStripeSignal(42, sourceEndMs, 0, sourceEndMs, stripes);
+  assert.equal(signal.audioEndMs, sourceEndMs);
+  const covered = service.matteStripeSignal(42, sourceEndMs, 0, analysisEndMs, stripes);
+  assert.equal(covered.audioEndMs, analysisEndMs);
+  assert.equal(signal.levels, covered.levels);
+  assert.throws(() => service.matteStripeSignal(42, sourceEndMs + 100, 0, sourceEndMs + 100, stripes), /fully covered/u);
+  assert.throws(() => service.matteStripeSignal(42, sourceEndMs, 0, sourceEndMs - 10, stripes), /fully covered/u);
+});
+
 test("audio analysis submits only missing selections and reuses the saved WAV", async () => {
   const audioNormalization = { integratedLufs: null, targetLufs: -16, gainDb: 0 };
   const timing = { sourceDurationMs: 3000, audioDurationMs: 2900, audioStartMs: 100 };

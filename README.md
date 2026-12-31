@@ -2465,6 +2465,9 @@ driving flame height with Onset strength driving core
 width. Flame produces synchronized **Body** and **Core** files from the same
 motion, so each region can reveal a different treatment in Premiere.
 **Piano key stripes** uses a harmony analysis covering the export range.
+If a full-recording analysis ends within 64 ms of the source endpoint,
+Director holds the last stripe values through that small gap and exports
+the full source duration.
 Choose **Note-frequency energy (CQT)** for one full-height stripe per key
 in a selected note range. Black and white use the same dB scale across all
 keys. Choose **Pitch-class energy** for twelve fixed stripes from C through

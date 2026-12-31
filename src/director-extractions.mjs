@@ -24,7 +24,7 @@ import { validateTranscription } from "./director-tracks.mjs";
 import { speechWordsInRange } from "./director-speech.mjs";
 import { analysisTools, audioMeasurementDownload, audioMeasurementRows, saveAudioMeasurements,
   stageAudioMeasurements } from "./director-audio-metadata.mjs";
-import { matteEnvelope, matteMetrics, mattePatterns, matteResponses, matteStripeLabels, matteStripeLevels,
+import { harmonyCoversMatte, matteEnvelope, matteMetrics, mattePatterns, matteResponses, matteStripeLabels, matteStripeLevels,
   maxMatteMappings, stripeResponses } from "./director-audio-matte.mjs";
 
 import { currentChordMethod, harmonyDownload, harmonyFilename, harmonyFrame, harmonyRows, maxHarmonyMs, pianoBinCount, readHarmonyResult, saveHarmonyMetadata } from "./director-harmony.mjs";
@@ -1369,10 +1369,12 @@ export class DirectorExtractions {
     const { rows, columns: _columns, ...timing } = this.matteHarmonyWindow(
       sourceFileId, analysisJobId, columns, durationMs, startMs, endMs, 1024,
     );
-    if (startMs < timing.audioStartMs || endMs > timing.audioEndMs) {
+    if (!harmonyCoversMatte(timing.audioStartMs, timing.audioEndMs, startMs, endMs, Number(durationMs) || endMs)) {
       throw inputError("Choose an export range fully covered by the selected harmony analysis.");
     }
-    return { ...timing, stripeCount: columns.length, levels: Buffer.from(matteStripeLevels(rows, timing.hopMs, stripes)).toString("base64") };
+    // The worker holds the last measured stripe values through this brief tail.
+    return { ...timing, audioEndMs: Math.max(timing.audioEndMs, endMs),
+      stripeCount: columns.length, levels: Buffer.from(matteStripeLevels(rows, timing.hopMs, stripes)).toString("base64") };
   }
 
   async matteMeasurementWindow(sourceFileId, analysisJobId, tool, durationMs, startMs, endMs) {

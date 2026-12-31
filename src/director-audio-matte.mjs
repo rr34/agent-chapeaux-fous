@@ -1,5 +1,14 @@
 const frequencyBands = ["0-80", "80-160", "160-320", "320-640", "640-1280", "1280-2560", "2560-5120", "5120-8000"];
 const pitchNames = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+export const harmonyEndToleranceMs = 64;
+
+export function harmonyCoversMatte(analysisStartMs, analysisEndMs, startMs, endMs, sourceEndMs) {
+  if (analysisStartMs > startMs || analysisEndMs <= startMs) return false;
+  if (analysisEndMs >= endMs) return true;
+  // A full-recording analysis may have used a slightly shorter duration probe.
+  return analysisStartMs === 0 && endMs === sourceEndMs && endMs - analysisEndMs <= harmonyEndToleranceMs;
+}
+
 export const pianoMatteNotes = Array.from({ length: 88 }, (_, index) => {
   const midi = 21 + index;
   return { midi, label: `${pitchNames[midi % 12]}${Math.floor(midi / 12) - 1}` };
