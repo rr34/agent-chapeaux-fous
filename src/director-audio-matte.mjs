@@ -37,7 +37,7 @@ export const mattePatterns = {
   stripes: { label: "Piano key stripes", controls: [] },
 };
 export const matteControls = {
-  opacity: "Opacity", height: "Height", softness: "Softness", size: "Size", speed: "Speed", width: "Width", core: "Core width",
+  opacity: "Brightness", height: "Height", softness: "Softness", size: "Size", speed: "Speed", width: "Width", core: "Core width",
 };
 export const matteResponses = {
   instant: { label: "Instant", attack: 0, release: 0 },

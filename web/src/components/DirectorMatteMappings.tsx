@@ -95,9 +95,12 @@ export function DirectorMatteMappings({ mappings, analyzerLabels, onMappings }: 
               .map(([key, { label }]) => <option key={key} value={key}>{label.replace(" · Piano band", "")}</option>)}
           </optgroup>
         </select></label>
-        <label>Controls<select value={mapping.control} onChange={(event) => update(index, { control: event.target.value as MatteControl })}>
-          {mattePatterns[mapping.pattern].controls.map((control) => <option key={control} value={control}>{matteControls[control]}</option>)}
-        </select></label>
+        {mapping.pattern === "whole" ? <span>Controls brightness</span>
+          : <label>Controls<select value={mapping.control} onChange={(event) => update(index, { control: event.target.value as MatteControl })}>
+          {mattePatterns[mapping.pattern].controls.map((control) => <option key={control} value={control}>
+            {matteControls[control]}
+          </option>)}
+        </select></label>}
         <label>Response<select value={mapping.response} onChange={(event) => update(index, { response: event.target.value as MatteResponse })}>
           {Object.entries(matteResponses).map(([key, { label }]) => <option key={key} value={key}>{label}</option>)}
         </select></label>

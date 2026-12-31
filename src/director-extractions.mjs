@@ -1213,6 +1213,7 @@ export class DirectorExtractions {
     };
     const existing = replay();
     if (existing) return existing;
+    if (matteFormat !== "luma") throw inputError("New audio mattes export as grayscale MP4.");
     const worker = this.workerForSubmission(false);
     const stripeSignal = stripes && this.matteStripeSignal(sourceFileId, source.duration_ms, startMs, endMs, stripes);
     const windows = new Map();
@@ -1234,15 +1235,13 @@ export class DirectorExtractions {
       return [mapping, { control, amount, ...timing, alpha }];
     })));
     const prefix = `director/${currentPersonId()}/${contentId}/shorts/${requestId}`;
-    const alphaOutput = matteFormat === "alpha";
-    const extension = alphaOutput ? "mov" : "mp4";
-    const keys = { video: `${prefix}/matte.${extension}`, receipt: `${prefix}/result.json`,
-      ...(!layers && mattePattern === "flame" && { core: `${prefix}/core.${extension}` }) };
+    const keys = { video: `${prefix}/matte.mp4`, receipt: `${prefix}/result.json`,
+      ...(!layers && mattePattern === "flame" && { core: `${prefix}/core.mp4` }) };
     const expiresInSeconds = 36 * 60 * 60;
-    const mimeType = alphaOutput ? captionMime : "video/mp4";
+    const mimeType = "video/mp4";
     const layerJobs = layers?.map(({ pattern, mappings, stripes }, index) => {
-      const video = index === 0 ? keys.video : `${prefix}/matte-${index + 1}.${extension}`;
-      const core = pattern === "flame" ? `${prefix}/matte-${index + 1}-core.${extension}` : null;
+      const video = index === 0 ? keys.video : `${prefix}/matte-${index + 1}.mp4`;
+      const core = pattern === "flame" ? `${prefix}/matte-${index + 1}-core.mp4` : null;
       return { mattePattern: pattern, keys: { video, ...(core && { core }) },
         ...(stripes ? { stripeSignal: this.matteStripeSignal(sourceFileId, source.duration_ms, startMs, endMs, stripes) }
           : { signals: mappings.map((mapping) => signals.get(mapping)) }) };
@@ -1263,7 +1262,7 @@ export class DirectorExtractions {
     const input = { ...options, ...(layers ? { matteLayers: layers } : !legacy && { matteMappings: selectedMappings }),
       ...(stripes && { matteStripes: stripes }),
       ...(layerJobs && { matteLayerKeys: layerJobs.map((job) => job.keys) }),
-      version: 1, keys, outputFormat: alphaOutput ? captionFormat : "mp4",
+      version: 1, keys, outputFormat: "mp4",
       sourceFilename: source.original_filename || `recording-${sourceFileId}`, providerEndpointId: worker.endpointId, requestedAtMs: this.now() };
     const now = new Date(input.requestedAtMs).toISOString();
     let id;

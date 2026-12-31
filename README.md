@@ -2453,9 +2453,8 @@ command. Remote frame previews use `GET` from the Agent web origin in the
 bucket's CORS rule, alongside upload `PUT`, with `Range` and `Content-Type` allowed.
 
 Choose **Audio-reactive matte** under **7. Generate short clips** to export
-a grayscale MP4 for Premiere's **Matte Luma** mode. Choose ProRes 4444 MOV
-for **Matte Alpha** mode and a dedicated transparency channel. Both formats
-embed synchronized audio from the current timeline source, including audio-only
+a grayscale MP4 for Premiere's **Matte Luma** mode. The MP4 embeds
+synchronized audio from the current timeline source, including audio-only
 uploads. Each mapping has its own **Pattern** menu with **Whole screen**,
 **Vertical gradient**, **Radial ripple**, **Flame**, and **Piano key stripes**.
 Choose the metric, the property it controls, the response speed, and the
@@ -2478,7 +2477,7 @@ source for a duration between one second and eight minutes. Completed mattes
 appear in **Generated downloads**.
 In Premiere, place the original footage on V1, the treated duplicate on V2,
 and the matte on V3. Apply **Track Matte Key** to V2 and choose **Video 3**
-and the mode that matches the export. Keep one copy of the embedded audio when stacking
+and **Matte Luma**. Keep one copy of the embedded audio when stacking
 multiple mattes. [Adobe's Track Matte Key guide](https://helpx.adobe.com/ee/premiere-pro/how-to/add-track-matte-key.html)
 
 The new recording-based production path starts with an isolated Docker worker

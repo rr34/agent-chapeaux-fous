@@ -124,7 +124,6 @@ export function DirectorShort({ registry, contentId, recordingId, audioOnly, dur
   const [comparing, setComparing] = useState(false);
   const [preview, setPreview] = useState<number | null>(null);
   const [matteMappings, setMatteMappings] = useState<MatteMappingDraft[]>([defaultMatteMapping]);
-  const [matteFormat, setMatteFormat] = useState<"luma" | "alpha">("luma");
   const request = useRef<{ key: string; requestId: string } | null>(null);
   const analysisRequest = useRef<{ key: string; requestId: string } | null>(null);
   const harmonyRequest = useRef<{ key: string; requestId: string } | null>(null);
@@ -528,11 +527,7 @@ export function DirectorShort({ registry, contentId, recordingId, audioOnly, dur
         </>}
     </>, controlsHost)}
     {renderHost && createPortal(videoType === "audio-matte" ? <>
-      <label>Matte format<select value={matteFormat}
-        onChange={(event) => setMatteFormat(event.target.value === "alpha" ? "alpha" : "luma")}>
-        <option value="luma">Grayscale MP4 · Matte Luma</option>
-        <option value="alpha">Transparent ProRes 4444 MOV · Matte Alpha</option>
-      </select></label>
+      <p className="object-editor-note">Grayscale MP4 · Matte Luma</p>
       <DirectorMatteMappings mappings={matteMappings} analyzerLabels={matteAnalyzerLabels} onMappings={setMatteMappings} />
       <p className="object-editor-note">{matteRange && matteStartMs != null && matteEndMs != null
         ? `${unsetRange ? "Full source" : "Timeline selection"} · ${formatDirectorTime(matteStartMs)}–${formatDirectorTime(matteEndMs)}`
@@ -544,7 +539,7 @@ export function DirectorShort({ registry, contentId, recordingId, audioOnly, dur
       <div className="director-actions">
         <button type="button" className="button" disabled={!data?.configured || !matteRange
           || missingStripes || missingMatteTools.size > 0 || busy || Boolean(active) || settingsBusy}
-          onClick={() => void submitExport({ matteLayers, matteFormat, startMs: matteStartMs, endMs: matteEndMs })}>
+          onClick={() => void submitExport({ matteLayers, startMs: matteStartMs, endMs: matteEndMs })}>
           {busy ? "Submitting…" : active ? "Export in progress…" : matteLayers.length > 1 ? "Render mattes" : "Render matte"}
         </button>
       </div>

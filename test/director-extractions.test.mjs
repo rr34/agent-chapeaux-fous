@@ -70,6 +70,7 @@ for (const pattern of [null, "flame", "multiple"]) test(`audio-only ${pattern ??
     ...(multiple ? { matteLayers: [{ pattern: "flame", mappings: matteMappings },
       { pattern: "ripple", mappings: [{ ...matteMappings[1], control: "size" }] }] }
       : pattern ? { mattePattern: pattern, matteMappings } : { analysisJobId, matteMetric: "bass" }) };
+  await assert.rejects(service.createAudioMatte({ ...options, matteFormat: "alpha" }), /grayscale MP4/u);
   const { input, spec } = await service.createAudioMatte(options);
   assert.equal(spec.task, "session.render-audio-matte");
   assert.equal(spec.matteFormat, "luma");
