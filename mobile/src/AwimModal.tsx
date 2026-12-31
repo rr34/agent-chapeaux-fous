@@ -4,9 +4,10 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { requireOptionalNativeModule } from 'expo';
 import * as SecureStore from 'expo-secure-store';
 import { ApiError, requestJson } from './api';
+import { AwimCompassRose } from './AwimCompassRose';
 import {
   AwimMeasurements, Button, azimuthSources, parseReferenceOffset, parseReferencePoint, referenceMeasurements,
-  type AzimuthReading, type AzimuthSource, type ReferenceShape,
+  type AzimuthReading, type AzimuthSource, type ReferenceShape, type StartingAzimuth,
 } from './AwimMeasurements';
 import { colors } from './theme';
 import type { ConnectionSettings } from './types';
@@ -56,6 +57,28 @@ function lastReference(photos: Photo[]) {
 
 function referencePointText(latitude: Fields[string] | undefined, longitude: Fields[string] | undefined) {
   return latitude == null || longitude == null ? '' : `${latitude}, ${longitude}`;
+}
+
+function savedAngle(value: Fields[string] | undefined) {
+  return value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value);
+}
+
+function savedStartingAzimuth(fields: Fields): StartingAzimuth | null {
+  const snapped = savedAngle(fields.AzRefObj_SnappedAz);
+  if (snapped !== null) return { bearing: snapped, deferred: false };
+  const guessed = savedAngle(fields.AzRefObj_GuessAz);
+  return guessed === null ? null : { bearing: guessed, deferred: true };
+}
+
+function lastStartingAzimuthInShoot(photos: Photo[], referenceName: Fields[string] | undefined) {
+  for (let index = photos.length - 1; index >= 0; index -= 1) {
+    const fields = photos[index]?.measurements;
+    if (fields && (fields.AzRefObj_Name ?? null) === (referenceName ?? null)) {
+      const starting = savedStartingAzimuth(fields);
+      if (starting !== null) return starting;
+    }
+  }
+  return null;
 }
 
 function shootValues(draft: ShootDraft): ShootSettings {
@@ -133,9 +156,16 @@ function Field({ label, value, onChange, keyboardType = 'default', maxLength }: 
 function SavedMeasurements({ fields }: { fields: Fields }) {
   const degrees = (value: Fields[string] | undefined) => value == null ? '' : `${value}°`;
   const source = valueOf(fields.AzSource);
-  const before = fields.RefTripod_BeforePivot;
-  const after = fields.RefTripod_AfterPivot;
-  const pivot = before != null && after != null ? Math.abs(Number(after) - Number(before)).toFixed(2) : '';
+  const azimuth = savedAngle(fields.Azimuth);
+  const starting = savedStartingAzimuth(fields);
+  const before = savedAngle(fields.RefTripod_BeforePivot);
+  const after = savedAngle(fields.RefTripod_AfterPivot);
+  const direction = fields.RefTripodDirectionPivoted;
+  const pivot = before !== null && after !== null && (direction === 'left' || direction === 'right')
+    ? Math.round(Math.abs(after - before) * 100) / 100 * (direction === 'left' ? -1 : 1) : null;
+  const deferred = azimuth === null && starting?.deferred === true && pivot !== null;
+  const heading = deferred ? Math.round((((starting.bearing + pivot) % 360 + 360) % 360) * 100) / 100 : azimuth;
+  const startingBearing = pivot !== null && (deferred || starting?.deferred === false) ? starting?.bearing : null;
   const entries = [
     ['Site name', fields.SiteName],
     ['Point name', fields.PointName],
@@ -145,14 +175,12 @@ function SavedMeasurements({ fields }: { fields: Fields }) {
     ['Offset', degrees(fields.AzRefObj_OneSideActualAz)],
     ['Lat, Long 1', referencePointText(fields.AzRefObj_Pt1Latitude, fields.AzRefObj_Pt1Longitude)],
     ['Lat, Long 2', referencePointText(fields.AzRefObj_Pt2Latitude, fields.AzRefObj_Pt2Longitude)],
-    ['Guessed starting azimuth', degrees(fields.AzRefObj_GuessAz)],
-    ['Snapped starting azimuth', degrees(fields.AzRefObj_SnappedAz)],
-    ['Pivot', pivot && `${pivot}° ${valueOf(fields.RefTripodDirectionPivoted)}`],
-    ['Azimuth', degrees(fields.Azimuth) || (fields.AzRefObj_GuessAz != null ? 'Snap deferred' : '')],
     ['Artifae', degrees(fields.Artifae)],
     ['Photo coordinates', referencePointText(fields.Latitude, fields.Longitude)],
   ];
   return <View style={styles.savedMeasurements}>
+    {heading !== null && <AwimCompassRose heading={heading} startingBearing={startingBearing}
+      pivot={pivot ?? 0} deferred={deferred} />}
     {entries.map(([label, value]) => value == null || value === '' ? null : <View key={label} style={styles.savedMeasurement}>
       <Text style={styles.label}>{label}</Text>
       <Text style={styles.hint}>{value}</Text>
@@ -188,6 +216,7 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
   const [referencePoints, setReferencePoints] = useState<[string, string]>(['', '']);
   const [offsetUnknown, setOffsetUnknown] = useState(false);
   const [azimuth, setAzimuth] = useState<AzimuthReading | null>(null);
+  const [lastStartingAzimuth, setLastStartingAzimuth] = useState<StartingAzimuth | null>(null);
   const [artifae, setArtifae] = useState('');
   const [reverseArtifae, setReverseArtifae] = useState(false);
   const [autoGps, setAutoGps] = useState(true);
@@ -233,6 +262,7 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
     setPoint(valueOf(recent?.PointName));
     const previousReference = lastReference(next.photos);
     setReferenceName(valueOf(previousReference?.AzRefObj_Name));
+    setLastStartingAzimuth(lastStartingAzimuthInShoot(next.photos, previousReference?.AzRefObj_Name));
     setAzimuthSource('pivot_from_ref_obj');
     restoreReference(previousReference);
     setAzimuth(null);
@@ -362,6 +392,7 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
       const previousReference = lastReference(photos);
       setAzimuthSource('pivot_from_ref_obj');
       setReferenceName(valueOf(previousReference?.AzRefObj_Name));
+      setLastStartingAzimuth(lastStartingAzimuthInShoot(photos, previousReference?.AzRefObj_Name));
       restoreReference(previousReference);
     }
     setLast(nextFrame(updated, size));
@@ -529,7 +560,8 @@ function AwimCapture({ settings, onClose }: { settings: ConnectionSettings; onCl
               referencePoints={referencePoints} setReferencePoints={setReferencePoints}
               reference={reference} setReference={setReference} offsetUnknown={offsetUnknown} setOffsetUnknown={setOffsetUnknown}
               azimuth={azimuth}
-              setAzimuth={setAzimuth} artifae={artifae} setArtifae={setArtifae} reverseArtifae={reverseArtifae}
+              setAzimuth={setAzimuth} lastStartingAzimuth={lastStartingAzimuth} setLastStartingAzimuth={setLastStartingAzimuth}
+              artifae={artifae} setArtifae={setArtifae} reverseArtifae={reverseArtifae}
               artifaeSignDisabled={busy} toggleArtifaeSign={toggleArtifaeSign} />
             <Pressable accessibilityRole="checkbox" accessibilityLabel="Save phone GPS with each photo"
               accessibilityState={{ checked: autoGps }} style={styles.checkboxRow} onPress={() => setAutoGps((value) => !value)}>
