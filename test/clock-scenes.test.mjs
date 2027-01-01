@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { callClockAdmin, clockAdminRoute } from "../src/clock-admin.mjs";
-import { validateClockEdit } from "../src/clock-scenes.mjs";
-import { clockCardLines, clockSceneFrame, clockSceneTiming } from "../video/src/session-remotion/clock-scene.mjs";
+import { validateClockEdit, validateClockOutputs } from "../src/clock-scenes.mjs";
+import { clockCardLines, clockSceneFrame, clockSceneTiming, clockSkyPosition } from "../video/src/session-remotion/clock-scene.mjs";
 
 const source = {
   industrialMomentUtc: "2026-12-31T12:00:00.000Z",
@@ -72,4 +72,23 @@ test("Sun strings tick at playback seconds independently of the sweep and pick n
   assert.deepEqual(clockCardLines(source, 30), {
     ...initial, elapsed: "0:00:00", previous: "high noon", remaining: "7:59:59", next: "sunset",
   });
+});
+
+
+test("full-frame rendering fits the complete photo while retaining the editable crop", () => {
+  const defaultEdit = validateClockEdit(source);
+  const edit = validateClockEdit(source, { ...defaultEdit, fullFrame: true });
+  assert.deepEqual(edit.crop, defaultEdit.crop);
+  assert.deepEqual(clockSkyPosition(source.scene.photo, edit.crop, edit.fullFrame), {
+    scale: 0.36, left: 0, top: 315,
+  });
+  assert.equal(clockSkyPosition(source.scene.photo, { ...edit.crop, x: 400 }).left, -270);
+  assert.throws(() => validateClockEdit(source, { ...edit, fullFrame: "true" }), /full-frame/);
+});
+
+test("Clock Scene export selections have a canonical order and reject unknown or repeated outputs", () => {
+  assert.deepEqual(validateClockOutputs(), []);
+  assert.deepEqual(validateClockOutputs(["photo", "overlay", "sky"]), ["sky", "overlay", "photo"]);
+  assert.throws(() => validateClockOutputs(["video"]), /export options/);
+  assert.throws(() => validateClockOutputs(["sky", "sky"]), /export options/);
 });

@@ -1,4 +1,9 @@
 export const clockVideo = { width: 1080, height: 1350, fps: 30, dissolveFrames: 9 };
+export const clockExtraOutputs = {
+  sky: { filename: "sky-background.mp4", mimeType: "video/mp4", label: "Sky background (MP4)" },
+  overlay: { filename: "sky-overlay.mov", mimeType: "video/quicktime", label: "SVG overlay with transparency (ProRes 4444)" },
+  photo: { filename: "original-photo.png", mimeType: "image/png", label: "Original photo (PNG)" },
+};
 export const minimumPartFrames = clockVideo.dissolveFrames + 1;
 
 export function defaultClockEdit({ photo, sky }) {
@@ -19,12 +24,26 @@ export function clockSceneTiming(scene, edit) {
   return { cardFrames, skyFrames, dissolveStart, totalFrames: cardFrames + skyFrames - clockVideo.dissolveFrames };
 }
 
+export function clockSkyPosition(photo, crop, fullFrame) {
+  if (fullFrame) {
+    const scale = Math.min(clockVideo.width / photo.width, clockVideo.height / photo.height);
+    return { scale, left: (clockVideo.width - photo.width * scale) / 2, top: (clockVideo.height - photo.height * scale) / 2 };
+  }
+  if (!crop) return { scale: 1, left: 0, top: 0 };
+  const scale = clockVideo.width / crop.width;
+  return { scale, left: -crop.x * scale, top: -crop.y * scale };
+}
+
+export function clockSkyTime(scene, skyFrames, frame) {
+  return Math.min(frame / (skyFrames - 1), 1 - 1e-7) * scene.sky.durationSeconds;
+}
+
 export function clockSceneFrame(scene, edit, frame) {
   const { cardFrames, skyFrames, dissolveStart } = clockSceneTiming(scene, edit);
   const localFrame = (part, length) => Math.max(0, Math.min(length - 1, frame - (edit.first === part ? 0 : dissolveStart)));
   return {
     cardFrame: localFrame("card", cardFrames),
-    skyTime: Math.min(localFrame("sky", skyFrames) / (skyFrames - 1), 1 - 1e-7) * scene.sky.durationSeconds,
+    skyTime: clockSkyTime(scene, skyFrames, localFrame("sky", skyFrames)),
     incomingOpacity: Math.max(0, Math.min(1, (frame - dissolveStart + 1) / (clockVideo.dissolveFrames + 1))),
   };
 }

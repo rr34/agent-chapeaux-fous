@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import struct
 import sys
 from tempfile import TemporaryDirectory, TemporaryFile
 from threading import Thread, Timer
@@ -1423,7 +1424,15 @@ def render_clock_scene(spec):
     if (spec.get("version") != 1 or not isinstance(request_id, str)
             or not re.fullmatch(r"[a-f0-9-]{36}", request_id) or not isinstance(output, dict)):
         raise ExtractionError("Invalid Clock Scene render job.")
+    formats = {
+        "sky": ("sky-background.mp4", "video/mp4", "h264"),
+        "overlay": ("sky-overlay.mov", "video/quicktime", "prores"),
+        "photo": ("original-photo.png", "image/png", None),
+    }
+    if set(output) - {"video", "receipt", *formats}:
+        raise ExtractionError("Unknown Clock Scene export.")
     video_url, receipt_url = (r2_url(output.get(name)) for name in ("video", "receipt"))
+    extras = {name: r2_url(output[name]) for name in formats if name in output}
     with TemporaryDirectory(prefix="clock-scene-") as directory:
         root = Path(directory)
         staged, rendered = root / "input", root / "output"
@@ -1432,16 +1441,37 @@ def render_clock_scene(spec):
         names = stage_render_assets(spec.get("assets"), staged, r"clock\.(?:png|json)", 2, 100_000_000 + 4 * 1024 ** 2)
         if names != {"clock.png", "clock.json"} or (staged / "clock.json").stat().st_size > 4 * 1024 ** 2:
             raise ExtractionError("The Clock Scene photo or edit is missing or too large.")
-        run_session_renderer(staged, rendered, {"version": 1, "task": "session.render-clock-scene"})
+        run_session_renderer(staged, rendered, {"version": 1, "task": "session.render-clock-scene", "outputs": list(extras)})
         export = rendered / "video.mp4"
         picture, _, duration, _ = media_probe(export)
         if not picture or (picture.get("width"), picture.get("height")) != (1080, 1350) or picture.get("codec_name") != "h264":
             raise ExtractionError("The Clock Scene MP4 is missing its expected video stream.")
         if picture.get("avg_frame_rate") != "30/1":
             raise ExtractionError("The Clock Scene MP4 does not run at 30 fps.")
-        return publish_short(export, video_url, receipt_url, "video/mp4", {
-            "version": 1, "requestId": request_id, "durationMs": duration, "width": 1080, "height": 1350, "fps": 30,
-        })
+        report = {"version": 1, "requestId": request_id, "durationMs": duration, "width": 1080, "height": 1350, "fps": 30}
+        if extras:
+            report["outputs"] = {}
+        for name, url in extras.items():
+            filename, mime, codec = formats[name]
+            file = rendered / filename
+            if name == "photo":
+                with file.open("rb") as png:
+                    header = png.read(24)
+                if len(header) != 24 or header[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR":
+                    raise ExtractionError("The original Clock Scene PNG is invalid.")
+                width, height = struct.unpack(">II", header[16:])
+                metadata = {"width": width, "height": height}
+            else:
+                layer, _, layer_duration, _ = media_probe(file)
+                if (not layer or (layer.get("width"), layer.get("height")) != (1080, 1350)
+                        or layer.get("codec_name") != codec or layer.get("avg_frame_rate") != "30/1"
+                        or (name == "overlay" and not layer.get("pix_fmt", "").startswith("yuva444p"))):
+                    raise ExtractionError("A Clock Scene layer has an unexpected format.")
+                metadata = {"width": 1080, "height": 1350, "fps": 30, "durationMs": layer_duration}
+            report["outputs"][name] = {**metadata, "bytes": file.stat().st_size, "sha256": digest(file)}
+            put(url, file, mime)
+        return publish_short(export, video_url, receipt_url, "video/mp4", report)
+
 
 
 def handler(event):

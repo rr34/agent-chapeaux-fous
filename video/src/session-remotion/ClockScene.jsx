@@ -1,6 +1,6 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { clockCardLines, clockSceneFrame, clockSceneTiming, clockVideo } from "./clock-scene.mjs";
+import { clockCardLines, clockSceneFrame, clockSceneTiming, clockSkyPosition, clockVideo } from "./clock-scene.mjs";
 
 const fill = { position: "absolute", inset: 0, overflow: "hidden" };
 const fonts = new Map();
@@ -15,7 +15,7 @@ function loadClockFont(css) {
   return fonts.get(url);
 }
 
-export function ClockSky({ scene, time, crop, Image = "img", photoUrl = scene.photo.imageUrl }) {
+export function ClockSky({ scene, time, crop, fullFrame, layer, Image = "img", photoUrl = scene.photo.imageUrl }) {
   const holder = useRef(null);
   const { width, height, imageOpacity } = scene.photo;
   useLayoutEffect(() => {
@@ -25,19 +25,26 @@ export function ClockSky({ scene, time, crop, Image = "img", photoUrl = scene.ph
     root.innerHTML = scene.sky.svg;
     const svg = root.querySelector("svg");
     if (svg) {
+      if (layer) {
+        // Time V3 exports the animating sky fill as the first direct child.
+        const background = svg.firstElementChild;
+        if (background?.localName !== "rect") throw new Error("The saved SVG has no sky background layer.");
+        if (layer === "overlay") background.remove();
+        else svg.replaceChildren(background);
+      }
       svg.style.display = "block";
       svg.pauseAnimations();
     }
-  }, [scene.sky.svg]);
+  }, [scene.sky.svg, layer]);
   useLayoutEffect(() => {
     holder.current.shadowRoot.querySelector("svg")?.setCurrentTime(time);
-  }, [scene.sky.svg, time]);
-  const scale = crop ? clockVideo.width / crop.width : 1;
-  return <div style={{ ...fill, backgroundColor: "#000" }}>
-    <div style={{ position: "absolute", left: crop ? -crop.x * scale : 0, top: crop ? -crop.y * scale : 0,
+  }, [scene.sky.svg, layer, time]);
+  const { scale, left, top } = clockSkyPosition(scene.photo, crop, fullFrame);
+  return <div style={{ ...fill, backgroundColor: layer === "overlay" ? "transparent" : "#000" }}>
+    <div style={{ position: "absolute", left, top,
       width, height, transform: `scale(${scale})`, transformOrigin: "top left" }}>
       <div ref={holder} style={fill} />
-      <Image src={photoUrl} alt="" draggable={false} style={{ ...fill, width, height, opacity: imageOpacity }} />
+      {!layer && <Image src={photoUrl} alt="" draggable={false} style={{ ...fill, width, height, opacity: imageOpacity }} />}
     </div>
   </div>;
 }
@@ -97,7 +104,7 @@ export function ClockScene({ source, edit, frame, Image, photoUrl, onReady, onEr
   const { cardFrame, skyTime, incomingOpacity } = clockSceneFrame(source.scene, edit, frame);
   const parts = {
     card: <ClockCard source={source} frames={cardFrames} cardFrame={cardFrame} onReady={onReady} onError={onError} />,
-    sky: <ClockSky scene={source.scene} crop={edit.crop} time={skyTime} Image={Image} photoUrl={photoUrl} />,
+    sky: <ClockSky scene={source.scene} crop={edit.crop} fullFrame={edit.fullFrame} time={skyTime} Image={Image} photoUrl={photoUrl} />,
   };
   return <div style={{ ...fill, isolation: "isolate" }}>
     {["card", "sky"].map((part) => <div key={part} style={{ ...fill, zIndex: edit.first === part ? 0 : 1,

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { callClockAdmin } from "./clock-admin.mjs";
-import { clockSceneTiming, clockVideo, defaultClockEdit, minimumPartFrames } from "../video/src/session-remotion/clock-scene.mjs";
+import { clockExtraOutputs, clockSceneTiming, clockVideo, defaultClockEdit, minimumPartFrames } from "../video/src/session-remotion/clock-scene.mjs";
 
 export const clockGroupName = "Clock Scenes";
 export const clockSceneTemplate = "clock-scene-v1";
@@ -28,7 +28,8 @@ export async function readClockScene(sceneId, token) {
 }
 
 export function validateClockEdit(source, edit = defaultClockEdit(source.scene)) {
-  const { crop, first, cardSeconds, skySpeed } = edit ?? {};
+  const { crop, first, cardSeconds, skySpeed, fullFrame = false } = edit ?? {};
+  if (typeof fullFrame !== "boolean") throw sceneError("Choose cropped or full-frame export.");
   const { photo, clockStrings } = source.scene;
   if (!crop || !["x", "y", "width", "height"].every((key) => Number.isSafeInteger(crop[key]))
     || crop.x < 0 || crop.y < 0 || crop.width < 4 || crop.height < 5
@@ -37,7 +38,7 @@ export function validateClockEdit(source, edit = defaultClockEdit(source.scene))
   }
   if (!["card", "sky"].includes(first) || !Number.isFinite(cardSeconds) || cardSeconds <= 0
     || !Number.isFinite(skySpeed) || skySpeed <= 0) throw sceneError("Choose the first part, card duration, and sky playback speed.");
-  const settings = { first, cardSeconds, skySpeed, crop: { x: crop.x, y: crop.y, width: crop.width, height: crop.height } };
+  const settings = { first, cardSeconds, skySpeed, ...(fullFrame && { fullFrame }), crop: { x: crop.x, y: crop.y, width: crop.width, height: crop.height } };
   const { cardFrames, skyFrames, totalFrames } = clockSceneTiming(source.scene, settings);
   if (Math.min(cardFrames, skyFrames) < minimumPartFrames || totalFrames > clockVideo.fps * 480 || cardFrames > clockVideo.fps * 120) {
     throw sceneError("Each part needs at least 10 frames. The card can run up to 120 seconds and the video up to eight minutes.");
@@ -48,6 +49,14 @@ export function validateClockEdit(source, edit = defaultClockEdit(source.scene))
     throw sceneError("The saved Sun events do not cover this card duration.");
   }
   return settings;
+}
+
+export function validateClockOutputs(outputs = []) {
+  if (!Array.isArray(outputs) || outputs.length > Object.keys(clockExtraOutputs).length
+    || new Set(outputs).size !== outputs.length || outputs.some((name) => typeof name !== "string" || !Object.hasOwn(clockExtraOutputs, name))) {
+    throw sceneError("Choose valid Clock Scene export options.");
+  }
+  return Object.keys(clockExtraOutputs).filter((name) => outputs.includes(name));
 }
 
 export function clockEditRow(database, id, lock = false) {

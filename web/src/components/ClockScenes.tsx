@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ClockScene, ClockSky } from "../../../video/src/session-remotion/ClockScene.jsx";
 import {
-  clockSceneTiming, clockVideo, minimumPartFrames,
-  type ClockCrop, type ClockEditSettings, type ClockSceneSource,
+  clockExtraOutputs, clockSceneTiming, clockVideo, minimumPartFrames,
+  type ClockExtraOutput, type ClockCrop, type ClockEditSettings, type ClockSceneSource,
 } from "../../../video/src/session-remotion/clock-scene.mjs";
 import { api } from "../api";
 import { formatDisplayDate } from "../date-format";
@@ -13,21 +13,21 @@ import { ErrorState, Loading } from "./State";
 const base = "/api/clock-admin";
 const editPath = (id: number) => `${base}/scene-sequences/${id}`;
 const message = (error: unknown) => error instanceof Error ? error.message : "Clock Scene request failed.";
-const statusLabels = { preparing: "Preparing for RunPod", rendering: "On RunPod", complete: "MP4 ready", error: "Render failed", cancelled: "Cancelled" };
+const statusLabels = { preparing: "Preparing for RunPod", rendering: "On RunPod", complete: "Exports ready", error: "Render failed", cancelled: "Cancelled" };
 
 type SceneSummary = Pick<ClockSceneSource, "sceneId" | "clock" | "createdAtUtc"> & { location: string };
 type ScenePage = { items: SceneSummary[]; nextAfterId: number | null };
 type Sequence = { id: number; sceneId: number; sequence: number; title: string; revision: number; settings: ClockEditSettings };
-type Job = { id: number; revision: number; status: keyof typeof statusLabels; outputFileId: number | null; error: string | null };
-export type ClockRenderTarget = { contentId: number; revision: number; sequence?: number };
+type Job = { id: number; revision: number; status: keyof typeof statusLabels; outputFileId: number | null; error: string | null; outputs?: ClockExtraOutput[]; outputFiles?: Partial<Record<ClockExtraOutput, number>> };
+export type ClockRenderTarget = { contentId: number; revision: number; sequence?: number; outputs?: ClockExtraOutput[] };
 type RenderResult = { contentId: number; job?: Job; error?: string };
 
 async function queueRenders(targets: ClockRenderTarget[], requestIds: Map<string, string>) {
-  const key = ({ contentId, revision }: ClockRenderTarget) => `${contentId}:${revision}`;
+  const key = ({ contentId, revision, outputs }: ClockRenderTarget) => `${contentId}:${revision}:${(outputs ?? []).join(",")}`;
   const renders = targets.map((target) => {
     const requestId = requestIds.get(key(target)) ?? crypto.randomUUID();
     requestIds.set(key(target), requestId);
-    return { contentId: target.contentId, revision: target.revision, requestId };
+    return { contentId: target.contentId, revision: target.revision, requestId, outputs: target.outputs };
   });
   const result = await api<{ results: RenderResult[] }>(`${base}/scene-sequence-renders`, {
     method: "POST", body: JSON.stringify({ renders }),
@@ -94,7 +94,9 @@ function ScaledFrame({ width, height, children }: { width: number; height: numbe
   </div>;
 }
 
-function ClockCropPicker({ source, crop, onChange }: { source: ClockSceneSource; crop: ClockCrop; onChange: (crop: ClockCrop) => void }) {
+function ClockCropPicker({ source, crop, fullFrame, onChange }: {
+  source: ClockSceneSource; crop: ClockCrop; fullFrame?: boolean; onChange: (crop: ClockCrop) => void;
+}) {
   const { photo } = source.scene;
   const constrain = ({ x, y, width }: ClockCrop) => {
     const unit = Math.max(1, Math.min(Math.floor(width / 4), Math.floor(photo.width / 4), Math.floor(photo.height / 5)));
@@ -104,7 +106,8 @@ function ClockCropPicker({ source, crop, onChange }: { source: ClockSceneSource;
     });
   };
   return <div className="director-crop">
-    <DirectorCropFrame size={photo} crop={crop} step={1} onDraw={(a, b) => {
+    <DirectorCropFrame size={photo} crop={fullFrame ? undefined : crop} step={1} onMove={fullFrame ? undefined : constrain} onDraw={(a, b) => {
+      if (fullFrame) return;
       const units = Math.floor(Math.min(Math.abs(a.x - b.x) / 4, Math.abs(a.y - b.y) / 5));
       if (units > 0) constrain({ x: a.x > b.x ? a.x - units * 4 : a.x, y: a.y > b.y ? a.y - units * 5 : a.y,
         width: units * 4, height: units * 5 });
@@ -113,13 +116,15 @@ function ClockCropPicker({ source, crop, onChange }: { source: ClockSceneSource;
         <ClockSky scene={source.scene} time={source.scene.sky.durationSeconds / 2} />
       </ScaledFrame>
     </DirectorCropFrame>
-    <p className="object-editor-note">Drag a 4:5 crop or set its source-image coordinates.</p>
-    <div className="director-crop-coordinates">
-      {([["x", "Left", 1], ["y", "Top", 1], ["width", "Width", 4]] as const).map(([field, label, step]) =>
-        <label key={field}>{label} (px)<input type="number" min={field === "width" ? 4 : 0} step={step} value={crop[field]}
-          onChange={(event) => { if (Number.isInteger(event.target.valueAsNumber)) constrain({ ...crop, [field]: event.target.valueAsNumber }); }} /></label>)}
-      <label>Height (px)<input type="number" readOnly value={crop.height} /></label>
-    </div>
+    {!fullFrame && <>
+      <p className="object-editor-note">Drag inside the crop to move it. Drag from outside or hold Shift to draw a new 4:5 crop.</p>
+      <div className="director-crop-coordinates">
+        {([["x", "Left", 1], ["y", "Top", 1], ["width", "Width", 4]] as const).map(([field, label, step]) =>
+          <label key={field}>{label} (px)<input type="number" min={field === "width" ? 4 : 0} step={step} value={crop[field]}
+            onChange={(event) => { if (Number.isInteger(event.target.valueAsNumber)) constrain({ ...crop, [field]: event.target.valueAsNumber }); }} /></label>)}
+        <label>Height (px)<input type="number" readOnly value={crop.height} /></label>
+      </div>
+    </>}
   </div>;
 }
 
@@ -165,15 +170,34 @@ function ScenePreview({ source, settings, totalFrames }: { source: ClockSceneSou
   </div>;
 }
 
+const outputNames = Object.keys(clockExtraOutputs) as ClockExtraOutput[];
+
+function ClockExportOptions({ outputs, onChange, disabled }: {
+  outputs: ClockExtraOutput[]; onChange: (outputs: ClockExtraOutput[]) => void; disabled: boolean;
+}) {
+  return <fieldset className="clock-export-options" disabled={disabled}>
+    <legend>Include in export</legend>
+    <label className="object-editor-check"><input type="checkbox" checked disabled />Full sequence (MP4)</label>
+    {outputNames.map((name) => <label key={name} className="object-editor-check">
+      <input type="checkbox" checked={outputs.includes(name)} onChange={(event) => {
+        const checked = event.currentTarget.checked;
+        onChange(outputNames.filter((option) => option === name ? checked : outputs.includes(option)));
+      }} />{clockExtraOutputs[name].label}
+    </label>)}
+  </fieldset>;
+}
+
 function JobStatus({ job, player = false }: { job: Job; player?: boolean }) {
   return <div className="clock-job-status">
     <p role="status">{statusLabels[job.status]} · Revision {job.revision} · Job #{job.id}</p>
     {job.error && <p className="inline-error">{job.error}</p>}
     {job.outputFileId && <>
-      <a href={`/api/files/${job.outputFileId}/download`}>Download MP4</a>
+      <a href={`/api/files/${job.outputFileId}/download`}>Download full sequence (MP4)</a>
       {player && <video controls playsInline preload="metadata" aria-label="Play rendered Clock Scene"
         src={`/api/files/${job.outputFileId}/preview`} />}
     </>}
+    {outputNames.filter((name) => job.outputFiles?.[name]).map((name) =>
+      <a key={name} href={`/api/files/${job.outputFiles?.[name]}/download`}>Download {clockExtraOutputs[name].label}</a>)}
   </div>;
 }
 
@@ -191,6 +215,7 @@ function BatchStatus({ target, initial, onRetry }: { target: ClockRenderTarget; 
 
 export function ClockBatchRenders({ targets }: { targets: ClockRenderTarget[] }) {
   const [results, setResults] = useState<{ target: ClockRenderTarget; result: RenderResult }[]>([]);
+  const [outputs, setOutputs] = useState<ClockExtraOutput[]>([]);
   const [busy, setBusy] = useState(false);
   const requestIds = useRef(new Map<string, string>());
   async function submit(selected: ClockRenderTarget[]) {
@@ -207,8 +232,9 @@ export function ClockBatchRenders({ targets }: { targets: ClockRenderTarget[] })
   }
   if (!targets.length && !results.length) return null;
   return <section className="library-group clock-batch" aria-label="Clock Scene renders">
+    {!!targets.length && <ClockExportOptions outputs={outputs} onChange={setOutputs} disabled={busy} />}
     <button className="button" type="button" disabled={busy || !targets.length || targets.length > 20}
-      onClick={() => void submit(targets)}>Queue selected Clock Scenes ({targets.length})</button>
+      onClick={() => void submit(targets.map((target) => ({ ...target, outputs })))}>Queue selected Clock Scenes ({targets.length})</button>
     {targets.length > 20 && <p>Choose up to 20 sequences per batch.</p>}
     {!!results.length && <ul className="library-list">
       {results.map(({ target, result }) => <BatchStatus key={target.contentId} target={target} initial={result}
@@ -220,6 +246,7 @@ export function ClockBatchRenders({ targets }: { targets: ClockRenderTarget[] })
 function SequenceEditor({ initial, source, onChanged }: { initial: Sequence; source: ClockSceneSource; onChanged: () => void }) {
   const [saved, setSaved] = useState(initial);
   const [settings, setSettings] = useState(initial.settings);
+  const [outputs, setOutputs] = useState<ClockExtraOutput[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const requestIds = useRef(new Map<string, string>());
@@ -232,7 +259,7 @@ function SequenceEditor({ initial, source, onChanged }: { initial: Sequence; sou
   const valid = Math.min(cardFrames, skyFrames) >= minimumPartFrames && cardFrames <= 120 * clockVideo.fps
     && totalFrames <= 480 * clockVideo.fps
     && Date.parse(source.scene.clockStrings.sunEvents.at(-1)?.atUtc ?? "") > start + Math.floor((cardFrames - 1) / clockVideo.fps) * 1000;
-  const latest = jobs.find(({ revision }) => revision === saved.revision);
+  const latest = jobs.find((job) => job.revision === saved.revision && (job.outputs ?? []).join(",") === outputs.join(","));
   async function act(render: boolean) {
     setError("");
     setBusy(true);
@@ -246,7 +273,7 @@ function SequenceEditor({ initial, source, onChanged }: { initial: Sequence; sou
         onChanged();
       }
       if (render) {
-        const [result] = await queueRenders([{ contentId: edit.id, revision: edit.revision }], requestIds.current);
+        const [result] = await queueRenders([{ contentId: edit.id, revision: edit.revision, outputs }], requestIds.current);
         if (result.error) throw new Error(result.error);
         await jobFeed.reload();
       }
@@ -269,8 +296,13 @@ function SequenceEditor({ initial, source, onChanged }: { initial: Sequence; sou
           <label>Sky playback speed (×)<input type="number" min={0.001} step="any" disabled={busy}
             value={settings.skySpeed || ""} onChange={(event) => setSettings({ ...settings, skySpeed: event.target.valueAsNumber || 0 })} /></label>
         </div>
-        <ClockCropPicker source={source} crop={settings.crop} onChange={(crop) => { if (!busy) setSettings({ ...settings, crop }); }} />
+        <label className="object-editor-check"><input type="checkbox" checked={settings.fullFrame === true} disabled={busy}
+          onChange={(event) => setSettings({ ...settings, fullFrame: event.currentTarget.checked || undefined })} />
+          Fit the whole image (no crop)
+        </label>
+        <ClockCropPicker source={source} crop={settings.crop} fullFrame={settings.fullFrame} onChange={(crop) => { if (!busy) setSettings({ ...settings, crop }); }} />
         {!valid && <p className="inline-error">Use at least 10 frames per part, a card within the saved Sun events and 120 seconds, and a total of at most eight minutes.</p>}
+        <ClockExportOptions outputs={outputs} onChange={setOutputs} disabled={busy} />
         <div className="director-actions">
           <button type="button" className="button button--quiet" disabled={busy || !dirty || !valid} onClick={() => void act(false)}>Save changes</button>
           <button type="button" className="button" disabled={busy || !valid || active || !jobFeed.data?.configured || (!dirty && latest?.status === "complete")}

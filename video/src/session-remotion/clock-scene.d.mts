@@ -1,5 +1,5 @@
 export type ClockCrop = { x: number; y: number; width: number; height: number };
-export type ClockEditSettings = { first: "card" | "sky"; cardSeconds: number; skySpeed: number; crop: ClockCrop };
+export type ClockEditSettings = { first: "card" | "sky"; cardSeconds: number; skySpeed: number; crop: ClockCrop; fullFrame?: boolean };
 export type ClockSceneSource = {
   sceneId: number; clock: string; photoId: number; industrialMomentUtc: string; createdAtUtc: string;
   scene: {
@@ -15,3 +15,6 @@ export function defaultClockEdit(scene: ClockSceneSource["scene"]): ClockEditSet
 export function clockSceneTiming(scene: ClockSceneSource["scene"], edit: ClockEditSettings): {
   cardFrames: number; skyFrames: number; dissolveStart: number; totalFrames: number;
 };
+
+export type ClockExtraOutput = "sky" | "overlay" | "photo";
+export const clockExtraOutputs: Record<ClockExtraOutput, { filename: string; mimeType: string; label: string }>;

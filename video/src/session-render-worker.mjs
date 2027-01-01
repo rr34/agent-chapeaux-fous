@@ -1,4 +1,4 @@
-import { clockVideo } from "./session-remotion/clock-scene.mjs";
+import { clockExtraOutputs, clockVideo } from "./session-remotion/clock-scene.mjs";
 import { captionCueText, captionMarkdown, captionSpans } from "./session-remotion/caption-markdown.mjs";
 import { isScrollingCreditsCaption, normalizeCreditsText } from "./session-remotion/credits-scroll.mjs";
 import { exportCaptionStyles, guitarStringV3Caption, isScrollingStoryCaption, isTimedGuitarCaption, storyCaptionStyles,
@@ -372,6 +372,9 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
   const clock = manifest.task === "session.render-clock-scene"
     ? { input: JSON.parse(await fs.readFile(await inputFile(root, "clock.json", /^clock\.json$/u), "utf8")),
       photo: await inputFile(root, "clock.png", /^clock\.png$/u) } : null;
+  if (clock && manifest.outputs !== undefined && (!Array.isArray(manifest.outputs)
+    || new Set(manifest.outputs).size !== manifest.outputs.length
+    || manifest.outputs.some((name) => !Object.hasOwn(clockExtraOutputs, name)))) throw new Error("Unknown Clock Scene export.");
   const source = captionsOnly || story || clock ? null : await inputFile(root, manifest.source, /\.mp4$/iu);
   const media = source ? await inspectSessionMedia(source, ffprobe) : null;
   if (manifest.task === "session.inspect") {
@@ -478,7 +481,23 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
         }
       },
     });
-    if (clock) return { video, width: clockVideo.width, height: clockVideo.height, fps, durationInFrames: composition.durationInFrames };
+    if (clock) {
+      const outputs = {};
+      for (const name of manifest.outputs ?? []) {
+        const { filename } = clockExtraOutputs[name];
+        const outputLocation = path.join(output, filename);
+        if (name === "photo") await fs.copyFile(clock.photo, outputLocation);
+        else {
+          const layer = await selectComposition({ ...selection, id: `clock-${name}` });
+          stage("rendering video frames");
+          await renderMedia({ ...selection, composition: layer, muted: true, outputLocation,
+            ...(name === "overlay" ? { codec: "prores", proResProfile: "4444", pixelFormat: "yuva444p10le", imageFormat: "png" }
+              : { codec: "h264" }) });
+        }
+        outputs[name] = filename;
+      }
+      return { video, width: clockVideo.width, height: clockVideo.height, fps, durationInFrames: composition.durationInFrames, outputs };
+    }
     return { ...media, ...(!captionsOnly && { cover: "cover.png" }), video, fps,
       ...sessionDimensions(input.orientation, resolution), durationInFrames: frameRange ? frameRange[1] - frameRange[0] + 1 : composition.durationInFrames,
       ...(!story && { frames: sessionFrames(input, fps) }) };

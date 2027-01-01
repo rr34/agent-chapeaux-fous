@@ -985,13 +985,13 @@ const server = http.createServer(async (request, response) => {
             throw Object.assign(new Error("Choose 1 through 20 different Clock Scene sequences."), { statusCode: 400 });
           }
           const sources = new Map();
-          const results = await Promise.all(renders.map(async ({ contentId, requestId, revision }) => {
+          const results = await Promise.all(renders.map(async ({ contentId, requestId, revision, outputs }) => {
             try {
               const edit = clockEditRow(database, contentId);
               if (!sources.has(edit.sceneId)) sources.set(edit.sceneId, readClockScene(edit.sceneId, access.token));
               const source = await sources.get(edit.sceneId);
               const settings = validateClockEdit(source, edit.settings);
-              return { contentId, job: directorExtractions.createClockScene({ contentId, requestId, revision, source, settings }) };
+              return { contentId, job: directorExtractions.createClockScene({ contentId, requestId, revision, source, settings, outputs }) };
             } catch (error) {
               return { contentId, error: error.statusCode ? error.message : "Could not queue this Clock Scene." };
             }

@@ -1,5 +1,5 @@
-import { ClockScene } from "./ClockScene.jsx";
-import { clockSceneTiming, clockVideo } from "./clock-scene.mjs";
+import { ClockScene, ClockSky } from "./ClockScene.jsx";
+import { clockSceneTiming, clockSkyTime, clockVideo } from "./clock-scene.mjs";
 import React, { useMemo } from "react";
 import {
   AbsoluteFill, Audio, Composition, Freeze, Img, OffthreadVideo, Sequence, Still,
@@ -192,6 +192,15 @@ function ClockVideo({ input }) {
     photoUrl={staticFile("clock.png")} onReady={ready} onError={cancelRender} />;
 }
 
+function ClockSkyVideo({ input, layer }) {
+  const frame = useCurrentFrame();
+  if (!input.source) return null;
+  const { scene } = input.source;
+  const { skyFrames } = clockSceneTiming(scene, input.edit);
+  return <ClockSky scene={scene} time={clockSkyTime(scene, skyFrames, frame)} crop={input.edit.crop}
+    fullFrame={input.edit.fullFrame} layer={layer} />;
+}
+
 function Root() {
   return <>
     <Composition id="clock-scene" component={ClockVideo} width={clockVideo.width} height={clockVideo.height}
@@ -199,6 +208,11 @@ function Root() {
       calculateMetadata={({ props: { input } }) => ({
         durationInFrames: input.source ? clockSceneTiming(input.source.scene, input.edit).totalFrames : 30,
       })} />
+    {["sky", "overlay"].map((layer) => <Composition key={layer} id={`clock-${layer}`} component={ClockSkyVideo}
+      width={clockVideo.width} height={clockVideo.height} fps={clockVideo.fps} durationInFrames={30}
+      defaultProps={{ input: {}, layer }} calculateMetadata={({ props: { input } }) => ({
+        durationInFrames: input.source ? clockSceneTiming(input.source.scene, input.edit).skyFrames : 30,
+      })} />)}
     <Composition id="director-story" component={StoryVideo} width={1620} height={1080} fps={30} durationInFrames={30}
       defaultProps={{ fps: 30, input: { orientation: "landscape", durationMs: 1000, scenes: [] } }}
       calculateMetadata={({ props: { input, fps } }) => ({

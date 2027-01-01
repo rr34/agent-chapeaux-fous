@@ -1,5 +1,5 @@
-import { clockEditRow, clockSceneTask, clockSceneTemplate, stageClockScene } from "./clock-scenes.mjs";
-import { clockSceneTiming, clockVideo } from "../video/src/session-remotion/clock-scene.mjs";
+import { clockEditRow, clockSceneTask, clockSceneTemplate, stageClockScene, validateClockOutputs } from "./clock-scenes.mjs";
+import { clockExtraOutputs, clockSceneTiming, clockVideo } from "../video/src/session-remotion/clock-scene.mjs";
 import { alignTimedWordsToDisplay } from "../video/src/word-timing.mjs";
 import { captionCueText } from "../video/src/session-remotion/caption-markdown.mjs";
 import { storyCaptionPresentation, storyMessagePresentation, storySpeechClock } from "../video/src/session-remotion/story-emphasis.mjs";
@@ -207,7 +207,7 @@ function publicJob(row, includeActivityRanges = true) {
   const outputId = row.output_file_id == null ? null : Number(row.output_file_id);
   if (row.template === syncTemplate) return publicSyncJob(row);
   if (row.template === clockSceneTemplate) return { ...common, contentId: Number(row.content_id),
-    revision: input.revision, outputFileId: outputId };
+    revision: input.revision, outputFileId: outputId, outputs: input.outputs ?? [], outputFiles: input.outputFiles ?? {} };
   if (row.template === storyTemplate) return { ...common, revision: input.revision, range: input.range ?? null, outputFileId: outputId,
     resolution: input.resolution ?? 1080, ...(row.status === "error" && input.providerJobId && { providerJobId: input.providerJobId }),
     coverFileId: input.coverFileId ?? null, musicFileId: input.sourceFileId ?? null };
@@ -2533,10 +2533,12 @@ export class DirectorExtractions {
       outputUrls: { video: video.url, cover: cover.url, receipt: receipt.url } }, storyTemplate, now, worker);
   }
 
-  createClockScene({ contentId, requestId, revision, source, settings }) {
+  createClockScene({ contentId, requestId, revision, source, settings, outputs: requestedOutputs }) {
     if (!requestIdPattern.test(requestId ?? "") || !Number.isSafeInteger(revision)) {
       throw inputError("Choose a saved Clock Scene revision and a render request ID.");
     }
+    const outputs = validateClockOutputs(requestedOutputs);
+    const outputsKey = outputs.join(",");
     const worker = this.workerForSubmission(false);
     const database = this.database;
     const personId = currentPersonId();
@@ -2555,24 +2557,33 @@ export class DirectorExtractions {
         SELECT * FROM video_jobs WHERE content_id = ? AND template = ? AND
           (status IN ('preparing', 'rendering')
             OR JSON_VALUE(input_json, '$.requestId') = ?
-            OR (status = 'complete' AND CAST(JSON_VALUE(input_json, '$.revision') AS UNSIGNED) = ?))
+            OR (status = 'complete' AND CAST(JSON_VALUE(input_json, '$.revision') AS UNSIGNED) = ?
+                AND COALESCE(JSON_VALUE(input_json, '$.outputsKey'), '') = ?))
         ORDER BY video_job_id DESC LIMIT 1
-      `).get(contentId, clockSceneTemplate, requestId, revision);
+      `).get(contentId, clockSceneTemplate, requestId, revision, outputsKey);
       if (existing) {
-        if (data(existing).revision !== revision) throw inputError("Wait for the active render to finish.", 409);
+        const previous = data(existing);
+        if (previous.requestId === requestId && (previous.revision !== revision || (previous.outputsKey ?? "") !== outputsKey)) {
+          throw inputError("This render request ID is already in use.", 409);
+        }
+        if (!terminal.has(existing.status) && (previous.revision !== revision || (previous.outputsKey ?? "") !== outputsKey)) {
+          throw inputError("Wait for the active render to finish.", 409);
+        }
         database.exec("COMMIT");
         return publicJob(existing);
       }
-      input = { requestId, revision, sceneId: source.sceneId, title: edit.title, contentId, requestedAtMs,
-        providerEndpointId: worker.endpointId, frames: clockSceneTiming(source.scene, settings).totalFrames,
-        keys: { video: `${prefix}/video.mp4`, receipt: `${prefix}/result.json` } };
+      const { totalFrames, skyFrames } = clockSceneTiming(source.scene, settings);
+      input = { requestId, revision, outputs, outputsKey, sceneId: source.sceneId, title: edit.title, contentId, requestedAtMs,
+        providerEndpointId: worker.endpointId, frames: totalFrames, skyFrames,
+        keys: { video: `${prefix}/video.mp4`, receipt: `${prefix}/result.json`,
+          ...Object.fromEntries(outputs.map((name) => [name, `${prefix}/${clockExtraOutputs[name].filename}`])) } };
       const row = database.prepare(`
         INSERT INTO video_jobs (renderer, template, status, input_json, started_at_utc, content_id)
         VALUES ('remotion', ?, 'preparing', ?, ?, ?) RETURNING video_job_id
       `).get(clockSceneTemplate, JSON.stringify(input), now, contentId);
       id = Number(row.video_job_id);
       const event = this.recordEvent(id, "requested", "Clock Scene render requested", "queued",
-        { contentId, revision, sceneId: source.sceneId }, null, clockSceneTemplate);
+        { contentId, revision, sceneId: source.sceneId, outputs }, null, clockSceneTemplate);
       database.prepare("UPDATE video_jobs SET request_event_id = ? WHERE video_job_id = ?").run(event, id);
       database.exec("COMMIT");
     } catch (error) {
@@ -2593,17 +2604,18 @@ export class DirectorExtractions {
 
   async prepareClockScene({ id, input, source, settings, prefix, now, worker }) {
     const expiresInSeconds = 36 * 60 * 60;
-    const [assets, video, receipt] = await Promise.all([
-      stageClockScene({ r2: this.r2, source, edit: settings, prefix, expiresInSeconds }),
-      this.r2.signUpload(input.keys.video, { contentType: "video/mp4", expiresInSeconds }),
-      this.r2.signUpload(input.keys.receipt, { contentType: "application/json", expiresInSeconds }),
-    ]);
+    const types = { video: "video/mp4", receipt: "application/json",
+      ...Object.fromEntries(input.outputs.map((name) => [name, clockExtraOutputs[name].mimeType])) };
+    const outputUrls = Object.fromEntries(await Promise.all(Object.entries(types).map(async ([name, contentType]) => [
+      name, (await this.r2.signUpload(input.keys[name], { contentType, expiresInSeconds })).url,
+    ])));
+    const assets = await stageClockScene({ r2: this.r2, source, edit: settings, prefix, expiresInSeconds });
     input.staged = true;
     const updated = this.database.prepare("UPDATE video_jobs SET input_json = ? WHERE video_job_id = ? AND status = 'preparing'")
       .run(JSON.stringify(input), id);
     if (updated.changes !== 1) return;
     const submitted = await this.submit(id, input, { version: 1, task: clockSceneTask, requestId: input.requestId,
-      assets, outputUrls: { video: video.url, receipt: receipt.url } }, clockSceneTemplate, now, worker);
+      assets, outputUrls }, clockSceneTemplate, now, worker);
     if (submitted.status === "error") await this.removeClockStaging(input);
   }
 
@@ -2621,9 +2633,27 @@ export class DirectorExtractions {
       || !/^[a-f0-9]{64}$/u.test(video.sha256 ?? "")) {
       return this.fail(id, "The Clock Scene output did not match the render request.", clockSceneTemplate);
     }
-    const object = await this.r2.stat(input.keys.video);
-    if (object?.byte_size !== video.bytes || object.mime_type !== "video/mp4") {
-      return this.fail(id, "The Clock Scene MP4 could not be verified in Files.", clockSceneTemplate);
+    const outputs = input.outputs ?? [];
+    const specs = [
+      { name: "video", mimeType: "video/mp4", details: { ...video, width, height, durationMs } },
+      ...outputs.map((name) => ({ name, mimeType: clockExtraOutputs[name].mimeType, details: result.outputs?.[name] })),
+    ];
+    for (const { name, details } of specs.slice(1)) {
+      const maxBytes = name === "photo" ? 100_000_000 : name === "overlay" ? maxCaptionBytes : 512 * 1024 ** 2 - 1;
+      if (!Number.isSafeInteger(details?.bytes) || details.bytes < 1 || details.bytes > maxBytes
+        || !/^[a-f0-9]{64}$/u.test(details.sha256 ?? "")
+        || !Number.isSafeInteger(details.width) || details.width < 1 || details.width > 50_000
+        || !Number.isSafeInteger(details.height) || details.height < 1 || details.height > 50_000
+        || (name !== "photo" && (details.width !== width || details.height !== height || details.fps !== fps
+          || !Number.isSafeInteger(details.durationMs) || Math.abs(details.durationMs - input.skyFrames * 1000 / fps) > 34))) {
+        await this.removeClockStaging(input);
+        return this.fail(id, "A requested Clock Scene export did not match the render.", clockSceneTemplate);
+      }
+    }
+    const objects = await Promise.all(specs.map(({ name }) => this.r2.stat(input.keys[name])));
+    if (specs.some(({ details, mimeType }, index) => objects[index]?.byte_size !== details.bytes || objects[index].mime_type !== mimeType)) {
+      await this.removeClockStaging(input);
+      return this.fail(id, "A Clock Scene export could not be verified in Files.", clockSceneTemplate);
     }
     const database = this.database;
     database.exec("START TRANSACTION");
@@ -2631,25 +2661,32 @@ export class DirectorExtractions {
       const row = this.row(id, clockSceneTemplate, true);
       if (!terminal.has(row.status)) {
         const filename = input.title.replace(/[\\/\p{Cc}]/gu, "-").slice(0, 160);
-        const file = this.ledger.r2FileByKey(this.r2.bucket, input.keys.video) ?? this.ledger.registerFile({
-          storagePath: input.keys.video, storageProvider: "r2", storageBucket: this.r2.bucket,
-          originalFilename: `${filename}-clock-${input.contentId}-r${input.revision}.mp4`, mimeType: "video/mp4",
-          mediaKind: "video", sha256: video.sha256, byteSize: video.bytes, durationMs, width, height,
-        });
+        const stem = `${filename}-clock-${input.contentId}-r${input.revision}`;
+        const registered = Object.fromEntries(specs.map(({ name, mimeType, details }) => {
+          const storagePath = input.keys[name];
+          const file = this.ledger.r2FileByKey(this.r2.bucket, storagePath) ?? this.ledger.registerFile({
+            storagePath, storageProvider: "r2", storageBucket: this.r2.bucket,
+            originalFilename: name === "video" ? `${stem}.mp4` : `${stem}-${clockExtraOutputs[name].filename}`,
+            mimeType, mediaKind: name === "photo" ? "image" : "video", sha256: details.sha256, byteSize: details.bytes,
+            durationMs: details.durationMs, width: details.width, height: details.height,
+          });
+          if (row.content_id != null) linkContentFile(database, row.content_id, file.fileId, "export");
+          return [name, file.fileId];
+        }));
+        const { video: fileId, ...outputFiles } = registered;
         const now = new Date(this.now()).toISOString();
         if (row.content_id != null) {
-          linkContentFile(database, row.content_id, file.fileId, "export");
           database.prepare(`
             UPDATE content_items SET primary_file_id = ?, updated_at_utc = ? WHERE content_id = ?
              AND CAST(JSON_VALUE(clock_scene_edit_json, '$.revision') AS UNSIGNED) = ?
-          `).run(file.fileId, now, row.content_id, input.revision);
+          `).run(fileId, now, row.content_id, input.revision);
         }
         database.prepare(`
-          UPDATE video_jobs SET status = 'complete', output_file_id = ?, error_text = NULL,
+          UPDATE video_jobs SET status = 'complete', output_file_id = ?, input_json = ?, error_text = NULL,
           completed_at_utc = ?, updated_at_utc = ? WHERE video_job_id = ?
-        `).run(file.fileId, now, now, id);
-        this.recordEvent(id, "completed", "Clock Scene MP4 saved", "complete",
-          { fileId: file.fileId, revision: input.revision }, file.fileId, clockSceneTemplate);
+        `).run(fileId, JSON.stringify({ ...input, outputFiles }), now, now, id);
+        this.recordEvent(id, "completed", "Clock Scene exports saved", "complete",
+          { fileId, outputFiles, revision: input.revision }, fileId, clockSceneTemplate);
       }
       database.exec("COMMIT");
     } catch (error) {

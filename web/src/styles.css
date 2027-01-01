@@ -1725,3 +1725,5 @@ button.director-source-status:focus-visible { outline: 2px solid var(--accent); 
 @media (max-width: 640px) {
   .clock-scene-editor { grid-template-columns: minmax(0, 1fr); }
 }
+.clock-export-options { display: grid; gap: .35rem; margin-block: .75rem; padding: .55rem .75rem; border: 1px solid var(--line); }
+.clock-job-status > a { display: block; width: fit-content; }
