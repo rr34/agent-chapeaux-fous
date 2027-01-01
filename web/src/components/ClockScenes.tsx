@@ -36,6 +36,8 @@ async function queueRenders(targets: ClockRenderTarget[], requestIds: Map<string
   return result.results;
 }
 
+export const clockScenesRawName = "Clock Scenes Raw";
+
 export function RawClockExports({ onOpen }: { onOpen: (sceneId: number) => void }) {
   const [items, setItems] = useState<SceneSummary[]>([]);
   const [cursor, setCursor] = useState<number | null>(0);
@@ -64,8 +66,8 @@ export function RawClockExports({ onOpen }: { onOpen: (sceneId: number) => void 
     void load(0);
     return () => request.current?.abort();
   }, [load]);
-  return <section className="library-group" aria-label="Raw Clock Exports">
-    <header className="library-group-heading"><h2>Raw Clock Exports</h2></header>
+  return <section className="library-group" aria-label={clockScenesRawName}>
+    <header className="library-group-heading"><h2>{clockScenesRawName}</h2></header>
     {error ? <ErrorState error={error} retry={() => void load(cursor ?? 0)} /> : null}
     {!loading && !error && !items.length && <p className="library-group-empty">No scenes have been exported from Time V3.</p>}
     <ul className="library-list clock-export-list">

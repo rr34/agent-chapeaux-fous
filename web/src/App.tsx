@@ -11,7 +11,7 @@ import {
 import { CalendarEventEditor, ContactEditor, EditorFrame, JournalEntryEditor, JournalTrackerEditor, LibraryContentEditor, PhysicalItemEditor, TodoEditor, TodoItem, type ContentSuggestions } from "./components/EditableItems";
 import { TrackerSchedule } from "./components/TrackerSchedule";
 import { AccountScreen, CorrespondenceScreen, MusicScreen, useWebMusicPlayer } from "./components/AdditionalScreens";
-import { ClockBatchRenders, ClockSceneDialog, RawClockExports } from "./components/ClockScenes";
+import { ClockBatchRenders, ClockSceneDialog, clockScenesRawName, RawClockExports } from "./components/ClockScenes";
 import { AwimScreen } from "./components/AwimScreen";
 import AuthApp from "./AuthApp";
 import { SectionFilter } from "./components/SectionFilter";
@@ -2356,13 +2356,16 @@ function LibraryScreen({ selectedTag, personId, openDirector, clockEnabled }: { 
     const groupId = String(readKey(item, "groupId") ?? "");
     libraryGroupCounts.set(groupId, (libraryGroupCounts.get(groupId) || 0) + 1);
   }
-  const libraryGroupOptions = (groupData?.groups || []).map((group) => ({
+  const libraryGroupOptions: GroupFilterOption[] = (groupData?.groups || []).map((group) => ({
     value: String(group.id),
     label: textKey(group, "name") || "Untitled group",
     count: libraryGroupCounts.get(String(group.id)) || 0,
   }));
   const rawGroupId = "raw-clock-exports";
-  const groupOptions = clockEnabled ? [{ value: rawGroupId, label: "Raw Clock Exports" }, ...libraryGroupOptions] : libraryGroupOptions;
+  const clockGroupIndex = libraryGroupOptions.findIndex(({ label }) => label === "Clock Scenes");
+  const clockGroupId = libraryGroupOptions[clockGroupIndex]?.value;
+  const groupOptions = [...libraryGroupOptions];
+  if (clockEnabled) groupOptions.splice(clockGroupIndex + 1, 0, { value: rawGroupId, label: clockScenesRawName });
   const [selectedGroupId, setSelectedGroupId] = useRememberedGroup("content", personId, groupOptions.map(({ value }) => value));
   const showRawExports = clockEnabled && (selectedGroupId === rawGroupId
     || (selectedGroupId === "all" && !filteringLibrary && !filterQuery.trim()));
@@ -2404,6 +2407,11 @@ function LibraryScreen({ selectedTag, personId, openDirector, clockEnabled }: { 
     }
     return filterQuery.trim() || filteringLibrary ? allGroups.filter((group) => group.items.length) : allGroups;
   }, [filterQuery, filteringLibrary, groupData?.groups, selectedGroupId, visibleContent]);
+  const libraryGroups = !loading && !groupsLoading && !error && !groupError ? [...groups] : [];
+  if (showRawExports) {
+    const index = libraryGroups.findIndex(({ id }) => id === clockGroupId);
+    libraryGroups.splice(index + 1, 0, { id: rawGroupId, name: clockScenesRawName, editable: false, usesSequence: false, items: [] });
+  }
   const reloadLibrary = async () => { await Promise.all([reload(), reloadGroups(), reloadTags()]); };
   async function saveContentStatus(id: number, version: string, contentStatus: string) {
     const url = `/api/content-items/${id}`;
@@ -2516,11 +2524,12 @@ function LibraryScreen({ selectedTag, personId, openDirector, clockEnabled }: { 
     {groupError && <ErrorState error={groupError} retry={reloadLibrary} />}
     {tagError && <ErrorState error={tagError} retry={reloadTags} />}
     {sequenceError && <p className="inline-error" role="alert">{sequenceError}</p>}
-    {showRawExports && <RawClockExports onOpen={(sceneId) => setClockDialog({ sceneId })} />}
     {clockEnabled && <ClockBatchRenders targets={clockTargets} />}
     {!showRawExports && !loading && !groupsLoading && !error && !groupError && !groups.length && <Empty>{filterQuery.trim() || filteringLibrary ? "No library items match the filter." : "Nothing here yet."}</Empty>}
-    {!loading && !groupsLoading && !error && !groupError && Boolean(groups.length) && <div className="library-groups">
-      {groups.map((group) => <section className="library-group" key={group.id} aria-label={`${group.name} library group`}>
+    {libraryGroups.length > 0 && <div className="library-groups">
+      {libraryGroups.map((group) => group.id === rawGroupId
+        ? <RawClockExports key={group.id} onOpen={(sceneId) => setClockDialog({ sceneId })} />
+        : <section className="library-group" key={group.id} aria-label={`${group.name} library group`}>
         {Number.isSafeInteger(Number(group.id)) && Number(group.id) > 0 ? <LibraryGroupCard
           object={{ id: Number(group.id), type: "video.content_group", label: "Library group", display: group.name, attributes: libraryGroupStatusAttributes(group.items), badges: [group.usesSequence ? "Auto sequence" : "Manual numbering"] }}
           controls={<ObjectSelectionControls identity={contentGroupIdentity({ id: Number(group.id), name: group.name })} subject={`library group ${group.name}`} />}

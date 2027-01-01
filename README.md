@@ -1777,7 +1777,7 @@ Recording files, transcripts, and analysis stay with their own items.
 
 ### Clock Scenes
 
-The Content Library shows **Raw Clock Exports** to the authorized Clock Admin
+The Content Library shows **Clock Scenes Raw** to the authorized Clock Admin
 account. Agent reads this group from Time V3 with `CLOCK_API_ADMIN_TOKEN`.
 Open an export and choose **Create sequence** to add a numbered video draft to
 **Clock Scenes**. Each draft keeps its Time V3 scene ID and a versioned 4:5
@@ -1802,7 +1802,7 @@ Agent schema 89 and a CPU worker image built from this revision are required.
 Follow the [database operator sequence](db/MIGRATIONS.md#production-operator-sequence)
 and the [RunPod worker deployment instructions](#runpod-worker-deployment).
 On the Agent host, confirm Time V3 serves the saved export through Clock Admin.
-Then open **Raw Clock Exports → Scene 1**, create a sequence, save and reopen
+Then open **Clock Scenes Raw → Scene 1**, create a sequence, save and reopen
 an edit, queue it on RunPod, and play the registered MP4 in the sequence editor.
 
 ### Agent Director storytelling
