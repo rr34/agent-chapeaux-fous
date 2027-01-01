@@ -4,8 +4,8 @@ import { requireOptionalNativeModule } from 'expo';
 import {
   azimuthSources, compassGuesses, parseReferenceOffset, referenceSideBearings,
   roundAngle as round, shapeLabels, storeBearing as storedBearing, type AzimuthSource, type ReferenceShape,
-} from './awimAzimuth';
-export { azimuthSources, parseReferenceOffset, referenceSideBearings, type AzimuthSource, type ReferenceShape } from './awimAzimuth';
+} from '../../shared/awimAzimuth';
+export { azimuthSources, parseReferenceOffset, referenceSideBearings, type AzimuthSource, type ReferenceShape } from '../../shared/awimAzimuth';
 import { AwimCompassRose } from './AwimCompassRose';
 import { colors } from './theme';
 

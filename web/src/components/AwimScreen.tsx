@@ -1,4 +1,4 @@
-import { azimuthChanges, isReferenceShape, readAzimuthDraft } from "../../../mobile/src/awimAzimuth";
+import { azimuthChanges, isReferenceShape, readAzimuthDraft } from "../../../shared/awimAzimuth";
 import { AwimWebAzimuth } from "./AwimWebAzimuth";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api } from "../api";

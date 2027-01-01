@@ -1,7 +1,7 @@
 import {
   azimuthSources, changeAzimuthSource, compassGuesses, fieldNumber, parseReferenceOffset, referenceSideBearings,
   savedCompass, shapeLabels, type AwimPhotoFields, type AzimuthDraft,
-} from "../../../mobile/src/awimAzimuth";
+} from "../../../shared/awimAzimuth";
 
 const directions = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
 const ticks = Array.from({ length: 36 }, (_, index) => index * 10);

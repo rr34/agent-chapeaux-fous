@@ -4,11 +4,11 @@ import { AwimMeasurements, Button, type AwimMeasurementData, type StartingAzimut
 import {
   azimuthChanges, changeAzimuthSource, changedFields, coordinateText, enteredNumber, fieldNumber, fieldText,
   parseCoordinates, readAzimuthDraft, savedCompass, type AwimPhotoFields,
-} from './awimAzimuth';
+} from '../../shared/awimAzimuth';
 import { colors } from './theme';
 
-export type { AwimPhotoFields } from './awimAzimuth';
-export { coordinateText as referencePointText } from './awimAzimuth';
+export type { AwimPhotoFields } from '../../shared/awimAzimuth';
+export { coordinateText as referencePointText } from '../../shared/awimAzimuth';
 
 export function savedStartingAzimuth(fields: AwimPhotoFields): StartingAzimuth | null {
   const snapped = fieldNumber(fields.AzRefObj_SnappedAz);
