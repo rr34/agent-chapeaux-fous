@@ -1,4 +1,4 @@
-import { clockExtraOutputs, clockVideo } from "./session-remotion/clock-scene.mjs";
+import { clockExtraOutputs } from "./session-remotion/clock-scene.mjs";
 import { captionCueText, captionMarkdown, captionSpans } from "./session-remotion/caption-markdown.mjs";
 import { isScrollingCreditsCaption, normalizeCreditsText } from "./session-remotion/credits-scroll.mjs";
 import { exportCaptionStyles, guitarStringV3Caption, isScrollingStoryCaption, isTimedGuitarCaption, storyCaptionStyles,
@@ -375,6 +375,10 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
   if (clock && manifest.outputs !== undefined && (!Array.isArray(manifest.outputs)
     || new Set(manifest.outputs).size !== manifest.outputs.length
     || manifest.outputs.some((name) => !Object.hasOwn(clockExtraOutputs, name)))) throw new Error("Unknown Clock Scene export.");
+  if (clock?.input.edit.fullFrame && !clock.input.photoSize) {
+    // Queued work from before native framing still has its original 4:5 output contract.
+    clock.input.edit = { ...clock.input.edit, fullFrame: false, legacyFullFrame: true };
+  }
   const source = captionsOnly || story || clock ? null : await inputFile(root, manifest.source, /\.mp4$/iu);
   const media = source ? await inspectSessionMedia(source, ffprobe) : null;
   if (manifest.task === "session.inspect") {
@@ -496,7 +500,7 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
         }
         outputs[name] = filename;
       }
-      return { video, width: clockVideo.width, height: clockVideo.height, fps, durationInFrames: composition.durationInFrames, outputs };
+      return { video, width: composition.width, height: composition.height, fps, durationInFrames: composition.durationInFrames, outputs };
     }
     return { ...media, ...(!captionsOnly && { cover: "cover.png" }), video, fps,
       ...sessionDimensions(input.orientation, resolution), durationInFrames: frameRange ? frameRange[1] - frameRange[0] + 1 : composition.durationInFrames,

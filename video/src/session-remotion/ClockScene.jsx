@@ -15,7 +15,7 @@ function loadClockFont(css) {
   return fonts.get(url);
 }
 
-export function ClockSky({ scene, time, crop, fullFrame, layer, Image = "img", photoUrl = scene.photo.imageUrl }) {
+export function ClockSky({ scene, time, crop, photoSize, legacyFullFrame, layer, Image = "img", photoUrl = scene.photo.imageUrl, onPhotoLoad }) {
   const holder = useRef(null);
   const { width, height, imageOpacity } = scene.photo;
   useLayoutEffect(() => {
@@ -39,12 +39,12 @@ export function ClockSky({ scene, time, crop, fullFrame, layer, Image = "img", p
   useLayoutEffect(() => {
     holder.current.shadowRoot.querySelector("svg")?.setCurrentTime(time);
   }, [scene.sky.svg, layer, time]);
-  const { scale, left, top } = clockSkyPosition(scene.photo, crop, fullFrame);
+  const { scaleX, scaleY, left, top } = clockSkyPosition(scene.photo, crop, photoSize, legacyFullFrame);
   return <div style={{ ...fill, backgroundColor: layer === "overlay" ? "transparent" : "#000" }}>
     <div style={{ position: "absolute", left, top,
-      width, height, transform: `scale(${scale})`, transformOrigin: "top left" }}>
+      width, height, transform: `scale(${scaleX}, ${scaleY})`, transformOrigin: "top left" }}>
       <div ref={holder} style={fill} />
-      {!layer && <Image src={photoUrl} alt="" draggable={false} style={{ ...fill, width, height, opacity: imageOpacity }} />}
+      {!layer && <Image src={photoUrl} alt="" draggable={false} onLoad={onPhotoLoad} style={{ ...fill, width, height, opacity: imageOpacity }} />}
     </div>
   </div>;
 }
@@ -99,12 +99,15 @@ function ClockCard({ source, cardFrame, frames, onReady, onError }) {
   </>, root)}</div>;
 }
 
-export function ClockScene({ source, edit, frame, Image, photoUrl, onReady, onError }) {
+export function ClockScene({ source, edit, frame, Image, photoUrl, photoSize, onReady, onError }) {
   const { cardFrames } = clockSceneTiming(source.scene, edit);
   const { cardFrame, skyTime, incomingOpacity } = clockSceneFrame(source.scene, edit, frame);
+  const sky = <ClockSky scene={source.scene} crop={edit.crop} photoSize={edit.fullFrame ? photoSize ?? source.scene.photo : undefined}
+    legacyFullFrame={edit.legacyFullFrame} time={skyTime} Image={Image} photoUrl={photoUrl} />;
+  if (edit.fullFrame) return sky;
   const parts = {
     card: <ClockCard source={source} frames={cardFrames} cardFrame={cardFrame} onReady={onReady} onError={onError} />,
-    sky: <ClockSky scene={source.scene} crop={edit.crop} fullFrame={edit.fullFrame} time={skyTime} Image={Image} photoUrl={photoUrl} />,
+    sky,
   };
   return <div style={{ ...fill, isolation: "isolate" }}>
     {["card", "sky"].map((part) => <div key={part} style={{ ...fill, zIndex: edit.first === part ? 0 : 1,

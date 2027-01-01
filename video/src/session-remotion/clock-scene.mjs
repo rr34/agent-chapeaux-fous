@@ -19,19 +19,29 @@ export function defaultClockEdit({ photo, sky }) {
 export function clockSceneTiming(scene, edit) {
   const cardFrames = Math.round(edit.cardSeconds * clockVideo.fps);
   const skyFrames = Math.round(scene.sky.durationSeconds / edit.skySpeed * clockVideo.fps);
+  if (edit.fullFrame) return { cardFrames: 0, skyFrames, dissolveStart: skyFrames, totalFrames: skyFrames };
   const firstFrames = edit.first === "card" ? cardFrames : skyFrames;
   const dissolveStart = firstFrames - clockVideo.dissolveFrames;
   return { cardFrames, skyFrames, dissolveStart, totalFrames: cardFrames + skyFrames - clockVideo.dissolveFrames };
 }
 
-export function clockSkyPosition(photo, crop, fullFrame) {
-  if (fullFrame) {
+export function clockOutputSize(photoSize, fullFrame) {
+  // H.264's 4:2:0 pixel format needs even dimensions. Keep every source pixel.
+  return fullFrame
+    ? { width: photoSize.width + photoSize.width % 2, height: photoSize.height + photoSize.height % 2 }
+    : { width: clockVideo.width, height: clockVideo.height };
+}
+
+export function clockSkyPosition(photo, crop, photoSize, legacyFullFrame) {
+  if (photoSize) return { scaleX: photoSize.width / photo.width, scaleY: photoSize.height / photo.height, left: 0, top: 0 };
+  if (legacyFullFrame) {
     const scale = Math.min(clockVideo.width / photo.width, clockVideo.height / photo.height);
-    return { scale, left: (clockVideo.width - photo.width * scale) / 2, top: (clockVideo.height - photo.height * scale) / 2 };
+    return { scaleX: scale, scaleY: scale, left: (clockVideo.width - photo.width * scale) / 2,
+      top: (clockVideo.height - photo.height * scale) / 2 };
   }
-  if (!crop) return { scale: 1, left: 0, top: 0 };
+  if (!crop) return { scaleX: 1, scaleY: 1, left: 0, top: 0 };
   const scale = clockVideo.width / crop.width;
-  return { scale, left: -crop.x * scale, top: -crop.y * scale };
+  return { scaleX: scale, scaleY: scale, left: -crop.x * scale, top: -crop.y * scale };
 }
 
 export function clockSkyTime(scene, skyFrames, frame) {
@@ -40,6 +50,7 @@ export function clockSkyTime(scene, skyFrames, frame) {
 
 export function clockSceneFrame(scene, edit, frame) {
   const { cardFrames, skyFrames, dissolveStart } = clockSceneTiming(scene, edit);
+  if (edit.fullFrame) return { cardFrame: 0, skyTime: clockSkyTime(scene, skyFrames, frame), incomingOpacity: 0 };
   const localFrame = (part, length) => Math.max(0, Math.min(length - 1, frame - (edit.first === part ? 0 : dissolveStart)));
   return {
     cardFrame: localFrame("card", cardFrames),

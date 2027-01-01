@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ClockScene, ClockSky } from "../../../video/src/session-remotion/ClockScene.jsx";
 import {
-  clockExtraOutputs, clockSceneTiming, clockVideo, minimumPartFrames,
-  type ClockExtraOutput, type ClockCrop, type ClockEditSettings, type ClockSceneSource,
+  clockExtraOutputs, clockOutputSize, clockSceneTiming, clockVideo, minimumPartFrames,
+  type ClockExtraOutput, type ClockCrop, type ClockPhotoSize, type ClockEditSettings, type ClockSceneSource,
 } from "../../../video/src/session-remotion/clock-scene.mjs";
 import { api } from "../api";
 import { formatDisplayDate } from "../date-format";
@@ -18,7 +18,7 @@ const statusLabels = { preparing: "Preparing for RunPod", rendering: "On RunPod"
 type SceneSummary = Pick<ClockSceneSource, "sceneId" | "clock" | "createdAtUtc"> & { location: string };
 type ScenePage = { items: SceneSummary[]; nextAfterId: number | null };
 type Sequence = { id: number; sceneId: number; sequence: number; title: string; revision: number; settings: ClockEditSettings };
-type Job = { id: number; revision: number; status: keyof typeof statusLabels; outputFileId: number | null; error: string | null; outputs?: ClockExtraOutput[]; outputFiles?: Partial<Record<ClockExtraOutput, number>> };
+type Job = { id: number; revision: number; framing?: "portrait" | "native"; status: keyof typeof statusLabels; outputFileId: number | null; error: string | null; outputs?: ClockExtraOutput[]; outputFiles?: Partial<Record<ClockExtraOutput, number>> };
 export type ClockRenderTarget = { contentId: number; revision: number; sequence?: number; outputs?: ClockExtraOutput[] };
 type RenderResult = { contentId: number; job?: Job; error?: string };
 
@@ -94,8 +94,8 @@ function ScaledFrame({ width, height, children }: { width: number; height: numbe
   </div>;
 }
 
-function ClockCropPicker({ source, crop, fullFrame, onChange }: {
-  source: ClockSceneSource; crop: ClockCrop; fullFrame?: boolean; onChange: (crop: ClockCrop) => void;
+function ClockCropPicker({ source, crop, fullFrame, onChange, onPhotoSize }: {
+  source: ClockSceneSource; crop: ClockCrop; fullFrame?: boolean; onChange: (crop: ClockCrop) => void; onPhotoSize: (size: ClockPhotoSize) => void;
 }) {
   const { photo } = source.scene;
   const constrain = ({ x, y, width }: ClockCrop) => {
@@ -113,7 +113,9 @@ function ClockCropPicker({ source, crop, fullFrame, onChange }: {
         width: units * 4, height: units * 5 });
     }}>
       <ScaledFrame width={photo.width} height={photo.height}>
-        <ClockSky scene={source.scene} time={source.scene.sky.durationSeconds / 2} />
+        <ClockSky scene={source.scene} time={source.scene.sky.durationSeconds / 2} onPhotoLoad={({ currentTarget }) => {
+          onPhotoSize({ width: currentTarget.naturalWidth, height: currentTarget.naturalHeight });
+        }} />
       </ScaledFrame>
     </DirectorCropFrame>
     {!fullFrame && <>
@@ -128,7 +130,9 @@ function ClockCropPicker({ source, crop, fullFrame, onChange }: {
   </div>;
 }
 
-function ScenePreview({ source, settings, totalFrames }: { source: ClockSceneSource; settings: ClockEditSettings; totalFrames: number }) {
+function ScenePreview({ source, settings, totalFrames, photoSize }: {
+  source: ClockSceneSource; settings: ClockEditSettings; totalFrames: number; photoSize: ClockPhotoSize;
+}) {
   const [frame, setFrame] = useState(0);
   const [playing, setPlaying] = useState(false);
   const playFrom = useRef(0);
@@ -150,9 +154,10 @@ function ScenePreview({ source, settings, totalFrames }: { source: ClockSceneSou
     return () => cancelAnimationFrame(animation);
   }, [playing, totalFrames]);
   const onError = useCallback((cause: Error) => setError(cause.message), []);
+  const { width, height } = clockOutputSize(photoSize, settings.fullFrame);
   return <div className="clock-preview">
-    <ScaledFrame width={clockVideo.width} height={clockVideo.height}>
-      <ClockScene source={source} edit={settings} frame={current} onError={onError} />
+    <ScaledFrame width={width} height={height}>
+      <ClockScene source={source} edit={settings} photoSize={photoSize} frame={current} onError={onError} />
     </ScaledFrame>
     <div className="clock-preview-controls">
       <button type="button" className="button button--quiet" onClick={() => {
@@ -245,6 +250,7 @@ export function ClockBatchRenders({ targets }: { targets: ClockRenderTarget[] })
 
 function SequenceEditor({ initial, source, onChanged }: { initial: Sequence; source: ClockSceneSource; onChanged: () => void }) {
   const [saved, setSaved] = useState(initial);
+  const [photoSize, setPhotoSize] = useState<ClockPhotoSize>(source.scene.photo);
   const [settings, setSettings] = useState(initial.settings);
   const [outputs, setOutputs] = useState<ClockExtraOutput[]>([]);
   const [busy, setBusy] = useState(false);
@@ -256,10 +262,12 @@ function SequenceEditor({ initial, source, onChanged }: { initial: Sequence; sou
   const dirty = JSON.stringify(saved.settings) !== JSON.stringify(settings);
   const start = Date.parse(source.industrialMomentUtc);
   const { cardFrames, skyFrames, totalFrames } = clockSceneTiming(source.scene, settings);
-  const valid = Math.min(cardFrames, skyFrames) >= minimumPartFrames && cardFrames <= 120 * clockVideo.fps
-    && totalFrames <= 480 * clockVideo.fps
+  const validCard = cardFrames >= minimumPartFrames && cardFrames <= 120 * clockVideo.fps
     && Date.parse(source.scene.clockStrings.sunEvents.at(-1)?.atUtc ?? "") > start + Math.floor((cardFrames - 1) / clockVideo.fps) * 1000;
-  const latest = jobs.find((job) => job.revision === saved.revision && (job.outputs ?? []).join(",") === outputs.join(","));
+  const valid = skyFrames >= minimumPartFrames && totalFrames <= 480 * clockVideo.fps && (settings.fullFrame || validCard);
+  const framing = settings.fullFrame ? "native" : "portrait";
+  const latest = jobs.find((job) => job.revision === saved.revision && (job.framing ?? "portrait") === framing
+    && (job.outputs ?? []).join(",") === outputs.join(","));
   async function act(render: boolean) {
     setError("");
     setBusy(true);
@@ -287,21 +295,24 @@ function SequenceEditor({ initial, source, onChanged }: { initial: Sequence; sou
     <div className="clock-scene-editor">
       <div>
         <div className="clock-edit-fields">
-          <label>First part<select value={settings.first} disabled={busy}
-            onChange={(event) => setSettings({ ...settings, first: event.target.value as ClockEditSettings["first"] })}>
-            <option value="card">Clock strings</option><option value="sky">Sky view</option>
-          </select></label>
-          <label>Clock strings (seconds)<input type="number" min={1 / 3} max={120} step="any" disabled={busy}
-            value={settings.cardSeconds || ""} onChange={(event) => setSettings({ ...settings, cardSeconds: event.target.valueAsNumber || 0 })} /></label>
+          {!settings.fullFrame && <>
+            <label>First part<select value={settings.first} disabled={busy}
+              onChange={(event) => setSettings({ ...settings, first: event.target.value as ClockEditSettings["first"] })}>
+              <option value="card">Clock strings</option><option value="sky">Sky view</option>
+            </select></label>
+            <label>Clock strings (seconds)<input type="number" min={1 / 3} max={120} step="any" disabled={busy}
+              value={settings.cardSeconds || ""} onChange={(event) => setSettings({ ...settings, cardSeconds: event.target.valueAsNumber || 0 })} /></label>
+          </>}
           <label>Sky playback speed (×)<input type="number" min={0.001} step="any" disabled={busy}
             value={settings.skySpeed || ""} onChange={(event) => setSettings({ ...settings, skySpeed: event.target.valueAsNumber || 0 })} /></label>
         </div>
         <label className="object-editor-check"><input type="checkbox" checked={settings.fullFrame === true} disabled={busy}
           onChange={(event) => setSettings({ ...settings, fullFrame: event.currentTarget.checked || undefined })} />
-          Fit the whole image (no crop)
+          Full frame (sky only)
         </label>
-        <ClockCropPicker source={source} crop={settings.crop} fullFrame={settings.fullFrame} onChange={(crop) => { if (!busy) setSettings({ ...settings, crop }); }} />
-        {!valid && <p className="inline-error">Use at least 10 frames per part, a card within the saved Sun events and 120 seconds, and a total of at most eight minutes.</p>}
+        <ClockCropPicker source={source} onPhotoSize={setPhotoSize} crop={settings.crop} fullFrame={settings.fullFrame} onChange={(crop) => { if (!busy) setSettings({ ...settings, crop }); }} />
+        {!valid && <p className="inline-error">{settings.fullFrame ? "Use a sky duration between 10 frames and eight minutes."
+          : "Use at least 10 frames per part, a card within the saved Sun events and 120 seconds, and a total of at most eight minutes."}</p>}
         <ClockExportOptions outputs={outputs} onChange={setOutputs} disabled={busy} />
         <div className="director-actions">
           <button type="button" className="button button--quiet" disabled={busy || !dirty || !valid} onClick={() => void act(false)}>Save changes</button>
@@ -312,7 +323,7 @@ function SequenceEditor({ initial, source, onChanged }: { initial: Sequence; sou
         {jobFeed.error ? <ErrorState error={jobFeed.error} retry={jobFeed.reload} /> : null}
         {error && <p className="inline-error" role="alert">{error}</p>}
       </div>
-      {valid && <ScenePreview source={source} settings={settings} totalFrames={totalFrames} />}
+      {valid && <ScenePreview source={source} settings={settings} totalFrames={totalFrames} photoSize={photoSize} />}
     </div>
     {jobs.length > 0 && <section className="clock-render-history" aria-label="Render history">
       <h3>Renders</h3>

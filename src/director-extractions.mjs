@@ -1,5 +1,5 @@
 import { clockEditRow, clockSceneTask, clockSceneTemplate, stageClockScene, validateClockOutputs } from "./clock-scenes.mjs";
-import { clockExtraOutputs, clockSceneTiming, clockVideo } from "../video/src/session-remotion/clock-scene.mjs";
+import { clockExtraOutputs, clockOutputSize, clockSceneTiming, clockVideo } from "../video/src/session-remotion/clock-scene.mjs";
 import { alignTimedWordsToDisplay } from "../video/src/word-timing.mjs";
 import { captionCueText } from "../video/src/session-remotion/caption-markdown.mjs";
 import { storyCaptionPresentation, storyMessagePresentation, storySpeechClock } from "../video/src/session-remotion/story-emphasis.mjs";
@@ -207,7 +207,7 @@ function publicJob(row, includeActivityRanges = true) {
   const outputId = row.output_file_id == null ? null : Number(row.output_file_id);
   if (row.template === syncTemplate) return publicSyncJob(row);
   if (row.template === clockSceneTemplate) return { ...common, contentId: Number(row.content_id),
-    revision: input.revision, outputFileId: outputId, outputs: input.outputs ?? [], outputFiles: input.outputFiles ?? {} };
+    revision: input.revision, framing: input.framing ?? "portrait", outputFileId: outputId, outputs: input.outputs ?? [], outputFiles: input.outputFiles ?? {} };
   if (row.template === storyTemplate) return { ...common, revision: input.revision, range: input.range ?? null, outputFileId: outputId,
     resolution: input.resolution ?? 1080, ...(row.status === "error" && input.providerJobId && { providerJobId: input.providerJobId }),
     coverFileId: input.coverFileId ?? null, musicFileId: input.sourceFileId ?? null };
@@ -2539,6 +2539,7 @@ export class DirectorExtractions {
     }
     const outputs = validateClockOutputs(requestedOutputs);
     const outputsKey = outputs.join(",");
+    const framing = settings.fullFrame ? "native" : "portrait";
     const worker = this.workerForSubmission(false);
     const database = this.database;
     const personId = currentPersonId();
@@ -2558,22 +2559,25 @@ export class DirectorExtractions {
           (status IN ('preparing', 'rendering')
             OR JSON_VALUE(input_json, '$.requestId') = ?
             OR (status = 'complete' AND CAST(JSON_VALUE(input_json, '$.revision') AS UNSIGNED) = ?
-                AND COALESCE(JSON_VALUE(input_json, '$.outputsKey'), '') = ?))
+                AND COALESCE(JSON_VALUE(input_json, '$.outputsKey'), '') = ?
+                AND COALESCE(JSON_VALUE(input_json, '$.framing'), 'portrait') = ?))
         ORDER BY video_job_id DESC LIMIT 1
-      `).get(contentId, clockSceneTemplate, requestId, revision, outputsKey);
+      `).get(contentId, clockSceneTemplate, requestId, revision, outputsKey, framing);
       if (existing) {
         const previous = data(existing);
-        if (previous.requestId === requestId && (previous.revision !== revision || (previous.outputsKey ?? "") !== outputsKey)) {
+        const sameRender = previous.revision === revision && (previous.outputsKey ?? "") === outputsKey
+          && (previous.framing ?? "portrait") === framing;
+        if (previous.requestId === requestId && !sameRender) {
           throw inputError("This render request ID is already in use.", 409);
         }
-        if (!terminal.has(existing.status) && (previous.revision !== revision || (previous.outputsKey ?? "") !== outputsKey)) {
+        if (!terminal.has(existing.status) && !sameRender) {
           throw inputError("Wait for the active render to finish.", 409);
         }
         database.exec("COMMIT");
         return publicJob(existing);
       }
       const { totalFrames, skyFrames } = clockSceneTiming(source.scene, settings);
-      input = { requestId, revision, outputs, outputsKey, sceneId: source.sceneId, title: edit.title, contentId, requestedAtMs,
+      input = { requestId, revision, outputs, outputsKey, framing, sceneId: source.sceneId, title: edit.title, contentId, requestedAtMs,
         providerEndpointId: worker.endpointId, frames: totalFrames, skyFrames,
         keys: { video: `${prefix}/video.mp4`, receipt: `${prefix}/result.json`,
           ...Object.fromEntries(outputs.map((name) => [name, `${prefix}/${clockExtraOutputs[name].filename}`])) } };
@@ -2583,7 +2587,7 @@ export class DirectorExtractions {
       `).get(clockSceneTemplate, JSON.stringify(input), now, contentId);
       id = Number(row.video_job_id);
       const event = this.recordEvent(id, "requested", "Clock Scene render requested", "queued",
-        { contentId, revision, sceneId: source.sceneId, outputs }, null, clockSceneTemplate);
+        { contentId, revision, sceneId: source.sceneId, outputs, framing }, null, clockSceneTemplate);
       database.prepare("UPDATE video_jobs SET request_event_id = ? WHERE video_job_id = ?").run(event, id);
       database.exec("COMMIT");
     } catch (error) {
@@ -2609,7 +2613,8 @@ export class DirectorExtractions {
     const outputUrls = Object.fromEntries(await Promise.all(Object.entries(types).map(async ([name, contentType]) => [
       name, (await this.r2.signUpload(input.keys[name], { contentType, expiresInSeconds })).url,
     ])));
-    const assets = await stageClockScene({ r2: this.r2, source, edit: settings, prefix, expiresInSeconds });
+    const { assets, photoSize } = await stageClockScene({ r2: this.r2, source, edit: settings, prefix, expiresInSeconds });
+    input.size = clockOutputSize(photoSize, settings.fullFrame);
     input.staged = true;
     const updated = this.database.prepare("UPDATE video_jobs SET input_json = ? WHERE video_job_id = ? AND status = 'preparing'")
       .run(JSON.stringify(input), id);
@@ -2626,10 +2631,12 @@ export class DirectorExtractions {
 
   async finishClockScene(id, input, result) {
     const { width, height, fps, durationMs, video } = result ?? {};
+    const expected = input.size ?? clockVideo;
+    const maxMp4Bytes = input.framing === "native" ? maxCaptionBytes : 512 * 1024 ** 2 - 1;
     if (result?.version !== 1 || result.requestId !== input.requestId
-      || width !== clockVideo.width || height !== clockVideo.height || fps !== clockVideo.fps
+      || width !== expected.width || height !== expected.height || fps !== clockVideo.fps
       || !Number.isSafeInteger(durationMs) || Math.abs(durationMs - input.frames * 1000 / fps) > 34
-      || !Number.isSafeInteger(video?.bytes) || video.bytes < 1 || video.bytes >= 512 * 1024 ** 2
+      || !Number.isSafeInteger(video?.bytes) || video.bytes < 1 || video.bytes > maxMp4Bytes
       || !/^[a-f0-9]{64}$/u.test(video.sha256 ?? "")) {
       return this.fail(id, "The Clock Scene output did not match the render request.", clockSceneTemplate);
     }
@@ -2639,7 +2646,7 @@ export class DirectorExtractions {
       ...outputs.map((name) => ({ name, mimeType: clockExtraOutputs[name].mimeType, details: result.outputs?.[name] })),
     ];
     for (const { name, details } of specs.slice(1)) {
-      const maxBytes = name === "photo" ? 100_000_000 : name === "overlay" ? maxCaptionBytes : 512 * 1024 ** 2 - 1;
+      const maxBytes = name === "photo" ? 100_000_000 : name === "overlay" ? maxCaptionBytes : maxMp4Bytes;
       if (!Number.isSafeInteger(details?.bytes) || details.bytes < 1 || details.bytes > maxBytes
         || !/^[a-f0-9]{64}$/u.test(details.sha256 ?? "")
         || !Number.isSafeInteger(details.width) || details.width < 1 || details.width > 50_000

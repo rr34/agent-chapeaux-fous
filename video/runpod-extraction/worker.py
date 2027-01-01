@@ -1441,33 +1441,40 @@ def render_clock_scene(spec):
         names = stage_render_assets(spec.get("assets"), staged, r"clock\.(?:png|json)", 2, 100_000_000 + 4 * 1024 ** 2)
         if names != {"clock.png", "clock.json"} or (staged / "clock.json").stat().st_size > 4 * 1024 ** 2:
             raise ExtractionError("The Clock Scene photo or edit is missing or too large.")
+        manifest = json.loads((staged / "clock.json").read_text(encoding="utf-8"))
+        with (staged / "clock.png").open("rb") as png:
+            header = png.read(24)
+        if len(header) != 24 or header[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR":
+            raise ExtractionError("The original Clock Scene PNG is invalid.")
+        photo_width, photo_height = struct.unpack(">II", header[16:])
+        photo_size = manifest.get("photoSize")
+        if photo_size is not None and photo_size != {"width": photo_width, "height": photo_height}:
+            raise ExtractionError("The Clock Scene PNG dimensions do not match the staged render.")
+        width, height = (1080, 1350)
+        if photo_size and manifest["edit"].get("fullFrame"):
+            width, height = photo_width + photo_width % 2, photo_height + photo_height % 2
         run_session_renderer(staged, rendered, {"version": 1, "task": "session.render-clock-scene", "outputs": list(extras)})
         export = rendered / "video.mp4"
         picture, _, duration, _ = media_probe(export)
-        if not picture or (picture.get("width"), picture.get("height")) != (1080, 1350) or picture.get("codec_name") != "h264":
+        if not picture or (picture.get("width"), picture.get("height")) != (width, height) or picture.get("codec_name") != "h264":
             raise ExtractionError("The Clock Scene MP4 is missing its expected video stream.")
         if picture.get("avg_frame_rate") != "30/1":
             raise ExtractionError("The Clock Scene MP4 does not run at 30 fps.")
-        report = {"version": 1, "requestId": request_id, "durationMs": duration, "width": 1080, "height": 1350, "fps": 30}
+        report = {"version": 1, "requestId": request_id, "durationMs": duration, "width": width, "height": height, "fps": 30}
         if extras:
             report["outputs"] = {}
         for name, url in extras.items():
             filename, mime, codec = formats[name]
             file = rendered / filename
             if name == "photo":
-                with file.open("rb") as png:
-                    header = png.read(24)
-                if len(header) != 24 or header[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR":
-                    raise ExtractionError("The original Clock Scene PNG is invalid.")
-                width, height = struct.unpack(">II", header[16:])
-                metadata = {"width": width, "height": height}
+                metadata = {"width": photo_width, "height": photo_height}
             else:
                 layer, _, layer_duration, _ = media_probe(file)
-                if (not layer or (layer.get("width"), layer.get("height")) != (1080, 1350)
+                if (not layer or (layer.get("width"), layer.get("height")) != (width, height)
                         or layer.get("codec_name") != codec or layer.get("avg_frame_rate") != "30/1"
                         or (name == "overlay" and not layer.get("pix_fmt", "").startswith("yuva444p"))):
                     raise ExtractionError("A Clock Scene layer has an unexpected format.")
-                metadata = {"width": 1080, "height": 1350, "fps": 30, "durationMs": layer_duration}
+                metadata = {"width": width, "height": height, "fps": 30, "durationMs": layer_duration}
             report["outputs"][name] = {**metadata, "bytes": file.stat().st_size, "sha256": digest(file)}
             put(url, file, mime)
         return publish_short(export, video_url, receipt_url, "video/mp4", report)

@@ -1782,15 +1782,18 @@ account. Agent reads this group from Time V3 with `CLOCK_API_ADMIN_TOKEN`.
 Open an export and choose **Create sequence** to add a numbered video draft to
 **Clock Scenes**. Each draft keeps its Time V3 scene ID and a versioned 4:5
 crop, part order, clock-card duration, and sky playback speed. Drag inside the
-crop to move it, or fit the whole image into the 4:5 frame with black padding.
+crop to move it, or use **Full frame (sky only)** for the entire view in the
+original PNG's aspect ratio and dimensions. Odd PNG dimensions get one extra
+pixel on the corresponding video edge for H.264 compatibility.
 The default opens with a four-second clock card, a centered crop, and a sky sweep of up to
 12 playback seconds. The preview and CPU worker seek the saved sky animation
 by the sky part's local frame. The two parts overlap for nine frames at 30 fps.
 
 Queue a saved revision from its editor or select up to 20 sequences from the
 Library. Each sequence has its own RunPod job and render status. A successful
-render registers a 1080 × 1350 MP4 in Files, attaches it as an export, and
+render registers an MP4 in Files, attaches it as an export, and
 sets it as the Library item's primary video if the revision is still current.
+Cropped exports use a 1080 × 1350 canvas and include the clock card.
 Optional exports include the animated sky fill as an MP4, the SVG graphics
 as a ProRes 4444 MOV with alpha, and the original unmodified PNG. Both video
 layers use the saved sky timing and framing. Open the sequence editor to play its render or retry a failed revision.

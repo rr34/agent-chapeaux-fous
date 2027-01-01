@@ -1,7 +1,7 @@
-import type { ComponentType } from "react";
-import type { ClockSceneSource, ClockCrop, ClockEditSettings } from "./clock-scene.mjs";
+import type { ComponentType, ReactEventHandler } from "react";
+import type { ClockSceneSource, ClockCrop, ClockEditSettings, ClockPhotoSize } from "./clock-scene.mjs";
 
-export const ClockSky: ComponentType<{ scene: ClockSceneSource["scene"]; time: number; crop?: ClockCrop }>;
+export const ClockSky: ComponentType<{ scene: ClockSceneSource["scene"]; time: number; crop?: ClockCrop; onPhotoLoad?: ReactEventHandler<HTMLImageElement> }>;
 export const ClockScene: ComponentType<{
-  source: ClockSceneSource; edit: ClockEditSettings; frame: number; onError?: (error: Error) => void;
+  source: ClockSceneSource; edit: ClockEditSettings; frame: number; photoSize?: ClockPhotoSize; onError?: (error: Error) => void;
 }>;

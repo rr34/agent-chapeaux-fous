@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { callClockAdmin, clockAdminRoute } from "../src/clock-admin.mjs";
 import { validateClockEdit, validateClockOutputs } from "../src/clock-scenes.mjs";
-import { clockCardLines, clockSceneFrame, clockSceneTiming, clockSkyPosition } from "../video/src/session-remotion/clock-scene.mjs";
+import { clockCardLines, clockOutputSize, clockSceneFrame, clockSceneTiming, clockSkyPosition } from "../video/src/session-remotion/clock-scene.mjs";
 
 const source = {
   industrialMomentUtc: "2026-12-31T12:00:00.000Z",
@@ -75,13 +75,24 @@ test("Sun strings tick at playback seconds independently of the sweep and pick n
 });
 
 
-test("full-frame rendering fits the complete photo while retaining the editable crop", () => {
+test("full-frame rendering uses native PNG geometry and the sky timeline while retaining the crop", () => {
   const defaultEdit = validateClockEdit(source);
   const edit = validateClockEdit(source, { ...defaultEdit, fullFrame: true });
   assert.deepEqual(edit.crop, defaultEdit.crop);
-  assert.deepEqual(clockSkyPosition(source.scene.photo, edit.crop, edit.fullFrame), {
-    scale: 0.36, left: 0, top: 315,
+  const photoSize = { width: 1501, height: 1001 };
+  assert.deepEqual(clockOutputSize(photoSize, edit.fullFrame), { width: 1502, height: 1002 });
+  assert.deepEqual(clockOutputSize(photoSize, false), { width: 1080, height: 1350 });
+  assert.deepEqual(clockSkyPosition(source.scene.photo, edit.crop, photoSize), {
+    scaleX: 1501 / 3000, scaleY: 1001 / 2000, left: 0, top: 0,
   });
+  const { cardFrames, skyFrames, totalFrames } = clockSceneTiming(source.scene, edit);
+  assert.equal(cardFrames, 0);
+  assert.equal(totalFrames, skyFrames);
+  assert.equal(clockSceneFrame(source.scene, edit, 0).skyTime, 0);
+  assert.ok(clockSceneFrame(source.scene, edit, skyFrames - 1).skyTime > source.scene.sky.durationSeconds - 0.001);
+  const noSunEvents = { ...source, scene: { ...source.scene, clockStrings: { sunEvents: [] } } };
+  assert.doesNotThrow(() => validateClockEdit(noSunEvents, edit));
+  assert.throws(() => validateClockEdit(noSunEvents, defaultEdit), /Sun events/);
   assert.equal(clockSkyPosition(source.scene.photo, { ...edit.crop, x: 400 }).left, -270);
   assert.throws(() => validateClockEdit(source, { ...edit, fullFrame: "true" }), /full-frame/);
 });

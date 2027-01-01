@@ -40,9 +40,11 @@ export function validateClockEdit(source, edit = defaultClockEdit(source.scene))
     || !Number.isFinite(skySpeed) || skySpeed <= 0) throw sceneError("Choose the first part, card duration, and sky playback speed.");
   const settings = { first, cardSeconds, skySpeed, ...(fullFrame && { fullFrame }), crop: { x: crop.x, y: crop.y, width: crop.width, height: crop.height } };
   const { cardFrames, skyFrames, totalFrames } = clockSceneTiming(source.scene, settings);
-  if (Math.min(cardFrames, skyFrames) < minimumPartFrames || totalFrames > clockVideo.fps * 480 || cardFrames > clockVideo.fps * 120) {
+  if (skyFrames < minimumPartFrames || totalFrames > clockVideo.fps * 480
+    || (!fullFrame && (cardFrames < minimumPartFrames || cardFrames > clockVideo.fps * 120))) {
     throw sceneError("Each part needs at least 10 frames. The card can run up to 120 seconds and the video up to eight minutes.");
   }
+  if (fullFrame) return settings;
   const start = Date.parse(source.industrialMomentUtc);
   const end = start + Math.floor((cardFrames - 1) / clockVideo.fps) * 1000;
   if (Date.parse(clockStrings.sunEvents[0]?.atUtc) > start || !(Date.parse(clockStrings.sunEvents.at(-1)?.atUtc) > end)) {
@@ -90,9 +92,15 @@ export async function stageClockScene({ r2, source, edit, prefix, expiresInSecon
     chunks.push(chunk);
   }
   if (hash.digest("hex") !== identity[2]) throw sceneError("The exported clock photo did not match its saved content address.", 502);
+  const png = Buffer.concat(chunks);
+  if (png.length < 24 || png.subarray(0, 16).toString("hex") !== "89504e470d0a1a0a0000000d49484452") {
+    throw sceneError("The saved clock photo is not a valid PNG.", 502);
+  }
+  const photoSize = { width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
+  if (!photoSize.width || !photoSize.height) throw sceneError("The saved clock photo has invalid dimensions.", 502);
   const assets = [
-    ["clock.png", "image/png", Buffer.concat(chunks)],
-    ["clock.json", "application/json", Buffer.from(JSON.stringify({ source, edit }))],
+    ["clock.png", "image/png", png],
+    ["clock.json", "application/json", Buffer.from(JSON.stringify({ source, edit, photoSize }))],
   ];
   const staged = await Promise.allSettled(assets.map(async ([file, contentType, bytes]) => {
     const key = `${prefix}/${file}`;
@@ -105,7 +113,7 @@ export async function stageClockScene({ r2, source, edit, prefix, expiresInSecon
   }));
   const failed = staged.find((result) => result.status === "rejected");
   if (failed) throw failed.reason;
-  return staged.map((result) => result.value);
+  return { assets: staged.map((result) => result.value), photoSize };
 }
 
 export function createClockEdit(organizer, source) {

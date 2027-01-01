@@ -18,3 +18,6 @@ export function clockSceneTiming(scene: ClockSceneSource["scene"], edit: ClockEd
 
 export type ClockExtraOutput = "sky" | "overlay" | "photo";
 export const clockExtraOutputs: Record<ClockExtraOutput, { filename: string; mimeType: string; label: string }>;
+
+export type ClockPhotoSize = { width: number; height: number };
+export function clockOutputSize(photoSize: ClockPhotoSize, fullFrame?: boolean): ClockPhotoSize;
