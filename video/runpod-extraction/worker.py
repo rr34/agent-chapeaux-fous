@@ -100,7 +100,7 @@ def media_probe(filename):
     try:
         result = subprocess.run([
             os.environ.get("FFPROBE", "ffprobe"), "-v", "error", "-protocol_whitelist", "file,pipe",
-            "-show_entries", "format=duration,start_time:stream=codec_type,codec_name,codec_tag_string,pix_fmt,width,height,start_time,sample_aspect_ratio:stream_side_data=rotation",
+            "-show_entries", "format=duration,start_time:stream=codec_type,codec_name,codec_tag_string,pix_fmt,width,height,start_time,sample_aspect_ratio,avg_frame_rate:stream_side_data=rotation",
             "-of", "json", str(filename),
         ], check=True, capture_output=True, timeout=45)
         probe = json.loads(result.stdout)
@@ -1418,6 +1418,32 @@ def render_story(spec):
         })
 
 
+def render_clock_scene(spec):
+    request_id, output = spec.get("requestId"), spec.get("outputUrls")
+    if (spec.get("version") != 1 or not isinstance(request_id, str)
+            or not re.fullmatch(r"[a-f0-9-]{36}", request_id) or not isinstance(output, dict)):
+        raise ExtractionError("Invalid Clock Scene render job.")
+    video_url, receipt_url = (r2_url(output.get(name)) for name in ("video", "receipt"))
+    with TemporaryDirectory(prefix="clock-scene-") as directory:
+        root = Path(directory)
+        staged, rendered = root / "input", root / "output"
+        staged.mkdir()
+        rendered.mkdir()
+        names = stage_render_assets(spec.get("assets"), staged, r"clock\.(?:png|json)", 2, 100_000_000 + 4 * 1024 ** 2)
+        if names != {"clock.png", "clock.json"} or (staged / "clock.json").stat().st_size > 4 * 1024 ** 2:
+            raise ExtractionError("The Clock Scene photo or edit is missing or too large.")
+        run_session_renderer(staged, rendered, {"version": 1, "task": "session.render-clock-scene"})
+        export = rendered / "video.mp4"
+        picture, _, duration, _ = media_probe(export)
+        if not picture or (picture.get("width"), picture.get("height")) != (1080, 1350) or picture.get("codec_name") != "h264":
+            raise ExtractionError("The Clock Scene MP4 is missing its expected video stream.")
+        if picture.get("avg_frame_rate") != "30/1":
+            raise ExtractionError("The Clock Scene MP4 does not run at 30 fps.")
+        return publish_short(export, video_url, receipt_url, "video/mp4", {
+            "version": 1, "requestId": request_id, "durationMs": duration, "width": 1080, "height": 1350, "fps": 30,
+        })
+
+
 def handler(event):
     spec = event.get("input") or {}
     task = spec.get("task") if isinstance(spec, dict) else None
@@ -1426,6 +1452,8 @@ def handler(event):
             return run_keyboard_sync(spec)
         if task == "session.extract":
             return run_extraction(spec)
+        if task == "session.render-clock-scene":
+            return render_clock_scene(spec)
         if task == "session.render-story":
             return render_story(spec)
         if task == "session.render-3d-short":

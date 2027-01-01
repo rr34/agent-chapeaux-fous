@@ -1704,3 +1704,24 @@ button.director-source-status:focus-visible { outline: 2px solid var(--accent); 
   position: absolute; top: 4px; bottom: 4px; overflow: hidden; white-space: nowrap;
   text-align: center; align-content: center; background: var(--olive-soft); border-left: 1px solid var(--olive-dark);
 }
+
+.clock-export-list li { display: flex; align-items: baseline; justify-content: space-between; gap: .75rem; padding: .45rem .7rem; }
+.clock-export-list li:not(:last-child) { border-bottom: 1px solid var(--line); }
+.clock-export-list button { text-align: left; }
+.clock-scene-dialog { width: min(940px, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); overflow: auto; }
+.clock-scene-editor { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 1rem; align-items: start; }
+.clock-edit-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .65rem; margin-bottom: .75rem; }
+.clock-edit-fields label { display: grid; gap: .3rem; }
+.clock-edit-fields input, .clock-edit-fields select { width: 100%; min-width: 0; }
+.clock-scaled-frame { width: 100%; position: relative; overflow: hidden; background: #100f0e; }
+.clock-preview, .clock-raw-preview { width: min(100%, 420px); margin-inline: auto; }
+.clock-preview-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-top: .5rem; }
+.clock-preview-controls input { min-width: 4rem; flex: 1; }
+.clock-preview-controls output { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.clock-job-status video { display: block; width: min(100%, 320px); margin-top: .5rem; }
+.clock-render-history { border-top: 1px solid var(--line); padding-top: .75rem; }
+.clock-batch { margin-block: .75rem; }
+.clock-batch li { padding: .6rem .75rem; }
+@media (max-width: 640px) {
+  .clock-scene-editor { grid-template-columns: minmax(0, 1fr); }
+}

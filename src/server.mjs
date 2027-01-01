@@ -48,6 +48,7 @@ import { byteRange, writeStoredFile } from "./stored-file-http.mjs";
 import { DirectFileUploads } from "./direct-file-uploads.mjs";
 import { awimAdminAccess, awimRoute, callAwim } from "./awim-capture.mjs";
 import { callClockAdmin, clockAdminRoute } from "./clock-admin.mjs";
+import { clockEditRow, createClockEdit, readClockScene, saveClockEdit, validateClockEdit } from "./clock-scenes.mjs";
 import { createRunpodExtractionClient, DirectorExtractions } from "./director-extractions.mjs";
 import { DirectorTracks, maxDirectorTextBytes, transcriptText } from "./director-tracks.mjs";
 import { musicLibraryEntry, parseMusicMetadataDescription } from "./music-metadata.mjs";
@@ -963,6 +964,58 @@ const server = http.createServer(async (request, response) => {
         return;
       }
       const clockPath = url.pathname.slice("/api/clock-admin".length);
+      const editMatch = /^\/scene-sequences\/([1-9][0-9]*)(\/jobs)?$/u.exec(clockPath);
+      if (clockPath === "/scene-sequences" || clockPath === "/scene-sequence-renders" || editMatch) {
+        const database = store.requireReady();
+        const method = request.method;
+        if (method === "POST" || method === "PATCH") requireRequestOrigin(request, config.publicUrl);
+        if (clockPath === "/scene-sequences" && method === "POST") {
+          const { sceneId } = await readJson(request, 16 * 1024);
+          const source = await readClockScene(sceneId, access.token);
+          const content = createClockEdit(organizer, source);
+          sendJson(response, 201, { content });
+          return;
+        }
+        if (clockPath === "/scene-sequence-renders" && method === "POST") {
+          if (!directorExtractions) throw Object.assign(new Error("Render storage is unavailable."), { statusCode: 503 });
+          const { renders } = await readJson(request, 16 * 1024);
+          if (!Array.isArray(renders) || renders.length < 1 || renders.length > 20
+            || new Set(renders.map((item) => item?.contentId)).size !== renders.length
+            || renders.some((item) => !Number.isSafeInteger(item?.contentId) || item.contentId < 1)) {
+            throw Object.assign(new Error("Choose 1 through 20 different Clock Scene sequences."), { statusCode: 400 });
+          }
+          const sources = new Map();
+          const results = await Promise.all(renders.map(async ({ contentId, requestId, revision }) => {
+            try {
+              const edit = clockEditRow(database, contentId);
+              if (!sources.has(edit.sceneId)) sources.set(edit.sceneId, readClockScene(edit.sceneId, access.token));
+              const source = await sources.get(edit.sceneId);
+              const settings = validateClockEdit(source, edit.settings);
+              return { contentId, job: directorExtractions.createClockScene({ contentId, requestId, revision, source, settings }) };
+            } catch (error) {
+              return { contentId, error: error.statusCode ? error.message : "Could not queue this Clock Scene." };
+            }
+          }));
+          sendJson(response, 202, { results });
+          return;
+        }
+        if (editMatch) {
+          const id = Number(editMatch[1]);
+          if (!Number.isSafeInteger(id)) throw Object.assign(new Error("Invalid sequence ID."), { statusCode: 400 });
+          const edit = clockEditRow(database, id);
+          if (editMatch[2] && method === "GET") {
+            sendJson(response, 200, { configured: Boolean(directorExtractions && runpodExtraction),
+              jobs: directorExtractions?.list(id, "clock") ?? [] });
+            return;
+          }
+          if (!editMatch[2] && (method === "GET" || method === "PATCH")) {
+            const source = await readClockScene(edit.sceneId, access.token);
+            if (method === "GET") sendJson(response, 200, { edit, source });
+            else sendJson(response, 200, { edit: saveClockEdit(database, id, source, await readJson(request, 16 * 1024)) });
+            return;
+          }
+        }
+      }
       const action = clockAdminRoute(clockPath, request.method);
       if (!action) {
         sendJson(response, 404, { error: "Clock management route was not found." });

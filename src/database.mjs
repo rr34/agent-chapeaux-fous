@@ -1,7 +1,7 @@
 import { openApplicationDatabase } from "./database-connection.mjs";
 import { legacyPersonDataTablePrefix, personDataTablePrefix } from "./person-isolation.mjs";
 
-export const requiredDatabaseSchemaVersion = 88;
+export const requiredDatabaseSchemaVersion = 89;
 
 export const requiredDatabaseShape = {
   database_meta: ["singleton", "schema_version"],
@@ -72,7 +72,7 @@ export const requiredDatabaseShape = {
   content_items: [
     "content_id", "content_group_id", "sequence", "content_type", "title",
     "transcript", "description", "published_at_utc", "content_host", "content_status", "content_url",
-    "primary_file_id", "parent_content_id", "director_json", "medium", "video_duration_ms",
+    "primary_file_id", "parent_content_id", "director_json", "medium", "video_duration_ms", "clock_scene_edit_json",
   ],
   saved_prompts: ["saved_prompt_id", "title", "prompt_text", "selected_objects_json", "revision"],
   content_tags: ["tag_id", "slug", "label", "created_at_utc", "description"],

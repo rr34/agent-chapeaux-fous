@@ -108,7 +108,7 @@ test("the requested grouped sections put counted one-click filters beside their 
     assert.doesNotMatch(source, /<SectionSelectFilter label="Group"/);
   }
   assert.match(appSource, /role="group" aria-label="Filter by group"/);
-  assert.match(appSource, />\{option\.label\} \(\{option\.count\}\)<\/button>/);
+  assert.match(appSource, />\{option\.label\}\{option\.count != null && ` \(\$\{option\.count\}\)`\}<\/button>/);
   assert.match(appSource, /aria-pressed=\{option\.value === value\}/);
   assert.match(todos, /count: todoGroupCounts\.get\(String\(group\.id\)\) \|\| 0/);
   assert.match(things, /count: thingGroupCounts\.get\(String\(group\.id\)\) \|\| 0/);

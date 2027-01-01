@@ -1,12 +1,10 @@
 import { formatDirectorTime } from "../director-time";
-import { type PointerEvent, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, downloadAuthenticated } from "../api";
 import { pendingStatus, syncUrl, type KeyboardSyncJobs, type SyncJob, type TimelineFile } from "./DirectorCleanup";
 
-type Size = { width: number; height: number };
-type Point = { x: number; y: number };
-type Rectangle = Point & Size;
+import { cropRectangle, DirectorCropFrame, type CropSize as Size, type CropRectangle as Rectangle } from "./DirectorCropFrame";
 type Crop = Rectangle & { sourceWidth: number; sourceHeight: number };
 type ActivityReport = { version: 1; coverageMs: [number, number]; stillRangesMs?: [number, number][] };
 export type VideoActivity = {
@@ -42,17 +40,12 @@ function sameCrop(saved: Crop | null, selected: Crop | null) {
     && saved.sourceWidth === selected.sourceWidth && saved.sourceHeight === selected.sourceHeight;
 }
 
-function rectangle(a: Point, b: Point): Rectangle {
-  return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), width: Math.abs(a.x - b.x), height: Math.abs(a.y - b.y) };
-}
-
 type CropView = "face" | "screen";
 
 function CropPicker({ src, remote, dualCrop, onChange }: {
   src: string; remote: boolean; dualCrop: boolean; onChange: (view: CropView, crop: Crop | null) => void;
 }) {
   const video = useRef<HTMLVideoElement>(null);
-  const anchor = useRef<Point | null>(null);
   const captureOnSeek = useRef(false);
   const [still, setStill] = useState<{ url: string; time: number } | null>(null);
   const [size, setSize] = useState<Size | null>(null);
@@ -104,14 +97,6 @@ function CropPicker({ src, remote, dualCrop, onChange }: {
     } else onChange(view, { ...next, sourceWidth: size.width, sourceHeight: size.height });
   };
 
-  const position = (event: PointerEvent<HTMLDivElement>) => {
-    const box = event.currentTarget.getBoundingClientRect();
-    return {
-      x: even(Math.max(0, Math.min(1, (event.clientX - box.left) / box.width)) * (size?.width ?? 0)),
-      y: even(Math.max(0, Math.min(1, (event.clientY - box.top) / box.height)) * (size?.height ?? 0)),
-    };
-  };
-
   return <div className="director-crop">
     <video ref={video} crossOrigin={remote ? "anonymous" : undefined} src={src} controls playsInline preload={remote ? "metadata" : "auto"}
       aria-label="Source recording preview"
@@ -133,25 +118,9 @@ function CropPicker({ src, remote, dualCrop, onChange }: {
           className={view === target ? "button" : "button button--quiet"} aria-pressed={view === target}
           onClick={() => setSelectedView(target)}>{target === "face" ? firstCropLabel : secondCropLabel}</button>)}
       </div>}
-      <div className="director-crop-frame"
-        onPointerDown={(event) => {
-          if (event.button !== 0) return;
-          anchor.current = position(event);
-          event.currentTarget.setPointerCapture(event.pointerId);
-        }}
-        onPointerMove={(event) => { if (anchor.current) update(rectangle(anchor.current, position(event))); }}
-        onPointerUp={(event) => {
-          if (!anchor.current) return;
-          update(rectangle(anchor.current, position(event)));
-          anchor.current = null;
-        }}
-        onPointerCancel={() => { anchor.current = null; }}>
+      <DirectorCropFrame size={size} crop={crop} onDraw={(a, b) => update(cropRectangle(a, b))}>
         <img src={still.url} alt={`Source frame at ${formatDirectorTime(still.time * 1000)}`} draggable={false} />
-        {crop && <div className="director-crop-selection" style={{
-          left: `${100 * crop.x / size.width}%`, top: `${100 * crop.y / size.height}%`,
-          width: `${100 * crop.width / size.width}%`, height: `${100 * crop.height / size.height}%`,
-        }} />}
-      </div>
+      </DirectorCropFrame>
       <p className="object-editor-note">Draw a rectangle or enter its coordinates. The same crop applies across the recording.</p>
       <div className="director-crop-coordinates">
         {([["x", "Left"], ["y", "Top"], ["width", "Width"], ["height", "Height"]] as const).map(([field, label]) =>

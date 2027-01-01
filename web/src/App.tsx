@@ -11,6 +11,7 @@ import {
 import { CalendarEventEditor, ContactEditor, EditorFrame, JournalEntryEditor, JournalTrackerEditor, LibraryContentEditor, PhysicalItemEditor, TodoEditor, TodoItem, type ContentSuggestions } from "./components/EditableItems";
 import { TrackerSchedule } from "./components/TrackerSchedule";
 import { AccountScreen, CorrespondenceScreen, MusicScreen, useWebMusicPlayer } from "./components/AdditionalScreens";
+import { ClockBatchRenders, ClockSceneDialog, RawClockExports } from "./components/ClockScenes";
 import { AwimScreen } from "./components/AwimScreen";
 import AuthApp from "./AuthApp";
 import { SectionFilter } from "./components/SectionFilter";
@@ -285,7 +286,7 @@ function PageHeading({ eyebrow, title, detail, groupFilter, actions }: {
   </header>;
 }
 
-type GroupFilterOption = { value: string; label: string; count: number };
+type GroupFilterOption = { value: string; label: string; count?: number };
 
 function GroupButtonFilter({ value, onChange, options, totalCount, disabled = false }: {
   value: string;
@@ -303,7 +304,7 @@ function GroupButtonFilter({ value, onChange, options, totalCount, disabled = fa
       disabled={disabled}
       onClick={() => onChange(option.value)}
       key={option.value}
-    >{option.label} ({option.count})</button>)}
+    >{option.label}{option.count != null && ` (${option.count})`}</button>)}
   </div>;
 }
 
@@ -2310,7 +2311,9 @@ function libraryTagHref(slug: string) {
   return slug ? `#content?${new URLSearchParams({ tag: slug })}` : "#content";
 }
 
-function LibraryScreen({ selectedTag, personId, openDirector }: { selectedTag: string; personId: number; openDirector: (contentId?: number) => void }) {
+function LibraryScreen({ selectedTag, personId, openDirector, clockEnabled }: { selectedTag: string; personId: number; clockEnabled: boolean; openDirector: (contentId?: number) => void }) {
+  const [clockDialog, setClockDialog] = useState<{ sceneId: number } | { contentId: number } | null>(null);
+  const [selectedClockItems, setSelectedClockItems] = useState<Set<number>>(new Set());
   const [filterQuery, setFilterQuery] = useState("");
   const [serverQuery, setServerQuery] = useState("");
   const [videoLength, setVideoLength] = useState<LibraryVideoLength>("all");
@@ -2358,11 +2361,17 @@ function LibraryScreen({ selectedTag, personId, openDirector }: { selectedTag: s
     label: textKey(group, "name") || "Untitled group",
     count: libraryGroupCounts.get(String(group.id)) || 0,
   }));
-  const [selectedGroupId, setSelectedGroupId] = useRememberedGroup("content", personId, libraryGroupOptions.map(({ value }) => value));
+  const rawGroupId = "raw-clock-exports";
+  const groupOptions = clockEnabled ? [{ value: rawGroupId, label: "Raw Clock Exports" }, ...libraryGroupOptions] : libraryGroupOptions;
+  const [selectedGroupId, setSelectedGroupId] = useRememberedGroup("content", personId, groupOptions.map(({ value }) => value));
+  const showRawExports = clockEnabled && (selectedGroupId === rawGroupId
+    || (selectedGroupId === "all" && !filteringLibrary && !filterQuery.trim()));
   const visibleContent = content.filter((entity) =>
     (selectedGroupId === "all" || String(readKey(entity, "groupId")) === selectedGroupId)
     && matchesSearch(entity, filterQuery),
   );
+  const clockTargets = content.filter((item) => selectedClockItems.has(Number(item.id)) && Number(item.clockSceneRevision) > 0)
+    .map((item) => ({ contentId: Number(item.id), revision: Number(item.clockSceneRevision), sequence: Number(item.sequence) }));
   const groups = useMemo(() => {
     const grouped = new Map<string, { id: string; name: string; editable: boolean; usesSequence: boolean; items: Entity[] }>();
     for (const group of groupData?.groups || []) {
@@ -2460,14 +2469,14 @@ function LibraryScreen({ selectedTag, personId, openDirector }: { selectedTag: s
     else setServerQuery(nextQuery);
   };
   return <>
-    <PageHeading eyebrow="Reference shelf" title="Content Library" detail="Reusable material and published content." groupFilter={<GroupButtonFilter value={selectedGroupId} onChange={setSelectedGroupId} options={libraryGroupOptions} totalCount={content.length} disabled={groupsLoading} />} actions={<>
+    <PageHeading eyebrow="Reference shelf" title="Content Library" detail="Reusable material and published content." groupFilter={<GroupButtonFilter value={selectedGroupId} onChange={setSelectedGroupId} options={groupOptions} totalCount={content.length} disabled={groupsLoading} />} actions={<>
       <button className="button button--quiet" type="button" onClick={() => setAddingGroup(true)}>Add group</button>
       <div className="library-content-actions">
         <button className="button button--quiet" type="button" onClick={() => openDirector()}>Agent Director</button>
         <button className="button" type="button" onClick={() => setAddingContent(true)}>Add content</button>
       </div>
     </>} />
-    <SectionFilter query={filterQuery} onChange={setFilterQuery} onSearch={searchLibrary} searching={loading} count={visibleContent.length} noun="item"
+    {selectedGroupId !== rawGroupId && <SectionFilter query={filterQuery} onChange={setFilterQuery} onSearch={searchLibrary} searching={loading} count={visibleContent.length} noun="item"
       controls={<div className="library-filter-controls">
         <label className="section-filter-field">Tag<select aria-label="Tag" value={selectedTag} onChange={(event) => { location.hash = libraryTagHref(event.target.value); }}>
           <option value="">All tags</option>
@@ -2499,7 +2508,7 @@ function LibraryScreen({ selectedTag, personId, openDirector }: { selectedTag: s
           <button className="button button--quiet" type="submit">Apply cutoffs</button>
           {lengthError && <p className="inline-error" role="alert">{lengthError}</p>}
         </form>
-      </details>} />
+      </details>} />}
     {tagEditor && <LibraryTagEditor mode={tagEditor} tags={tagOptions} selectedTag={selectedTag}
       onTagsChanged={async () => { await Promise.all([reloadTags(), reload()]); }} onClose={() => setTagEditor(null)} />}
     {(loading || groupsLoading) && <Loading />}
@@ -2507,7 +2516,9 @@ function LibraryScreen({ selectedTag, personId, openDirector }: { selectedTag: s
     {groupError && <ErrorState error={groupError} retry={reloadLibrary} />}
     {tagError && <ErrorState error={tagError} retry={reloadTags} />}
     {sequenceError && <p className="inline-error" role="alert">{sequenceError}</p>}
-    {!loading && !groupsLoading && !error && !groupError && !groups.length && <Empty>{filterQuery.trim() || filteringLibrary ? "No library items match the filter." : "Nothing here yet."}</Empty>}
+    {showRawExports && <RawClockExports onOpen={(sceneId) => setClockDialog({ sceneId })} />}
+    {clockEnabled && <ClockBatchRenders targets={clockTargets} />}
+    {!showRawExports && !loading && !groupsLoading && !error && !groupError && !groups.length && <Empty>{filterQuery.trim() || filteringLibrary ? "No library items match the filter." : "Nothing here yet."}</Empty>}
     {!loading && !groupsLoading && !error && !groupError && Boolean(groups.length) && <div className="library-groups">
       {groups.map((group) => <section className="library-group" key={group.id} aria-label={`${group.name} library group`}>
         {Number.isSafeInteger(Number(group.id)) && Number(group.id) > 0 ? <LibraryGroupCard
@@ -2529,6 +2540,7 @@ function LibraryScreen({ selectedTag, personId, openDirector }: { selectedTag: s
             const status = textKey(entity, "contentStatus", "status");
             const version = textKey(entity, "version");
             const id = Number(entity.id);
+            const clockSceneId = Number(entity.clockSceneId);
             const duration = Number(entity.videoDurationMs);
             const fileId = Number(entity.primaryFileId);
             const parentTitle = textKey(entity, "parentContentTitle");
@@ -2550,6 +2562,7 @@ function LibraryScreen({ selectedTag, personId, openDirector }: { selectedTag: s
                 attributes: [
                   ...(readKey(entity, "sequence") != null ? [{ label: "Sequence", value: `#${String(entity.sequence)}` }] : []),
                   ...(textKey(entity, "groupName") ? [{ label: "Group", value: textKey(entity, "groupName") }] : []),
+                  ...(clockSceneId > 0 ? [{ label: "Time V3 export", value: `Scene ${clockSceneId}` }] : []),
                   ...(parentTitle ? [{ label: "Parent", value: sequencedTitle(parentTitle, entity.parentContentSequence), href: parentHref }] : []),
                   ...(isVideo && duration > 0 ? [{ label: "Length", value: formatDirectorTime(duration) }] : []),
                   ...(textKey(entity, "contentHost") ? [{ label: "Host", value: textKey(entity, "contentHost") }] : []),
@@ -2557,7 +2570,7 @@ function LibraryScreen({ selectedTag, personId, openDirector }: { selectedTag: s
                 ],
                 links: [
                   ...(textKey(entity, "contentUrl") ? [{ label: "Open content", href: textKey(entity, "contentUrl") }] : []),
-                  ...(isVideo && fileId > 0 ? [{ label: "Download recording", href: `/api/files/${fileId}/download` }] : []),
+                  ...(isVideo && fileId > 0 ? [{ label: clockSceneId > 0 ? "Download MP4" : "Download recording", href: `/api/files/${fileId}/download` }] : []),
                   ...(parentHref && !parentTitle ? [{ label: "Original recording", href: parentHref }] : []),
                 ],
                 badges: [textKey(entity, "medium"), ...tags.filter((label) => !tagSlugs.has(label))],
@@ -2567,7 +2580,8 @@ function LibraryScreen({ selectedTag, personId, openDirector }: { selectedTag: s
                 onSave: id > 0 && version
                   ? (nextStatus) => saveContentStatus(id, version, nextStatus) : undefined } : undefined}
               onEdit={() => setEditingContent(entity)}
-              actions={isVideo ? [{ key: "open-director", label: "Open in Director",
+              actions={clockSceneId > 0 ? (clockEnabled ? [{ key: "edit-clock", label: "Edit Clock Scene",
+                onClick: () => setClockDialog({ contentId: id }) }] : undefined) : isVideo ? [{ key: "open-director", label: "Open in Director",
                 onClick: () => openDirector(Number(entity.id)) }] : undefined}
               details={descriptionParts.links.length || transcript ? <>
                 {descriptionParts.links.length > 0 && <ul aria-label="Source links from description">
@@ -2575,12 +2589,30 @@ function LibraryScreen({ selectedTag, personId, openDirector }: { selectedTag: s
                 </ul>}
                 {transcript && <details className="library-transcript"><summary>Transcript</summary><p>{transcript}</p></details>}
               </> : undefined}
-              controls={<ObjectSelectionControls identity={genericEntityIdentity("content", entity)} subject={`library ${title}`} />}
+              controls={<>
+                <ObjectSelectionControls identity={genericEntityIdentity("content", entity)} subject={`library ${title}`} />
+                {clockEnabled && clockSceneId > 0 && <label className="object-editor-check">
+                  <input type="checkbox" checked={selectedClockItems.has(id)} onChange={(event) => {
+                    const checked = event.currentTarget.checked;
+                    setSelectedClockItems((previous) => {
+                      const next = new Set(previous);
+                      if (checked) next.add(id);
+                      else next.delete(id);
+                      return next;
+                    });
+                  }} />Select for render
+                </label>}
+              </>}
             />;
           })}
         </ul> : <p className="library-group-empty">No items in this group.</p>}
       </section>)}
     </div>}
+    {clockEnabled && clockDialog && <ClockSceneDialog
+      key={"sceneId" in clockDialog ? `source-${clockDialog.sceneId}` : `edit-${clockDialog.contentId}`}
+      selection={clockDialog} onClose={() => setClockDialog(null)}
+      onCreated={(id) => { setClockDialog({ contentId: id }); setSelectedGroupId("all"); void reloadLibrary(); }}
+      onChanged={() => void reload()} />}
     {addingContent && <LibraryContentEditor
       groups={groupData?.groups || []}
       knownTags={tagOptions.map(({ label }) => label)}
@@ -3283,7 +3315,7 @@ function Workspace({ session }: { session: WorkspaceSession }) {
   else if (view === "routine") screen = <RoutineScreen onGenerated={(message) => { setCalendarGenerationNotice(message); go("calendar"); }} />;
   else if (view === "journal") screen = <JournalScreen personId={personId} />;
   else if (view === "account") screen = <AccountScreen usage={<UsageScreen />} />;
-  else if (libraryTag !== null) screen = <LibraryScreen selectedTag={libraryTag} personId={personId} openDirector={(id) => go(id === undefined ? "director" : `director/${id}`)} />;
+  else if (libraryTag !== null) screen = <LibraryScreen selectedTag={libraryTag} personId={personId} clockEnabled={clockAdminEnabled === true} openDirector={(id) => go(id === undefined ? "director" : `director/${id}`)} />;
   else if (director) screen = <DirectorScreen key={view} {...director} />;
   else if (view === "awim") screen = awimAdminEnabled || clockAdminEnabled
     ? <AwimScreen captureEnabled={awimAdminEnabled === true} clockAdminEnabled={clockAdminEnabled === true} />

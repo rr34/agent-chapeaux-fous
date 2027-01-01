@@ -1046,7 +1046,9 @@ const publicContentColumns = `content.content_id, content.content_group_id, cont
   content.title, content.transcript, content.description, content.published_at_utc, content.content_host,
   content.content_status, content.content_url, content.primary_file_id, content.parent_content_id,
   parent.title AS parent_title, parent.sequence AS parent_sequence,
-  content.created_at_utc, content.updated_at_utc, ${libraryClassificationColumns}`;
+  content.created_at_utc, content.updated_at_utc, ${libraryClassificationColumns},
+  JSON_VALUE(content.clock_scene_edit_json, '$.sceneId') AS clock_scene_id,
+  JSON_VALUE(content.clock_scene_edit_json, '$.revision') AS clock_scene_revision`;
 
 function publicContent(row) {
   if (!row) return null;
@@ -1068,6 +1070,7 @@ function publicContent(row) {
     primaryFileId: row.primary_file_id == null ? null : Number(row.primary_file_id),
     parentContentId: row.parent_content_id == null ? null : Number(row.parent_content_id),
     ...(row.parent_title != null && { parentContentTitle: row.parent_title, parentContentSequence: row.parent_sequence }),
+    ...(row.clock_scene_id != null && { clockSceneId: Number(row.clock_scene_id), clockSceneRevision: Number(row.clock_scene_revision) }),
     createdAtUtc: row.created_at_utc,
     updatedAtUtc: row.updated_at_utc,
     version: row.updated_at_utc ?? row.created_at_utc,
@@ -3790,7 +3793,7 @@ export class OrganizerStore {
     `).get(id));
   }
 
-  createContent(input) {
+  createContent(input, { clockEdit = null } = {}) {
     const item = {
       groupId: identifier(input?.groupId, "content group id"),
       sequence: optionalPositiveInteger(input?.sequence, "sequence"),
@@ -3808,10 +3811,10 @@ export class OrganizerStore {
     this.database.exec("START TRANSACTION");
     try {
       const group = this.database.prepare(
-        "SELECT uses_sequence FROM content_groups WHERE content_group_id = ? AND archived_at_utc IS NULL",
+        "SELECT uses_sequence FROM content_groups WHERE content_group_id = ? AND archived_at_utc IS NULL FOR UPDATE",
       ).get(item.groupId);
       if (!group) throw new OrganizerInputError("Content group not found.", 404);
-      if (item.sequence === null && group.uses_sequence) {
+      if (item.sequence === null && (group.uses_sequence || clockEdit)) {
         const maximumSequence = this.database.prepare(`
           SELECT MAX(sequence) AS value
           FROM content_items
@@ -3822,12 +3825,12 @@ export class OrganizerStore {
       const result = this.database.prepare(`
         INSERT INTO content_items (
           content_group_id, sequence, content_type, title, transcript, description,
-          published_at_utc, content_host, content_status, content_url, created_at_utc, medium, video_duration_ms
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          published_at_utc, content_host, content_status, content_url, created_at_utc, medium, video_duration_ms, clock_scene_edit_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         item.groupId, item.sequence, item.contentType, item.title, item.transcript,
         item.description, item.publishedAtUtc, item.contentHost, item.contentStatus,
-        item.contentUrl, now, item.medium, item.videoDurationOverrideMs,
+        item.contentUrl, now, item.medium, item.videoDurationOverrideMs, clockEdit ? JSON.stringify(clockEdit) : null,
       );
       const id = Number(result.lastInsertRowid);
       this.#saveContentTags(id, item.tags);

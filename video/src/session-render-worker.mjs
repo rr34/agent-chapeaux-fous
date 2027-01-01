@@ -1,3 +1,4 @@
+import { clockVideo } from "./session-remotion/clock-scene.mjs";
 import { captionCueText, captionMarkdown, captionSpans } from "./session-remotion/caption-markdown.mjs";
 import { isScrollingCreditsCaption, normalizeCreditsText } from "./session-remotion/credits-scroll.mjs";
 import { exportCaptionStyles, guitarStringV3Caption, isScrollingStoryCaption, isTimedGuitarCaption, storyCaptionStyles,
@@ -355,7 +356,7 @@ function keyboardClickWav() {
 }
 
 export async function runContainerJob({ manifest, inputDirectory, outputDirectory, browserExecutable, ffprobe, ffmpeg = "ffmpeg" }) {
-  if (manifest?.version !== 1 || !["session.inspect", "session.render", "session.render-captions", "session.render-story"].includes(manifest.task)) {
+  if (manifest?.version !== 1 || !["session.inspect", "session.render", "session.render-captions", "session.render-story", "session.render-clock-scene"].includes(manifest.task)) {
     throw new Error("Unknown container job version or task.");
   }
   const stage = (name) => console.log(JSON.stringify({ type: "stage", name }));
@@ -368,7 +369,10 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
   if ((await fs.readdir(output)).length) throw new Error("Use an empty output directory for each job attempt.");
   const captionsOnly = manifest.task === "session.render-captions";
   const story = manifest.task === "session.render-story" ? await storyRenderInput(manifest, root) : null;
-  const source = captionsOnly || story ? null : await inputFile(root, manifest.source, /\.mp4$/iu);
+  const clock = manifest.task === "session.render-clock-scene"
+    ? { input: JSON.parse(await fs.readFile(await inputFile(root, "clock.json", /^clock\.json$/u), "utf8")),
+      photo: await inputFile(root, "clock.png", /^clock\.png$/u) } : null;
+  const source = captionsOnly || story || clock ? null : await inputFile(root, manifest.source, /\.mp4$/iu);
   const media = source ? await inspectSessionMedia(source, ffprobe) : null;
   if (manifest.task === "session.inspect") {
     await run(ffmpeg, ["-nostdin", "-v", "error", "-i", source, "-map", "0:a:0",
@@ -376,7 +380,7 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
     return { ...media, audio: "source-audio.wav" };
   }
 
-  const input = story?.input ?? (captionsOnly ? normalizeCaptionRender(manifest) : normalizeSessionRender(manifest, media.durationMs));
+  const input = clock?.input ?? story?.input ?? (captionsOnly ? normalizeCaptionRender(manifest) : normalizeSessionRender(manifest, media.durationMs));
   const resolution = input.resolution ?? 1080;
   const scale = resolution / 1080;
   if (source && input.style === "speech-3d" && !input.audioFeatures) input.audioLevels = await speechLevels(source, input, ffmpeg);
@@ -386,7 +390,7 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
   try {
     const assets = path.join(working, "assets");
     await fs.mkdir(assets);
-    const filenames = new Set(story?.assets ?? (source ? [source] : []));
+    const filenames = new Set(clock ? [clock.photo] : story?.assets ?? (source ? [source] : []));
     for (const { icon } of captionsOnly ? input.mentions ?? [] : []) {
       if (icon != null) filenames.add(await inputFile(root, icon, /^icon-[0-9]+\.(?:svg|png|jpg|webp)$/u));
     }
@@ -429,7 +433,7 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
     const inputProps = { input: { ...input, renderScale: scale }, fps };
     const selection = { serveUrl, inputProps, browserExecutable, logLevel: "warn" };
     stage("opening the composition in Chromium");
-    if (!captionsOnly && !story) {
+    if (!captionsOnly && !story && !clock) {
       const cover = await selectComposition({ ...selection, id: "session-cover" });
       await renderStill({ ...selection, composition: cover, output: path.join(output, "cover.png") });
       if (input.coverOnly) return { ...media, cover: "cover.png" };
@@ -442,7 +446,7 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
     const renderOptions = usesWebGl
       ? { ...selection, chromiumOptions: { gl: "swangle" }, concurrency: usesV3 ? 1 : 2 }
       : selection;
-    const composition = await selectComposition({ ...renderOptions, id: story ? "director-story" : captionsOnly ? "session-captions" : "session-video" });
+    const composition = await selectComposition({ ...renderOptions, id: clock ? "clock-scene" : story ? "director-story" : captionsOnly ? "session-captions" : "session-video" });
     if (story) {
       const frame = Math.min(composition.durationInFrames - 1, Math.round((input.coverMs ?? 0) * fps / 1000));
       stage("rendering the story cover");
@@ -457,7 +461,7 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
     stage(renderStage);
     await renderMedia({ ...renderOptions, composition, frameRange, scale,
       ...(captionsOnly ? { codec: "prores", proResProfile: "4444", pixelFormat: "yuva444p10le", imageFormat: "png", muted: true }
-        : { codec: "h264", audioCodec: "aac" }),
+        : { codec: "h264", audioCodec: "aac", ...(clock && { muted: true }) }),
       outputLocation: path.join(output, video),
       onProgress: ({ progress, renderedDoneIn, stitchStage }) => {
         const nextStage = stitchStage === "muxing" ? "muxing the video"
@@ -474,6 +478,7 @@ export async function runContainerJob({ manifest, inputDirectory, outputDirector
         }
       },
     });
+    if (clock) return { video, width: clockVideo.width, height: clockVideo.height, fps, durationInFrames: composition.durationInFrames };
     return { ...media, ...(!captionsOnly && { cover: "cover.png" }), video, fps,
       ...sessionDimensions(input.orientation, resolution), durationInFrames: frameRange ? frameRange[1] - frameRange[0] + 1 : composition.durationInFrames,
       ...(!story && { frames: sessionFrames(input, fps) }) };

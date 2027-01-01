@@ -1,0 +1,128 @@
+import { createHash } from "node:crypto";
+import { callClockAdmin } from "./clock-admin.mjs";
+import { clockSceneTiming, clockVideo, defaultClockEdit, minimumPartFrames } from "../video/src/session-remotion/clock-scene.mjs";
+
+export const clockGroupName = "Clock Scenes";
+export const clockSceneTemplate = "clock-scene-v1";
+export const clockSceneTask = "session.render-clock-scene";
+
+const sceneError = (message, statusCode = 400) => Object.assign(new Error(message), { statusCode });
+
+export async function readClockScene(sceneId, token) {
+  if (!Number.isSafeInteger(sceneId) || sceneId < 1 || sceneId > 2_147_483_647) throw sceneError("Choose a Clock Scene export.");
+  const result = await callClockAdmin({ path: `/scenes/${sceneId}`, method: "GET", token });
+  if (result.status !== 200) throw sceneError(result.body.error ?? "Could not open the Clock Scene.", result.status);
+  const source = result.body;
+  const { composition, photo, sky, clockStrings } = source.scene ?? {};
+  if (Number(source.sceneId) !== sceneId || ![1, 2].includes(source.schemaVersion)
+    || !Object.entries(clockVideo).every(([key, value]) => composition?.[key] === value)
+    || !Number.isFinite(Date.parse(source.industrialMomentUtc ?? source.centerAtUtc))
+    || !photo || !Number.isInteger(photo.width) || photo.width < 4 || !Number.isInteger(photo.height) || photo.height < 5
+    || typeof photo.imageUrl !== "string" || !/^https:\/\//u.test(photo.imageUrl)
+    || !sky || !Number.isFinite(sky.durationSeconds) || sky.durationSeconds <= 0
+    || typeof sky.svg !== "string" || (!Array.isArray(sky.moments) || sky.moments.length < 2)
+    || typeof clockStrings?.css !== "string" || !Array.isArray(clockStrings.sunEvents)) {
+    throw sceneError("Time V3 returned an unsupported Clock Scene export.", 502);
+  }
+  return { ...source, sceneId, industrialMomentUtc: source.industrialMomentUtc ?? source.centerAtUtc };
+}
+
+export function validateClockEdit(source, edit = defaultClockEdit(source.scene)) {
+  const { crop, first, cardSeconds, skySpeed } = edit ?? {};
+  const { photo, clockStrings } = source.scene;
+  if (!crop || !["x", "y", "width", "height"].every((key) => Number.isSafeInteger(crop[key]))
+    || crop.x < 0 || crop.y < 0 || crop.width < 4 || crop.height < 5
+    || crop.width * 5 !== crop.height * 4 || crop.x + crop.width > photo.width || crop.y + crop.height > photo.height) {
+    throw sceneError("Choose a 4:5 crop within the original image.");
+  }
+  if (!["card", "sky"].includes(first) || !Number.isFinite(cardSeconds) || cardSeconds <= 0
+    || !Number.isFinite(skySpeed) || skySpeed <= 0) throw sceneError("Choose the first part, card duration, and sky playback speed.");
+  const settings = { first, cardSeconds, skySpeed, crop: { x: crop.x, y: crop.y, width: crop.width, height: crop.height } };
+  const { cardFrames, skyFrames, totalFrames } = clockSceneTiming(source.scene, settings);
+  if (Math.min(cardFrames, skyFrames) < minimumPartFrames || totalFrames > clockVideo.fps * 480 || cardFrames > clockVideo.fps * 120) {
+    throw sceneError("Each part needs at least 10 frames. The card can run up to 120 seconds and the video up to eight minutes.");
+  }
+  const start = Date.parse(source.industrialMomentUtc);
+  const end = start + Math.floor((cardFrames - 1) / clockVideo.fps) * 1000;
+  if (Date.parse(clockStrings.sunEvents[0]?.atUtc) > start || !(Date.parse(clockStrings.sunEvents.at(-1)?.atUtc) > end)) {
+    throw sceneError("The saved Sun events do not cover this card duration.");
+  }
+  return settings;
+}
+
+export function clockEditRow(database, id, lock = false) {
+  const row = database.prepare(`
+    SELECT content_id, sequence, title, clock_scene_edit_json FROM content_items
+    WHERE content_id = ? AND clock_scene_edit_json IS NOT NULL ${lock ? "FOR UPDATE" : ""}
+  `).get(id);
+  if (!row) throw sceneError("Clock Scene sequence not found.", 404);
+  return { id: Number(row.content_id), sequence: Number(row.sequence), title: row.title, ...JSON.parse(row.clock_scene_edit_json) };
+}
+
+export async function stageClockScene({ r2, source, edit, prefix, expiresInSeconds }) {
+  // Time V3 resolves the content-addressed photo at export time. Never accept a URL from the edit.
+  const url = new URL(source.scene.photo.imageUrl);
+  const identity = /\/images\/original\/clock\/([1-9][0-9]*)\/([a-f0-9]{64})\.png$/u.exec(url.pathname);
+  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash
+    || !identity || Number(identity[1]) !== Number(source.photoId)) {
+    throw sceneError("The Clock Scene photo URL is invalid.", 502);
+  }
+  const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(60_000) });
+  const limit = 100_000_000;
+  if (!response.ok || !response.body || response.headers.get("Content-Type")?.split(";")[0] !== "image/png"
+    || Number(response.headers.get("Content-Length")) > limit) throw sceneError("Could not read the exported clock photo.", 502);
+  const chunks = [];
+  let length = 0;
+  const hash = createHash("sha256");
+  for await (const chunk of response.body) {
+    length += chunk.length;
+    if (length > limit) throw sceneError("The clock photo exceeds the staging limit.", 502);
+    hash.update(chunk);
+    chunks.push(chunk);
+  }
+  if (hash.digest("hex") !== identity[2]) throw sceneError("The exported clock photo did not match its saved content address.", 502);
+  const assets = [
+    ["clock.png", "image/png", Buffer.concat(chunks)],
+    ["clock.json", "application/json", Buffer.from(JSON.stringify({ source, edit }))],
+  ];
+  const staged = await Promise.allSettled(assets.map(async ([file, contentType, bytes]) => {
+    const key = `${prefix}/${file}`;
+    const signed = await r2.signUpload(key, { contentType, expiresInSeconds });
+    const uploaded = await fetch(signed.url, {
+      method: "PUT", headers: signed.headers, body: bytes, redirect: "error", signal: AbortSignal.timeout(120_000),
+    });
+    if (!uploaded.ok) throw sceneError("Could not stage the Clock Scene for RunPod.", 502);
+    return { file, bytes: bytes.length, url: await r2.signDownload(key, { expiresInSeconds }) };
+  }));
+  const failed = staged.find((result) => result.status === "rejected");
+  if (failed) throw failed.reason;
+  return staged.map((result) => result.value);
+}
+
+export function createClockEdit(organizer, source) {
+  const settings = validateClockEdit(source);
+  let group = organizer.listContentGroups().find(({ name }) => name === clockGroupName);
+  if (!group) {
+    try { group = organizer.createContentGroup({ name: clockGroupName, usesSequence: true }); }
+    catch (error) {
+      group = organizer.listContentGroups().find(({ name }) => name === clockGroupName);
+      if (!group) throw error;
+    }
+  }
+  return organizer.createContent({
+    groupId: group.id, medium: "video", contentType: "video_personal", title: source.scene.clockStrings.location, contentHost: "none",
+  }, { clockEdit: { sceneId: source.sceneId, revision: 1, settings } });
+}
+
+export function saveClockEdit(database, id, source, body) {
+  const revision = body?.revision;
+  if (!Number.isSafeInteger(revision) || revision < 1 || !body.settings) throw sceneError("Open the saved sequence before editing.");
+  const settings = validateClockEdit(source, body.settings);
+  const next = { sceneId: source.sceneId, revision: revision + 1, settings };
+  const update = database.prepare(`
+    UPDATE content_items SET clock_scene_edit_json = ?, updated_at_utc = ?
+    WHERE content_id = ? AND CAST(JSON_VALUE(clock_scene_edit_json, '$.revision') AS UNSIGNED) = ?
+  `).run(JSON.stringify(next), new Date().toISOString(), id, revision);
+  if (update.changes !== 1) throw sceneError("This sequence changed. Reopen it before saving.", 409);
+  return clockEditRow(database, id);
+}

@@ -1,0 +1,75 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { callClockAdmin, clockAdminRoute } from "../src/clock-admin.mjs";
+import { validateClockEdit } from "../src/clock-scenes.mjs";
+import { clockCardLines, clockSceneFrame, clockSceneTiming } from "../video/src/session-remotion/clock-scene.mjs";
+
+const source = {
+  industrialMomentUtc: "2026-12-31T12:00:00.000Z",
+  scene: {
+    photo: { width: 3000, height: 2000 },
+    sky: {
+      durationSeconds: 31 * (2 / 3),
+      moments: Array.from({ length: 31 }, (_, i) => new Date(Date.UTC(2026, 11, 31, 15, i * 12)).toISOString()),
+    },
+    clockStrings: {
+      location: "Dublin, Ohio", locale: "en-GB", timeZone: "US/Eastern",
+      dateFormat: { weekday: "long", year: "numeric", month: "long", day: "numeric" },
+      sunEvents: [
+        { kind: "sunrise", atUtc: "2026-12-31T11:00:00.000Z" },
+        { kind: "high noon", atUtc: "2026-12-31T12:00:01.000Z" },
+        { kind: "sunset", atUtc: "2026-12-31T20:00:00.000Z" },
+      ],
+    },
+  },
+};
+
+test("Clock Admin proxies scene reads with cursor pagination and the same bearer credential", async () => {
+  assert.equal(clockAdminRoute("/scenes", "GET"), "read");
+  assert.equal(clockAdminRoute("/scenes/1", "GET"), "read");
+  assert.equal(clockAdminRoute("/scenes/1", "POST"), null);
+  const query = new URLSearchParams({ afterId: "3", limit: "30", groupId: "9" });
+  const result = await callClockAdmin({
+    path: "/scenes", method: "GET", query, token: "test-token",
+    async fetchImpl(url, { headers }) {
+      assert.equal(url.pathname, "/v1/clock-admin/scenes");
+      assert.equal(url.search, "?afterId=3&limit=30");
+      assert.equal(headers.Authorization, "Bearer test-token");
+      return new Response(JSON.stringify({ items: [], nextAfterId: null }));
+    },
+  });
+  assert.deepEqual(result.body, { items: [], nextAfterId: null });
+});
+
+test("both part orders overlap by 9 frames and seek the whole saved sky cycle by local frame", () => {
+  const edit = validateClockEdit(source);
+  assert.deepEqual(edit.crop, { x: 700, y: 0, width: 1600, height: 2000 });
+  for (const first of ["card", "sky"]) {
+    const settings = { ...edit, first, skySpeed: 2 };
+    const { cardFrames, skyFrames, dissolveStart, totalFrames } = clockSceneTiming(source.scene, settings);
+    assert.equal(totalFrames, cardFrames + skyFrames - 9);
+    assert.equal(skyFrames, 310);
+    assert.equal(clockSceneFrame(source.scene, settings, dissolveStart - 1).incomingOpacity, 0);
+    assert.equal(clockSceneFrame(source.scene, settings, dissolveStart).incomingOpacity, 0.1);
+    assert.equal(clockSceneFrame(source.scene, settings, dissolveStart + 8).incomingOpacity, 0.9);
+    assert.equal(clockSceneFrame(source.scene, settings, dissolveStart + 9).incomingOpacity, 1);
+    const skyStart = first === "sky" ? 0 : dissolveStart;
+    assert.equal(clockSceneFrame(source.scene, settings, skyStart).skyTime, 0);
+    const last = clockSceneFrame(source.scene, settings, skyStart + skyFrames - 1).skyTime;
+    assert.ok(last < source.scene.sky.durationSeconds && last > source.scene.sky.durationSeconds - 0.001);
+    assert.equal(clockSceneFrame(source.scene, settings, first === "sky" ? dissolveStart + 30 : 30).cardFrame, 30);
+  }
+  assert.throws(() => validateClockEdit(source, { ...edit, crop: { ...edit.crop, height: 1000 } }), /4:5 crop/);
+});
+
+test("Sun strings tick at playback seconds independently of the sweep and pick new events at the boundary", () => {
+  const initial = clockCardLines(source, 0);
+  assert.deepEqual(initial, {
+    elapsed: "1:00:00", previous: "sunrise", remaining: "0:00:01", next: "high noon",
+    date: "Thursday, 31 December 2026", location: "Dublin, Ohio",
+  });
+  assert.deepEqual(clockCardLines(source, 29), initial);
+  assert.deepEqual(clockCardLines(source, 30), {
+    ...initial, elapsed: "0:00:00", previous: "high noon", remaining: "7:59:59", next: "sunset",
+  });
+});

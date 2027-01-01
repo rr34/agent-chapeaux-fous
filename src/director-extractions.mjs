@@ -1,3 +1,5 @@
+import { clockEditRow, clockSceneTask, clockSceneTemplate, stageClockScene } from "./clock-scenes.mjs";
+import { clockSceneTiming, clockVideo } from "../video/src/session-remotion/clock-scene.mjs";
 import { alignTimedWordsToDisplay } from "../video/src/word-timing.mjs";
 import { captionCueText } from "../video/src/session-remotion/caption-markdown.mjs";
 import { storyCaptionPresentation, storyMessagePresentation, storySpeechClock } from "../video/src/session-remotion/story-emphasis.mjs";
@@ -14,7 +16,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { normalizeGuitarStringSettings } from "../video/src/session-remotion/guitar-string-motion.mjs";
-import { currentPersonId } from "./person-context.mjs";
+import { currentPersonId, runWithPerson } from "./person-context.mjs";
 import { linkContentFile } from "./content-files.mjs";
 import { directorMediaClocks } from "./director-video-sources.mjs";
 import { automaticTapAlignment, validateDirectorStudio } from "./director-plan.mjs";
@@ -44,13 +46,13 @@ const clipMime = { audio: "audio/wav", video: "video/mp4" };
 const analysisTemplate = "director-audio-analysis-v1";
 const harmonyTemplate = "director-harmony-v1";
 const screenOcrTemplate = "director-screen-ocr-v1";
-const jobKinds = { [template]: "extraction", [transcriptTemplate]: "transcription", [syncTemplate]: "keyboard sync",
+const jobKinds = { [clockSceneTemplate]: "clock scene render", [template]: "extraction", [transcriptTemplate]: "transcription", [syncTemplate]: "keyboard sync",
   [storyTemplate]: "story render", [shortTemplate]: "short render", [analysisTemplate]: "audio analysis", [harmonyTemplate]: "harmony analysis", [screenOcrTemplate]: "screen OCR" };
-const templateFor = (type) => type === "story" ? storyTemplate : type === "ocr" ? screenOcrTemplate : type === "harmony" ? harmonyTemplate : type === "analysis" ? analysisTemplate : type === "short" ? shortTemplate
+const templateFor = (type) => type === "clock" ? clockSceneTemplate : type === "story" ? storyTemplate : type === "ocr" ? screenOcrTemplate : type === "harmony" ? harmonyTemplate : type === "analysis" ? analysisTemplate : type === "short" ? shortTemplate
   : type === "sync" ? syncTemplate : type ? transcriptTemplate : template;
-const typeFor = (jobTemplate) => jobTemplate === storyTemplate ? "story" : jobTemplate === screenOcrTemplate ? "ocr" : jobTemplate === harmonyTemplate ? "harmony" : jobTemplate === analysisTemplate ? "analysis" : jobTemplate === shortTemplate ? "short"
+const typeFor = (jobTemplate) => jobTemplate === clockSceneTemplate ? "clock" : jobTemplate === storyTemplate ? "story" : jobTemplate === screenOcrTemplate ? "ocr" : jobTemplate === harmonyTemplate ? "harmony" : jobTemplate === analysisTemplate ? "analysis" : jobTemplate === shortTemplate ? "short"
   : jobTemplate === syncTemplate ? "sync" : jobTemplate === transcriptTemplate;
-const rendererFor = (jobTemplate) => [shortTemplate, storyTemplate].includes(jobTemplate) ? "remotion" : "other";
+const rendererFor = (jobTemplate) => [shortTemplate, storyTemplate, clockSceneTemplate].includes(jobTemplate) ? "remotion" : "other";
 
 function validateCropTitle(value, label) {
   if (value == null) return null;
@@ -204,6 +206,8 @@ function publicJob(row, includeActivityRanges = true) {
   };
   const outputId = row.output_file_id == null ? null : Number(row.output_file_id);
   if (row.template === syncTemplate) return publicSyncJob(row);
+  if (row.template === clockSceneTemplate) return { ...common, contentId: Number(row.content_id),
+    revision: input.revision, outputFileId: outputId };
   if (row.template === storyTemplate) return { ...common, revision: input.revision, range: input.range ?? null, outputFileId: outputId,
     resolution: input.resolution ?? 1080, ...(row.status === "error" && input.providerJobId && { providerJobId: input.providerJobId }),
     coverFileId: input.coverFileId ?? null, musicFileId: input.sourceFileId ?? null };
@@ -326,6 +330,8 @@ export class DirectorExtractions {
     this.profileVocabulary = profileVocabulary;
     this.now = now;
     this.refreshing = new Map();
+    this.preparingClockScenes = new Set();
+    this.clockStaging = Promise.resolve();
   }
 
   get database() { return this.store.requireReady(); }
@@ -461,21 +467,21 @@ export class DirectorExtractions {
   pendingIds() {
     return this.database.prepare(`
       SELECT video_job_id, template FROM video_jobs
-      WHERE (((renderer = 'other' AND template IN (?, ?, ?, ?, ?, ?)) OR (renderer = 'remotion' AND template IN (?, ?)))
+      WHERE (((renderer = 'other' AND template IN (?, ?, ?, ?, ?, ?)) OR (renderer = 'remotion' AND template IN (?, ?, ?)))
           AND status IN ('preparing', 'rendering'))
         OR (renderer = 'other' AND status = 'complete' AND (
           (template = ? AND JSON_VALUE(input_json, '$.audioStagingPending') IS NOT NULL)
           OR (template = ? AND JSON_VALUE(input_json, '$.harmonyStagingPending') IS NOT NULL)
           OR (template = ? AND JSON_VALUE(input_json, '$.ocrStagingPending') IS NOT NULL)))
       ORDER BY video_job_id
-    `).all(template, transcriptTemplate, syncTemplate, analysisTemplate, harmonyTemplate, screenOcrTemplate, shortTemplate, storyTemplate, analysisTemplate, harmonyTemplate, screenOcrTemplate).map((row) => ({
+    `).all(template, transcriptTemplate, syncTemplate, analysisTemplate, harmonyTemplate, screenOcrTemplate, shortTemplate, storyTemplate, clockSceneTemplate, analysisTemplate, harmonyTemplate, screenOcrTemplate).map((row) => ({
       id: Number(row.video_job_id), transcription: typeFor(row.template),
     }));
   }
 
   recordEvent(id, type, name, status, payload, primaryFileId = null, jobTemplate = template, serviceName = "RunPod") {
     return this.ledger.append({
-      type: `video.${jobKinds[jobTemplate].replace(" ", "-")}.${type}`, name, status,
+      type: `video.${jobKinds[jobTemplate].replaceAll(" ", "-")}.${type}`, name, status,
       actorType: type === "requested" ? "user" : "service",
       actorName: type === "requested" ? "web" : serviceName,
       channel: "web", subjectType: "video_job", subjectId: String(id),
@@ -1937,7 +1943,7 @@ export class DirectorExtractions {
       }
       return { ...report, matches: validateSyncMatches(report.matches, input.patterns, report.sourceDurationMs) };
     }
-    if (["story", "short", "analysis", "harmony", "ocr"].includes(transcription)) return report;
+    if (["story", "short", "analysis", "harmony", "ocr", "clock"].includes(transcription)) return report;
     return transcription ? validateTranscriptionReceipt(report, input) : validateReceipt(report, input);
   }
 
@@ -1977,6 +1983,7 @@ export class DirectorExtractions {
     const verify = () => this.receipt(input, transcription);
     const finish = async (receipt) => {
       if (transcription === "sync") return this.finishSync(id, input, receipt);
+      if (transcription === "clock") return this.finishClockScene(id, input, receipt);
       if (transcription === "story") return this.finishStory(id, input, receipt);
       if (transcription === "short") {
         const job = await this.finishShort(id, input, receipt);
@@ -1990,12 +1997,17 @@ export class DirectorExtractions {
     };
     const fail = async (message) => {
       const job = this.fail(id, message, row.template);
+      if (transcription === "clock") await this.removeClockStaging(input);
       if (transcription === "short" && input.keys?.matteManifest) await this.removeMatteManifest(id, input.keys.matteManifest);
       return job;
     };
     const receipt = await verify();
     const gpuTiming = reportsGpuTiming(row.template);
     if (receipt && !gpuTiming) return finish(receipt);
+    if (transcription === "clock" && !input.staged) {
+      if (this.preparingClockScenes.has(id)) return publicJob(row);
+      return fail("Clock Scene preparation was interrupted. Retry the render.");
+    }
     if (transcription === "story" && !input.render && !this.preparingStories.has(id)) {
       return fail("Story preparation was interrupted. Start a new render.");
     }
@@ -2026,7 +2038,7 @@ export class DirectorExtractions {
     }
     if (result) {
       const detail = result.output?.error ?? result.error;
-      if (["short", "story"].includes(transcription) && typeof detail === "string" && detail.trim()) {
+      if (["short", "story", "clock"].includes(transcription) && typeof detail === "string" && detail.trim()) {
         return fail(errorSummary({ message: detail }, label));
       }
       return fail(`RunPod ended the ${label} (${result.status || "unknown"}).`);
@@ -2519,6 +2531,133 @@ export class DirectorExtractions {
     this.database.prepare("UPDATE video_jobs SET input_json = ? WHERE video_job_id = ? AND status = 'preparing'").run(JSON.stringify(input), id);
     await this.submit(id, input, { version: 1, task: "session.render-story", requestId: input.requestId, render, assets, voiceCuts,
       outputUrls: { video: video.url, cover: cover.url, receipt: receipt.url } }, storyTemplate, now, worker);
+  }
+
+  createClockScene({ contentId, requestId, revision, source, settings }) {
+    if (!requestIdPattern.test(requestId ?? "") || !Number.isSafeInteger(revision)) {
+      throw inputError("Choose a saved Clock Scene revision and a render request ID.");
+    }
+    const worker = this.workerForSubmission(false);
+    const database = this.database;
+    const personId = currentPersonId();
+    const prefix = `director/${personId}/${contentId}/clock-scenes/${requestId}`;
+    const requestedAtMs = this.now();
+    const now = new Date(requestedAtMs).toISOString();
+    let id;
+    let input;
+    database.exec("START TRANSACTION");
+    try {
+      const edit = clockEditRow(database, contentId, true);
+      if (edit.revision !== revision || edit.sceneId !== source.sceneId) {
+        throw inputError("This sequence changed. Reopen it before rendering.", 409);
+      }
+      const existing = database.prepare(`
+        SELECT * FROM video_jobs WHERE content_id = ? AND template = ? AND
+          (status IN ('preparing', 'rendering')
+            OR JSON_VALUE(input_json, '$.requestId') = ?
+            OR (status = 'complete' AND CAST(JSON_VALUE(input_json, '$.revision') AS UNSIGNED) = ?))
+        ORDER BY video_job_id DESC LIMIT 1
+      `).get(contentId, clockSceneTemplate, requestId, revision);
+      if (existing) {
+        if (data(existing).revision !== revision) throw inputError("Wait for the active render to finish.", 409);
+        database.exec("COMMIT");
+        return publicJob(existing);
+      }
+      input = { requestId, revision, sceneId: source.sceneId, title: edit.title, contentId, requestedAtMs,
+        providerEndpointId: worker.endpointId, frames: clockSceneTiming(source.scene, settings).totalFrames,
+        keys: { video: `${prefix}/video.mp4`, receipt: `${prefix}/result.json` } };
+      const row = database.prepare(`
+        INSERT INTO video_jobs (renderer, template, status, input_json, started_at_utc, content_id)
+        VALUES ('remotion', ?, 'preparing', ?, ?, ?) RETURNING video_job_id
+      `).get(clockSceneTemplate, JSON.stringify(input), now, contentId);
+      id = Number(row.video_job_id);
+      const event = this.recordEvent(id, "requested", "Clock Scene render requested", "queued",
+        { contentId, revision, sceneId: source.sceneId }, null, clockSceneTemplate);
+      database.prepare("UPDATE video_jobs SET request_event_id = ? WHERE video_job_id = ?").run(event, id);
+      database.exec("COMMIT");
+    } catch (error) {
+      database.exec("ROLLBACK");
+      throw error;
+    }
+    this.preparingClockScenes.add(id);
+    this.clockStaging = this.clockStaging.then(() => runWithPerson(personId, async () => {
+      try { await this.prepareClockScene({ id, input, source, settings, prefix, now, worker }); }
+      catch (error) {
+        try { this.fail(id, errorSummary(error, "clock scene render"), clockSceneTemplate); }
+        catch (failure) { console.error(`[agent-slayer] Could not save Clock Scene render failure #${id} (${failure.name}).`); }
+        await this.removeClockStaging(input);
+      }
+    })).finally(() => this.preparingClockScenes.delete(id));
+    return publicJob(this.row(id, clockSceneTemplate));
+  }
+
+  async prepareClockScene({ id, input, source, settings, prefix, now, worker }) {
+    const expiresInSeconds = 36 * 60 * 60;
+    const [assets, video, receipt] = await Promise.all([
+      stageClockScene({ r2: this.r2, source, edit: settings, prefix, expiresInSeconds }),
+      this.r2.signUpload(input.keys.video, { contentType: "video/mp4", expiresInSeconds }),
+      this.r2.signUpload(input.keys.receipt, { contentType: "application/json", expiresInSeconds }),
+    ]);
+    input.staged = true;
+    const updated = this.database.prepare("UPDATE video_jobs SET input_json = ? WHERE video_job_id = ? AND status = 'preparing'")
+      .run(JSON.stringify(input), id);
+    if (updated.changes !== 1) return;
+    const submitted = await this.submit(id, input, { version: 1, task: clockSceneTask, requestId: input.requestId,
+      assets, outputUrls: { video: video.url, receipt: receipt.url } }, clockSceneTemplate, now, worker);
+    if (submitted.status === "error") await this.removeClockStaging(input);
+  }
+
+  async removeClockStaging(input) {
+    const prefix = input.keys.receipt.slice(0, input.keys.receipt.lastIndexOf("/"));
+    await Promise.allSettled(["clock.png", "clock.json"].map((name) => this.r2.remove(`${prefix}/${name}`)));
+  }
+
+  async finishClockScene(id, input, result) {
+    const { width, height, fps, durationMs, video } = result ?? {};
+    if (result?.version !== 1 || result.requestId !== input.requestId
+      || width !== clockVideo.width || height !== clockVideo.height || fps !== clockVideo.fps
+      || !Number.isSafeInteger(durationMs) || Math.abs(durationMs - input.frames * 1000 / fps) > 34
+      || !Number.isSafeInteger(video?.bytes) || video.bytes < 1 || video.bytes >= 512 * 1024 ** 2
+      || !/^[a-f0-9]{64}$/u.test(video.sha256 ?? "")) {
+      return this.fail(id, "The Clock Scene output did not match the render request.", clockSceneTemplate);
+    }
+    const object = await this.r2.stat(input.keys.video);
+    if (object?.byte_size !== video.bytes || object.mime_type !== "video/mp4") {
+      return this.fail(id, "The Clock Scene MP4 could not be verified in Files.", clockSceneTemplate);
+    }
+    const database = this.database;
+    database.exec("START TRANSACTION");
+    try {
+      const row = this.row(id, clockSceneTemplate, true);
+      if (!terminal.has(row.status)) {
+        const filename = input.title.replace(/[\\/\p{Cc}]/gu, "-").slice(0, 160);
+        const file = this.ledger.r2FileByKey(this.r2.bucket, input.keys.video) ?? this.ledger.registerFile({
+          storagePath: input.keys.video, storageProvider: "r2", storageBucket: this.r2.bucket,
+          originalFilename: `${filename}-clock-${input.contentId}-r${input.revision}.mp4`, mimeType: "video/mp4",
+          mediaKind: "video", sha256: video.sha256, byteSize: video.bytes, durationMs, width, height,
+        });
+        const now = new Date(this.now()).toISOString();
+        if (row.content_id != null) {
+          linkContentFile(database, row.content_id, file.fileId, "export");
+          database.prepare(`
+            UPDATE content_items SET primary_file_id = ?, updated_at_utc = ? WHERE content_id = ?
+             AND CAST(JSON_VALUE(clock_scene_edit_json, '$.revision') AS UNSIGNED) = ?
+          `).run(file.fileId, now, row.content_id, input.revision);
+        }
+        database.prepare(`
+          UPDATE video_jobs SET status = 'complete', output_file_id = ?, error_text = NULL,
+          completed_at_utc = ?, updated_at_utc = ? WHERE video_job_id = ?
+        `).run(file.fileId, now, now, id);
+        this.recordEvent(id, "completed", "Clock Scene MP4 saved", "complete",
+          { fileId: file.fileId, revision: input.revision }, file.fileId, clockSceneTemplate);
+      }
+      database.exec("COMMIT");
+    } catch (error) {
+      database.exec("ROLLBACK");
+      throw error;
+    }
+    await this.removeClockStaging(input);
+    return publicJob(this.row(id, clockSceneTemplate));
   }
 
   async finishStory(id, input, result) {

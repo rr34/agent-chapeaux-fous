@@ -1,7 +1,9 @@
+import { ClockScene } from "./ClockScene.jsx";
+import { clockSceneTiming, clockVideo } from "./clock-scene.mjs";
 import React, { useMemo } from "react";
 import {
   AbsoluteFill, Audio, Composition, Freeze, Img, OffthreadVideo, Sequence, Still,
-  interpolate, registerRoot, staticFile, useCurrentFrame, useVideoConfig,
+  interpolate, registerRoot, staticFile, useCurrentFrame, useDelayRender, useVideoConfig,
 } from "remotion";
 import { lastCueAt, sessionDimensions, sessionFrames } from "../session-timeline.mjs";
 import { CreditsScrolling } from "./CreditsScrolling.jsx";
@@ -180,8 +182,23 @@ function SessionVideo({ input, fps }) {
   </>;
 }
 
+function ClockVideo({ input }) {
+  const frame = useCurrentFrame();
+  const { delayRender, continueRender, cancelRender } = useDelayRender();
+  const [handle] = React.useState(() => input.source ? delayRender("Loading the exported clock font") : null);
+  const ready = React.useCallback(() => { if (handle != null) continueRender(handle); }, [handle, continueRender]);
+  if (!input.source) return null;
+  return <ClockScene source={input.source} edit={input.edit} frame={frame} Image={Img}
+    photoUrl={staticFile("clock.png")} onReady={ready} onError={cancelRender} />;
+}
+
 function Root() {
   return <>
+    <Composition id="clock-scene" component={ClockVideo} width={clockVideo.width} height={clockVideo.height}
+      fps={clockVideo.fps} durationInFrames={30} defaultProps={{ input: {} }}
+      calculateMetadata={({ props: { input } }) => ({
+        durationInFrames: input.source ? clockSceneTiming(input.source.scene, input.edit).totalFrames : 30,
+      })} />
     <Composition id="director-story" component={StoryVideo} width={1620} height={1080} fps={30} durationInFrames={30}
       defaultProps={{ fps: 30, input: { orientation: "landscape", durationMs: 1000, scenes: [] } }}
       calculateMetadata={({ props: { input, fps } }) => ({

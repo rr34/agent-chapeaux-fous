@@ -1775,6 +1775,30 @@ fresh upload to an existing Library video by searching or pasting a timed
 preview link. The parent is optional and can be changed or removed.
 Recording files, transcripts, and analysis stay with their own items.
 
+### Clock Scenes
+
+The Content Library shows **Raw Clock Exports** to the authorized Clock Admin
+account. Agent reads this group from Time V3 with `CLOCK_API_ADMIN_TOKEN`.
+Open an export and choose **Create sequence** to add a numbered video draft to
+**Clock Scenes**. Each draft keeps its Time V3 scene ID and a versioned 4:5
+crop, part order, clock-card duration, and sky playback speed. The default
+opens with a four-second clock card, a centered crop, and a sky sweep of up to
+12 playback seconds. The preview and CPU worker seek the saved sky animation
+by the sky part's local frame. The two parts overlap for nine frames at 30 fps.
+
+Queue a saved revision from its editor or select up to 20 sequences from the
+Library. Each sequence has its own RunPod job and render status. A successful
+render registers a 1080 × 1350 MP4 in Files, attaches it as an export, and
+sets it as the Library item's primary video if the revision is still current.
+Open the sequence editor to play its render or retry a failed revision.
+
+Agent schema 89 and a CPU worker image built from this revision are required.
+Follow the [database operator sequence](db/MIGRATIONS.md#production-operator-sequence)
+and the [RunPod worker deployment instructions](#runpod-worker-deployment).
+On the Agent host, confirm Time V3 serves the saved export through Clock Admin.
+Then open **Raw Clock Exports → Scene 1**, create a sequence, save and reopen
+an edit, queue it on RunPod, and play the registered MP4 in the sequence editor.
+
 ### Agent Director storytelling
 
 Choose **Open in Director** on a video item to see **6. Storytelling**.
@@ -2660,7 +2684,7 @@ sudo -H bash scripts/publish-runpod-worker.sh --gpu registry.timev3tech.com
 Each command prints its tagged image address. Use
 `agent-director-transcription` on the **gpu** Queue endpoint and
 `agent-director-extraction` on **cpu**. The CPU image includes Chromium and
-Remotion for 3D speech shorts and storytelling renders. Its audio analysis uses FFmpeg, SciPy,
+Remotion for 3D speech shorts, storytelling, and Clock Scenes. Its audio analysis uses FFmpeg, SciPy,
 librosa, and Chromium's AnalyserNode. Both images support audio extraction
 and loudness normalization. The GPU image uses CUDA 12.9 and cuDNN 9,
 with PaddlePaddle and PaddleOCR installed separately from Whisper.

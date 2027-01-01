@@ -390,6 +390,9 @@ export async function assertMigrationSpecificIntegrity(
   connection, migration, databaseName, schemaVersion = migration.version,
 ) {
   if (schemaVersion >= 70 && migration.version < 70) return;
+  if (migration.version === 89) {
+    await connection.query("SELECT clock_scene_edit_json FROM content_items LIMIT 0");
+  }
   if (migration.version === 88) {
     const [columns] = await connection.query(`SELECT DATA_TYPE, IS_NULLABLE, COLUMN_DEFAULT
       FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'p_show_characters'

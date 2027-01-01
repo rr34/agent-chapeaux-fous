@@ -1,0 +1,334 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { ClockScene, ClockSky } from "../../../video/src/session-remotion/ClockScene.jsx";
+import {
+  clockSceneTiming, clockVideo, minimumPartFrames,
+  type ClockCrop, type ClockEditSettings, type ClockSceneSource,
+} from "../../../video/src/session-remotion/clock-scene.mjs";
+import { api } from "../api";
+import { formatDisplayDate } from "../date-format";
+import { useApi } from "../hooks";
+import { DirectorCropFrame } from "./DirectorCropFrame";
+import { ErrorState, Loading } from "./State";
+
+const base = "/api/clock-admin";
+const editPath = (id: number) => `${base}/scene-sequences/${id}`;
+const message = (error: unknown) => error instanceof Error ? error.message : "Clock Scene request failed.";
+const statusLabels = { preparing: "Preparing for RunPod", rendering: "On RunPod", complete: "MP4 ready", error: "Render failed", cancelled: "Cancelled" };
+
+type SceneSummary = Pick<ClockSceneSource, "sceneId" | "clock" | "createdAtUtc"> & { location: string };
+type ScenePage = { items: SceneSummary[]; nextAfterId: number | null };
+type Sequence = { id: number; sceneId: number; sequence: number; title: string; revision: number; settings: ClockEditSettings };
+type Job = { id: number; revision: number; status: keyof typeof statusLabels; outputFileId: number | null; error: string | null };
+export type ClockRenderTarget = { contentId: number; revision: number; sequence?: number };
+type RenderResult = { contentId: number; job?: Job; error?: string };
+
+async function queueRenders(targets: ClockRenderTarget[], requestIds: Map<string, string>) {
+  const key = ({ contentId, revision }: ClockRenderTarget) => `${contentId}:${revision}`;
+  const renders = targets.map((target) => {
+    const requestId = requestIds.get(key(target)) ?? crypto.randomUUID();
+    requestIds.set(key(target), requestId);
+    return { contentId: target.contentId, revision: target.revision, requestId };
+  });
+  const result = await api<{ results: RenderResult[] }>(`${base}/scene-sequence-renders`, {
+    method: "POST", body: JSON.stringify({ renders }),
+  });
+  targets.forEach((target) => requestIds.delete(key(target)));
+  return result.results;
+}
+
+export function RawClockExports({ onOpen }: { onOpen: (sceneId: number) => void }) {
+  const [items, setItems] = useState<SceneSummary[]>([]);
+  const [cursor, setCursor] = useState<number | null>(0);
+  const [error, setError] = useState<unknown>(null);
+  const [loading, setLoading] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  const load = useCallback(async (afterId: number) => {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    setLoading(true);
+    setError(null);
+    try {
+      const page = await api<ScenePage>(`${base}/scenes?afterId=${afterId}&limit=30`, { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      if (page.nextAfterId != null && page.nextAfterId <= afterId) throw new Error("Time V3 did not advance the list cursor.");
+      setItems((previous) => afterId === 0 ? page.items : [...previous, ...page.items]);
+      setCursor(page.nextAfterId);
+    } catch (caught) {
+      if (!controller.signal.aborted) setError(caught);
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  }, []);
+  useEffect(() => {
+    void load(0);
+    return () => request.current?.abort();
+  }, [load]);
+  return <section className="library-group" aria-label="Raw Clock Exports">
+    <header className="library-group-heading"><h2>Raw Clock Exports</h2></header>
+    {error ? <ErrorState error={error} retry={() => void load(cursor ?? 0)} /> : null}
+    {!loading && !error && !items.length && <p className="library-group-empty">No scenes have been exported from Time V3.</p>}
+    <ul className="library-list clock-export-list">
+      {items.map((item) => <li key={item.sceneId}>
+        <button type="button" className="button button--quiet" onClick={() => onOpen(item.sceneId)}>
+          <strong>Scene {item.sceneId}</strong> · {item.location || item.clock}
+        </button>
+        <small>{formatDisplayDate(item.createdAtUtc)}</small>
+      </li>)}
+    </ul>
+    {loading ? <Loading /> : cursor !== null && cursor > 0 && !error &&
+      <button className="button button--quiet" type="button" onClick={() => void load(cursor)}>Load more exports</button>}
+  </section>;
+}
+
+function ScaledFrame({ width, height, children }: { width: number; height: number; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [scale, setScale] = useState(0);
+  useEffect(() => {
+    const observer = new ResizeObserver(([entry]) => setScale(entry.contentRect.width / width));
+    observer.observe(ref.current!);
+    return () => observer.disconnect();
+  }, [width]);
+  return <div ref={ref} className="clock-scaled-frame" style={{ aspectRatio: `${width} / ${height}` }}>
+    <div style={{ position: "absolute", width, height, transform: `scale(${scale})`, transformOrigin: "top left" }}>{children}</div>
+  </div>;
+}
+
+function ClockCropPicker({ source, crop, onChange }: { source: ClockSceneSource; crop: ClockCrop; onChange: (crop: ClockCrop) => void }) {
+  const { photo } = source.scene;
+  const constrain = ({ x, y, width }: ClockCrop) => {
+    const unit = Math.max(1, Math.min(Math.floor(width / 4), Math.floor(photo.width / 4), Math.floor(photo.height / 5)));
+    onChange({
+      x: Math.min(Math.max(0, x), photo.width - unit * 4), y: Math.min(Math.max(0, y), photo.height - unit * 5),
+      width: unit * 4, height: unit * 5,
+    });
+  };
+  return <div className="director-crop">
+    <DirectorCropFrame size={photo} crop={crop} step={1} onDraw={(a, b) => {
+      const units = Math.floor(Math.min(Math.abs(a.x - b.x) / 4, Math.abs(a.y - b.y) / 5));
+      if (units > 0) constrain({ x: a.x > b.x ? a.x - units * 4 : a.x, y: a.y > b.y ? a.y - units * 5 : a.y,
+        width: units * 4, height: units * 5 });
+    }}>
+      <ScaledFrame width={photo.width} height={photo.height}>
+        <ClockSky scene={source.scene} time={source.scene.sky.durationSeconds / 2} />
+      </ScaledFrame>
+    </DirectorCropFrame>
+    <p className="object-editor-note">Drag a 4:5 crop or set its source-image coordinates.</p>
+    <div className="director-crop-coordinates">
+      {([["x", "Left", 1], ["y", "Top", 1], ["width", "Width", 4]] as const).map(([field, label, step]) =>
+        <label key={field}>{label} (px)<input type="number" min={field === "width" ? 4 : 0} step={step} value={crop[field]}
+          onChange={(event) => { if (Number.isInteger(event.target.valueAsNumber)) constrain({ ...crop, [field]: event.target.valueAsNumber }); }} /></label>)}
+      <label>Height (px)<input type="number" readOnly value={crop.height} /></label>
+    </div>
+  </div>;
+}
+
+function ScenePreview({ source, settings, totalFrames }: { source: ClockSceneSource; settings: ClockEditSettings; totalFrames: number }) {
+  const [frame, setFrame] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const playFrom = useRef(0);
+  const [error, setError] = useState("");
+  const current = Math.min(frame, totalFrames - 1);
+  useEffect(() => {
+    if (!playing) return;
+    const start = performance.now();
+    const startFrame = Math.min(playFrom.current, totalFrames - 1);
+    let animation: number;
+    const tick = (now: number) => {
+      const elapsed = Math.floor((now - start) * clockVideo.fps / 1000);
+      const next = Math.min(totalFrames - 1, startFrame + elapsed);
+      setFrame(next);
+      if (next < totalFrames - 1) animation = requestAnimationFrame(tick);
+      else setPlaying(false);
+    };
+    animation = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(animation);
+  }, [playing, totalFrames]);
+  const onError = useCallback((cause: Error) => setError(cause.message), []);
+  return <div className="clock-preview">
+    <ScaledFrame width={clockVideo.width} height={clockVideo.height}>
+      <ClockScene source={source} edit={settings} frame={current} onError={onError} />
+    </ScaledFrame>
+    <div className="clock-preview-controls">
+      <button type="button" className="button button--quiet" onClick={() => {
+        if (!playing) {
+          playFrom.current = current === totalFrames - 1 ? 0 : current;
+          setFrame(playFrom.current);
+        }
+        setPlaying(!playing);
+      }}>{playing ? "Pause" : "Play"}</button>
+      <input type="range" aria-label="Preview position" min={0} max={totalFrames - 1} value={current}
+        onChange={(event) => { setPlaying(false); setFrame(event.target.valueAsNumber); }} />
+      <output>{(current / clockVideo.fps).toFixed(1)} / {(totalFrames / clockVideo.fps).toFixed(1)} s</output>
+    </div>
+    {error && <p className="inline-error" role="alert">{error}</p>}
+  </div>;
+}
+
+function JobStatus({ job, player = false }: { job: Job; player?: boolean }) {
+  return <div className="clock-job-status">
+    <p role="status">{statusLabels[job.status]} · Revision {job.revision} · Job #{job.id}</p>
+    {job.error && <p className="inline-error">{job.error}</p>}
+    {job.outputFileId && <>
+      <a href={`/api/files/${job.outputFileId}/download`}>Download MP4</a>
+      {player && <video controls playsInline preload="metadata" aria-label="Play rendered Clock Scene"
+        src={`/api/files/${job.outputFileId}/preview`} />}
+    </>}
+  </div>;
+}
+
+function BatchStatus({ target, initial, onRetry }: { target: ClockRenderTarget; initial: RenderResult; onRetry: () => void }) {
+  const jobs = useApi<{ jobs: Job[] }>(initial.job ? `${editPath(target.contentId)}/jobs` : null, 4000);
+  const job = jobs.data?.jobs.find(({ id }) => id === initial.job?.id) ?? initial.job;
+  return <li>
+    <strong>Clock sequence #{target.sequence ?? target.contentId}</strong>
+    {initial.error && <p className="inline-error">{initial.error}</p>}
+    {job && <JobStatus job={job} />}
+    {(initial.error || job?.status === "error" || job?.status === "cancelled") &&
+      <button className="button button--quiet" type="button" onClick={onRetry}>Retry this render</button>}
+  </li>;
+}
+
+export function ClockBatchRenders({ targets }: { targets: ClockRenderTarget[] }) {
+  const [results, setResults] = useState<{ target: ClockRenderTarget; result: RenderResult }[]>([]);
+  const [busy, setBusy] = useState(false);
+  const requestIds = useRef(new Map<string, string>());
+  async function submit(selected: ClockRenderTarget[]) {
+    if (busy) return;
+    setBusy(true);
+    let queued: RenderResult[];
+    try { queued = await queueRenders(selected, requestIds.current); }
+    catch (error) { queued = selected.map(({ contentId }) => ({ contentId, error: message(error) })); }
+    setResults((previous) => [
+      ...previous.filter(({ target }) => !selected.some(({ contentId }) => target.contentId === contentId)),
+      ...selected.map((target) => ({ target, result: queued.find(({ contentId }) => contentId === target.contentId)! })),
+    ]);
+    setBusy(false);
+  }
+  if (!targets.length && !results.length) return null;
+  return <section className="library-group clock-batch" aria-label="Clock Scene renders">
+    <button className="button" type="button" disabled={busy || !targets.length || targets.length > 20}
+      onClick={() => void submit(targets)}>Queue selected Clock Scenes ({targets.length})</button>
+    {targets.length > 20 && <p>Choose up to 20 sequences per batch.</p>}
+    {!!results.length && <ul className="library-list">
+      {results.map(({ target, result }) => <BatchStatus key={target.contentId} target={target} initial={result}
+        onRetry={() => void submit([target])} />)}
+    </ul>}
+  </section>;
+}
+
+function SequenceEditor({ initial, source, onChanged }: { initial: Sequence; source: ClockSceneSource; onChanged: () => void }) {
+  const [saved, setSaved] = useState(initial);
+  const [settings, setSettings] = useState(initial.settings);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const requestIds = useRef(new Map<string, string>());
+  const jobFeed = useApi<{ configured: boolean; jobs: Job[] }>(`${editPath(saved.id)}/jobs`, 4000);
+  const jobs = jobFeed.data?.jobs ?? [];
+  const active = jobs.some(({ status }) => status === "preparing" || status === "rendering");
+  const dirty = JSON.stringify(saved.settings) !== JSON.stringify(settings);
+  const start = Date.parse(source.industrialMomentUtc);
+  const { cardFrames, skyFrames, totalFrames } = clockSceneTiming(source.scene, settings);
+  const valid = Math.min(cardFrames, skyFrames) >= minimumPartFrames && cardFrames <= 120 * clockVideo.fps
+    && totalFrames <= 480 * clockVideo.fps
+    && Date.parse(source.scene.clockStrings.sunEvents.at(-1)?.atUtc ?? "") > start + Math.floor((cardFrames - 1) / clockVideo.fps) * 1000;
+  const latest = jobs.find(({ revision }) => revision === saved.revision);
+  async function act(render: boolean) {
+    setError("");
+    setBusy(true);
+    try {
+      let edit = saved;
+      if (dirty) {
+        ({ edit } = await api<{ edit: Sequence }>(editPath(saved.id), {
+          method: "PATCH", body: JSON.stringify({ revision: saved.revision, settings }),
+        }));
+        setSaved(edit);
+        onChanged();
+      }
+      if (render) {
+        const [result] = await queueRenders([{ contentId: edit.id, revision: edit.revision }], requestIds.current);
+        if (result.error) throw new Error(result.error);
+        await jobFeed.reload();
+      }
+    } catch (caught) { setError(message(caught)); }
+    finally { setBusy(false); }
+  }
+  const sweep = source.scene.sky.moments;
+  const hours = (Date.parse(sweep.at(-1)!) - Date.parse(sweep[0])) / 3_600_000;
+  return <>
+    <p>{saved.title} · Time V3 Scene {source.sceneId} · {hours} h sky sweep</p>
+    <div className="clock-scene-editor">
+      <div>
+        <div className="clock-edit-fields">
+          <label>First part<select value={settings.first} disabled={busy}
+            onChange={(event) => setSettings({ ...settings, first: event.target.value as ClockEditSettings["first"] })}>
+            <option value="card">Clock strings</option><option value="sky">Sky view</option>
+          </select></label>
+          <label>Clock strings (seconds)<input type="number" min={1 / 3} max={120} step="any" disabled={busy}
+            value={settings.cardSeconds || ""} onChange={(event) => setSettings({ ...settings, cardSeconds: event.target.valueAsNumber || 0 })} /></label>
+          <label>Sky playback speed (×)<input type="number" min={0.001} step="any" disabled={busy}
+            value={settings.skySpeed || ""} onChange={(event) => setSettings({ ...settings, skySpeed: event.target.valueAsNumber || 0 })} /></label>
+        </div>
+        <ClockCropPicker source={source} crop={settings.crop} onChange={(crop) => { if (!busy) setSettings({ ...settings, crop }); }} />
+        {!valid && <p className="inline-error">Use at least 10 frames per part, a card within the saved Sun events and 120 seconds, and a total of at most eight minutes.</p>}
+        <div className="director-actions">
+          <button type="button" className="button button--quiet" disabled={busy || !dirty || !valid} onClick={() => void act(false)}>Save changes</button>
+          <button type="button" className="button" disabled={busy || !valid || active || !jobFeed.data?.configured || (!dirty && latest?.status === "complete")}
+            onClick={() => void act(true)}>{!dirty && (latest?.status === "error" || latest?.status === "cancelled") ? "Retry on RunPod" : "Queue on RunPod"}</button>
+        </div>
+        {jobFeed.data && !jobFeed.data.configured && <p className="object-editor-note">RunPod render storage or the CPU endpoint is unavailable.</p>}
+        {jobFeed.error ? <ErrorState error={jobFeed.error} retry={jobFeed.reload} /> : null}
+        {error && <p className="inline-error" role="alert">{error}</p>}
+      </div>
+      {valid && <ScenePreview source={source} settings={settings} totalFrames={totalFrames} />}
+    </div>
+    {jobs.length > 0 && <section className="clock-render-history" aria-label="Render history">
+      <h3>Renders</h3>
+      {jobs.map((job, index) => <JobStatus key={job.id} job={job} player={index === jobs.findIndex(({ status }) => status === "complete")} />)}
+    </section>}
+  </>;
+}
+
+export function ClockSceneDialog({ selection, onClose, onCreated, onChanged }: {
+  selection: { sceneId: number } | { contentId: number }; onClose: () => void;
+  onCreated: (id: number) => void; onChanged: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const rawId = "sceneId" in selection ? selection.sceneId : null;
+  const contentId = "contentId" in selection ? selection.contentId : null;
+  const raw = useApi<ClockSceneSource>(rawId === null ? null : `${base}/scenes/${rawId}`);
+  const saved = useApi<{ edit: Sequence; source: ClockSceneSource }>(contentId === null ? null : editPath(contentId));
+  const title = rawId !== null ? `Time V3 Scene ${rawId}` : saved.data ? `Clock sequence #${saved.data.edit.sequence}` : "Clock sequence";
+  useEffect(() => { if (!dialog.current?.open) dialog.current?.showModal(); }, []);
+  async function create() {
+    setBusy(true);
+    setError("");
+    try {
+      const { content } = await api<{ content: { id: number } }>(`${base}/scene-sequences`, {
+        method: "POST", body: JSON.stringify({ sceneId: rawId }),
+      });
+      onCreated(content.id);
+    } catch (caught) { setError(message(caught)); }
+    finally { setBusy(false); }
+  }
+  const result = rawId !== null ? raw : saved;
+  return <dialog ref={dialog} className="awim-panel awim-clock-dialog clock-scene-dialog" aria-label={title}
+    onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}>
+    <div className="awim-stack">
+      <header className="awim-clock-dialog-header"><h2>{title}</h2><button type="button" disabled={busy} onClick={onClose}>Close</button></header>
+      {result.error ? <ErrorState error={result.error} retry={result.reload} /> : null}
+      {!result.data && !result.error && <Loading />}
+      {raw.data && <>
+        <p>{raw.data.scene.clockStrings.location}</p>
+        <div className="clock-raw-preview"><ScaledFrame width={raw.data.scene.photo.width} height={raw.data.scene.photo.height}>
+          <ClockSky scene={raw.data.scene} time={raw.data.scene.sky.durationSeconds / 2} />
+        </ScaledFrame></div>
+        <button type="button" className="button" disabled={busy} onClick={() => void create()}>Create sequence</button>
+      </>}
+      {saved.data && <SequenceEditor initial={saved.data.edit} source={saved.data.source} onChanged={onChanged} />}
+      {error && <p className="inline-error" role="alert">{error}</p>}
+    </div>
+  </dialog>;
+}
