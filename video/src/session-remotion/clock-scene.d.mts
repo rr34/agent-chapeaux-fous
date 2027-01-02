@@ -1,6 +1,6 @@
 import type { ClockSocial } from "./clock-social.mjs";
 export type ClockCrop = { x: number; y: number; width: number; height: number };
-export type ClockEditSettings = { first: "card" | "sky"; cardSeconds: number; skySpeed: number; crop: ClockCrop; fullFrame?: boolean; social?: ClockSocial };
+export type ClockEditSettings = { first: "card" | "sky"; cardSeconds: number; skySpeed: number; crop: ClockCrop; fullFrame?: boolean; social?: ClockSocial | null };
 export type ClockSceneSource = {
   sceneId: number; clock: string; photoId: number; industrialMomentUtc: string; createdAtUtc: string;
   scene: {

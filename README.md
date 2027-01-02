@@ -1785,12 +1785,11 @@ crop, part order, clock-card duration, and sky playback speed. Drag inside the
 crop to move it, or use **Full frame (sky only)** for the entire view in the
 original PNG's aspect ratio and dimensions. Odd PNG dimensions get one extra
 pixel on the corresponding video edge for H.264 compatibility.
-New cropped sequences open as social cuts. A single gallery view runs for up
+Cropped sequences use the social editor, including earlier saved edits. A single gallery view runs for up
 to nine seconds with two to four bottom messages. Select any passage from
 the complete Clock Strings text captured by Time V3, or write a message.
 Earlier captures provide the location and Sun timing. They can be re-exported
-from the updated Clock to capture its complete text. The original card and
-nine-frame dissolve are available by turning off **Social cut**.
+from the updated Clock to capture its complete text.
 
 **Source Audio** is a reusable Library content type. Upload an audio
 recording in the sequence editor, then mark it in **Music marks** or import

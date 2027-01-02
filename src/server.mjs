@@ -48,7 +48,7 @@ import { byteRange, writeStoredFile } from "./stored-file-http.mjs";
 import { DirectFileUploads } from "./direct-file-uploads.mjs";
 import { awimAdminAccess, awimRoute, callAwim } from "./awim-capture.mjs";
 import { callClockAdmin, clockAdminRoute } from "./clock-admin.mjs";
-import { clockEditRow, createClockAudio, createClockEdit, listClockAudio, readClockScene, saveClockEdit, validateClockEdit } from "./clock-scenes.mjs";
+import { clockEditRow, createClockAudio, createClockEdit, listClockAudio, readClockScene, saveClockEdit, validateClockPublishingEdit } from "./clock-scenes.mjs";
 import { createRunpodExtractionClient, DirectorExtractions } from "./director-extractions.mjs";
 import { DirectorTracks, maxDirectorTextBytes, transcriptText } from "./director-tracks.mjs";
 import { musicLibraryEntry, parseMusicMetadataDescription } from "./music-metadata.mjs";
@@ -1001,7 +1001,7 @@ const server = http.createServer(async (request, response) => {
               const edit = clockEditRow(database, contentId);
               if (!sources.has(edit.sceneId)) sources.set(edit.sceneId, readClockScene(edit.sceneId, access.token));
               const source = await sources.get(edit.sceneId);
-              const settings = validateClockEdit(source, edit.settings);
+              const settings = validateClockPublishingEdit(source, edit.settings);
               return { contentId, job: directorExtractions.createClockScene({ contentId, requestId, revision, source, settings, outputs }) };
             } catch (error) {
               return { contentId, error: error.statusCode ? error.message : "Could not queue this Clock Scene." };

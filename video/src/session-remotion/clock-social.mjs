@@ -1,4 +1,4 @@
-import { clockCardLines, clockVideo } from "./clock-scene.mjs";
+import { clockCardLines, clockSceneTiming, clockVideo } from "./clock-scene.mjs";
 
 export const clockSocialMaxFrames = 9 * clockVideo.fps;
 export const clockMessageGapMs = 150;
@@ -16,15 +16,22 @@ export function clockReadoutText(source) {
   return [location, date, `${elapsed} since ${previous}, ${remaining} until ${next}`].join("\n");
 }
 
-export function defaultClockSocial(source) {
+export function defaultClockSocial(source, edit) {
   const { elapsed, previous } = clockCardLines(source, 0);
+  const { totalFrames } = clockSceneTiming(source.scene, { ...edit, fullFrame: false, social: true });
+  const secondMessageMs = Math.min(2000, Math.floor(totalFrames * 500 / clockVideo.fps));
   return {
     audioFileId: null, startMs: 0, messages: [
       { atMs: 0, text: source.scene.clockStrings.location.slice(0, 200) },
-      { atMs: 2000, text: `${elapsed} since ${previous}` },
+      { atMs: secondMessageMs, text: `${elapsed} since ${previous}` },
     ],
     pulses: [], pulse: 25, pulseColor: "natural", reveal: null,
   };
+}
+
+export function clockPublishingSettings(source, edit) {
+  if (edit.fullFrame || edit.social != null) return edit;
+  return { ...edit, social: defaultClockSocial(source, edit) };
 }
 
 export function clockPulseMarks(marks, startMs, durationMs) {

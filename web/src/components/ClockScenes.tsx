@@ -1,4 +1,4 @@
-import { clockMessageGapMs, defaultClockSocial } from "../../../video/src/session-remotion/clock-social.mjs";
+import { clockPublishingSettings, clockMessageGapMs } from "../../../video/src/session-remotion/clock-social.mjs";
 import { ClockSocialEditor } from "./ClockSocialEditor";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ClockScene, ClockSky } from "../../../video/src/session-remotion/ClockScene.jsx";
@@ -17,10 +17,12 @@ const editPath = (id: number) => `${base}/scene-sequences/${id}`;
 const message = (error: unknown) => error instanceof Error ? error.message : "Clock Scene request failed.";
 const statusLabels = { preparing: "Preparing for RunPod", rendering: "On RunPod", complete: "Exports ready", error: "Render failed", cancelled: "Cancelled" };
 
-type SceneSummary = Pick<ClockSceneSource, "sceneId" | "clock" | "createdAtUtc"> & { location: string };
+type SceneSummary = Pick<ClockSceneSource, "sceneId" | "clock" | "industrialMomentUtc"> & {
+  location: string; centerAtUtc?: string;
+};
 type ScenePage = { items: SceneSummary[]; nextAfterId: number | null };
 type Sequence = { id: number; sceneId: number; sequence: number; title: string; revision: number; settings: ClockEditSettings };
-type Job = { id: number; revision: number; framing?: "portrait" | "native"; status: keyof typeof statusLabels; outputFileId: number | null; error: string | null; outputs?: ClockExtraOutput[]; outputFiles?: Partial<Record<ClockExtraOutput, number>> };
+type Job = { id: number; revision: number; framing?: "portrait" | "native" | "social"; status: keyof typeof statusLabels; outputFileId: number | null; error: string | null; outputs?: ClockExtraOutput[]; outputFiles?: Partial<Record<ClockExtraOutput, number>> };
 export type ClockRenderTarget = { contentId: number; revision: number; sequence?: number; outputs?: ClockExtraOutput[] };
 type RenderResult = { contentId: number; job?: Job; error?: string };
 
@@ -77,7 +79,9 @@ export function RawClockExports({ onOpen }: { onOpen: (sceneId: number) => void 
         <button type="button" className="button button--quiet" onClick={() => onOpen(item.sceneId)}>
           <strong>Scene {item.sceneId}</strong> · {item.location || item.clock}
         </button>
-        <small>{formatDisplayDate(item.createdAtUtc)}</small>
+        <small><time dateTime={item.industrialMomentUtc ?? item.centerAtUtc}>
+          {formatDisplayDate(item.industrialMomentUtc ?? item.centerAtUtc ?? "", { timeZone: "America/New_York" })}
+        </time></small>
       </li>)}
     </ul>
     {loading ? <Loading /> : cursor !== null && cursor > 0 && !error &&
@@ -275,7 +279,7 @@ export function ClockBatchRenders({ targets }: { targets: ClockRenderTarget[] })
 function SequenceEditor({ initial, source, onChanged }: { initial: Sequence; source: ClockSceneSource; onChanged: () => void }) {
   const [saved, setSaved] = useState(initial);
   const [photoSize, setPhotoSize] = useState<ClockPhotoSize>(source.scene.photo);
-  const [settings, setSettings] = useState(initial.settings);
+  const [settings, setSettings] = useState(() => clockPublishingSettings(source, initial.settings));
   const [outputs, setOutputs] = useState<ClockExtraOutput[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -284,17 +288,14 @@ function SequenceEditor({ initial, source, onChanged }: { initial: Sequence; sou
   const jobs = jobFeed.data?.jobs ?? [];
   const active = jobs.some(({ status }) => status === "preparing" || status === "rendering");
   const dirty = JSON.stringify(saved.settings) !== JSON.stringify(settings);
-  const start = Date.parse(source.industrialMomentUtc);
-  const { cardFrames, skyFrames, totalFrames } = clockSceneTiming(source.scene, settings);
-  const validCard = cardFrames >= minimumPartFrames && cardFrames <= 120 * clockVideo.fps
-    && Date.parse(source.scene.clockStrings.sunEvents.at(-1)?.atUtc ?? "") > start + Math.floor((cardFrames - 1) / clockVideo.fps) * 1000;
+  const { skyFrames, totalFrames } = clockSceneTiming(source.scene, settings);
   const durationMs = Math.round(totalFrames * 1000 / clockVideo.fps);
   const social = settings.fullFrame ? undefined : settings.social;
   const validSocial = social && social.messages.every(({ atMs, text }, i) => text.trim() && text.length <= 200
     && atMs >= (i ? social.messages[i - 1].atMs + clockMessageGapMs : 0) && atMs <= durationMs - clockMessageGapMs)
     && (!social.reveal || (social.reveal.startMs < social.reveal.endMs && social.reveal.endMs <= durationMs));
   const valid = settings.skySpeed > 0 && skyFrames >= minimumPartFrames && totalFrames <= 480 * clockVideo.fps
-    && (settings.fullFrame || (social ? validSocial : validCard));
+    && (settings.fullFrame || validSocial);
   function changeSkySpeed(skySpeed: number) {
     const next = { ...settings, skySpeed };
     if (social && skySpeed > 0 && durationMs > 0) {
@@ -307,7 +308,7 @@ function SequenceEditor({ initial, source, onChanged }: { initial: Sequence; sou
     }
     setSettings(next);
   }
-  const framing = settings.fullFrame ? "native" : "portrait";
+  const framing = settings.fullFrame ? "native" : "social";
   const latest = jobs.find((job) => job.revision === saved.revision && (job.framing ?? "portrait") === framing
     && (job.outputs ?? []).join(",") === outputs.join(","));
   async function act(render: boolean) {
@@ -338,36 +339,19 @@ function SequenceEditor({ initial, source, onChanged }: { initial: Sequence; sou
     <div className="clock-scene-editor">
       <div>
         <div className="clock-edit-fields">
-          {!settings.fullFrame && !social && <>
-            <label>First part<select value={settings.first} disabled={busy}
-              onChange={(event) => setSettings({ ...settings, first: event.target.value as ClockEditSettings["first"] })}>
-              <option value="card">Clock strings</option><option value="sky">Sky view</option>
-            </select></label>
-            <label>Clock strings (seconds)<input type="number" min={1 / 3} max={120} step="any" disabled={busy}
-              value={settings.cardSeconds || ""} onChange={(event) => setSettings({ ...settings, cardSeconds: event.target.valueAsNumber || 0 })} /></label>
-          </>}
           <label>Sky playback speed (×)<input type="number" min={0.001} step="any" disabled={busy}
             value={settings.skySpeed || ""} onChange={(event) => changeSkySpeed(event.target.valueAsNumber || 0)} /></label>
         </div>
         <label className="object-editor-check"><input type="checkbox" checked={settings.fullFrame === true} disabled={busy}
-          onChange={(event) => setSettings({ ...settings, fullFrame: event.currentTarget.checked || undefined })} />
+          onChange={(event) => setSettings(clockPublishingSettings(source, { ...settings,
+            fullFrame: event.currentTarget.checked || undefined }))} />
           Full frame (sky only)
         </label>
         <ClockCropPicker source={source} onPhotoSize={setPhotoSize} crop={settings.crop} fullFrame={settings.fullFrame} onChange={(crop) => { if (!busy) setSettings({ ...settings, crop }); }} />
-        {!settings.fullFrame && <label className="object-editor-check"><input type="checkbox" checked={Boolean(social)} disabled={busy}
-          onChange={(event) => {
-            const value = event.currentTarget.checked ? defaultClockSocial(source) : undefined;
-            if (value) {
-              const { totalFrames } = clockSceneTiming(source.scene, { ...settings, social: value });
-              value.messages[1].atMs = Math.min(2000, Math.floor(totalFrames * 500 / clockVideo.fps));
-            }
-            setSettings({ ...settings, social: value });
-          }} />Social cut (up to 9 seconds)</label>}
         {social && <ClockSocialEditor source={source} social={social} durationMs={durationMs} disabled={busy}
           onChange={(value) => setSettings((current) => ({ ...current, social: value }))} onSourceCreated={onChanged} />}
         {!valid && <p className="inline-error">{settings.fullFrame ? "Use a sky duration between 10 frames and eight minutes."
-          : social ? "Fit two to four messages and the optional reveal inside the cut. Leave at least 150 ms per message."
-          : "Use at least 10 frames per part, a card within the saved Sun events and 120 seconds, and a total of at most eight minutes."}</p>}
+          : "Fit two to four messages and the optional reveal inside the cut. Leave at least 150 ms per message."}</p>}
         <ClockExportOptions outputs={outputs} onChange={setOutputs} disabled={busy} />
         <div className="director-actions">
           <button type="button" className="button button--quiet" disabled={busy || !dirty || !valid} onClick={() => void act(false)}>Save changes</button>

@@ -1,4 +1,4 @@
-import { clockMessageGapMs, defaultClockSocial } from "../video/src/session-remotion/clock-social.mjs";
+import { clockMessageGapMs, clockPublishingSettings, defaultClockSocial } from "../video/src/session-remotion/clock-social.mjs";
 import { createHash } from "node:crypto";
 import { callClockAdmin } from "./clock-admin.mjs";
 import { clockExtraOutputs, clockSceneTiming, clockVideo, defaultClockEdit, minimumPartFrames } from "../video/src/session-remotion/clock-scene.mjs";
@@ -39,7 +39,7 @@ export function validateClockEdit(source, edit = defaultClockEdit(source.scene))
   }
   if (!["card", "sky"].includes(first) || !Number.isFinite(cardSeconds) || cardSeconds <= 0
     || !Number.isFinite(skySpeed) || skySpeed <= 0) throw sceneError("Choose the first part, card duration, and sky playback speed.");
-  const settings = { first, cardSeconds, skySpeed, ...(fullFrame && { fullFrame }), ...(social != null && { social }), crop: { x: crop.x, y: crop.y, width: crop.width, height: crop.height } };
+  const settings = { first, cardSeconds, skySpeed, ...(fullFrame && { fullFrame }), ...(social !== undefined && { social }), crop: { x: crop.x, y: crop.y, width: crop.width, height: crop.height } };
   const { cardFrames, skyFrames, totalFrames } = clockSceneTiming(source.scene, settings);
   if (skyFrames < minimumPartFrames || totalFrames > clockVideo.fps * 480
     || (!fullFrame && !social && (cardFrames < minimumPartFrames || cardFrames > clockVideo.fps * 120))) {
@@ -116,6 +116,10 @@ export function createClockAudio(organizer, ledger, bucket, { fileId, durationMs
   const title = file.title || file.original_filename?.replace(/\.[^.]+$/u, "") || "Source audio";
   return organizer.createContent({ groupId: group.id, medium: "audio", contentType: "source_audio", title, contentHost: "none" },
     { sourceAudio: { fileId, durationMs, bucket } });
+}
+
+export function validateClockPublishingEdit(source, edit) {
+  return validateClockEdit(source, clockPublishingSettings(source, edit));
 }
 
 export function validateClockOutputs(outputs = []) {
@@ -195,9 +199,7 @@ function clockLibraryGroup(organizer, name, usesSequence) {
 
 export function createClockEdit(organizer, source) {
   const base = defaultClockEdit(source.scene);
-  const social = defaultClockSocial(source);
-  const { totalFrames } = clockSceneTiming(source.scene, { ...base, social });
-  social.messages[1].atMs = Math.min(2000, Math.floor(totalFrames * 500 / clockVideo.fps));
+  const social = defaultClockSocial(source, base);
   const settings = validateClockEdit(source, { ...base, social });
   const group = clockLibraryGroup(organizer, clockGroupName, true);
   return organizer.createContent({
@@ -208,7 +210,7 @@ export function createClockEdit(organizer, source) {
 export function saveClockEdit(database, id, source, body, bucket) {
   const revision = body?.revision;
   if (!Number.isSafeInteger(revision) || revision < 1 || !body.settings) throw sceneError("Open the saved sequence before editing.");
-  const settings = validateClockEdit(source, body.settings);
+  const settings = validateClockPublishingEdit(source, body.settings);
   if (!settings.fullFrame && settings.social?.audioFileId != null) {
     const { totalFrames } = clockSceneTiming(source.scene, settings);
     clockAudioSource(database, bucket, settings.social.audioFileId, settings.social.startMs, Math.round(totalFrames * 1000 / clockVideo.fps));

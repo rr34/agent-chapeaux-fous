@@ -1,4 +1,4 @@
-import type { ClockSceneSource } from "./clock-scene.mjs";
+import type { ClockEditSettings, ClockSceneSource } from "./clock-scene.mjs";
 export type ClockSocial = {
   audioFileId: number | null; startMs: number; messages: { atMs: number; text: string }[];
   pulses: number[]; pulse: number; pulseColor: "natural" | "violet";
@@ -8,7 +8,8 @@ export type ClockMusicMark = { id: string; type: string; ms: number };
 export const clockAudioAnchors: Record<"start" | "middle" | "end", { label: string; position: number }>;
 export const clockMessageGapMs: number;
 export function clockReadoutText(source: ClockSceneSource): string;
-export function defaultClockSocial(source: ClockSceneSource): ClockSocial;
+export function defaultClockSocial(source: ClockSceneSource, edit: ClockEditSettings): ClockSocial;
+export function clockPublishingSettings(source: ClockSceneSource, edit: ClockEditSettings): ClockEditSettings;
 export function clockPulseMarks(marks: ClockMusicMark[], startMs: number, durationMs: number): number[];
 export function suggestClockMusicCut(input: {
   durationMs: number; musicDurationMs: number; marks: ClockMusicMark[];

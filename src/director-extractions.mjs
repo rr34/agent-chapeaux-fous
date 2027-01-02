@@ -2539,7 +2539,7 @@ export class DirectorExtractions {
     }
     const outputs = validateClockOutputs(requestedOutputs);
     const outputsKey = outputs.join(",");
-    const framing = settings.fullFrame ? "native" : "portrait";
+    const framing = settings.fullFrame ? "native" : "social";
     const worker = this.workerForSubmission(false);
     const database = this.database;
     const personId = currentPersonId();

@@ -1,8 +1,8 @@
-import { clockReadoutText, clockSocialFrame, suggestClockMusicCut } from "../video/src/session-remotion/clock-social.mjs";
+import { clockPublishingSettings, clockReadoutText, clockSocialFrame, suggestClockMusicCut } from "../video/src/session-remotion/clock-social.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { callClockAdmin, clockAdminRoute } from "../src/clock-admin.mjs";
-import { validateClockEdit, validateClockOutputs } from "../src/clock-scenes.mjs";
+import { validateClockEdit, validateClockOutputs, validateClockPublishingEdit } from "../src/clock-scenes.mjs";
 import { clockCardLines, clockOutputSize, clockSceneFrame, clockSceneTiming, clockSkyPosition } from "../video/src/session-remotion/clock-scene.mjs";
 
 const source = {
@@ -129,4 +129,19 @@ test("social cuts use captured text, one anchor and nearby chord changes", () =>
   assert.ok(Math.abs(clockSocialFrame(settings.social, 114).photoOpacity - 0.3) < 1e-9);
   assert.ok(clockSceneFrame(snapshot.scene, settings, 269).skyTime < snapshot.scene.sky.durationSeconds);
   assert.throws(() => validateClockEdit(snapshot, { ...settings, social: { ...settings.social, messages: [{ atMs: 0, text: "One" }] } }), /two to four/u);
+});
+
+
+test("older cropped sequences open and render as social cuts while full-frame edits stay sky-only", () => {
+  const previous = validateClockEdit(source);
+  const opened = clockPublishingSettings(source, previous);
+  assert.deepEqual(opened.crop, previous.crop);
+  assert.equal(opened.social.messages.length, 2);
+  assert.equal(clockSceneTiming(source.scene, opened).cardFrames, 0);
+  assert.equal(previous.social, undefined);
+
+  const optedOut = validateClockEdit(source, { ...opened, social: null });
+  assert.deepEqual(validateClockPublishingEdit(source, optedOut).social, opened.social);
+  const native = { ...previous, fullFrame: true };
+  assert.equal(clockPublishingSettings(source, native), native);
 });
