@@ -5,6 +5,7 @@ export const clockExtraOutputs = {
   photo: { filename: "original-photo.png", mimeType: "image/png", label: "Original photo (PNG)" },
 };
 export const minimumPartFrames = clockVideo.dissolveFrames + 1;
+export const maxClockDurationSeconds = 480;
 
 export function defaultClockEdit({ photo, sky }) {
   const unit = Math.floor(Math.min(photo.width / 4, photo.height / 5));

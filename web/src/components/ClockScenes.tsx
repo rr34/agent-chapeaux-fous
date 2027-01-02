@@ -1,9 +1,9 @@
-import { clockPublishingSettings, clockMessageGapMs } from "../../../video/src/session-remotion/clock-social.mjs";
+import { clockPublishingSettings, clockMessageGapMs, clockSocialEndVolume, fitClockEditTiming } from "../../../video/src/session-remotion/clock-social.mjs";
 import { ClockSocialEditor } from "./ClockSocialEditor";
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { ClockScene, ClockSky } from "../../../video/src/session-remotion/ClockScene.jsx";
 import {
-  clockExtraOutputs, clockOutputSize, clockSceneTiming, clockVideo, minimumPartFrames,
+  clockExtraOutputs, clockOutputSize, clockSceneTiming, clockVideo, maxClockDurationSeconds, minimumPartFrames,
   type ClockExtraOutput, type ClockCrop, type ClockPhotoSize, type ClockEditSettings, type ClockSceneSource,
 } from "../../../video/src/session-remotion/clock-scene.mjs";
 import { api } from "../api";
@@ -148,6 +148,7 @@ function ScenePreview({ source, settings, totalFrames, photoSize }: {
   const music = settings.fullFrame ? undefined : settings.social;
   const musicFileId = music?.audioFileId;
   const musicStartMs = music?.startMs ?? 0;
+  const durationMs = Math.round(totalFrames * 1000 / clockVideo.fps);
   const [error, setError] = useState("");
   const current = Math.min(frame, totalFrames - 1);
   useEffect(() => {
@@ -157,7 +158,9 @@ function ScenePreview({ source, settings, totalFrames, photoSize }: {
     const player = audio.current;
     let animation: number;
     const tick = (now: number) => {
-      const position = player ? Math.floor((player.currentTime * 1000 - musicStartMs) * clockVideo.fps / 1000)
+      const elapsedMs = player ? player.currentTime * 1000 - musicStartMs : 0;
+      if (player) player.volume = clockSocialEndVolume(elapsedMs, durationMs);
+      const position = player ? Math.floor(elapsedMs * clockVideo.fps / 1000)
         : startFrame + Math.floor((now - start) * clockVideo.fps / 1000);
       setFrame(Math.max(0, Math.min(totalFrames - 1, position)));
       if (position >= totalFrames || player?.ended) {
@@ -167,7 +170,7 @@ function ScenePreview({ source, settings, totalFrames, photoSize }: {
     };
     animation = requestAnimationFrame(tick);
     return () => { cancelAnimationFrame(animation); player?.pause(); };
-  }, [playing, totalFrames, musicStartMs]);
+  }, [playing, totalFrames, musicStartMs, durationMs]);
   async function togglePlayback() {
     if (playing) {
       audio.current?.pause();
@@ -178,7 +181,9 @@ function ScenePreview({ source, settings, totalFrames, photoSize }: {
     setFrame(playFrom.current);
     if (audio.current) {
       try {
-        audio.current.currentTime = musicStartMs / 1000 + playFrom.current / clockVideo.fps;
+        const elapsedMs = playFrom.current * 1000 / clockVideo.fps;
+        audio.current.volume = clockSocialEndVolume(elapsedMs, durationMs);
+        audio.current.currentTime = (musicStartMs + elapsedMs) / 1000;
         await audio.current.play();
       } catch (failure) { setError(message(failure)); return; }
     }
@@ -279,7 +284,9 @@ export function ClockBatchRenders({ targets }: { targets: ClockRenderTarget[] })
 function SequenceEditor({ initial, source, onChanged }: { initial: Sequence; source: ClockSceneSource; onChanged: () => void }) {
   const [saved, setSaved] = useState(initial);
   const [photoSize, setPhotoSize] = useState<ClockPhotoSize>(source.scene.photo);
-  const [settings, setSettings] = useState(() => clockPublishingSettings(source, initial.settings));
+  const [settings, setSettings] = useState(() => fitClockEditTiming(source.scene, clockPublishingSettings(source, initial.settings)));
+  const [speedDraft, setSpeedDraft] = useState<string | null>(null);
+  const [speedNotice, setSpeedNotice] = useState("");
   const [outputs, setOutputs] = useState<ClockExtraOutput[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -294,18 +301,15 @@ function SequenceEditor({ initial, source, onChanged }: { initial: Sequence; sou
   const validSocial = social && social.messages.every(({ atMs, text }, i) => text.trim() && text.length <= 200
     && atMs >= (i ? social.messages[i - 1].atMs + clockMessageGapMs : 0) && atMs <= durationMs - clockMessageGapMs)
     && (!social.reveal || (social.reveal.startMs < social.reveal.endMs && social.reveal.endMs <= durationMs));
-  const valid = settings.skySpeed > 0 && skyFrames >= minimumPartFrames && totalFrames <= 480 * clockVideo.fps
+  const valid = settings.skySpeed > 0 && skyFrames >= minimumPartFrames && totalFrames <= maxClockDurationSeconds * clockVideo.fps
     && (settings.fullFrame || validSocial);
   function changeSkySpeed(skySpeed: number) {
-    const next = { ...settings, skySpeed };
-    if (social && skySpeed > 0 && durationMs > 0) {
-      const timing = clockSceneTiming(source.scene, next);
-      const length = Math.round(timing.totalFrames * 1000 / clockVideo.fps);
-      const rescale = (ms: number) => Math.round(ms * length / durationMs);
-      next.social = { ...social, messages: social.messages.map(({ atMs, text }) => ({ atMs: rescale(atMs), text })),
-        pulses: social.pulses.filter((mark) => mark < length),
-        reveal: social.reveal && { ...social.reveal, startMs: rescale(social.reveal.startMs), endMs: rescale(social.reveal.endMs) } };
-    }
+    setSpeedDraft(null);
+    if (!Number.isFinite(skySpeed) || skySpeed <= 0 || skySpeed === settings.skySpeed) return;
+    const next = fitClockEditTiming(source.scene, { ...settings, skySpeed }, durationMs);
+    setSpeedNotice(next.skySpeed === skySpeed ? "" : next.skySpeed > skySpeed
+      ? "Speed adjusted to keep the video within eight minutes."
+      : social ? "Speed adjusted to give each message enough time." : "Speed adjusted to keep at least 10 frames.");
     setSettings(next);
   }
   const framing = settings.fullFrame ? "native" : "social";
@@ -339,17 +343,27 @@ function SequenceEditor({ initial, source, onChanged }: { initial: Sequence; sou
     <div className="clock-scene-editor">
       <div>
         <div className="clock-edit-fields">
-          <label>Sky playback speed (×)<input type="number" min={0.001} step="any" disabled={busy}
-            value={settings.skySpeed || ""} onChange={(event) => changeSkySpeed(event.target.valueAsNumber || 0)} /></label>
+          <label>Sky playback speed (×)<input type="number" min={0} step="any" disabled={busy}
+            value={speedDraft ?? settings.skySpeed} onChange={(event) => setSpeedDraft(event.currentTarget.value)}
+            onBlur={(event) => changeSkySpeed(event.currentTarget.valueAsNumber)}
+            onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} /></label>
         </div>
+        {speedNotice && <p className="object-editor-note" role="status">{speedNotice}</p>}
         <label className="object-editor-check"><input type="checkbox" checked={settings.fullFrame === true} disabled={busy}
-          onChange={(event) => setSettings(clockPublishingSettings(source, { ...settings,
-            fullFrame: event.currentTarget.checked || undefined }))} />
+          onChange={(event) => {
+            setSpeedNotice("");
+            setSettings(fitClockEditTiming(source.scene, clockPublishingSettings(source, { ...settings,
+              fullFrame: event.currentTarget.checked || undefined })));
+          }} />
           Full frame (sky only)
         </label>
         <ClockCropPicker source={source} onPhotoSize={setPhotoSize} crop={settings.crop} fullFrame={settings.fullFrame} onChange={(crop) => { if (!busy) setSettings({ ...settings, crop }); }} />
         {social && <ClockSocialEditor source={source} social={social} durationMs={durationMs} disabled={busy}
-          onChange={(value) => setSettings((current) => ({ ...current, social: value }))} onSourceCreated={onChanged} />}
+          onChange={(value) => setSettings((current) => {
+            const next = { ...current, social: value };
+            return value.messages.length > (current.social?.messages.length ?? 0)
+              ? fitClockEditTiming(source.scene, next, durationMs) : next;
+          })} onSourceCreated={onChanged} />}
         {!valid && <p className="inline-error">{settings.fullFrame ? "Use a sky duration between 10 frames and eight minutes."
           : "Fit two to four messages and the optional reveal inside the cut. Leave at least 150 ms per message."}</p>}
         <ClockExportOptions outputs={outputs} onChange={setOutputs} disabled={busy} />

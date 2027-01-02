@@ -1,6 +1,17 @@
-import { clockCardLines, clockSceneTiming, clockVideo } from "./clock-scene.mjs";
+import { clockCardLines, clockSceneTiming, clockVideo, maxClockDurationSeconds, minimumPartFrames } from "./clock-scene.mjs";
 
 export const clockMessageGapMs = 150;
+const clockVideoFadeFrames = clockVideo.fps / 2;
+const clockAudioFadeMs = 1000;
+
+export function clockSocialEndOpacity(frame, totalFrames) {
+  const fadeFrames = Math.min(clockVideoFadeFrames, totalFrames - 1);
+  return fadeFrames > 0 ? Math.max(0, Math.min(1, (totalFrames - 1 - frame) / fadeFrames)) : 1;
+}
+
+export function clockSocialEndVolume(elapsedMs, durationMs) {
+  return Math.max(0, Math.min(1, (durationMs - elapsedMs) / Math.min(clockAudioFadeMs, durationMs)));
+}
 const changes = new Set(["chord", "key"]);
 const beats = new Set(["beat", "hard", "soft"]);
 export const clockAudioAnchors = {
@@ -41,6 +52,40 @@ export function defaultClockSocial(source, edit) {
 export function clockPublishingSettings(source, edit) {
   if (edit.fullFrame || edit.social != null) return edit;
   return { ...edit, social: defaultClockSocial(source, edit) };
+}
+
+export function fitClockEditTiming(scene, edit, previousDurationMs) {
+  const social = edit.fullFrame ? null : edit.social;
+  const count = social?.messages.length ?? 0;
+  const minimumFrames = Math.max(minimumPartFrames, Math.ceil(count * clockMessageGapMs * clockVideo.fps / 1000));
+  const skySpeed = Math.max(scene.sky.durationSeconds / maxClockDurationSeconds,
+    Math.min(edit.skySpeed, scene.sky.durationSeconds * clockVideo.fps / minimumFrames));
+  const next = { ...edit, skySpeed };
+  if (!social) return next;
+
+  const { totalFrames } = clockSceneTiming(scene, next);
+  const durationMs = Math.round(totalFrames * 1000 / clockVideo.fps);
+  const { messages, reveal } = social;
+  const oldDurationMs = previousDurationMs ?? Math.max(durationMs,
+    ...messages.map(({ atMs }) => atMs + clockMessageGapMs), reveal?.endMs ?? 0);
+  const rescale = (ms) => Math.round(ms * durationMs / oldDurationMs);
+  const orderly = messages.every(({ atMs }, index) => index === 0 || atMs > messages[index - 1].atMs);
+  const fitted = [];
+  for (const [index, message] of messages.entries()) {
+    const minimum = index === 0 ? 0 : fitted[index - 1].atMs + clockMessageGapMs;
+    const maximum = durationMs - (count - index) * clockMessageGapMs;
+    const desired = orderly ? rescale(message.atMs) : Math.round(index * durationMs / count);
+    fitted.push({ ...message, atMs: index === 0 ? 0 : Math.max(minimum, Math.min(maximum, desired)) });
+  }
+  let fittedReveal = null;
+  if (reveal) {
+    const hasRange = reveal.startMs < reveal.endMs;
+    const startMs = hasRange ? Math.max(0, Math.min(durationMs - 1, rescale(reveal.startMs))) : Math.floor(durationMs / 3);
+    const endMs = hasRange ? Math.max(startMs + 1, Math.min(durationMs, rescale(reveal.endMs))) : Math.ceil(durationMs * 2 / 3);
+    fittedReveal = { ...reveal, startMs, endMs };
+  }
+  return { ...next, social: { ...social, messages: fitted, pulses: social.pulses.filter((mark) => mark < durationMs),
+    reveal: fittedReveal } };
 }
 
 export function clockPulseMarks(marks, startMs, durationMs) {

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { api } from "../api";
 import { useApi } from "../hooks";
 import { formatDirectorTime, parseDirectorTime } from "../director-time";
@@ -17,13 +17,13 @@ function badgeLeft(width: number, fraction: number) {
   return Math.max(0, Math.min(width - badgeWidth, fraction * width - badgeWidth / 2));
 }
 
-const MusicMarkTimeline = memo(function MusicMarkTimeline({ marks, types, duration, lastId, busy, onMove, onSeek }: {
-  marks: Mark[]; types: MarkType[]; duration: number; lastId: string | null;
-  busy: boolean; onMove: (id: string, ms: number) => void; onSeek: (ms: number) => void;
+const MusicMarkTimeline = memo(function MusicMarkTimeline({ marks, types, duration, lastId, selectedId, busy, onMove, onSelect }: {
+  marks: Mark[]; types: MarkType[]; duration: number; lastId: string | null; selectedId: string | null;
+  busy: boolean; onMove: (id: string, ms: number) => void; onSelect: (id: string, ms: number) => void;
 }) {
   const [width, setWidth] = useState(0);
   const track = useRef<HTMLDivElement>(null);
-  const gesture = useRef<{ pointerId: number; x: number; width: number; ms: number } | null>(null);
+  const gesture = useRef<{ pointerId: number; x: number; width: number; ms: number; didDrag: boolean } | null>(null);
   const [drag, setDrag] = useState<{ id: string; ms: number } | null>(null);
   useEffect(() => {
     if (!track.current) return;
@@ -53,6 +53,7 @@ const MusicMarkTimeline = memo(function MusicMarkTimeline({ marks, types, durati
     const start = gesture.current;
     if (!start || start.pointerId !== event.pointerId) return null;
     const dx = event.clientX - start.x;
+    if (Math.abs(dx) >= 2) start.didDrag = true;
     return Math.abs(dx) < 2 ? start.ms : Math.max(0, Math.min(duration, Math.round(start.ms + dx * duration / start.width)));
   }
 
@@ -72,14 +73,14 @@ const MusicMarkTimeline = memo(function MusicMarkTimeline({ marks, types, durati
         {markers.map(({ id, ms, left, top, color, letter, label }) => <button
           key={id} type="button" disabled={busy} data-color={color} data-latest={id === lastId} data-dragging={drag?.id === id}
           className="director-music-mark-badge" style={{ left: drag?.id === id ? badgeLeft(width, drag.ms / duration) : left, top }}
-          aria-label={label} title={drag?.id === id ? formatDirectorTime(drag.ms) : label}
-          onClick={(event) => { if (event.detail === 0) onSeek(ms); }}
+          aria-label={label} aria-pressed={selectedId === id} title={drag?.id === id ? formatDirectorTime(drag.ms) : label}
+          onClick={(event) => { if (event.detail === 0) onSelect(id, ms); }}
           onPointerDown={(event) => {
             if (!event.isPrimary || event.button !== 0 || gesture.current) return;
             const trackWidth = track.current?.getBoundingClientRect().width;
             if (!trackWidth) return;
             event.currentTarget.setPointerCapture(event.pointerId);
-            gesture.current = { pointerId: event.pointerId, x: event.clientX, width: trackWidth, ms };
+            gesture.current = { pointerId: event.pointerId, x: event.clientX, width: trackWidth, ms, didDrag: false };
             setDrag({ id, ms });
           }}
           onPointerMove={(event) => {
@@ -89,9 +90,10 @@ const MusicMarkTimeline = memo(function MusicMarkTimeline({ marks, types, durati
           onPointerUp={(event) => {
             const moved = dragTime(event);
             if (moved === null) return;
+            const didDrag = gesture.current?.didDrag;
             clearDrag(event);
-            if (moved === ms) onSeek(ms);
-            else onMove(id, moved);
+            if (!didDrag) onSelect(id, ms);
+            else if (moved !== ms) onMove(id, moved);
           }}
           onPointerCancel={clearDrag} onLostPointerCapture={clearDrag}>{letter}</button>)}
       </div>
@@ -112,6 +114,7 @@ export function DirectorMusicMarks({ contentId, fileId, onSaved, allowImport = f
   const [notice, setNotice] = useState("");
   const [failure, setFailure] = useState("");
   const [page, setPage] = useState(0);
+  const [selection, setSelection] = useState<{ id: string } | null>(null);
   const [marking, setMarking] = useState(false);
   const [lastId, setLastId] = useState<string | null>(null);
   const [duration, setDuration] = useState(0);
@@ -122,6 +125,8 @@ export function DirectorMusicMarks({ contentId, fileId, onSaved, allowImport = f
   const player = useRef<HTMLAudioElement>(null);
   const pads = useRef<HTMLDivElement>(null);
   const markModeButton = useRef<HTMLButtonElement>(null);
+  const review = useRef<HTMLDetailsElement>(null);
+  const selectedRow = useRef<HTMLLIElement>(null);
 
   useEffect(() => {
     if (!data || sheet) return;
@@ -150,6 +155,7 @@ export function DirectorMusicMarks({ contentId, fileId, onSaved, allowImport = f
       setData(null);
       setNotice("");
       setDirty(false);
+      setSelection(null);
       try { sessionStorage.removeItem(draftKey); } catch { /* The track was already deleted. */ }
       void reload();
     }
@@ -224,6 +230,7 @@ export function DirectorMusicMarks({ contentId, fileId, onSaved, allowImport = f
       const types = withClockAnchorTypes(parsed.types);
       if (types.length > maxMusicMarkTypes) throw new Error(`Use up to ${maxMusicMarkTypes} mark types, including the three music anchors.`);
       setSheet({ ...sheet, types, marks: parsed.marks });
+      setSelection(null);
       setDirty(true);
       setNotice("Imported into the draft. Save music marks to use them.");
     } catch (error) { setFailure(String(error)); }
@@ -231,6 +238,20 @@ export function DirectorMusicMarks({ contentId, fileId, onSaved, allowImport = f
 
   const storedMarks = sheet?.marks ?? noMarks;
   const marks = useMemo(() => [...storedMarks].sort((a, b) => a.ms - b.ms), [storedMarks]);
+  const selectMark = useCallback((id: string, ms: number) => {
+    const index = marks.findIndex((mark) => mark.id === id);
+    if (index < 0) return;
+    seek(ms);
+    setPage(Math.floor(index / pageSize));
+    setSelection({ id });
+  }, [marks, seek]);
+  useLayoutEffect(() => {
+    if (!selection || !review.current || !selectedRow.current) return;
+    review.current.open = true;
+    selectedRow.current.focus({ preventScroll: true });
+    selectedRow.current.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [selection]);
+
   const finalPage = Math.max(0, Math.ceil(marks.length / pageSize) - 1);
   const shownPage = Math.min(page, finalPage);
   const latest = sheet?.marks.find(({ id }) => id === lastId);
@@ -286,7 +307,7 @@ export function DirectorMusicMarks({ contentId, fileId, onSaved, allowImport = f
           type="range" min={0} max={duration || 1} step={1} value={Math.min(position, duration)} disabled={!duration}
           onChange={(event) => seek(event.target.valueAsNumber)} />
         <MusicMarkTimeline marks={marks} types={sheet?.types ?? noTypes} duration={duration} lastId={lastId}
-          busy={busy} onMove={moveMark} onSeek={seek} />
+          selectedId={selection?.id ?? null} busy={busy} onMove={moveMark} onSelect={selectMark} />
       </div>
       {sheet && <>
         <div className="director-music-mark-mode">
@@ -337,10 +358,11 @@ export function DirectorMusicMarks({ contentId, fileId, onSaved, allowImport = f
         setDirty(true);
       }}>Add mark type</button>
     </details>}
-    {sheet && marks.length > 0 && <details>
+    {sheet && marks.length > 0 && <details ref={review}>
       <summary>Review marks</summary>
       <ul className="director-mark-list">
-        {marks.slice(shownPage * pageSize, (shownPage + 1) * pageSize).map((mark) => <li key={mark.id}>
+        {marks.slice(shownPage * pageSize, (shownPage + 1) * pageSize).map((mark) => <li key={mark.id}
+          ref={selection?.id === mark.id ? selectedRow : undefined} data-selected={selection?.id === mark.id} tabIndex={-1}>
           <button type="button" className="button button--quiet" onClick={() => seek(mark.ms)}>Go to {formatDirectorTime(mark.ms)}</button>
           <select aria-label="Mark type" value={mark.type} disabled={busy} onChange={(event) => {
             setSheet({ ...sheet, marks: sheet.marks.map((entry) => entry.id === mark.id ? { ...entry, type: event.target.value } : entry) });
@@ -356,6 +378,12 @@ export function DirectorMusicMarks({ contentId, fileId, onSaved, allowImport = f
           <button type="button" className="button button--quiet" disabled={busy} onClick={() => {
             setSheet({ ...sheet, marks: sheet.marks.filter(({ id }) => id !== mark.id) });
             setDirty(true);
+            setNotice("");
+            if (selection?.id === mark.id) {
+              setSelection(null);
+              if (marks.length > 1) review.current?.querySelector("summary")?.focus();
+              else pads.current?.focus();
+            }
           }}>Remove</button>
         </li>)}
       </ul>
@@ -375,7 +403,7 @@ export function DirectorMusicMarks({ contentId, fileId, onSaved, allowImport = f
     {(failure || error != null) && <p className="inline-error" role="alert">{failure || String(error)}
       <button type="button" className="button button--quiet" onClick={() => {
         try { sessionStorage.removeItem(draftKey); } catch { /* Reload from Director. */ }
-        setData(null); setSheet(null); setDirty(false); setFailure(""); void reload();
+        setData(null); setSheet(null); setDirty(false); setSelection(null); setFailure(""); void reload();
       }}>Reload saved marks</button>
     </p>}
   </details>;

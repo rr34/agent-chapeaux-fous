@@ -1,4 +1,7 @@
-import { clockPublishingSettings, clockPulseMarks, clockReadoutText, clockSocialFrame, suggestClockMusicCut } from "../video/src/session-remotion/clock-social.mjs";
+import {
+  clockPublishingSettings, clockPulseMarks, clockReadoutText, clockSocialEndOpacity, clockSocialEndVolume,
+  clockSocialFrame, fitClockEditTiming, suggestClockMusicCut,
+} from "../video/src/session-remotion/clock-social.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { callClockAdmin, clockAdminRoute } from "../src/clock-admin.mjs";
@@ -163,6 +166,40 @@ test("longer social edits keep all pulse marks and can switch to a shorter sky-o
   const fullFrame = validateClockEdit(source, { ...settings, social, fullFrame: true, skySpeed: 10 });
   assert.deepEqual(fullFrame.social, social);
   assert.equal(clockSceneTiming(source.scene, fullFrame).totalFrames, 62);
+});
+
+test("music fades before the picture and both reach zero at the end", () => {
+  assert.equal(clockSocialEndVolume(900, 2000), 1);
+  assert.equal(clockSocialEndVolume(1250, 2000), 0.75);
+  assert.equal(clockSocialEndOpacity(38, 60), 1);
+  assert.equal(clockSocialEndOpacity(44, 60), 1);
+  assert.equal(clockSocialEndOpacity(50, 60), 0.6);
+  assert.equal(clockSocialEndOpacity(59, 60), 0);
+  assert.equal(clockSocialEndVolume(2000, 2000), 0);
+  assert.equal(clockSocialEndOpacity(0, 10), 1);
+  assert.equal(clockSocialEndOpacity(9, 10), 0);
+  assert.equal(clockSocialEndVolume(200, 400), 0.5);
+});
+
+test("speed changes fit all messages and the reveal into the new duration", () => {
+  const settings = validateClockPublishingEdit(source, validateClockEdit(source));
+  const messages = [0, 3900, 4000, 4100].map((atMs, index) => ({ atMs, text: `Message ${index + 1}` }));
+  const social = { ...settings.social, messages, pulses: [0, 250, 600], reveal: { startMs: 3999, endMs: 4000, amount: 65 } };
+  const fast = fitClockEditTiming(source.scene, { ...settings, skySpeed: 1000, social }, 6000);
+  assert.equal(clockSceneTiming(source.scene, fast).totalFrames, 18);
+  assert.deepEqual(fast.social.messages, messages.map((message, index) => ({ ...message, atMs: index * 150 })));
+  assert.deepEqual(fast.social.pulses, [0, 250]);
+  assert.equal(fast.social.reveal.endMs - fast.social.reveal.startMs, 1);
+  assert.deepEqual(validateClockEdit(source, fast).social, fast.social);
+
+  const collapsed = { ...social, messages: messages.map((message) => ({ ...message, atMs: 0 })),
+    reveal: { startMs: 0, endMs: 0, amount: 65 } };
+  const recovered = fitClockEditTiming(source.scene, { ...settings, skySpeed: 1, social: collapsed });
+  const durationMs = Math.round(clockSceneTiming(source.scene, recovered).totalFrames * 1000 / 30);
+  assert.deepEqual(recovered.social.messages.map(({ atMs }) => atMs), [0, 1, 2, 3].map((index) => Math.round(index * durationMs / 4)));
+  assert.ok(recovered.social.reveal.startMs > 0);
+  assert.ok(recovered.social.reveal.endMs > recovered.social.reveal.startMs);
+  assert.deepEqual(validateClockEdit(source, recovered).social, recovered.social);
 });
 
 

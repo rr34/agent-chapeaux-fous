@@ -1459,7 +1459,7 @@ def render_clock_scene(spec):
                 raise ExtractionError("Invalid Clock Scene music excerpt.")
             start, length = music.get("startMs"), music.get("durationMs")
             if (type(start) is not int or type(length) is not int or not 0 <= start <= 86400000
-                    or not 333 <= length <= 9000):
+                    or not 333 <= length <= 480000):
                 raise ExtractionError("Invalid Clock Scene music excerpt.")
             try:
                 with seekable_recording(r2_url(music.get("url"))) as source:
@@ -1473,12 +1473,15 @@ def render_clock_scene(spec):
         export = rendered / "video.mp4"
         if music is not None:
             scored = rendered / "scored.mp4"
+            # Match the editor's one-second fade, shortened for subsecond cuts.
+            fade_ms = min(1000, length)
+            fade = f"afade=t=out:st={(length - fade_ms) / 1000}:d={fade_ms / 1000}"
             try:
                 subprocess.run([
                     os.environ.get("FFMPEG", "ffmpeg"), "-nostdin", "-v", "error",
                     "-protocol_whitelist", "file,pipe", "-i", str(export), "-i", str(staged / "music.wav"),
                     "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-ar", "48000",
-                    "-t", str(length / 1000), "-movflags", "+faststart", str(scored),
+                    "-af", fade, "-t", str(length / 1000), "-movflags", "+faststart", str(scored),
                 ], check=True, capture_output=True, timeout=180)
             except (OSError, subprocess.SubprocessError):
                 raise ExtractionError("Could not mix the music excerpt into the Clock Scene.") from None

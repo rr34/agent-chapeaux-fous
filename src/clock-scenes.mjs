@@ -1,14 +1,13 @@
 import { clockMessageGapMs, clockPublishingSettings, defaultClockSocial } from "../video/src/session-remotion/clock-social.mjs";
 import { createHash } from "node:crypto";
 import { callClockAdmin } from "./clock-admin.mjs";
-import { clockExtraOutputs, clockSceneTiming, clockVideo, defaultClockEdit, minimumPartFrames } from "../video/src/session-remotion/clock-scene.mjs";
+import { clockExtraOutputs, clockSceneTiming, clockVideo, defaultClockEdit, maxClockDurationSeconds, minimumPartFrames } from "../video/src/session-remotion/clock-scene.mjs";
 
 export const clockGroupName = "Clock Scenes";
 export const clockSceneTemplate = "clock-scene-v1";
 export const clockSceneTask = "session.render-clock-scene";
 
 const sceneError = (message, statusCode = 400) => Object.assign(new Error(message), { statusCode });
-const maxClockDurationSeconds = 480;
 
 export async function readClockScene(sceneId, token) {
   if (!Number.isSafeInteger(sceneId) || sceneId < 1 || sceneId > 2_147_483_647) throw sceneError("Choose a Clock Scene export.");

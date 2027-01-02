@@ -1,4 +1,4 @@
-import { clockSocialFrame } from "./clock-social.mjs";
+import { clockSocialEndOpacity, clockSocialFrame } from "./clock-social.mjs";
 import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { clockCardLines, clockSceneFrame, clockSceneTiming, clockSkyPosition, clockVideo } from "./clock-scene.mjs";
@@ -132,15 +132,19 @@ function ClockMessage({ css, text, textOpacity, onReady, onError }) {
 }
 
 export function ClockScene({ source, edit, frame, Image, photoUrl, photoSize, onReady, onError }) {
-  const { cardFrames } = clockSceneTiming(source.scene, edit);
+  const { cardFrames, totalFrames } = clockSceneTiming(source.scene, edit);
   const { cardFrame, skyTime, incomingOpacity } = clockSceneFrame(source.scene, edit, frame);
   const social = !edit.fullFrame && edit.social;
   const state = social ? clockSocialFrame(social, frame) : null;
   const sky = <ClockSky scene={source.scene} crop={edit.crop} photoSize={edit.fullFrame ? photoSize ?? source.scene.photo : undefined}
     legacyFullFrame={edit.legacyFullFrame} time={skyTime} pulse={state?.pulse} pulseColor={social?.pulseColor} photoOpacity={state?.photoOpacity} Image={Image} photoUrl={photoUrl} />;
   if (edit.fullFrame) return sky;
-  if (social) return <>{sky}<ClockMessage css={source.scene.clockStrings.css} text={state.text} textOpacity={state.textOpacity}
-    onReady={onReady} onError={onError} /></>;
+  if (social) return <div style={{ ...fill, backgroundColor: "#000" }}>
+    <div style={{ ...fill, opacity: clockSocialEndOpacity(frame, totalFrames) }}>
+      {sky}<ClockMessage css={source.scene.clockStrings.css} text={state.text} textOpacity={state.textOpacity}
+        onReady={onReady} onError={onError} />
+    </div>
+  </div>;
   const parts = {
     card: <ClockCard source={source} frames={cardFrames} cardFrame={cardFrame} onReady={onReady} onError={onError} />,
     sky,

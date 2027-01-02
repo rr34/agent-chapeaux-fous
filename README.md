@@ -1788,11 +1788,14 @@ crop to move it, or use **Full frame (sky only)** for the entire view in the
 original PNG's aspect ratio and dimensions. Odd PNG dimensions get one extra
 pixel on the corresponding video edge for H.264 compatibility.
 Cropped sequences use the social editor, including earlier saved edits. Sky playback
-speed sets how long the full sweep plays. Two to four bottom messages appear over
+speed sets how long the full sweep plays. Changing it repositions the messages and
+foreground reveal to fit the new duration. Two to four bottom messages appear over
 the same gallery view. Each change fades the outgoing message for one frame,
 shows one black frame in the message area, then fades in the next message for
 one frame. Select any passage from
 the complete Clock Strings text captured by Time V3, or write a message.
+At the end of a social cut, music fades for one second and the picture fades
+to black during the last half second.
 Earlier captures provide the location and Sun timing. They can be re-exported
 from the updated Clock to capture its complete text.
 
@@ -2017,7 +2020,9 @@ Select **Start marking** to enable shortcuts. Use Space to play or pause and
 press the displayed key for each mark type. **Stop marking**, Escape, or
 moving focus out of the marking controls turns off the shortcuts. Each tap
 appears immediately on the timeline beneath playback. A tick shows the exact
-position and nearby badges stack to keep their labels readable.
+position and nearby badges stack to keep their labels readable. Drag a badge to
+move the mark. Click it to jump to its row in **Review marks**, where you can
+edit or remove it.
 One file-scoped `music_marks` text metadata track holds all
 mark types for that audio file. It supports custom names and shortcuts,
 timestamp editing, JSON download, and up to 10,000 marks. Good start point,

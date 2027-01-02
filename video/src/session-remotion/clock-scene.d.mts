@@ -12,6 +12,7 @@ export type ClockSceneSource = {
 };
 export const clockVideo: { width: number; height: number; fps: number; dissolveFrames: number };
 export const minimumPartFrames: number;
+export const maxClockDurationSeconds: number;
 export function defaultClockEdit(scene: ClockSceneSource["scene"]): ClockEditSettings;
 export function clockSceneTiming(scene: ClockSceneSource["scene"], edit: ClockEditSettings): {
   cardFrames: number; skyFrames: number; dissolveStart: number; totalFrames: number;

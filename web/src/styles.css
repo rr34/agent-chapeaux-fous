@@ -1597,6 +1597,7 @@ button.director-source-status:focus-visible { outline: 2px solid var(--accent); 
 }
 .director-music-mark-badge[data-dragging="true"] { cursor: grabbing; z-index: 1; }
 .director-music-mark-badge[data-latest="true"] { box-shadow: inset 0 0 0 1px white, inset 0 0 0 2px var(--mark-color); }
+.director-music-mark-badge[aria-pressed="true"] { box-shadow: inset 0 0 0 2px white, inset 0 0 0 3px var(--mark-color); }
 .director-music-pads [data-color="0"] { --mark-color: #59428c; }
 .director-music-pads [data-color="1"] { --mark-color: #a63e36; }
 .director-music-pads [data-color="2"] { --mark-color: #235f9a; }
@@ -1607,6 +1608,7 @@ button.director-source-status:focus-visible { outline: 2px solid var(--accent); 
 .director-music-last:empty { display: none; }
 .director-mark-list { max-height: 19rem; overflow: auto; padding-inline-start: 1.4rem; }
 .director-mark-list li { margin: 4px 0; }
+.director-mark-list li[data-selected="true"] { background: var(--olive-soft); border-radius: 4px; }
 .director-mark-list li > * { margin-inline-end: 8px; }
 .director-mark-list input { max-width: 8rem; }
 .director-story-preview {

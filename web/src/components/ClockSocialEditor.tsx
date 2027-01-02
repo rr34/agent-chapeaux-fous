@@ -60,6 +60,12 @@ export function ClockSocialEditor({ source, social, durationMs, disabled, onChan
   const musicDurationMs = music?.durationMs ?? measuredDuration ?? null;
   const maxStart = Math.max(0, (musicDurationMs ?? 0) - durationMs);
   useEffect(() => {
+    if (!music || musicDurationMs == null || durationMs > musicDurationMs || social.startMs <= maxStart) return;
+    const pulses = marksFeed.data ? clockPulseMarks(marks, maxStart, durationMs)
+      : social.pulses.map((mark) => mark + social.startMs - maxStart).filter((mark) => mark < durationMs);
+    onChange({ ...social, startMs: maxStart, pulses });
+  }, [durationMs, marks, marksFeed.data, maxStart, music, musicDurationMs, onChange, social]);
+  useEffect(() => {
     if (!music || musicDurationMs != null) return;
     let active = true;
     audioDuration(`/api/files/${music.fileId}/preview`).then((durationMs) => {
