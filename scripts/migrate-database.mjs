@@ -194,6 +194,9 @@ const relationshipJoinTablesV55 = relationshipJoinTables
 const relationshipJoinTablesV54 = relationshipJoinTablesV55
   .filter((name) => !name.startsWith("physical_items_"));
 const relationshipTypesV68 = schema69RelationshipTypes;
+const libraryContentTypesV64 = [
+  "video_promo", "video_personal", "video_tutorial", "audio_promo", "audio_personal", "audio_tutorial", "image", "other",
+];
 
 async function assertVersion30Integrity(connection, databaseName) {
   const [columns] = await connection.query(
@@ -210,7 +213,13 @@ async function assertVersion30Integrity(connection, databaseName) {
     // Physical items are introduced by migration 0055 and do not exist while
     // validating the historical migration 0030 enum conversion.
     if (tableName === "physical_items" || tableName === "content_files_join") continue;
-    for (const [fieldName, expectedValues] of Object.entries(fields)) {
+    const historicalFields = tableName === "content_items" ? {
+      content_type: libraryContentTypesV64,
+      content_host: fields.content_host,
+      content_status: fields.content_status,
+      relationship_to_user: fields.relationship_to_user,
+    } : fields;
+    for (const [fieldName, expectedValues] of Object.entries(historicalFields)) {
       const qualifiedName = `${tableName}.${fieldName}`;
       // Historical enum validation also runs before migration 0044 renames
       // these tables. The latest schema is checked separately by inspection.
@@ -390,12 +399,28 @@ export async function assertMigrationSpecificIntegrity(
   connection, migration, databaseName, schemaVersion = migration.version,
 ) {
   if (schemaVersion >= 70 && migration.version < 70) return;
-  if (migration.version === 90) {
+  if (migration.version === 91) {
+    const [columns] = await connection.query(`
+      SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, COLUMN_DEFAULT, IS_NULLABLE FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = ? AND TABLE_NAME IN ('p_content_items', 'content_items')
+        AND COLUMN_NAME IN ('medium', 'content_type')
+    `, [databaseName]);
+    const physical = columns.find((column) => column.TABLE_NAME === "p_content_items" && column.COLUMN_NAME === "medium");
+    if (columns.some((column) => column.COLUMN_NAME === "content_type")) {
+      throw new Error("Migration 0091 must remove content_type from the Library table and view.");
+    }
+    if (JSON.stringify(enumValues(physical?.COLUMN_TYPE)) !== JSON.stringify(requiredEnumColumns.content_items.medium)
+        || physical.IS_NULLABLE !== "NO" || columnDefaultValue(physical.COLUMN_DEFAULT) !== "other") {
+      throw new Error("Migration 0091 must establish the Library medium enum with an other default.");
+    }
+    await connection.query("SELECT medium FROM content_items LIMIT 0");
+  }
+  if (migration.version === 90 && schemaVersion === 90) {
     const [columns] = await connection.query(`
       SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ?
         AND TABLE_NAME = 'p_content_items' AND COLUMN_NAME = 'content_type'
     `, [databaseName]);
-    if (JSON.stringify(enumValues(columns[0]?.COLUMN_TYPE)) !== JSON.stringify(requiredEnumColumns.content_items.content_type)) {
+    if (JSON.stringify(enumValues(columns[0]?.COLUMN_TYPE)) !== JSON.stringify([...libraryContentTypesV64, "source_audio"])) {
       throw new Error("Migration 0090 must expose the reusable source_audio content type.");
     }
     await connection.query("SELECT content_type FROM content_items LIMIT 0");
@@ -919,7 +944,7 @@ export async function assertMigrationSpecificIntegrity(
       ? [requiredEnumColumns.content_items.content_status, "draft"]
       : [["draft", "uploaded_unlisted", "published", "unused", "obsolete"], "published"];
     for (const [name, expectedValues, expectedDefault] of [
-      ["content_type", requiredEnumColumns.content_items.content_type.filter((value) => value !== "source_audio"), "video_tutorial"],
+      ["content_type", libraryContentTypesV64, "video_tutorial"],
       ["content_status", ...contentStatusExpectation],
     ]) {
       const column = columns.find((row) => row.COLUMN_NAME === name);

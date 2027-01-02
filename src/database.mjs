@@ -1,7 +1,7 @@
 import { openApplicationDatabase } from "./database-connection.mjs";
 import { legacyPersonDataTablePrefix, personDataTablePrefix } from "./person-isolation.mjs";
 
-export const requiredDatabaseSchemaVersion = 90;
+export const requiredDatabaseSchemaVersion = 91;
 
 export const requiredDatabaseShape = {
   database_meta: ["singleton", "schema_version"],
@@ -70,7 +70,7 @@ export const requiredDatabaseShape = {
   contacts_tags_join: ["tag_id", "record_type", "record_id"],
   content_groups: ["content_group_id", "name", "sort_position", "uses_sequence", "archived_at_utc"],
   content_items: [
-    "content_id", "content_group_id", "sequence", "content_type", "title",
+    "content_id", "content_group_id", "sequence", "title",
     "transcript", "description", "published_at_utc", "content_host", "content_status", "content_url",
     "primary_file_id", "parent_content_id", "director_json", "medium", "video_duration_ms", "clock_scene_edit_json",
   ],
@@ -192,8 +192,7 @@ export const requiredEnumColumns = {
     status: ["pending", "processing", "delivered", "snoozed", "cancelled", "error"],
   },
   content_items: {
-    medium: ["video", "audio", "image", "text", "unknown"],
-    content_type: ["video_promo", "video_personal", "video_tutorial", "audio_promo", "audio_personal", "audio_tutorial", "image", "other", "source_audio"],
+    medium: ["video", "audio", "image", "other"],
     content_host: ["youtube", "vimeo", "spotify", "mytlomdotcom", "none"],
     content_status: ["draft", "unlisted", "published", "unused", "obsolete"],
     relationship_to_user: ["mine", "reference"],

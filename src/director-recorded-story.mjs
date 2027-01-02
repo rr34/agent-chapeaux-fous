@@ -240,7 +240,9 @@ function keyboardRecipient(window, characters) {
 }
 
 function speechOffset(track, file, recordingId) {
-  return track.data.recording?.fileId === recordingId ? track.data.recording.audioStartMs : file?.sourceOffsetMs;
+  if (track.data.recording?.fileId === recordingId) return track.data.recording.audioStartMs;
+  if (file?.fileId === recordingId) return 0;
+  return file?.sourceOffsetMs;
 }
 
 function speechEvents(track, file, offset) {
@@ -480,14 +482,18 @@ export function mergeStoryChats(backbone, chats, { focusAnchors = new Map(), inR
   return { events, matched, bySequence, withoutMatch };
 }
 
-export async function recordedStoryPacket(content, story, { fromMs = 0, toMs = null } = {}) {
-  if (!content.primaryFileId) throw storyError("Choose the original recording first.");
+export async function recordedStoryPacket(content, story, { fromMs = 0, toMs = null, sourceFileId } = {}) {
+  const recordingId = content.medium === "audio" ? sourceFileId ?? content.primaryFileId : content.primaryFileId;
+  if (!recordingId) throw storyError("Choose the original recording first.");
   if (!Number.isSafeInteger(fromMs) || fromMs < 0 || (toMs != null && (!Number.isSafeInteger(toMs) || toMs <= fromMs))) {
     throw storyError("Choose a valid recording range in milliseconds.");
   }
   const { tracks, organizer } = story;
   const files = new Map(organizer.directorFiles(content.id).map((file) => [file.fileId, file]));
-  const recordingDurationMs = files.get(content.primaryFileId)?.durationMs;
+  if (content.medium === "audio" && files.get(recordingId)?.mediaKind !== "audio") {
+    throw storyError("Choose audio attached to this Library item.");
+  }
+  const recordingDurationMs = files.get(recordingId)?.durationMs;
   const { studio } = organizer.getDirectorPlan(content.id).plan ?? {};
 
   const events = [];
@@ -511,12 +517,13 @@ export async function recordedStoryPacket(content, story, { fromMs = 0, toMs = n
     const track = tracks.read(content.id, id);
     if (kind === "speech") {
       const file = files.get(track.fileId);
-      const offset = speechOffset(track, file, content.primaryFileId);
+      const offset = content.medium === "audio" && file?.fileId !== recordingId && track.data.recording?.fileId !== recordingId
+        ? undefined : speechOffset(track, file, recordingId);
       if (file) speechSources.push({ segments: track.data.segments, offset });
       for (const event of speechEvents(track, file, offset)) events.push(event);
     }
     if (kind === "keyboard") {
-      const alignment = matchingStoryKeyboard(track, studio, content.primaryFileId);
+      const alignment = matchingStoryKeyboard(track, studio, recordingId);
       const clock = alignment ? keyboardClock(alignment) : null;
       if (!clock) notices.push(`Keyboard track #${id} has no current recording alignment.`);
       else keyboardSource = { track, clock };
@@ -538,7 +545,7 @@ export async function recordedStoryPacket(content, story, { fromMs = 0, toMs = n
         const textOffset = Array.from(entry.text).length - Array.from(entry.text.trimStart()).length;
         events.push({ kind: entry.pasted ? "paste" : "typing", text: entry.text.trim(), recordingMs, inferred: false,
           interlocutorId: keyboardRecipient(entry.window, cast.characters),
-          source: { fileId: content.primaryFileId, ms: recordingMs, trackId: id, trackRevision: track.revision, entryId: entry.id, textOffset } });
+          source: { fileId: recordingId, ms: recordingMs, trackId: id, trackRevision: track.revision, entryId: entry.id, textOffset } });
       }
     }
   }
@@ -549,7 +556,7 @@ export async function recordedStoryPacket(content, story, { fromMs = 0, toMs = n
     const text = track.data.text ?? track.originalText ?? "";
     const youtube = kind === "chat" ? readDirectorYouTubeChat(text) : null;
     if (youtube) {
-      for (const block of youtubeStoryBlocks(track, youtube, content.primaryFileId, cast.characters, keyboardMarkers, notices)) {
+      for (const block of youtubeStoryBlocks(track, youtube, recordingId, cast.characters, keyboardMarkers, notices)) {
         events.push({ recordingMs: block.recordingMs, blocks: [block] });
       }
       continue;
@@ -559,7 +566,7 @@ export async function recordedStoryPacket(content, story, { fromMs = 0, toMs = n
     if (timing?.conflict) notices.push(`Conflicting timestamps or sync markers in ${name}.`);
     if (timing?.markers) notices.push(`Synchronized ${name} using ${timing.markers.join(", ")}.`);
     if (track.kind === "text" && !timing?.timed) continue;
-    const blocks = importedStoryBlocks(track, content.primaryFileId, cast.characters, timing?.timed);
+    const blocks = importedStoryBlocks(track, recordingId, cast.characters, timing?.timed);
     transcripts.push({ blocks, focus: track.data.focus, name });
   }
   const focusEligible = ({ blocks, focus }) => focus

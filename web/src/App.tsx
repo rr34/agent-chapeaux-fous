@@ -2546,6 +2546,7 @@ function LibraryScreen({ selectedTag, personId, openDirector, clockEnabled }: { 
             const entityId = entity.id || index;
             const title = textKey(entity, "title", "name") || `Item ${entityId}`;
             const isVideo = entity.medium === "video";
+            const isAudio = entity.medium === "audio";
             const status = textKey(entity, "contentStatus", "status");
             const version = textKey(entity, "version");
             const id = Number(entity.id);
@@ -2579,7 +2580,7 @@ function LibraryScreen({ selectedTag, personId, openDirector, clockEnabled }: { 
                 ],
                 links: [
                   ...(textKey(entity, "contentUrl") ? [{ label: "Open content", href: textKey(entity, "contentUrl") }] : []),
-                  ...(isVideo && fileId > 0 ? [{ label: clockSceneId > 0 ? "Download MP4" : "Download recording", href: `/api/files/${fileId}/download` }] : []),
+                  ...((isVideo || isAudio) && fileId > 0 ? [{ label: clockSceneId > 0 ? "Download MP4" : "Download recording", href: `/api/files/${fileId}/download` }] : []),
                   ...(parentHref && !parentTitle ? [{ label: "Original recording", href: parentHref }] : []),
                 ],
                 badges: [textKey(entity, "medium"), ...tags.filter((label) => !tagSlugs.has(label))],
@@ -2590,7 +2591,7 @@ function LibraryScreen({ selectedTag, personId, openDirector, clockEnabled }: { 
                   ? (nextStatus) => saveContentStatus(id, version, nextStatus) : undefined } : undefined}
               onEdit={() => setEditingContent(entity)}
               actions={clockSceneId > 0 ? (clockEnabled ? [{ key: "edit-clock", label: "Edit Clock Scene",
-                onClick: () => setClockDialog({ contentId: id }) }] : undefined) : isVideo ? [{ key: "open-director", label: "Open in Director",
+                onClick: () => setClockDialog({ contentId: id }) }] : undefined) : isVideo || isAudio ? [{ key: "open-director", label: "Open in Director",
                 onClick: () => openDirector(Number(entity.id)) }] : undefined}
               details={descriptionParts.links.length || transcript ? <>
                 {descriptionParts.links.length > 0 && <ul aria-label="Source links from description">
@@ -3134,10 +3135,10 @@ function DirectorScreen({ contentId, startMs, endMs, sourceId }: { contentId?: s
   const editButton = useRef<HTMLButtonElement>(null);
   const original = content?.original;
   const description = directorDescription(content?.description ?? "");
-  const parentSource = content && <DirectorParentSource content={content} onSaved={(updated) => setData({ content: updated })}
+  const parentSource = content && content.medium !== "audio" && <DirectorParentSource content={content} onSaved={(updated) => setData({ content: updated })}
     onReload={() => void reload()} />;
   const originalTitle = original ? sequencedTitle(original.title, original.sequence) : "";
-  const libraryVideos = library.data?.content.filter((item) => item.medium === "video") ?? [];
+  const libraryMedia = library.data?.content.filter((item) => item.medium === "video" || item.medium === "audio") ?? [];
   const currentError = contentId ? error : library.error;
   return <>
     <PageHeading eyebrow={content ? "Content Library: Agent Director" : "Content Library"}
@@ -3179,14 +3180,14 @@ function DirectorScreen({ contentId, startMs, endMs, sourceId }: { contentId?: s
         editButton.current?.focus({ preventScroll: true });
       }}
       onChanged={(updated) => {
-        if (updated?.medium === "video") return reload();
+        if (updated?.medium === "video" || updated?.medium === "audio") return reload();
         location.hash = "content";
       }} />}
     {!contentId && library.data && <section className="coding-session-list">
-      <h2>Choose a video</h2>
-      {libraryVideos.length ? <ul>{libraryVideos.map((item) => <li key={item.id}>
+      <h2>Choose video or audio</h2>
+      {libraryMedia.length ? <ul>{libraryMedia.map((item) => <li key={item.id}>
         <a href={`#director/${item.id}`}>{textKey(item, "groupName")} · {sequencedTitle(textKey(item, "title"), item.sequence)}</a>
-      </li>)}</ul> : <Empty>Add a video in Content Library to open it in Director.</Empty>}
+      </li>)}</ul> : <Empty>Add video or audio in Content Library to open it in Director.</Empty>}
     </section>}
   </>;
 }

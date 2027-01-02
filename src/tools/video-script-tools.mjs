@@ -226,7 +226,7 @@ const contentGroupArchiveOutputSchema = {
   required: ["archived", "group"],
 };
 
-const libraryMediumSchema = { type: "string", enum: ["video", "audio", "image", "text", "unknown"] };
+const libraryMediumSchema = { type: "string", enum: ["video", "audio", "image", "other"] };
 const libraryTagsSchema = { type: "array", maxItems: 50, items: { type: "string", minLength: 1, maxLength: 100 } };
 const libraryDurationSchema = { type: ["integer", "null"], minimum: 1 };
 const libraryClassificationSchema = {
@@ -271,7 +271,6 @@ const createdContentSchema = {
     id: { type: "integer" },
     groupId: { type: "integer" },
     sequence: { type: ["integer", "null"] },
-    contentType: { type: "string" },
     ...libraryClassificationSchema,
     title: { type: "string" },
     publishedAtUtc: { type: "string" },
@@ -283,7 +282,7 @@ const createdContentSchema = {
     content_title: { type: "string" },
   },
   required: [
-    "id", "groupId", "sequence", "contentType", "title", "publishedAtUtc",
+    "id", "groupId", "sequence", "medium", "title", "publishedAtUtc",
     "contentHost", "contentStatus", "contentUrl",
     "content_id", "content_ref", "content_title",
   ],
@@ -330,7 +329,6 @@ const contentListItemSchema = {
     id: { type: "integer" },
     groupId: { type: "integer" },
     sequence: { type: "integer" },
-    contentType: { type: "string" },
     ...libraryClassificationSchema,
     title: { type: "string" },
     titleCharacters: { type: "integer" },
@@ -351,7 +349,7 @@ const contentListItemSchema = {
     content_title: { type: "string" },
   },
   required: [
-    "id", "groupId", "sequence", "contentType", "title", "titleCharacters", "titleTruncated",
+    "id", "groupId", "sequence", "medium", "title", "titleCharacters", "titleTruncated",
     "descriptionExcerpt", "descriptionCharacters", "descriptionTruncated",
     "transcriptExcerpt", "transcriptCharacters", "transcriptTruncated",
     "publishedAtUtc", "contentHost", "contentStatus", "contentUrl", "version",
@@ -773,14 +771,6 @@ export function registerVideoScriptTools(
                   type: "string", enum: ["youtube", "vimeo", "spotify", "mytlomdotcom", "none"],
                   description: "Known content host; use none when no named host applies.",
                 },
-                contentType: {
-                  type: "string",
-                  description: "Legacy classification for existing callers. Use medium and tags for new items.",
-                  enum: [
-                    "video_promo", "video_personal", "video_tutorial",
-                    "audio_promo", "audio_personal", "audio_tutorial", "image", "other", "source_audio",
-                  ],
-                },
                 medium: libraryMediumSchema,
                 tags: { ...libraryTagsSchema, description: "Reusable Content Library labels for this item." },
                 videoDurationOverrideMs: { ...libraryDurationSchema, description: "Declared video length in milliseconds." },
@@ -813,7 +803,6 @@ export function registerVideoScriptTools(
             id: Number(content.id),
             groupId: Number(content.groupId),
             sequence: content.sequence == null ? null : Number(content.sequence),
-            contentType: content.contentType,
             medium: content.medium,
             tags: content.tags,
             videoDurationMs: content.videoDurationMs,
@@ -925,14 +914,6 @@ export function registerVideoScriptTools(
                 contentHost: {
                   type: "string", enum: ["youtube", "vimeo", "spotify", "mytlomdotcom", "none"],
                 },
-                contentType: {
-                  type: "string",
-                  description: "Legacy classification for existing callers. Use medium and tags for new updates.",
-                  enum: [
-                    "video_promo", "video_personal", "video_tutorial",
-                    "audio_promo", "audio_personal", "audio_tutorial", "image", "other", "source_audio",
-                  ],
-                },
                 medium: libraryMediumSchema,
                 addTags: { ...libraryTagsSchema, description: "Add these exact labels while preserving other assignments." },
                 removeTags: { ...libraryTagsSchema, description: "Remove these exact labels while preserving other assignments." },
@@ -985,7 +966,6 @@ export function registerVideoScriptTools(
             id: Number(content.id),
             groupId: Number(content.groupId),
             sequence: content.sequence == null ? null : Number(content.sequence),
-            contentType: content.contentType,
             medium: content.medium,
             tags: content.tags,
             videoDurationMs: content.videoDurationMs,

@@ -406,7 +406,7 @@ export function DirectorStory({ contentId, files, recordingId, registry }: {
     setChronologyNotice("");
     try {
       const { draft, notices } = await api<{ draft: Script; notices: string[] }>(`${path}/recorded-draft`, {
-        method: "POST", body: JSON.stringify({ fromMs: Number(recordingFrom), toMs: recordingTo ? Number(recordingTo) : null,
+        method: "POST", body: JSON.stringify({ sourceFileId: recordingId, fromMs: Number(recordingFrom), toMs: recordingTo ? Number(recordingTo) : null,
           orientation: settings.orientation }),
       });
       downloadText(JSON.stringify(draft, null, 2), `director-verbose-chronology-script-${contentId}.json`, "application/json");

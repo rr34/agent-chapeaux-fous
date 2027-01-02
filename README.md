@@ -1676,8 +1676,10 @@ successful batches must not be replayed.
 These focused video-domain tools own content mutations, so generic database
 writes cannot change content tables.
 
-Content Library items have a medium of video, audio, image, text, or unknown.
-Video items can open in Director before they have an attached recording.
+Content Library items have a medium of video, audio, image, or other. Set it in
+**Edit details** to describe the item itself. For example, an audio source and
+the video made from it are separate items with their own media.
+Video and audio items can open in Director before they have an attached recording.
 An item can use multiple reusable Library tags across groups. Users can edit
 tags in the item editor and filter by tag and group together. Click a tag on a
 Library item to filter by that tag. Tag names are normalized for reuse within
@@ -1791,9 +1793,9 @@ the complete Clock Strings text captured by Time V3, or write a message.
 Earlier captures provide the location and Sun timing. They can be re-exported
 from the updated Clock to capture its complete text.
 
-**Source Audio** is a reusable Library content type. Upload an audio
-recording in the sequence editor, then mark it in **Music marks** or import
-its JSON there. Use mark type IDs `chord`, `beat`, `start`, `middle`, and
+The music picker lists Library audio with an attached recording. Uploading in
+the sequence editor files it in **Source Audio**, an ordinary Library group.
+Mark the recording in **Music marks** or import its JSON there. Use mark type IDs `chord`, `beat`, `start`, `middle`, and
 `end` for chord changes, beats, and good excerpt anchors. The JSON uses
 `{ "types": [{ "id": "chord", "name": "Chord change", "key": "l" }],
 "marks": [{ "id": "chord-1", "type": "chord", "ms": 2400 }] }` with times
@@ -1822,7 +1824,11 @@ an edit, queue it on RunPod, and play the registered MP4 in the sequence editor.
 
 ### Agent Director storytelling
 
-Choose **Open in Director** on a video item to see **6. Storytelling**.
+Choose **Open in Director** on a video or audio item to see **6. Storytelling**.
+Audio items use the selected recording as the timeline for playback, music
+marks, transcription, analysis, recorded-story drafts, and audio-matte video
+exports. Content Library uses **Medium** for classification and groups and
+tags for purpose.
 A Library video can have a story without a source
 recording. The item owns immutable script revisions. Rendering uses the saved
 revision and attaches its MP4 and PNG cover to that same Library item. Full

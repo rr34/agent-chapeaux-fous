@@ -117,8 +117,8 @@ const timelineTime = (value: number) => formatDirectorTime(value / 1000);
 const failureMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 type PlaybackFocus = Pick<HTMLAttributes<HTMLElement>, "onFocus" | "onBlur" | "onKeyDown">;
 
-export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, audioOnly, files, tracks, saved, jobList, screenOcrJobs, videoActivity, timelineHost, shortHost, renderHost, videoType, setVideoType, captionStyle, setCaptionStyle, creditsText, orientation, resolution, outputFileIds, settingsBusy, sources, extraction, gpu, keyboardId, onReload, onTracksSaved, initialPositionMs, initialEndMs, allowPromotion, onClipPromoted }: {
-  gpuRunning: boolean; registry: ReturnType<typeof useDirectorCast>; contentId: number; recordingId: number | null; audioOnly: boolean; files: TimelineFile[]; tracks: DirectorTrack[]; saved?: CleanupState;
+export function DirectorCleanup({ audioItem, gpuRunning, registry, contentId, recordingId, audioOnly, files, tracks, saved, jobList, screenOcrJobs, videoActivity, timelineHost, shortHost, renderHost, videoType, setVideoType, captionStyle, setCaptionStyle, creditsText, orientation, resolution, outputFileIds, settingsBusy, sources, extraction, gpu, keyboardId, onReload, onTracksSaved, initialPositionMs, initialEndMs, allowPromotion, onClipPromoted }: {
+  audioItem: boolean; gpuRunning: boolean; registry: ReturnType<typeof useDirectorCast>; contentId: number; recordingId: number | null; audioOnly: boolean; files: TimelineFile[]; tracks: DirectorTrack[]; saved?: CleanupState;
   jobList: KeyboardSyncJobs; keyboardId: number | null;
   videoActivity: VideoActivity[];
   timelineHost: HTMLElement | null; shortHost: HTMLDivElement | null; renderHost: HTMLDivElement | null;
@@ -490,19 +490,19 @@ export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, 
       return matches?.length ? matches : kind === "audio_analysis" || kind === "music_marks" ? [] : [missingLane(kind, parent.key)];
     });
   }
-  const extractedAudio = sourceLanes("extractedAudio");
-  if (!audioOnly && !harmonyAudioFileId && lanesByKind.has("harmony") && extractedAudio[0].present) {
+  const extractedAudio = audioItem ? [...(lanesByKind.get("extractedAudio") ?? [])] : sourceLanes("extractedAudio");
+  if (!audioOnly && !harmonyAudioFileId && lanesByKind.has("harmony") && extractedAudio[0]?.present) {
     extractedAudio.unshift({ ...missingLane("extractedAudio", "master"), detail: "Master clock audio" });
   }
   const laneGroups: LaneGroup[] = [
-    {
+    ...(!audioItem ? [{
       title: "Video sources",
       lanes: [
         ...sourceLanes("main", "face").map((lane) => ({ ...lane, children: childLanes(lane, ["videoActivity"]) })),
         ...sourceLanes("screen").map((lane) => ({ ...lane, children: childLanes(lane, ["videoActivity", "screen_ocr"]) })),
         ...(lanesByKind.get("previousRecording") ?? []).map((lane) => ({ ...lane, children: childLanes(lane, ["videoActivity"]) })),
       ],
-    },
+    }] : []),
     {
       title: "Audio sources",
       lanes: [...extractedAudio.map((lane, index) => ({
@@ -617,7 +617,7 @@ export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, 
       {allowPromotion && recordingId != null && <DirectorClipPromotion contentId={contentId} recordingId={recordingId} range={clipRange}
         onPromoted={onClipPromoted} />}
     </div>, timelineHost)}
-    <section className="director-workflow-stage" aria-labelledby="director-extract-stage">
+    {!audioItem && <section className="director-workflow-stage" aria-labelledby="director-extract-stage">
       <h2 id="director-extract-stage">2. CPU extraction and keyboard sync</h2>
       {extraction(extractionRunHost)}
       {currentAlignment && <p className="object-editor-note">{currentAlignment.last
@@ -626,9 +626,9 @@ export function DirectorCleanup({ gpuRunning, registry, contentId, recordingId, 
       {(syncFailure || latest?.error || jobList.error != null) &&
         <p className="inline-error" role="alert">{syncFailure || latest?.error || String(jobList.error)}</p>}
       <div className="director-actions" ref={setExtractionRunHost} />
-    </section>
+    </section>}
     <section className="director-workflow-stage" aria-labelledby="director-gpu-stage">
-      <h2 id="director-gpu-stage">3. GPU transcription and screen OCR</h2>
+      <h2 id="director-gpu-stage">3. {audioItem ? "GPU audio transcription" : "GPU transcription and screen OCR"}</h2>
       {gpu}
     </section>
     <section className="director-workflow-stage" aria-labelledby="director-analysis-stage">

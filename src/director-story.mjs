@@ -517,9 +517,13 @@ export class DirectorStory {
   }
 
   music(contentId, fileId, lock = false) {
-    const file = this.database.prepare(`SELECT file.* FROM content_files_join AS link JOIN files AS file USING (file_id)
-      WHERE link.content_id = ? AND link.file_id = ? AND file.media_kind = 'audio' AND file.purged_at_utc IS NULL ${lock ? "FOR UPDATE" : ""}`)
-      .get(contentId, fileId);
+    const file = this.database.prepare(`
+      SELECT file.* FROM files AS file JOIN content_items AS item ON item.content_id = ?
+      WHERE file.file_id = ? AND file.media_kind = 'audio' AND file.purged_at_utc IS NULL
+        AND (file.file_id = item.primary_file_id OR EXISTS (
+          SELECT 1 FROM content_files_join WHERE content_id = item.content_id AND file_id = file.file_id
+        )) ${lock ? "FOR UPDATE" : ""}`
+    ).get(contentId, fileId);
     if (!file) throw storyError("Choose an audio file attached to this Library item.", 404);
     return file;
   }
@@ -528,7 +532,7 @@ export class DirectorStory {
     const file = this.music(contentId, fileId);
     const track = this.tracks.musicMarks(fileId);
     const durationMs = file.duration_ms == null ? null : Number(file.duration_ms);
-    const clockAnchors = this.organizer.getContent(contentId)?.contentType === "source_audio"
+    const clockAnchors = this.organizer.getContent(contentId)?.medium === "audio"
       ? [{ id: "start", name: "Good start", key: "s" }, { id: "middle", name: "Good middle exclamation", key: "m" }, { id: "end", name: "Good end", key: "e" }]
       : [];
     return track ? { durationMs, trackId: track.id, revision: track.revision, types: track.data.types, marks: track.data.marks }

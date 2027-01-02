@@ -2147,7 +2147,7 @@ const server = http.createServer(async (request, response) => {
       if (request.timev3Auth?.person.experience !== "full") {
         throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
       }
-      sendJson(response, 200, { content: organizer.directorContent(directorContentMatch[1], { includeOriginal: true }) });
+      sendJson(response, 200, { content: organizer.directorContent(directorContentMatch[1], { includeOriginal: true, includeAudio: true }) });
       return;
     }
     if (request.method === "GET" && url.pathname === "/api/music") {
@@ -2260,7 +2260,7 @@ const server = http.createServer(async (request, response) => {
         throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
       }
       const [, id, rawTrackId, download] = trackRoute;
-      const { id: contentId } = organizer.directorContent(id);
+      const { id: contentId } = organizer.directorContent(id, { includeAudio: true });
       const trackId = Number(rawTrackId);
       if (download === "punctuation" && ["GET", "POST"].includes(request.method)) {
         let revision;
@@ -2434,7 +2434,7 @@ const server = http.createServer(async (request, response) => {
         throw Object.assign(new Error("Agent Director requires a full web account."), { statusCode: 403 });
       }
       requireRequestOrigin(request, new URL(config.publicUrl).origin);
-      const { id } = organizer.directorContent(directorAudio[1]);
+      const { id } = organizer.directorContent(directorAudio[1], { includeAudio: true });
       const { fileId } = (await readJson(request, 8192)) ?? {};
       directorTracks.attachAudio(id, fileId);
       sendJson(response, 200, { fileId });
@@ -2473,7 +2473,7 @@ const server = http.createServer(async (request, response) => {
     if (storyRoute && ["GET", "PUT", "POST"].includes(request.method)) {
       if (request.timev3Auth?.person.experience !== "full") throw storyError("Agent Director requires a full web account.", 403);
       const [, , action, fileId] = storyRoute;
-      const content = organizer.directorContent(storyRoute[1], { includeSourceAudio: Boolean(fileId) });
+      const content = organizer.directorContent(storyRoute[1], { includeAudio: action !== "clip-mentions" });
       if (request.method !== "GET") requireRequestOrigin(request, new URL(config.publicUrl).origin);
       let result;
       if (fileId && request.method === "GET") result = directorStory.marks(content.id, Number(fileId));
@@ -2777,11 +2777,12 @@ const server = http.createServer(async (request, response) => {
       const [, jobType, jobId] = directorJobRoute;
       const transcription = jobType === "stories" ? "story" : jobType === "screen-ocr" ? "ocr" : jobType === "harmony" ? "harmony" : jobType === "audio-analysis" ? "analysis"
         : jobType === "shorts" ? "short" : jobType === "keyboard-sync" ? "sync" : jobType === "transcriptions";
+      const audioCapableJob = [true, "analysis", "harmony", "story", "short"].includes(transcription);
       const label = transcription === "story" ? "story render" : transcription === "ocr" ? "screen OCR" : transcription === "harmony" ? "harmony analysis" : transcription === "analysis" ? "audio analysis" : transcription === "short" ? "short render"
         : transcription === "sync" ? "keyboard sync" : transcription ? "transcription" : "extraction";
       if (request.method === "GET" && !jobId) {
         const contentId = url.searchParams.get("contentId");
-        if (transcription || contentId !== null) organizer.directorContent(contentId);
+        if (transcription || contentId !== null) organizer.directorContent(contentId, { includeAudio: audioCapableJob });
         sendJson(response, 200, {
           configured: Boolean(directorExtractions && (transcription === true || transcription === "ocr" ? runpodTranscription : runpodExtraction)),
           transcriptionConfigured: Boolean(directorExtractions && runpodTranscription),
@@ -2804,13 +2805,14 @@ const server = http.createServer(async (request, response) => {
         });
         if (!rate.allowed) throw Object.assign(new Error(`Too many ${jobType} started. Try again later.`), { statusCode: 429 });
         const input = (await readJson(request, transcription === "short" ? 48 * 1024 : 8192)) ?? {};
-        if (transcription) organizer.directorContent(input.contentId);
+        const matte = transcription === "short" && ["matteMetric", "mattePattern", "matteLayers"].some((field) => Object.hasOwn(input, field));
+        if (transcription) organizer.directorContent(input.contentId, { includeAudio: audioCapableJob && (transcription !== "short" || matte) });
         const job = await (transcription === "story" ? directorExtractions.createStory(input, {
           story: directorStory, speech, transcriber,
         }) : transcription === "ocr" ? directorExtractions.createScreenOcr(input)
           : transcription === "harmony" ? directorExtractions.createHarmony(input)
           : transcription === "analysis" ? directorExtractions.createAudioAnalysis(input)
-          : transcription === "short" ? Object.hasOwn(input, "matteMetric") || Object.hasOwn(input, "mattePattern") || Object.hasOwn(input, "matteLayers")
+          : transcription === "short" ? matte
             ? directorExtractions.createAudioMatte(input) : directorExtractions.createShort(input, directorStory) : transcription === "sync" ? directorExtractions.sync(input)
           : transcription ? directorExtractions.transcribe(input) : directorExtractions.create(input));
         sendJson(response, 202, { job });

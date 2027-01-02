@@ -16,6 +16,37 @@
 --   <schema and data SQL>
 --   -- end migration 0032
 
+-- migration 0091: library-medium
+-- writer downtime: required while changing the Content Library enum and scoped view.
+-- locking: the table changes and view replacement take metadata locks.
+-- recovery: keep writers stopped and rerun after any partial DDL commit.
+
+ALTER TABLE p_content_items MODIFY COLUMN medium
+  ENUM('video', 'audio', 'image', 'text', 'unknown', 'other') NOT NULL DEFAULT 'other'
+  COMMENT 'Medium of the Library item, including drafts and items without a local file.';
+
+UPDATE p_content_items SET medium = 'other' WHERE medium IN ('text', 'unknown');
+
+ALTER TABLE p_content_items MODIFY COLUMN medium
+  ENUM('video', 'audio', 'image', 'other') NOT NULL DEFAULT 'other'
+  COMMENT 'Medium of the Library item, including drafts and items without a local file.';
+
+CREATE OR REPLACE ALGORITHM=MERGE SQL SECURITY INVOKER VIEW content_items AS
+SELECT content_id, content_group_id, sequence, medium, title, transcript, description,
+       published_at_utc, content_host, content_status, content_url, relationship_to_user,
+       creator_contact_id, personal_notes, external_id, primary_file_id, consumed_at_utc,
+       source_event_id, created_at_utc, updated_at_utc, t3_ref_owner_c4fd0aae6bff8fbe,
+       t3_ref_owner_3f3a11d804340523, t3_ref_owner_55a472634ba31d53, director_json, parent_content_id,
+       video_duration_ms, clock_scene_edit_json
+FROM p_content_items
+WHERE person_id = timev3_current_person_id() WITH CASCADED CHECK OPTION;
+
+ALTER TABLE p_content_items
+  DROP INDEX IF EXISTS content_items_type_status,
+  DROP COLUMN IF EXISTS content_type;
+
+-- end migration 0091
+
 -- migration 0090: reusable-source-audio
 -- writer downtime: required while the Content Library vocabulary changes.
 -- locking: the content table enum change and scoped view replacement take metadata locks.

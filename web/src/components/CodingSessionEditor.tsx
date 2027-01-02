@@ -19,7 +19,7 @@ type DirectorFile = {
   byteSize: number | null; durationMs: number | null; sourceOffsetMs: number | null; screenCrop?: boolean; uploadedVideo?: boolean;
   sourceVideoFileId?: number;
 };
-export type DirectorContent = { id: number; title: string; groupName: string; sequence: number | null; primaryFileId: number | null; hasTranscript: boolean;
+export type DirectorContent = { id: number; medium?: "audio" | "video"; title: string; groupName: string; sequence: number | null; primaryFileId: number | null; hasTranscript: boolean;
   description: string | null; compactClip: boolean; parentSourceVersion: string;
   isParentSource: boolean;
   children: { id: number; title: string; sequence: number | null; groupName: string; available: boolean }[];
@@ -287,6 +287,7 @@ export function CodingSessionEditor({ content, initialPositionMs, initialEndMs, 
   const [preferredTerms, setPreferredTerms] = useState("");
   const vocabulary = useMemo(() => preferredTerms.split(/[\n,]/).map((term) => term.trim()).filter(Boolean), [preferredTerms]);
   const contentId = content.id;
+  const audioItem = content.medium === "audio";
   const tracksUrl = `/api/content-items/${contentId}/metadata-tracks`;
   const keyboardTextUrl = `/api/content-items/${contentId}/keyboard-text`;
   const sources = useApi<{ files: DirectorFile[]; personId: number }>(`/api/content-items/${contentId}/director-files`);
@@ -471,12 +472,12 @@ export function CodingSessionEditor({ content, initialPositionMs, initialEndMs, 
     .sort((left, right) => Number(right.fileId === attachedId) - Number(left.fileId === attachedId));
   const audioSources = attachedFiles.filter((file) => file.mediaKind === "audio");
   const primaryAudio = audioSources.find(({ fileId }) => fileId === attachedId);
-  const videoRecordingId = primaryAudio ? null : attachedId;
+  const videoRecordingId = audioItem || primaryAudio ? null : attachedId;
   const audioAnalysisSources = audioSources.filter(({ role, fileId }) => role === "source_audio" || fileId === attachedId);
   const analysisAudio = videoRecordingId == null
     ? audioAnalysisSources.find(({ fileId }) => fileId === analysisAudioId) ?? primaryAudio ?? audioAnalysisSources[0]
     : undefined;
-  const screenCrops = videoSources.filter((file) => file.screenCrop);
+  const screenCrops = audioItem ? [] : videoSources.filter((file) => file.screenCrop);
   const screenOcrJobs = useDirectorScreenOcrJobs(contentId, screenCrops.length > 0);
   const textFiles = attachedFiles.filter((file) => ["keyboard_capture", "transcript", "summary"].includes(file.role));
   const unprocessedKeyboardFiles = textFiles.filter(({ fileId, role }) => role === "keyboard_capture"
@@ -561,7 +562,7 @@ export function CodingSessionEditor({ content, initialPositionMs, initialEndMs, 
             </label>
             <button className="button button--quiet" type="submit" disabled={videoSourceBusy}>Save video offset</button>
           </form>}
-        {file.mediaKind === "audio" && file.role !== "extracted_audio" && <DirectorMusicMarks contentId={contentId} fileId={file.fileId} onSaved={refreshAll} />}
+        {file.mediaKind === "audio" && file.role !== "extracted_audio" && <DirectorMusicMarks contentId={contentId} fileId={file.fileId} onSaved={refreshAll} allowImport={audioItem} />}
       </SourceFileDetails>
     </div>;
   }
@@ -581,7 +582,7 @@ export function CodingSessionEditor({ content, initialPositionMs, initialEndMs, 
     </form>
     {query && searchResults.loading && <span role="status">Searching tracks…</span>}
     {query && searchResults.error != null && <p className="inline-error" role="alert">{String(searchResults.error)}</p>}
-    {videoSources.length > 0 && <label><span id="director-master-clock">Master clock</span>
+    {!audioItem && videoSources.length > 0 && <label><span id="director-master-clock">Master clock</span>
       <select aria-labelledby="director-master-clock" value={videoRecordingId ?? ""} disabled={videoSourceBusy} onChange={(event) => {
         if (event.target.value) void changeVideoSource(Number(event.target.value), "clock");
       }}>
@@ -644,11 +645,11 @@ export function CodingSessionEditor({ content, initialPositionMs, initialEndMs, 
         </div>;
       })}
     </section>}
-    <DirectorPlan gpuRunning={gpuRunning} contentId={contentId} recordingId={videoRecordingId} analysisAudioId={analysisAudio?.fileId}
+    <DirectorPlan audioItem={audioItem} gpuRunning={gpuRunning} contentId={contentId} recordingId={videoRecordingId} analysisAudioId={analysisAudio?.fileId}
       tracks={tracks} files={attachedFiles} exportFiles={exportFiles}
       parentSource={parentSource} parentSourceVersion={content.parentSourceVersion} hasParent={Boolean(content.original)}
       onClipPromoted={onClipPromoted}
-      videoReview={(content.hasTranscript || tracks.some(({ kind }) => kind === "speech")) &&
+      videoReview={!audioItem && (content.hasTranscript || tracks.some(({ kind }) => kind === "speech")) &&
         <DirectorVideoReview contentId={contentId} onSuggestions={onSuggestions} />}
       initialPositionMs={(videoRecordingId ?? analysisAudio?.fileId) === content.primaryFileId ? initialPositionMs : undefined}
       initialEndMs={(videoRecordingId ?? analysisAudio?.fileId) === content.primaryFileId ? initialEndMs : undefined}
@@ -687,7 +688,7 @@ export function CodingSessionEditor({ content, initialPositionMs, initialEndMs, 
       {unprocessedKeyboardFiles.map(({ fileId }) => <DirectorKeyboardFileExtraction key={fileId}
         endpoint={keyboardTextUrl} fileId={fileId} onSaved={refreshAll} />)}
     </>} gpu={
-      <DirectorGpuPass contentId={contentId} recordingId={attachedId} audio={audioSources} screen={screenCrops}
+      <DirectorGpuPass contentId={contentId} audioItem={audioItem} recordingId={audioItem ? analysisAudio?.fileId ?? null : attachedId} audio={audioSources} screen={screenCrops}
         screenJobs={screenOcrJobs} onRunningChange={setGpuRunning} vocabulary={vocabulary} hasSpeech={tracks.filter(({ kind }) => kind === "speech")}
         onSaved={refreshAll} deletedTrackId={deletedTrackId}>
         <label>Additional preferred spellings (comma separated)
@@ -722,15 +723,16 @@ export function CodingSessionEditor({ content, initialPositionMs, initialEndMs, 
 
 const transcriptionEndpoint = "/api/director/transcriptions";
 
-function DirectorGpuPass({ contentId, recordingId, audio, screen, screenJobs, vocabulary, hasSpeech, onRunningChange, onSaved, deletedTrackId, children }: {
-  contentId: number; recordingId: number | null; audio: DirectorFile[]; screen: DirectorFile[];
+function DirectorGpuPass({ contentId, audioItem, recordingId, audio, screen, screenJobs, vocabulary, hasSpeech, onRunningChange, onSaved, deletedTrackId, children }: {
+  contentId: number; audioItem: boolean; recordingId: number | null; audio: DirectorFile[]; screen: DirectorFile[];
   screenJobs: ReturnType<typeof useDirectorScreenOcrJobs>; vocabulary: string[];
   hasSpeech: DirectorTrackList["tracks"]; onRunningChange: (running: boolean) => void; onSaved: () => Promise<void>; deletedTrackId: number | null; children: ReactNode;
 }) {
   const { data, error, setData, reload } = useApi<{ configured: boolean; jobs: GpuJob[] }>(
     `${transcriptionEndpoint}?contentId=${contentId}`,
   );
-  const wav = audio.find((file) => file.role === "extracted_audio" && file.sourceVideoFileId === recordingId)
+  const wav = (audioItem ? audio.find((file) => file.fileId === recordingId) : undefined)
+    ?? audio.find((file) => file.role === "extracted_audio" && file.sourceVideoFileId === recordingId)
     ?? audio.find((file) => recordingId != null && file.sourceOffsetMs != null) ?? audio[0];
   const [screenId, setScreenId] = useState<number | null>(null);
   const screenFile = screen.find((file) => file.fileId === screenId)
@@ -747,7 +749,7 @@ function DirectorGpuPass({ contentId, recordingId, audio, screen, screenJobs, vo
   const [failure, setFailure] = useState("");
   const requests = useRef(new Map<string, string>());
   const whisperSelected = includeWhisper && !voiceReady;
-  const ocrSelected = includeOcr && !screenReady;
+  const ocrSelected = !audioItem && includeOcr && !screenReady;
   const missingSources = [whisperSelected && !wav && "an audio track", ocrSelected && !screenFile && "a screen video"].filter(Boolean);
   const sourceNote = missingSources.length
     ? `Add ${missingSources.join(" and ")}, or generate ${missingSources.length === 1 ? "it" : "them"} in the CPU pass.`
@@ -818,7 +820,7 @@ function DirectorGpuPass({ contentId, recordingId, audio, screen, screenJobs, vo
   }
 
   return <div className="director-operation">
-    <p className="director-status-note">Whisper and Screen OCR run as separate GPU jobs.</p>
+    {!audioItem && <p className="director-status-note">Whisper and Screen OCR run as separate GPU jobs.</p>}
     <div className="director-actions">
       <label className="object-editor-check">
         <input type="checkbox" checked={whisperSelected} disabled={busy || voiceReady}
@@ -826,7 +828,7 @@ function DirectorGpuPass({ contentId, recordingId, audio, screen, screenJobs, vo
       </label>
       {voiceReady && <span className="director-job-status" data-status="complete">Transcript saved</span>}
     </div>
-    <div className="director-actions">
+    {!audioItem && <div className="director-actions">
       <label className="object-editor-check">
         <input type="checkbox" checked={ocrSelected} disabled={busy || screenReady}
           onChange={(event) => setIncludeOcr(event.target.checked)} />Screen OCR
@@ -836,7 +838,7 @@ function DirectorGpuPass({ contentId, recordingId, audio, screen, screenJobs, vo
         onChange={(event) => setScreenId(Number(event.target.value))}>
         {screen.map(({ fileId, title, filename }) => <option value={fileId} key={fileId}>{title || filename || `Screen video #${fileId}`}</option>)}
       </select></label>}
-    </div>
+    </div>}
     {sourceNote && <p id={sourceNoteId} className="director-status-note">{sourceNote}</p>}
     {requiresGpu && <p className="director-status-note">Configure the RunPod GPU endpoint.</p>}
     {children}

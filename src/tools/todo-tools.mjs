@@ -51,7 +51,7 @@ const groupFields = [
   "created_at_utc", "updated_at_utc",
 ];
 const linkedContentFields = [
-  "content_id", "content_group_id", "sequence", "content_type", "content_status",
+  "content_id", "content_group_id", "sequence", "medium", "content_status",
   "title", "group_name", "linked_at_utc",
 ];
 
@@ -114,7 +114,7 @@ function linkedContentByTaskIds(database, taskIds) {
   if (!ids.length) return new Map();
   const rows = database.prepare(`
     SELECT relation.personal_task_id, content.content_id, content.content_group_id,
-           content.sequence, content.content_type, content.content_status,
+           content.sequence, content.medium, content.content_status,
            content.title, relation.created_at_utc AS linked_at_utc,
            content_group.name AS group_name
     FROM todo_content_join AS relation
@@ -173,7 +173,7 @@ function databaseTaskWithRelationships(database, row) {
 function contentWithContext(database, contentId) {
   const row = database.prepare(`
     SELECT content.content_id, content.content_group_id, content.sequence,
-           content.content_type, content.content_status, content.title,
+           content.medium, content.content_status, content.title,
            content_group.name AS group_name
     FROM content_items AS content
     JOIN content_groups AS content_group USING (content_group_id)

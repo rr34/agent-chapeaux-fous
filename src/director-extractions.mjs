@@ -1652,7 +1652,7 @@ export class DirectorExtractions {
 
   async transcribe({ requestId, contentId, sourceFileId, vocabulary: rawVocabulary = [] } = {}) {
     if (!requestIdPattern.test(requestId ?? "") || ![contentId, sourceFileId].every((id) => Number.isSafeInteger(id) && id > 0)) {
-      throw inputError("A Library video, audio file, and transcription request ID are required.");
+      throw inputError("A Library media item, audio file, and transcription request ID are required.");
     }
     const database = this.database;
     const vocabulary = transcriptionVocabulary(rawVocabulary, this.profileVocabulary());
@@ -1705,8 +1705,8 @@ export class DirectorExtractions {
     try {
       if (!database.prepare(`
         SELECT content_id FROM content_items WHERE content_id = ?
-          AND medium = 'video' FOR UPDATE
-      `).get(contentId)) throw inputError("Library video was not found.", 404);
+          AND medium IN ('video', 'audio') FOR UPDATE
+      `).get(contentId)) throw inputError("Library video or audio item was not found.", 404);
       const concurrent = findJob();
       if (concurrent) {
         const job = replay(concurrent);

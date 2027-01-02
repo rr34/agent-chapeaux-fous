@@ -79,29 +79,41 @@ function validateClockSocial(input, durationMs) {
 }
 
 export function listClockAudio(database, bucket) {
-  return database.prepare(`
+  const rows = database.prepare(`
     SELECT content.content_id, content.title, file.file_id, file.duration_ms
     FROM content_items AS content JOIN content_groups AS content_group USING (content_group_id)
-    JOIN files AS file ON file.file_id = content.primary_file_id
-    WHERE content.content_type = 'source_audio' AND content_group.archived_at_utc IS NULL
+    JOIN files AS file ON (file.file_id = content.primary_file_id OR EXISTS (
+      SELECT 1 FROM content_files_join AS link WHERE link.content_id = content.content_id
+        AND link.file_id = file.file_id AND link.file_role = 'source_audio'
+    ))
+    WHERE content.medium = 'audio' AND content_group.archived_at_utc IS NULL
       AND file.purged_at_utc IS NULL AND file.media_kind = 'audio'
       AND file.storage_provider = 'r2' AND file.storage_bucket = ?
     ORDER BY content.title, content.content_id LIMIT 1000
-  `).all(bucket).map((row) => ({ contentId: Number(row.content_id), title: row.title,
-    fileId: Number(row.file_id), durationMs: Number(row.duration_ms) }));
+  `).all(bucket);
+  const sources = new Map();
+  for (const row of rows) {
+    const fileId = Number(row.file_id);
+    if (!sources.has(fileId)) sources.set(fileId, { contentId: Number(row.content_id), title: row.title,
+      fileId, durationMs: row.duration_ms == null ? null : Number(row.duration_ms) });
+  }
+  return [...sources.values()];
 }
 
 export function clockAudioSource(database, bucket, fileId, startMs, durationMs) {
   const file = database.prepare(`
     SELECT file.storage_path, file.duration_ms
-    FROM files AS file JOIN content_items AS content ON content.primary_file_id = file.file_id
+    FROM files AS file JOIN content_items AS content ON (content.primary_file_id = file.file_id OR EXISTS (
+      SELECT 1 FROM content_files_join AS link WHERE link.content_id = content.content_id
+        AND link.file_id = file.file_id AND link.file_role = 'source_audio'
+    ))
     JOIN content_groups AS content_group USING (content_group_id)
-    WHERE file.file_id = ? AND content.content_type = 'source_audio' AND content_group.archived_at_utc IS NULL
+    WHERE file.file_id = ? AND content.medium = 'audio' AND content_group.archived_at_utc IS NULL
       AND file.purged_at_utc IS NULL AND file.media_kind = 'audio'
       AND file.storage_provider = 'r2' AND file.storage_bucket = ? LIMIT 1
   `).get(fileId, bucket);
-  if (!file) throw sceneError("Choose an available recording from Source Audio.", 404);
-  if (startMs + durationMs > Number(file.duration_ms)) throw sceneError("The music excerpt extends past the end of the recording.");
+  if (!file) throw sceneError("Choose an available Library audio recording.", 404);
+  if (file.duration_ms != null && startMs + durationMs > Number(file.duration_ms)) throw sceneError("The music excerpt extends past the end of the recording.");
   return file;
 }
 
@@ -114,7 +126,7 @@ export function createClockAudio(organizer, ledger, bucket, { fileId, durationMs
   }
   const group = clockLibraryGroup(organizer, "Source Audio", false);
   const title = file.title || file.original_filename?.replace(/\.[^.]+$/u, "") || "Source audio";
-  return organizer.createContent({ groupId: group.id, medium: "audio", contentType: "source_audio", title, contentHost: "none" },
+  return organizer.createContent({ groupId: group.id, medium: "audio", title, contentHost: "none" },
     { sourceAudio: { fileId, durationMs, bucket } });
 }
 
@@ -203,7 +215,7 @@ export function createClockEdit(organizer, source) {
   const settings = validateClockEdit(source, { ...base, social });
   const group = clockLibraryGroup(organizer, clockGroupName, true);
   return organizer.createContent({
-    groupId: group.id, medium: "video", contentType: "video_personal", title: source.scene.clockStrings.location, contentHost: "none",
+    groupId: group.id, medium: "video", title: source.scene.clockStrings.location, contentHost: "none",
   }, { clockEdit: { sceneId: source.sceneId, revision: 1, settings } });
 }
 

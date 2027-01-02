@@ -1502,7 +1502,7 @@ test("grouped content supports sequence-aware CRUD, filtering, and safe group li
         description: null,
         transcript: null,
         contentHost: "none",
-        contentType: "other",
+        medium: "other",
         contentUrl: null,
       }],
     });
@@ -1511,7 +1511,7 @@ test("grouped content supports sequence-aware CRUD, filtering, and safe group li
     const first = organizer.createContent({
       groupId: research.id,
       sequence: 1,
-      contentType: "audio_personal",
+      medium: "audio",
       title: "Launch interview",
       transcript: "An unabridged conversation about the launch.",
       description: "Long-form founder interview.",
@@ -1523,7 +1523,7 @@ test("grouped content supports sequence-aware CRUD, filtering, and safe group li
     const second = organizer.createContent({
       groupId: research.id,
       sequence: 2,
-      contentType: "image",
+      medium: "image",
       title: "Launch graphic",
       description: "Square social asset.",
       publishedAtUtc: "2026-08-18T15:00:00.000Z",

@@ -483,7 +483,10 @@ export function LibraryContentEditor({ content, groups, initialGroupId, knownTag
           </select></label>
           <label>Sequence<input type="number" min="1" step="1" value={draft.sequence} onChange={(change) => setDraft({ ...draft, sequence: change.target.value })} /><span className="field-hint">{selectedGroup?.usesSequence ? "Assigned the next unique number when left blank." : "Optional while automatic sequencing is disabled for this group."}</span></label>
           <label>Medium<select value={draft.medium} onChange={(change) => setDraft({ ...draft, medium: change.target.value })}>
-            <option value="video">Video</option><option value="audio">Audio</option><option value="image">Image</option><option value="text">Text</option><option value="unknown">Unknown</option>
+            <option value="video">Video</option>
+            <option value="audio">Audio</option>
+            <option value="image">Image</option>
+            <option value="other">Other</option>
           </select></label>
           {draft.medium === "video" && <label>Video length<input type="text" value={draft.videoDuration} placeholder="0:00.000"
             onChange={(event) => setDraft({ ...draft, videoDuration: event.target.value })}

@@ -486,8 +486,8 @@ export function DirectorShort({ registry, contentId, recordingId, audioOnly, dur
             ? automaticCredits ? `Automatic credits duration · ${formatDirectorTime((end - start) / 1000)}`
               : `${fullRecording ? "Full recording" : "Timeline selection"} · ${formatDirectorTime(start / 1000)}–${formatDirectorTime(end / 1000)}`
             : "Set In and Out on the timeline to select a segment from 1 second to 8 minutes."}</p>}
-          {!creditsSelected && !typingSelected && !storyCaptionSelected && tracks.length === 0 && <p className="object-editor-note">Transcribe this recording’s extracted audio to render timed speech.</p>}
-          {!creditsSelected && !typingSelected && !mentionsSelected && !storyCaptionSelected && !renderAnalysis && <p className="object-editor-note">Save all four audio measurements to render captions.</p>}
+          {videoType === "captions" && !creditsSelected && !typingSelected && !storyCaptionSelected && tracks.length === 0 && <p className="object-editor-note">Transcribe this recording’s extracted audio to render timed speech.</p>}
+          {videoType === "captions" && !creditsSelected && !typingSelected && !mentionsSelected && !storyCaptionSelected && !renderAnalysis && <p className="object-editor-note">Save all four audio measurements to render captions.</p>}
           {mentionsSelected && <fieldset className="director-clip-cast" disabled={busy}>
             <legend>Clip cast</legend>
             <div className="director-actions">

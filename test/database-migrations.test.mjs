@@ -405,6 +405,36 @@ test("content vocabulary migration requires the new enums and defaults", async (
   );
 });
 
+test("Library medium migration retires content type from the table and view", async () => {
+  const physical = {
+    TABLE_NAME: "p_content_items",
+    COLUMN_NAME: "medium",
+    COLUMN_TYPE: "enum('video','audio','image','other')",
+    COLUMN_DEFAULT: "'other'",
+    IS_NULLABLE: "NO",
+  };
+  const view = { ...physical, TABLE_NAME: "content_items" };
+  const connection = (columns) => ({
+    async query(sql) {
+      if (sql.includes("information_schema.COLUMNS")) return [columns];
+      assert.equal(sql, "SELECT medium FROM content_items LIMIT 0");
+      return [[]];
+    },
+  });
+  await assertMigrationSpecificIntegrity(connection([physical, view]), { version: 91 }, "test_database");
+  for (const table of [physical, view]) {
+    await assert.rejects(assertMigrationSpecificIntegrity(
+      connection([physical, view, { ...table, COLUMN_NAME: "content_type" }]), { version: 91 }, "test_database",
+    ), /remove content_type/u);
+  }
+  await assert.rejects(assertMigrationSpecificIntegrity(
+    connection([{ ...physical, COLUMN_DEFAULT: "'unknown'" }, view]), { version: 91 }, "test_database",
+  ), /medium enum with an other default/u);
+  await assertMigrationSpecificIntegrity({
+    async query() { assert.fail("Schema 91 has no content_type to verify for migration 90"); },
+  }, { version: 90 }, "test_database", 91);
+});
+
 test("content status rename migration requires unlisted and the draft default", async () => {
   const expectedColumns = [{
     COLUMN_TYPE: "enum('draft','unlisted','published','unused','obsolete')",
@@ -764,6 +794,11 @@ test("historical enum integrity supports both sides of the join table rename", a
       COLUMN_NAME: field,
       COLUMN_TYPE: `enum(${values.map(value => `'${value}'`).join(",")})`,
       })));
+    columns.push({
+      TABLE_NAME: "content_items",
+      COLUMN_NAME: "content_type",
+      COLUMN_TYPE: "enum('mobileUGC_tutorial','mobileUGC_ad','webUGC_tutorial','webUGC_ad','video_ad','podcast','image','unknown')",
+    });
     const connection = { async query(sql) { return [sql.includes("information_schema.COLUMNS") ? columns : []]; } };
     await assertMigrationSpecificIntegrity(connection, { version: 30 }, "test_database");
   }
@@ -1047,7 +1082,7 @@ test("Journal migration failures identify the exact leftover constraint without 
 
 test("the migration ledger is newest-first and returned oldest-first for execution", () => {
   const migrations = readMigrationLedger(migrationsFilename);
-  assert.deepEqual(migrations.map(({ version }) => version), [30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90]);
+  assert.deepEqual(migrations.map(({ version }) => version), [30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91]);
   const latest = migrations.at(-1).version;
   for (let current = 29; current <= latest; current += 1) {
     assert.deepEqual(

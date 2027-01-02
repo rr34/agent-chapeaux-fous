@@ -81,8 +81,7 @@ test("content creation tools publish compact identified mutation results", async
     id: 31,
     groupId: 7,
     sequence: null,
-    contentType: "other",
-    medium: "text",
+    medium: "other",
     tags: ["Reference"],
     videoDurationMs: null,
     videoDurationOverrideMs: null,
@@ -196,7 +195,7 @@ test("content creation tools publish compact identified mutation results", async
     description: null,
     transcript: null,
     contentHost: "youtube",
-    contentType: "other",
+    medium: "other",
     contentUrl: null,
   };
   assert.equal(schemaProblem({
@@ -260,7 +259,7 @@ test("content creation tools publish compact identified mutation results", async
       transcript: null,
       publishedAtUtc: createdContent.publishedAtUtc,
       contentHost: createdContent.contentHost,
-      contentType: createdContent.contentType,
+      medium: createdContent.medium,
       contentStatus: createdContent.contentStatus,
       contentUrl: createdContent.contentUrl,
     }],

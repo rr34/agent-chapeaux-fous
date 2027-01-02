@@ -30,8 +30,8 @@ High-Performance Computing:RunPod CPU/CPU
 Math:Python
 UI:Vite React`;
 
-export function DirectorPlan({ gpuRunning, contentId, recordingId, analysisAudioId, tracks, files, exportFiles, keyboardSyncJobs, screenOcrJobs, videoActivity, syncTrackId, sources, extraction, gpu, videoReview, onTracksSaved, deletedTrackId, detachedSource, sourceRevision, initialPositionMs, initialEndMs, parentSource, parentSourceVersion, hasParent, onClipPromoted }: {
-  gpuRunning: boolean; contentId: number; recordingId: number | null; analysisAudioId?: number; tracks: DirectorTrack[]; files: TimelineFile[];
+export function DirectorPlan({ audioItem, gpuRunning, contentId, recordingId, analysisAudioId, tracks, files, exportFiles, keyboardSyncJobs, screenOcrJobs, videoActivity, syncTrackId, sources, extraction, gpu, videoReview, onTracksSaved, deletedTrackId, detachedSource, sourceRevision, initialPositionMs, initialEndMs, parentSource, parentSourceVersion, hasParent, onClipPromoted }: {
+  audioItem: boolean; gpuRunning: boolean; contentId: number; recordingId: number | null; analysisAudioId?: number; tracks: DirectorTrack[]; files: TimelineFile[];
   exportFiles: TimelineFile[]; keyboardSyncJobs: KeyboardSyncJobs;
   videoActivity: VideoActivity[];
   sourceRevision: number;
@@ -142,7 +142,7 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, analysisAudio
       {!data && error == null && <p role="status">Loading timeline…</p>}
       <div ref={setTimelineHost} />
     </section>
-    {data && <DirectorCleanup key={recordingId ?? analysisAudioId} gpuRunning={gpuRunning} registry={registry} contentId={contentId}
+    {data && <DirectorCleanup key={recordingId ?? analysisAudioId} audioItem={audioItem} gpuRunning={gpuRunning} registry={registry} contentId={contentId}
       recordingId={recordingId ?? analysisAudioId ?? null} audioOnly={analysisAudioId != null && recordingId == null}
       initialPositionMs={initialPositionMs} initialEndMs={initialEndMs} allowPromotion={!hasParent && recordingId != null}
       files={files} tracks={tracks} jobList={keyboardSyncJobs} screenOcrJobs={screenOcrJobs} videoActivity={videoActivity} timelineHost={timelineHost}
@@ -153,16 +153,16 @@ export function DirectorPlan({ gpuRunning, contentId, recordingId, analysisAudio
       sources={sources} extraction={extraction} gpu={gpu}
       keyboardId={syncTrackId} saved={data.plan?.studio}
       onTracksSaved={onTracksSaved} onReload={() => void reload()} onClipPromoted={onClipPromoted} />}
-    <section className="director-stage" aria-labelledby="director-review">
+    {!audioItem && <section className="director-stage" aria-labelledby="director-review">
       <h2 id="director-review">5. Improvement suggestions</h2>
       {videoReview || <p className="director-status-note">Add a transcript to generate suggestions.</p>}
-    </section>
+    </section>}
     <section className="director-stage director-row-body director-story" aria-labelledby="director-storytelling">
       <h2 id="director-storytelling" tabIndex={-1}>6. Storytelling</h2>
-      <DirectorStory key={contentId} registry={registry} contentId={contentId} files={files} recordingId={recordingId} />
+      <DirectorStory key={contentId} registry={registry} contentId={contentId} files={files} recordingId={recordingId ?? (audioItem ? analysisAudioId ?? null : null)} />
     </section>
     <section className="director-stage director-row-body" aria-labelledby="director-short-clips">
-      <h2 id="director-short-clips" tabIndex={-1}>7. Generate short clips</h2>
+      <h2 id="director-short-clips" tabIndex={-1}>7. {audioItem ? "Render audio mattes" : "Generate short clips"}</h2>
       {recordingId != null && data && !hasParent && (Boolean(data.plan?.clips?.length) || promotionRecordingId === recordingId) &&
         <DirectorClipDrafts key={recordingId} clips={data.plan?.clips ?? []} busy={busy} onPromote={async (clipId, sequence) => {
           setBusy(true);

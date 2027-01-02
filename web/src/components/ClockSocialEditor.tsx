@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   clockAudioAnchors, clockMessageGapMs, clockPulseMarks, clockReadoutText, suggestClockMusicCut,
   type ClockMusicMark, type ClockSocial,
@@ -9,12 +9,12 @@ import { useApi } from "../hooks";
 import { uploadStoredSource } from "../r2-multipart";
 import { DirectorMusicMarks } from "./DirectorMusicMarks";
 
-type SourceAudio = { contentId: number; title: string; fileId: number; durationMs: number };
+type SourceAudio = { contentId: number; title: string; fileId: number; durationMs: number | null };
 const endpoint = "/api/clock-admin/scene-audio";
 const noMarks: ClockMusicMark[] = [];
 
-function audioDuration(file: File) {
-  const url = URL.createObjectURL(file);
+function audioDuration(source: File | string) {
+  const url = typeof source === "string" ? source : URL.createObjectURL(source);
   const player = new Audio();
   const loaded = new Promise<number>((resolve, reject) => {
     const timeout = window.setTimeout(() => reject(new Error("The browser could not measure this audio.")), 15_000);
@@ -34,7 +34,7 @@ function audioDuration(file: File) {
   return loaded.finally(() => {
     player.removeAttribute("src");
     player.load();
-    URL.revokeObjectURL(url);
+    if (typeof source !== "string") URL.revokeObjectURL(url);
   });
 }
 
@@ -51,17 +51,28 @@ export function ClockSocialEditor({ source, social, durationMs, disabled, onChan
   const [anchorId, setAnchorId] = useState("");
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
-  const maxStart = Math.max(0, (music?.durationMs ?? 0) - durationMs);
+  const [measured, setMeasured] = useState<{ fileId: number; durationMs: number } | null>(null);
+  const measuredDuration = measured?.fileId === music?.fileId ? measured?.durationMs : undefined;
+  const musicDurationMs = music?.durationMs ?? measuredDuration ?? null;
+  const maxStart = Math.max(0, (musicDurationMs ?? 0) - durationMs);
+  useEffect(() => {
+    if (!music || musicDurationMs != null) return;
+    let active = true;
+    audioDuration(`/api/files/${music.fileId}/preview`).then((durationMs) => {
+      if (active) setMeasured({ fileId: music.fileId, durationMs });
+    }).catch((failure) => { if (active) setError(String(failure)); });
+    return () => { active = false; };
+  }, [music, musicDurationMs]);
   const anchors = marks.filter(({ type }) => Object.hasOwn(clockAudioAnchors, type));
   const anchor = anchors.find(({ id }) => id === anchorId) ?? anchors[0];
   const chosenAnchor = anchor && { ms: anchor.ms, type: anchor.type as keyof typeof clockAudioAnchors };
   const changeMessage = (index: number, update: Partial<ClockSocial["messages"][number]>) =>
     onChange({ ...social, messages: social.messages.map((entry, n) => n === index ? { ...entry, ...update } : entry) });
 
-  function applyTiming(nextMusic: SourceAudio, nextMarks: ClockMusicMark[], nextAnchor?: typeof chosenAnchor) {
-    const cut = suggestClockMusicCut({ durationMs, musicDurationMs: nextMusic.durationMs, marks: nextMarks,
+  function applyTiming(fileId: number, musicDurationMs: number, nextMarks: ClockMusicMark[], nextAnchor?: typeof chosenAnchor) {
+    const cut = suggestClockMusicCut({ durationMs, musicDurationMs, marks: nextMarks,
       anchor: nextAnchor, count: social.messages.length });
-    onChange({ ...social, audioFileId: nextMusic.fileId, startMs: cut.startMs, pulses: cut.pulses,
+    onChange({ ...social, audioFileId: fileId, startMs: cut.startMs, pulses: cut.pulses,
       messages: social.messages.map((entry, n) => ({ ...entry, atMs: cut.transitions[n] })) });
   }
 
@@ -74,9 +85,13 @@ export function ClockSocialEditor({ source, social, durationMs, disabled, onChan
     }
     setUploading(true);
     try {
-      const { marks: nextMarks } = await api<{ marks: ClockMusicMark[] }>(`/api/content-items/${next.contentId}/story/marks/${next.fileId}`);
+      const [{ marks: nextMarks }, duration] = await Promise.all([
+        api<{ marks: ClockMusicMark[] }>(`/api/content-items/${next.contentId}/story/marks/${next.fileId}`),
+        next.durationMs ?? audioDuration(`/api/files/${next.fileId}/preview`),
+      ]);
+      setMeasured({ fileId: next.fileId, durationMs: duration });
       const first = nextMarks.find(({ type }) => Object.hasOwn(clockAudioAnchors, type));
-      applyTiming(next, nextMarks, first ? { ms: first.ms, type: first.type as keyof typeof clockAudioAnchors } : undefined);
+      applyTiming(next.fileId, duration, nextMarks, first ? { ms: first.ms, type: first.type as keyof typeof clockAudioAnchors } : undefined);
     } catch (failure) { setError(String(failure)); }
     finally { setUploading(false); }
   }
@@ -118,15 +133,15 @@ export function ClockSocialEditor({ source, social, durationMs, disabled, onChan
           {clockAudioAnchors[mark.type as keyof typeof clockAudioAnchors].label} · {(mark.ms / 1000).toFixed(3)} s
         </option>)}
       </select></label>
-      <button type="button" className="button button--quiet" disabled={!marksFeed.data || music.durationMs < durationMs}
-        onClick={() => applyTiming(music, marks, chosenAnchor)}>Align music and messages</button>
-      <label>Music start (seconds)<input type="number" min={0} max={maxStart / 1000} step={0.001} value={social.startMs / 1000}
+      <button type="button" className="button button--quiet" disabled={!marksFeed.data || musicDurationMs == null || musicDurationMs < durationMs}
+        onClick={() => { if (musicDurationMs != null) applyTiming(music.fileId, musicDurationMs, marks, chosenAnchor); }}>Align music and messages</button>
+      <label>Music start (seconds)<input type="number" disabled={musicDurationMs == null} min={0} max={maxStart / 1000} step={0.001} value={social.startMs / 1000}
         onChange={(event) => {
           const startMs = Math.min(maxStart, Math.max(0, Math.round((event.target.valueAsNumber || 0) * 1000)));
           onChange({ ...social, startMs, pulses: clockPulseMarks(marks, startMs, durationMs) });
         }} /></label>
-      {music.durationMs < durationMs && <p className="inline-error">Increase sky speed or choose a longer recording.</p>}
-      {social.startMs > maxStart && <p className="inline-error">Move the music start earlier so the excerpt fits.</p>}
+      {musicDurationMs != null && musicDurationMs < durationMs && <p className="inline-error">Increase sky speed or choose a longer recording.</p>}
+      {musicDurationMs != null && social.startMs > maxStart && <p className="inline-error">Move the music start earlier so the excerpt fits.</p>}
     </>}
     <details>
       <summary>Clock Strings at capture</summary>

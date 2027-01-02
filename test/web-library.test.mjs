@@ -51,9 +51,10 @@ test("the React library creates, edits, and permanently deletes content from the
   assert.match(contentEditor, /await onChanged\(result\.content\);\s+onClose\(\);/);
   assert.match(contentEditor, /onClick=\{close\}>Cancel<\/button>/);
   assert.doesNotMatch(contentEditor, />Close<\/button>/);
-  for (const value of ["video", "audio", "image", "text", "unknown"]) {
-    assert.match(contentEditor, new RegExp(`<option value="${value}">`));
-  }
+  const mediumOptions = contentEditor.match(/<label>Medium<select[\s\S]+?<\/select>/u)?.[0] ?? "";
+  assert.deepEqual([...mediumOptions.matchAll(/<option value="([^"]+)">/gu)].map(([, value]) => value),
+    ["video", "audio", "image", "other"]);
+  assert.match(contentEditor, /medium: draft\.medium/u);
   assert.match(contentEditor, /videoDurationOverrideMs: duration/u);
   assert.match(contentEditor, /Remove tag/u);
   for (const value of ["draft", "unlisted", "published", "unused", "obsolete"]) {
@@ -62,7 +63,7 @@ test("the React library creates, edits, and permanently deletes content from the
   assert.match(editableItemsSource, /contentStatus: String\(content\?\.contentStatus \|\| "draft"\)/u);
   assert.match(editableItemsSource, /<option value="unlisted">Unlisted<\/option>/u);
   for (const retired of ["mobileUGC_tutorial", "mobileUGC_ad", "webUGC_tutorial", "webUGC_ad", "video_ad", "podcast",
-    "video_promo", "video_personal", "video_tutorial", "audio_promo", "audio_personal", "audio_tutorial", "other", "active", "queued"]) {
+    "video_promo", "video_personal", "video_tutorial", "audio_promo", "audio_personal", "audio_tutorial", "active", "queued"]) {
     assert.doesNotMatch(contentEditor, new RegExp(`value="${retired}"`));
   }
 });
