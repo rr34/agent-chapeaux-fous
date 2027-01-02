@@ -1,4 +1,4 @@
-import { clockEditRow, clockSceneTask, clockSceneTemplate, stageClockScene, validateClockOutputs } from "./clock-scenes.mjs";
+import { clockAudioSource, clockEditRow, clockSceneTask, clockSceneTemplate, stageClockScene, validateClockOutputs } from "./clock-scenes.mjs";
 import { clockExtraOutputs, clockOutputSize, clockSceneTiming, clockVideo } from "../video/src/session-remotion/clock-scene.mjs";
 import { alignTimedWordsToDisplay } from "../video/src/word-timing.mjs";
 import { captionCueText } from "../video/src/session-remotion/caption-markdown.mjs";
@@ -2577,8 +2577,12 @@ export class DirectorExtractions {
         return publicJob(existing);
       }
       const { totalFrames, skyFrames } = clockSceneTiming(source.scene, settings);
+      const music = !settings.fullFrame && settings.social?.audioFileId != null
+        ? { fileId: settings.social.audioFileId, startMs: settings.social.startMs, durationMs: Math.round(totalFrames * 1000 / clockVideo.fps) }
+        : null;
+      if (music) clockAudioSource(database, this.r2.bucket, music.fileId, music.startMs, music.durationMs);
       input = { requestId, revision, outputs, outputsKey, framing, sceneId: source.sceneId, title: edit.title, contentId, requestedAtMs,
-        providerEndpointId: worker.endpointId, frames: totalFrames, skyFrames,
+        providerEndpointId: worker.endpointId, frames: totalFrames, skyFrames, ...(music && { music }),
         keys: { video: `${prefix}/video.mp4`, receipt: `${prefix}/result.json`,
           ...Object.fromEntries(outputs.map((name) => [name, `${prefix}/${clockExtraOutputs[name].filename}`])) } };
       const row = database.prepare(`
@@ -2614,13 +2618,20 @@ export class DirectorExtractions {
       name, (await this.r2.signUpload(input.keys[name], { contentType, expiresInSeconds })).url,
     ])));
     const { assets, photoSize } = await stageClockScene({ r2: this.r2, source, edit: settings, prefix, expiresInSeconds });
+    let music;
+    if (input.music) {
+      const { fileId, startMs, durationMs } = input.music;
+      const sourceFile = clockAudioSource(this.database, this.r2.bucket, fileId, startMs, durationMs);
+      const url = await this.r2.signDownload(sourceFile.storage_path, { expiresInSeconds });
+      music = { url, startMs, durationMs };
+    }
     input.size = clockOutputSize(photoSize, settings.fullFrame);
     input.staged = true;
     const updated = this.database.prepare("UPDATE video_jobs SET input_json = ? WHERE video_job_id = ? AND status = 'preparing'")
       .run(JSON.stringify(input), id);
     if (updated.changes !== 1) return;
     const submitted = await this.submit(id, input, { version: 1, task: clockSceneTask, requestId: input.requestId,
-      assets, outputUrls }, clockSceneTemplate, now, worker);
+      assets, outputUrls, ...(music && { music }) }, clockSceneTemplate, now, worker);
     if (submitted.status === "error") await this.removeClockStaging(input);
   }
 

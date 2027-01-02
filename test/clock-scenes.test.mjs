@@ -1,3 +1,4 @@
+import { clockReadoutText, clockSocialFrame, suggestClockMusicCut } from "../video/src/session-remotion/clock-social.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { callClockAdmin, clockAdminRoute } from "../src/clock-admin.mjs";
@@ -102,4 +103,30 @@ test("Clock Scene export selections have a canonical order and reject unknown or
   assert.deepEqual(validateClockOutputs(["photo", "overlay", "sky"]), ["sky", "overlay", "photo"]);
   assert.throws(() => validateClockOutputs(["video"]), /export options/);
   assert.throws(() => validateClockOutputs(["sky", "sky"]), /export options/);
+});
+
+
+test("social cuts use captured text, one anchor and nearby chord changes", () => {
+  const snapshot = { ...source, scene: { ...source.scene,
+    clockStrings: { ...source.scene.clockStrings, text: "Dublin, Ohio\n2 days, 1:04:08 since full moon" } } };
+  assert.match(clockReadoutText(snapshot), /since full moon/u);
+  const marks = [
+    { ms: 8500, type: "beat" }, { ms: 8800, type: "chord" },
+    { ms: 11550, type: "chord" }, { ms: 14000, type: "end" },
+  ];
+  const cut = suggestClockMusicCut({ durationMs: 9000, musicDurationMs: 20000, marks, anchor: marks[3], count: 3 });
+  assert.deepEqual(cut, { startMs: 5000, transitions: [0, 3800, 6550], pulses: [3500, 3800, 6550] });
+  const settings = validateClockEdit(snapshot, {
+    ...validateClockEdit(snapshot), skySpeed: 1,
+    social: { audioFileId: 17, startMs: cut.startMs,
+      messages: cut.transitions.map((atMs, index) => ({ atMs, text: `Message ${index + 1}` })),
+      pulses: cut.pulses, pulse: 50, pulseColor: "natural", reveal: { startMs: 3400, endMs: 4600, amount: 70 } },
+  });
+  assert.equal(clockSceneTiming(snapshot.scene, settings).totalFrames, 270);
+  assert.equal(clockSceneTiming(snapshot.scene, settings).cardFrames, 0);
+  assert.equal(clockSocialFrame(settings.social, 114).text, "Message 2");
+  assert.equal(clockSocialFrame(settings.social, 114).pulse, 0.5);
+  assert.ok(Math.abs(clockSocialFrame(settings.social, 114).photoOpacity - 0.3) < 1e-9);
+  assert.ok(clockSceneFrame(snapshot.scene, settings, 269).skyTime < snapshot.scene.sky.durationSeconds);
+  assert.throws(() => validateClockEdit(snapshot, { ...settings, social: { ...settings.social, messages: [{ atMs: 0, text: "One" }] } }), /two to four/u);
 });

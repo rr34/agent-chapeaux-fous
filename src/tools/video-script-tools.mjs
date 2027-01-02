@@ -778,7 +778,7 @@ export function registerVideoScriptTools(
                   description: "Legacy classification for existing callers. Use medium and tags for new items.",
                   enum: [
                     "video_promo", "video_personal", "video_tutorial",
-                    "audio_promo", "audio_personal", "audio_tutorial", "image", "other",
+                    "audio_promo", "audio_personal", "audio_tutorial", "image", "other", "source_audio",
                   ],
                 },
                 medium: libraryMediumSchema,
@@ -930,7 +930,7 @@ export function registerVideoScriptTools(
                   description: "Legacy classification for existing callers. Use medium and tags for new updates.",
                   enum: [
                     "video_promo", "video_personal", "video_tutorial",
-                    "audio_promo", "audio_personal", "audio_tutorial", "image", "other",
+                    "audio_promo", "audio_personal", "audio_tutorial", "image", "other", "source_audio",
                   ],
                 },
                 medium: libraryMediumSchema,

@@ -32,12 +32,12 @@ const visibleCalendarStorageStatuses = ["tentative", "confirmed"];
 const todoStatuses = new Set(["todo", "complete", "ignore", "archive", "ai_suggested"]);
 const contentTypes = new Set([
   "video_promo", "video_personal", "video_tutorial",
-  "audio_promo", "audio_personal", "audio_tutorial", "image", "other",
+  "audio_promo", "audio_personal", "audio_tutorial", "image", "other", "source_audio",
 ]);
 const contentMedia = new Set(["video", "audio", "image", "text", "unknown"]);
 const legacyTypeByMedium = { video: "video_tutorial", audio: "audio_personal", image: "image", text: "other", unknown: "other" };
 const mediumFromLegacyType = (type) => type === "image" ? "image"
-  : type?.startsWith("video_") ? "video" : type?.startsWith("audio_") ? "audio" : "unknown";
+  : type?.startsWith("video_") ? "video" : type === "source_audio" || type?.startsWith("audio_") ? "audio" : "unknown";
 const contentHosts = new Set(["youtube", "vimeo", "spotify", "mytlomdotcom", "none"]);
 const contentStatuses = new Set(["draft", "unlisted", "published", "unused", "obsolete"]);
 const contactKinds = new Set(["person", "organization", "service"]);
@@ -3793,7 +3793,7 @@ export class OrganizerStore {
     `).get(id));
   }
 
-  createContent(input, { clockEdit = null } = {}) {
+  createContent(input, { clockEdit = null, sourceAudio = null } = {}) {
     const item = {
       groupId: identifier(input?.groupId, "content group id"),
       sequence: optionalPositiveInteger(input?.sequence, "sequence"),
@@ -3814,6 +3814,24 @@ export class OrganizerStore {
         "SELECT uses_sequence FROM content_groups WHERE content_group_id = ? AND archived_at_utc IS NULL FOR UPDATE",
       ).get(item.groupId);
       if (!group) throw new OrganizerInputError("Content group not found.", 404);
+      if (sourceAudio) {
+        const file = this.database.prepare(`
+          SELECT file_id FROM files WHERE file_id = ? AND media_kind = 'audio' AND purged_at_utc IS NULL
+            AND storage_provider = 'r2' AND storage_bucket = ? FOR UPDATE
+        `).get(sourceAudio.fileId, sourceAudio.bucket);
+        if (!file) throw new OrganizerInputError("Upload a source audio recording first.", 404);
+        const previous = this.database.prepare(`
+          SELECT content.content_id FROM content_items AS content JOIN content_groups AS content_group USING (content_group_id)
+          WHERE content.content_type = 'source_audio' AND content.primary_file_id = ? AND content_group.archived_at_utc IS NULL
+          LIMIT 1
+        `).get(sourceAudio.fileId);
+        if (previous) {
+          this.database.exec("COMMIT");
+          return this.getContent(previous.content_id);
+        }
+        this.database.prepare("UPDATE files SET duration_ms = ? WHERE file_id = ? AND duration_ms IS NULL")
+          .run(sourceAudio.durationMs, sourceAudio.fileId);
+      }
       if (item.sequence === null && (group.uses_sequence || clockEdit)) {
         const maximumSequence = this.database.prepare(`
           SELECT MAX(sequence) AS value
@@ -3825,14 +3843,15 @@ export class OrganizerStore {
       const result = this.database.prepare(`
         INSERT INTO content_items (
           content_group_id, sequence, content_type, title, transcript, description,
-          published_at_utc, content_host, content_status, content_url, created_at_utc, medium, video_duration_ms, clock_scene_edit_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          published_at_utc, content_host, content_status, content_url, created_at_utc, medium, video_duration_ms, clock_scene_edit_json, primary_file_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         item.groupId, item.sequence, item.contentType, item.title, item.transcript,
         item.description, item.publishedAtUtc, item.contentHost, item.contentStatus,
-        item.contentUrl, now, item.medium, item.videoDurationOverrideMs, clockEdit ? JSON.stringify(clockEdit) : null,
+        item.contentUrl, now, item.medium, item.videoDurationOverrideMs, clockEdit ? JSON.stringify(clockEdit) : null, sourceAudio?.fileId ?? null,
       );
       const id = Number(result.lastInsertRowid);
+      if (sourceAudio) linkContentFile(this.database, id, sourceAudio.fileId, "source_audio");
       this.#saveContentTags(id, item.tags);
       const created = this.getContent(id);
       const eventId = this.#activity({
@@ -4364,10 +4383,10 @@ export class OrganizerStore {
     }
   }
 
-  directorContent(idValue, { includeOriginal = false } = {}) {
+  directorContent(idValue, { includeOriginal = false, includeSourceAudio = false } = {}) {
     const id = identifier(idValue, "content id");
     const item = this.getContent(id);
-    if (!item || item.groupArchivedAtUtc || item.medium !== "video") {
+    if (!item || item.groupArchivedAtUtc || (item.medium !== "video" && !(includeSourceAudio && item.contentType === "source_audio"))) {
       throw new OrganizerInputError("Library video not found.", 404);
     }
     const { title, primaryFileId, groupName, parentContentId } = item;

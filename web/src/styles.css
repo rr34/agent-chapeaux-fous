@@ -1727,3 +1727,8 @@ button.director-source-status:focus-visible { outline: 2px solid var(--accent); 
 }
 .clock-export-options { display: grid; gap: .35rem; margin-block: .75rem; padding: .55rem .75rem; border: 1px solid var(--line); }
 .clock-job-status > a { display: block; width: fit-content; }
+.clock-social-options, .clock-messages, .clock-message-edit { display: grid; gap: .65rem; }
+.clock-social-options { margin-block: .8rem; padding: .75rem; border: 1px solid var(--line); min-width: 0; }
+.clock-social-options label { display: grid; gap: .25rem; }
+.clock-social-options textarea, .clock-social-options select { width: 100%; min-width: 0; }
+.clock-message-edit { padding: .55rem 0; border-top: 1px solid var(--line); }

@@ -1,11 +1,12 @@
+import type { ClockSocial } from "./clock-social.mjs";
 export type ClockCrop = { x: number; y: number; width: number; height: number };
-export type ClockEditSettings = { first: "card" | "sky"; cardSeconds: number; skySpeed: number; crop: ClockCrop; fullFrame?: boolean };
+export type ClockEditSettings = { first: "card" | "sky"; cardSeconds: number; skySpeed: number; crop: ClockCrop; fullFrame?: boolean; social?: ClockSocial };
 export type ClockSceneSource = {
   sceneId: number; clock: string; photoId: number; industrialMomentUtc: string; createdAtUtc: string;
   scene: {
     photo: { imageUrl: string; width: number; height: number; imageOpacity: number };
     sky: { svg: string; durationSeconds: number; moments: string[] };
-    clockStrings: { location: string; css: string; locale: string; timeZone: string; dateFormat: Intl.DateTimeFormatOptions;
+    clockStrings: { text?: string; location: string; css: string; locale: string; timeZone: string; dateFormat: Intl.DateTimeFormatOptions;
       sunEvents: { atUtc: string; kind: string }[] };
   };
 };

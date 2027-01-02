@@ -1,3 +1,4 @@
+import { clockSocialFrame } from "./clock-social.mjs";
 import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { clockCardLines, clockSceneFrame, clockSceneTiming, clockSkyPosition, clockVideo } from "./clock-scene.mjs";
@@ -15,7 +16,7 @@ function loadClockFont(css) {
   return fonts.get(url);
 }
 
-export function ClockSky({ scene, time, crop, photoSize, legacyFullFrame, layer, Image = "img", photoUrl = scene.photo.imageUrl, onPhotoLoad }) {
+export function ClockSky({ scene, time, crop, photoSize, legacyFullFrame, layer, pulse = 0, pulseColor, photoOpacity = 1, Image = "img", photoUrl = scene.photo.imageUrl, onPhotoLoad }) {
   const holder = useRef(null);
   const { width, height, imageOpacity } = scene.photo;
   useLayoutEffect(() => {
@@ -37,14 +38,20 @@ export function ClockSky({ scene, time, crop, photoSize, legacyFullFrame, layer,
     }
   }, [scene.sky.svg, layer]);
   useLayoutEffect(() => {
-    holder.current.shadowRoot.querySelector("svg")?.setCurrentTime(time);
-  }, [scene.sky.svg, layer, time]);
+    const svg = holder.current.shadowRoot.querySelector("svg");
+    svg?.setCurrentTime(time);
+    const fill = svg?.firstElementChild;
+    if (layer !== "overlay" && fill?.localName === "rect") {
+      const tint = pulseColor === "violet" ? ` hue-rotate(${22 * pulse}deg)` : "";
+      fill.style.filter = pulse ? `brightness(${1 + 0.28 * pulse}) saturate(${1 + 0.18 * pulse})${tint}` : "";
+    }
+  }, [scene.sky.svg, layer, time, pulse, pulseColor]);
   const { scaleX, scaleY, left, top } = clockSkyPosition(scene.photo, crop, photoSize, legacyFullFrame);
   return <div style={{ ...fill, backgroundColor: layer === "overlay" ? "transparent" : "#000" }}>
     <div style={{ position: "absolute", left, top,
       width, height, transform: `scale(${scaleX}, ${scaleY})`, transformOrigin: "top left" }}>
       <div ref={holder} style={fill} />
-      {!layer && <Image src={photoUrl} alt="" draggable={false} onLoad={onPhotoLoad} style={{ ...fill, width, height, opacity: imageOpacity }} />}
+      {!layer && <Image src={photoUrl} alt="" draggable={false} onLoad={onPhotoLoad} style={{ ...fill, width, height, opacity: imageOpacity * photoOpacity }} />}
     </div>
   </div>;
 }
@@ -99,12 +106,39 @@ function ClockCard({ source, cardFrame, frames, onReady, onError }) {
   </>, root)}</div>;
 }
 
+function ClockMessage({ css, text, onReady, onError }) {
+  const host = useRef(null);
+  const [root, setRoot] = useState(null);
+  useLayoutEffect(() => setRoot(host.current.shadowRoot ?? host.current.attachShadow({ mode: "open" })), []);
+  useLayoutEffect(() => {
+    if (!root) return;
+    let active = true;
+    loadClockFont(css).then(() => { if (active) onReady?.(); })
+      .catch((error) => { if (active) onError?.(error); });
+    return () => { active = false; };
+  }, [css, root, onReady, onError]);
+  return <div ref={host} style={fill}>{root && createPortal(<>
+    <style>{css + `
+      .clock-scene-message { position: absolute; inset: auto 0 0; padding: 165px 64px 72px;
+        text-align: center; background: linear-gradient(transparent, rgb(12 10 14 / .85)); }
+      .clock-scene-message .clock-strings-value { display: block; font-size: 62px; line-height: 1.04;
+        white-space: pre-line; overflow-wrap: anywhere; text-wrap: balance; }
+    `}</style>
+    <div className="clock-strings-section--sun clock-scene-message">
+      <div className="clock-strings-value">{text}</div>
+    </div>
+  </>, root)}</div>;
+}
+
 export function ClockScene({ source, edit, frame, Image, photoUrl, photoSize, onReady, onError }) {
   const { cardFrames } = clockSceneTiming(source.scene, edit);
   const { cardFrame, skyTime, incomingOpacity } = clockSceneFrame(source.scene, edit, frame);
+  const social = !edit.fullFrame && edit.social;
+  const state = social ? clockSocialFrame(social, frame) : null;
   const sky = <ClockSky scene={source.scene} crop={edit.crop} photoSize={edit.fullFrame ? photoSize ?? source.scene.photo : undefined}
-    legacyFullFrame={edit.legacyFullFrame} time={skyTime} Image={Image} photoUrl={photoUrl} />;
+    legacyFullFrame={edit.legacyFullFrame} time={skyTime} pulse={state?.pulse} pulseColor={social?.pulseColor} photoOpacity={state?.photoOpacity} Image={Image} photoUrl={photoUrl} />;
   if (edit.fullFrame) return sky;
+  if (social) return <>{sky}<ClockMessage css={source.scene.clockStrings.css} text={state.text} onReady={onReady} onError={onError} /></>;
   const parts = {
     card: <ClockCard source={source} frames={cardFrames} cardFrame={cardFrame} onReady={onReady} onError={onError} />,
     sky,

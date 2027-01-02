@@ -1,3 +1,5 @@
+import { clockMessageGapMs, defaultClockSocial } from "../../../video/src/session-remotion/clock-social.mjs";
+import { ClockSocialEditor } from "./ClockSocialEditor";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ClockScene, ClockSky } from "../../../video/src/session-remotion/ClockScene.jsx";
 import {
@@ -138,39 +140,59 @@ function ScenePreview({ source, settings, totalFrames, photoSize }: {
   const [frame, setFrame] = useState(0);
   const [playing, setPlaying] = useState(false);
   const playFrom = useRef(0);
+  const audio = useRef<HTMLAudioElement>(null);
+  const music = settings.fullFrame ? undefined : settings.social;
+  const musicFileId = music?.audioFileId;
+  const musicStartMs = music?.startMs ?? 0;
   const [error, setError] = useState("");
   const current = Math.min(frame, totalFrames - 1);
   useEffect(() => {
     if (!playing) return;
     const start = performance.now();
     const startFrame = Math.min(playFrom.current, totalFrames - 1);
+    const player = audio.current;
     let animation: number;
     const tick = (now: number) => {
-      const elapsed = Math.floor((now - start) * clockVideo.fps / 1000);
-      const next = Math.min(totalFrames - 1, startFrame + elapsed);
-      setFrame(next);
-      if (next < totalFrames - 1) animation = requestAnimationFrame(tick);
-      else setPlaying(false);
+      const position = player ? Math.floor((player.currentTime * 1000 - musicStartMs) * clockVideo.fps / 1000)
+        : startFrame + Math.floor((now - start) * clockVideo.fps / 1000);
+      setFrame(Math.max(0, Math.min(totalFrames - 1, position)));
+      if (position >= totalFrames || player?.ended) {
+        player?.pause();
+        setPlaying(false);
+      } else animation = requestAnimationFrame(tick);
     };
     animation = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(animation);
-  }, [playing, totalFrames]);
+    return () => { cancelAnimationFrame(animation); player?.pause(); };
+  }, [playing, totalFrames, musicStartMs]);
+  async function togglePlayback() {
+    if (playing) {
+      audio.current?.pause();
+      setPlaying(false);
+      return;
+    }
+    playFrom.current = current === totalFrames - 1 ? 0 : current;
+    setFrame(playFrom.current);
+    if (audio.current) {
+      try {
+        audio.current.currentTime = musicStartMs / 1000 + playFrom.current / clockVideo.fps;
+        await audio.current.play();
+      } catch (failure) { setError(message(failure)); return; }
+    }
+    setPlaying(true);
+  }
   const onError = useCallback((cause: Error) => setError(cause.message), []);
   const { width, height } = clockOutputSize(photoSize, settings.fullFrame);
   return <div className="clock-preview">
+    {musicFileId && <audio ref={audio} preload="metadata" src={`/api/files/${musicFileId}/preview`} />}
     <ScaledFrame width={width} height={height}>
       <ClockScene source={source} edit={settings} photoSize={photoSize} frame={current} onError={onError} />
     </ScaledFrame>
     <div className="clock-preview-controls">
-      <button type="button" className="button button--quiet" onClick={() => {
-        if (!playing) {
-          playFrom.current = current === totalFrames - 1 ? 0 : current;
-          setFrame(playFrom.current);
-        }
-        setPlaying(!playing);
-      }}>{playing ? "Pause" : "Play"}</button>
+      <button type="button" className="button button--quiet" onClick={() => void togglePlayback()}>
+        {playing ? "Pause" : "Play"}
+      </button>
       <input type="range" aria-label="Preview position" min={0} max={totalFrames - 1} value={current}
-        onChange={(event) => { setPlaying(false); setFrame(event.target.valueAsNumber); }} />
+        onChange={(event) => { audio.current?.pause(); setPlaying(false); setFrame(event.target.valueAsNumber); }} />
       <output>{(current / clockVideo.fps).toFixed(1)} / {(totalFrames / clockVideo.fps).toFixed(1)} s</output>
     </div>
     {error && <p className="inline-error" role="alert">{error}</p>}
@@ -266,7 +288,25 @@ function SequenceEditor({ initial, source, onChanged }: { initial: Sequence; sou
   const { cardFrames, skyFrames, totalFrames } = clockSceneTiming(source.scene, settings);
   const validCard = cardFrames >= minimumPartFrames && cardFrames <= 120 * clockVideo.fps
     && Date.parse(source.scene.clockStrings.sunEvents.at(-1)?.atUtc ?? "") > start + Math.floor((cardFrames - 1) / clockVideo.fps) * 1000;
-  const valid = skyFrames >= minimumPartFrames && totalFrames <= 480 * clockVideo.fps && (settings.fullFrame || validCard);
+  const durationMs = Math.round(totalFrames * 1000 / clockVideo.fps);
+  const social = settings.fullFrame ? undefined : settings.social;
+  const validSocial = social && social.messages.every(({ atMs, text }, i) => text.trim() && text.length <= 200
+    && atMs >= (i ? social.messages[i - 1].atMs + clockMessageGapMs : 0) && atMs <= durationMs - clockMessageGapMs)
+    && (!social.reveal || (social.reveal.startMs < social.reveal.endMs && social.reveal.endMs <= durationMs));
+  const valid = settings.skySpeed > 0 && skyFrames >= minimumPartFrames && totalFrames <= 480 * clockVideo.fps
+    && (settings.fullFrame || (social ? validSocial : validCard));
+  function changeSkySpeed(skySpeed: number) {
+    const next = { ...settings, skySpeed };
+    if (social && skySpeed > 0 && durationMs > 0) {
+      const timing = clockSceneTiming(source.scene, next);
+      const length = Math.round(timing.totalFrames * 1000 / clockVideo.fps);
+      const rescale = (ms: number) => Math.round(ms * length / durationMs);
+      next.social = { ...social, messages: social.messages.map(({ atMs, text }) => ({ atMs: rescale(atMs), text })),
+        pulses: social.pulses.filter((mark) => mark < length),
+        reveal: social.reveal && { ...social.reveal, startMs: rescale(social.reveal.startMs), endMs: rescale(social.reveal.endMs) } };
+    }
+    setSettings(next);
+  }
   const framing = settings.fullFrame ? "native" : "portrait";
   const latest = jobs.find((job) => job.revision === saved.revision && (job.framing ?? "portrait") === framing
     && (job.outputs ?? []).join(",") === outputs.join(","));
@@ -280,6 +320,7 @@ function SequenceEditor({ initial, source, onChanged }: { initial: Sequence; sou
           method: "PATCH", body: JSON.stringify({ revision: saved.revision, settings }),
         }));
         setSaved(edit);
+        setSettings(edit.settings);
         onChanged();
       }
       if (render) {
@@ -297,7 +338,7 @@ function SequenceEditor({ initial, source, onChanged }: { initial: Sequence; sou
     <div className="clock-scene-editor">
       <div>
         <div className="clock-edit-fields">
-          {!settings.fullFrame && <>
+          {!settings.fullFrame && !social && <>
             <label>First part<select value={settings.first} disabled={busy}
               onChange={(event) => setSettings({ ...settings, first: event.target.value as ClockEditSettings["first"] })}>
               <option value="card">Clock strings</option><option value="sky">Sky view</option>
@@ -306,14 +347,26 @@ function SequenceEditor({ initial, source, onChanged }: { initial: Sequence; sou
               value={settings.cardSeconds || ""} onChange={(event) => setSettings({ ...settings, cardSeconds: event.target.valueAsNumber || 0 })} /></label>
           </>}
           <label>Sky playback speed (×)<input type="number" min={0.001} step="any" disabled={busy}
-            value={settings.skySpeed || ""} onChange={(event) => setSettings({ ...settings, skySpeed: event.target.valueAsNumber || 0 })} /></label>
+            value={settings.skySpeed || ""} onChange={(event) => changeSkySpeed(event.target.valueAsNumber || 0)} /></label>
         </div>
         <label className="object-editor-check"><input type="checkbox" checked={settings.fullFrame === true} disabled={busy}
           onChange={(event) => setSettings({ ...settings, fullFrame: event.currentTarget.checked || undefined })} />
           Full frame (sky only)
         </label>
         <ClockCropPicker source={source} onPhotoSize={setPhotoSize} crop={settings.crop} fullFrame={settings.fullFrame} onChange={(crop) => { if (!busy) setSettings({ ...settings, crop }); }} />
+        {!settings.fullFrame && <label className="object-editor-check"><input type="checkbox" checked={Boolean(social)} disabled={busy}
+          onChange={(event) => {
+            const value = event.currentTarget.checked ? defaultClockSocial(source) : undefined;
+            if (value) {
+              const { totalFrames } = clockSceneTiming(source.scene, { ...settings, social: value });
+              value.messages[1].atMs = Math.min(2000, Math.floor(totalFrames * 500 / clockVideo.fps));
+            }
+            setSettings({ ...settings, social: value });
+          }} />Social cut (up to 9 seconds)</label>}
+        {social && <ClockSocialEditor source={source} social={social} durationMs={durationMs} disabled={busy}
+          onChange={(value) => setSettings((current) => ({ ...current, social: value }))} onSourceCreated={onChanged} />}
         {!valid && <p className="inline-error">{settings.fullFrame ? "Use a sky duration between 10 frames and eight minutes."
+          : social ? "Fit two to four messages and the optional reveal inside the cut. Leave at least 150 ms per message."
           : "Use at least 10 frames per part, a card within the saved Sun events and 120 seconds, and a total of at most eight minutes."}</p>}
         <ClockExportOptions outputs={outputs} onChange={setOutputs} disabled={busy} />
         <div className="director-actions">
@@ -325,7 +378,7 @@ function SequenceEditor({ initial, source, onChanged }: { initial: Sequence; sou
         {jobFeed.error ? <ErrorState error={jobFeed.error} retry={jobFeed.reload} /> : null}
         {error && <p className="inline-error" role="alert">{error}</p>}
       </div>
-      {valid && <ScenePreview source={source} settings={settings} totalFrames={totalFrames} photoSize={photoSize} />}
+      {valid && <ScenePreview key={`${social?.audioFileId}:${social?.startMs}:${totalFrames}`} source={source} settings={settings} totalFrames={totalFrames} photoSize={photoSize} />}
     </div>
     {jobs.length > 0 && <section className="clock-render-history" aria-label="Render history">
       <h3>Renders</h3>

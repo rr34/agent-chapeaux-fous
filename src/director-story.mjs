@@ -528,8 +528,11 @@ export class DirectorStory {
     const file = this.music(contentId, fileId);
     const track = this.tracks.musicMarks(fileId);
     const durationMs = file.duration_ms == null ? null : Number(file.duration_ms);
+    const clockAnchors = this.organizer.getContent(contentId)?.contentType === "source_audio"
+      ? [{ id: "start", name: "Good start", key: "s" }, { id: "middle", name: "Good middle exclamation", key: "m" }, { id: "end", name: "Good end", key: "e" }]
+      : [];
     return track ? { durationMs, trackId: track.id, revision: track.revision, types: track.data.types, marks: track.data.marks }
-      : { durationMs, trackId: null, revision: 0, types: defaultMarkTypes, marks: [] };
+      : { durationMs, trackId: null, revision: 0, types: [...defaultMarkTypes, ...clockAnchors], marks: [] };
   }
 
   saveMarks(contentId, fileId, input) {

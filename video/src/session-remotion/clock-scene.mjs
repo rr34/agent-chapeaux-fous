@@ -18,8 +18,10 @@ export function defaultClockEdit({ photo, sky }) {
 
 export function clockSceneTiming(scene, edit) {
   const cardFrames = Math.round(edit.cardSeconds * clockVideo.fps);
-  const skyFrames = Math.round(scene.sky.durationSeconds / edit.skySpeed * clockVideo.fps);
-  if (edit.fullFrame) return { cardFrames: 0, skyFrames, dissolveStart: skyFrames, totalFrames: skyFrames };
+  const sweepFrames = Math.round(scene.sky.durationSeconds / edit.skySpeed * clockVideo.fps);
+  const social = edit.social && !edit.fullFrame;
+  const skyFrames = social ? Math.min(sweepFrames, 9 * clockVideo.fps) : sweepFrames;
+  if (edit.fullFrame || social) return { cardFrames: 0, skyFrames, dissolveStart: skyFrames, totalFrames: skyFrames };
   const firstFrames = edit.first === "card" ? cardFrames : skyFrames;
   const dissolveStart = firstFrames - clockVideo.dissolveFrames;
   return { cardFrames, skyFrames, dissolveStart, totalFrames: cardFrames + skyFrames - clockVideo.dissolveFrames };
@@ -48,9 +50,17 @@ export function clockSkyTime(scene, skyFrames, frame) {
   return Math.min(frame / (skyFrames - 1), 1 - 1e-7) * scene.sky.durationSeconds;
 }
 
+export function clockEditSkyTime(scene, edit, skyFrames, frame) {
+  const sweepFrames = edit.social && !edit.fullFrame
+    ? Math.round(scene.sky.durationSeconds / edit.skySpeed * clockVideo.fps) : skyFrames;
+  return clockSkyTime(scene, sweepFrames, frame);
+}
+
 export function clockSceneFrame(scene, edit, frame) {
   const { cardFrames, skyFrames, dissolveStart } = clockSceneTiming(scene, edit);
-  if (edit.fullFrame) return { cardFrame: 0, skyTime: clockSkyTime(scene, skyFrames, frame), incomingOpacity: 0 };
+  if (edit.fullFrame || edit.social) {
+    return { cardFrame: 0, skyTime: clockEditSkyTime(scene, edit, skyFrames, frame), incomingOpacity: 0 };
+  }
   const localFrame = (part, length) => Math.max(0, Math.min(length - 1, frame - (edit.first === part ? 0 : dissolveStart)));
   return {
     cardFrame: localFrame("card", cardFrames),

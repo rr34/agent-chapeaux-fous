@@ -59,7 +59,7 @@ const MusicMarkTimeline = memo(function MusicMarkTimeline({ marks, types, durati
 const noMarks: Mark[] = [];
 const noTypes: MarkType[] = [];
 
-export function DirectorMusicMarks({ contentId, fileId, onSaved }: { contentId: number; fileId: number; onSaved: () => Promise<void> }) {
+export function DirectorMusicMarks({ contentId, fileId, onSaved, allowImport = false }: { contentId: number; fileId: number; onSaved: () => Promise<void>; allowImport?: boolean }) {
   const path = `/api/content-items/${contentId}/story/marks/${fileId}`;
   const draftKey = `director-music-marks:${fileId}`;
   const { data, error, reload, setData } = useApi<MarkSheet>(path);
@@ -153,6 +153,23 @@ export function DirectorMusicMarks({ contentId, fileId, onSaved }: { contentId: 
       void onSaved();
     } catch (caught) { setFailure(String(caught)); }
     finally { setBusy(false); }
+  }
+
+  async function importMarks(file: File) {
+    if (!sheet) return;
+    setFailure("");
+    try {
+      if (file.size > 1024 * 1024) throw new Error("Choose a music mark JSON file up to 1 MiB.");
+      const parsed = JSON.parse(await file.text()) as Pick<MarkSheet, "types" | "marks">;
+      if (!Array.isArray(parsed.types) || !Array.isArray(parsed.marks)
+        || parsed.types.some((type) => !type || typeof type.id !== "string" || typeof type.name !== "string" || typeof type.key !== "string")
+        || parsed.marks.some((mark) => !mark || typeof mark.id !== "string" || typeof mark.type !== "string" || !Number.isSafeInteger(mark.ms))) {
+        throw new Error("Provide music mark JSON with types and marks arrays.");
+      }
+      setSheet({ ...sheet, types: parsed.types, marks: parsed.marks });
+      setDirty(true);
+      setNotice("Imported into the draft. Save music marks to use them.");
+    } catch (error) { setFailure(String(error)); }
   }
 
   const storedMarks = sheet?.marks ?? noMarks;
@@ -300,6 +317,8 @@ export function DirectorMusicMarks({ contentId, fileId, onSaved }: { contentId: 
       </div>}
     </details>}
     <div className="director-actions">
+      {allowImport && <label>Import music marks (JSON)<input type="file" accept=".json,application/json" disabled={!sheet || busy}
+        onChange={(event) => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ""; if (file) void importMarks(file); }} /></label>}
       <button type="button" className="button button--quiet" disabled={!dirty || busy} onClick={() => void save()}>Save music marks</button>
       {dirty && <span>Unsaved marks</span>}
       {notice && <span role="status">{notice}</span>}

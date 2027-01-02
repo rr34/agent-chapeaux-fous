@@ -1,3 +1,4 @@
+import { clockMessageGapMs, defaultClockSocial } from "../video/src/session-remotion/clock-social.mjs";
 import { createHash } from "node:crypto";
 import { callClockAdmin } from "./clock-admin.mjs";
 import { clockExtraOutputs, clockSceneTiming, clockVideo, defaultClockEdit, minimumPartFrames } from "../video/src/session-remotion/clock-scene.mjs";
@@ -28,7 +29,7 @@ export async function readClockScene(sceneId, token) {
 }
 
 export function validateClockEdit(source, edit = defaultClockEdit(source.scene)) {
-  const { crop, first, cardSeconds, skySpeed, fullFrame = false } = edit ?? {};
+  const { crop, first, cardSeconds, skySpeed, fullFrame = false, social } = edit ?? {};
   if (typeof fullFrame !== "boolean") throw sceneError("Choose cropped or full-frame export.");
   const { photo, clockStrings } = source.scene;
   if (!crop || !["x", "y", "width", "height"].every((key) => Number.isSafeInteger(crop[key]))
@@ -38,19 +39,83 @@ export function validateClockEdit(source, edit = defaultClockEdit(source.scene))
   }
   if (!["card", "sky"].includes(first) || !Number.isFinite(cardSeconds) || cardSeconds <= 0
     || !Number.isFinite(skySpeed) || skySpeed <= 0) throw sceneError("Choose the first part, card duration, and sky playback speed.");
-  const settings = { first, cardSeconds, skySpeed, ...(fullFrame && { fullFrame }), crop: { x: crop.x, y: crop.y, width: crop.width, height: crop.height } };
+  const settings = { first, cardSeconds, skySpeed, ...(fullFrame && { fullFrame }), ...(social != null && { social }), crop: { x: crop.x, y: crop.y, width: crop.width, height: crop.height } };
   const { cardFrames, skyFrames, totalFrames } = clockSceneTiming(source.scene, settings);
   if (skyFrames < minimumPartFrames || totalFrames > clockVideo.fps * 480
-    || (!fullFrame && (cardFrames < minimumPartFrames || cardFrames > clockVideo.fps * 120))) {
+    || (!fullFrame && !social && (cardFrames < minimumPartFrames || cardFrames > clockVideo.fps * 120))) {
     throw sceneError("Each part needs at least 10 frames. The card can run up to 120 seconds and the video up to eight minutes.");
   }
-  if (fullFrame) return settings;
+  if (social != null) settings.social = validateClockSocial(social, fullFrame ? 9000 : Math.round(totalFrames * 1000 / clockVideo.fps));
+  if (fullFrame || social) return settings;
   const start = Date.parse(source.industrialMomentUtc);
   const end = start + Math.floor((cardFrames - 1) / clockVideo.fps) * 1000;
   if (Date.parse(clockStrings.sunEvents[0]?.atUtc) > start || !(Date.parse(clockStrings.sunEvents.at(-1)?.atUtc) > end)) {
     throw sceneError("The saved Sun events do not cover this card duration.");
   }
   return settings;
+}
+
+function validateClockSocial(input, durationMs) {
+  const { audioFileId, startMs, messages, pulses, pulse, pulseColor, reveal } = input ?? {};
+  const whole = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max;
+  if ((audioFileId !== null && !whole(audioFileId, 1, Number.MAX_SAFE_INTEGER)) || !whole(startMs, 0, 86_400_000)
+    || !whole(pulse, 0, 100) || !["natural", "violet"].includes(pulseColor)
+    || !Array.isArray(pulses) || pulses.length > 270
+    || pulses.some((ms, index) => !whole(ms, 0, durationMs - 1) || (index > 0 && ms <= pulses[index - 1]))) {
+    throw sceneError("Choose a valid music excerpt and sky pulse.");
+  }
+  if (!Array.isArray(messages) || messages.length < 2 || messages.length > 4 || messages[0]?.atMs !== 0
+    || messages.some((message, index) => typeof message?.text !== "string" || !message.text.trim() || message.text.length > 200
+      || !whole(message.atMs, 0, durationMs - clockMessageGapMs)
+      || (index > 0 && message.atMs - messages[index - 1].atMs < clockMessageGapMs))) {
+    throw sceneError("Use two to four messages of up to 200 characters, at least 150 ms apart.");
+  }
+  if (reveal !== null && (!whole(reveal?.startMs, 0, durationMs - 1)
+    || !whole(reveal.endMs, reveal.startMs + 1, durationMs) || !whole(reveal.amount, 0, 100))) {
+    throw sceneError("Set the foreground reveal inside the video.");
+  }
+  return { audioFileId, startMs, messages: messages.map(({ atMs, text }) => ({ atMs, text: text.trim() })),
+    pulses: [...pulses], pulse, pulseColor, reveal: reveal && { startMs: reveal.startMs, endMs: reveal.endMs, amount: reveal.amount } };
+}
+
+export function listClockAudio(database, bucket) {
+  return database.prepare(`
+    SELECT content.content_id, content.title, file.file_id, file.duration_ms
+    FROM content_items AS content JOIN content_groups AS content_group USING (content_group_id)
+    JOIN files AS file ON file.file_id = content.primary_file_id
+    WHERE content.content_type = 'source_audio' AND content_group.archived_at_utc IS NULL
+      AND file.purged_at_utc IS NULL AND file.media_kind = 'audio'
+      AND file.storage_provider = 'r2' AND file.storage_bucket = ?
+    ORDER BY content.title, content.content_id LIMIT 1000
+  `).all(bucket).map((row) => ({ contentId: Number(row.content_id), title: row.title,
+    fileId: Number(row.file_id), durationMs: Number(row.duration_ms) }));
+}
+
+export function clockAudioSource(database, bucket, fileId, startMs, durationMs) {
+  const file = database.prepare(`
+    SELECT file.storage_path, file.duration_ms
+    FROM files AS file JOIN content_items AS content ON content.primary_file_id = file.file_id
+    JOIN content_groups AS content_group USING (content_group_id)
+    WHERE file.file_id = ? AND content.content_type = 'source_audio' AND content_group.archived_at_utc IS NULL
+      AND file.purged_at_utc IS NULL AND file.media_kind = 'audio'
+      AND file.storage_provider = 'r2' AND file.storage_bucket = ? LIMIT 1
+  `).get(fileId, bucket);
+  if (!file) throw sceneError("Choose an available recording from Source Audio.", 404);
+  if (startMs + durationMs > Number(file.duration_ms)) throw sceneError("The music excerpt extends past the end of the recording.");
+  return file;
+}
+
+export function createClockAudio(organizer, ledger, bucket, { fileId, durationMs } = {}) {
+  if (!Number.isSafeInteger(fileId) || fileId < 1 || !Number.isSafeInteger(durationMs)
+    || durationMs < 1 || durationMs > 86_400_000) throw sceneError("Choose an uploaded audio recording and its duration.");
+  const file = ledger.file(fileId);
+  if (!file || file.purged_at_utc || file.storage_bucket !== bucket || file.media_kind !== "audio") {
+    throw sceneError("Upload a source audio recording first.", 404);
+  }
+  const group = clockLibraryGroup(organizer, "Source Audio", false);
+  const title = file.title || file.original_filename?.replace(/\.[^.]+$/u, "") || "Source audio";
+  return organizer.createContent({ groupId: group.id, medium: "audio", contentType: "source_audio", title, contentHost: "none" },
+    { sourceAudio: { fileId, durationMs, bucket } });
 }
 
 export function validateClockOutputs(outputs = []) {
@@ -116,25 +181,38 @@ export async function stageClockScene({ r2, source, edit, prefix, expiresInSecon
   return { assets: staged.map((result) => result.value), photoSize };
 }
 
-export function createClockEdit(organizer, source) {
-  const settings = validateClockEdit(source);
-  let group = organizer.listContentGroups().find(({ name }) => name === clockGroupName);
-  if (!group) {
-    try { group = organizer.createContentGroup({ name: clockGroupName, usesSequence: true }); }
-    catch (error) {
-      group = organizer.listContentGroups().find(({ name }) => name === clockGroupName);
-      if (!group) throw error;
-    }
+function clockLibraryGroup(organizer, name, usesSequence) {
+  const find = () => organizer.listContentGroups().find((group) => group.name === name);
+  const existing = find();
+  if (existing) return existing;
+  try { return organizer.createContentGroup({ name, usesSequence }); }
+  catch (error) {
+    const concurrent = find();
+    if (!concurrent) throw error;
+    return concurrent;
   }
+}
+
+export function createClockEdit(organizer, source) {
+  const base = defaultClockEdit(source.scene);
+  const social = defaultClockSocial(source);
+  const { totalFrames } = clockSceneTiming(source.scene, { ...base, social });
+  social.messages[1].atMs = Math.min(2000, Math.floor(totalFrames * 500 / clockVideo.fps));
+  const settings = validateClockEdit(source, { ...base, social });
+  const group = clockLibraryGroup(organizer, clockGroupName, true);
   return organizer.createContent({
     groupId: group.id, medium: "video", contentType: "video_personal", title: source.scene.clockStrings.location, contentHost: "none",
   }, { clockEdit: { sceneId: source.sceneId, revision: 1, settings } });
 }
 
-export function saveClockEdit(database, id, source, body) {
+export function saveClockEdit(database, id, source, body, bucket) {
   const revision = body?.revision;
   if (!Number.isSafeInteger(revision) || revision < 1 || !body.settings) throw sceneError("Open the saved sequence before editing.");
   const settings = validateClockEdit(source, body.settings);
+  if (!settings.fullFrame && settings.social?.audioFileId != null) {
+    const { totalFrames } = clockSceneTiming(source.scene, settings);
+    clockAudioSource(database, bucket, settings.social.audioFileId, settings.social.startMs, Math.round(totalFrames * 1000 / clockVideo.fps));
+  }
   const next = { sceneId: source.sceneId, revision: revision + 1, settings };
   const update = database.prepare(`
     UPDATE content_items SET clock_scene_edit_json = ?, updated_at_utc = ?

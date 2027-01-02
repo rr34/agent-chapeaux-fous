@@ -48,7 +48,7 @@ import { byteRange, writeStoredFile } from "./stored-file-http.mjs";
 import { DirectFileUploads } from "./direct-file-uploads.mjs";
 import { awimAdminAccess, awimRoute, callAwim } from "./awim-capture.mjs";
 import { callClockAdmin, clockAdminRoute } from "./clock-admin.mjs";
-import { clockEditRow, createClockEdit, readClockScene, saveClockEdit, validateClockEdit } from "./clock-scenes.mjs";
+import { clockEditRow, createClockAudio, createClockEdit, listClockAudio, readClockScene, saveClockEdit, validateClockEdit } from "./clock-scenes.mjs";
 import { createRunpodExtractionClient, DirectorExtractions } from "./director-extractions.mjs";
 import { DirectorTracks, maxDirectorTextBytes, transcriptText } from "./director-tracks.mjs";
 import { musicLibraryEntry, parseMusicMetadataDescription } from "./music-metadata.mjs";
@@ -964,6 +964,17 @@ const server = http.createServer(async (request, response) => {
         return;
       }
       const clockPath = url.pathname.slice("/api/clock-admin".length);
+      if (clockPath === "/scene-audio" && ["GET", "POST"].includes(request.method)) {
+        const bucket = fileStorage.r2?.bucket;
+        if (!bucket) throw Object.assign(new Error("Source audio storage is unavailable."), { statusCode: 503 });
+        if (request.method === "GET") sendJson(response, 200, { sources: listClockAudio(store.requireReady(), bucket) });
+        else {
+          requireRequestOrigin(request, config.publicUrl);
+          const content = createClockAudio(organizer, ledger, bucket, (await readJson(request, 8192)) ?? {});
+          sendJson(response, 201, { content });
+        }
+        return;
+      }
       const editMatch = /^\/scene-sequences\/([1-9][0-9]*)(\/jobs)?$/u.exec(clockPath);
       if (clockPath === "/scene-sequences" || clockPath === "/scene-sequence-renders" || editMatch) {
         const database = store.requireReady();
@@ -1011,7 +1022,7 @@ const server = http.createServer(async (request, response) => {
           if (!editMatch[2] && (method === "GET" || method === "PATCH")) {
             const source = await readClockScene(edit.sceneId, access.token);
             if (method === "GET") sendJson(response, 200, { edit, source });
-            else sendJson(response, 200, { edit: saveClockEdit(database, id, source, await readJson(request, 16 * 1024)) });
+            else sendJson(response, 200, { edit: saveClockEdit(database, id, source, await readJson(request, 16 * 1024), fileStorage.r2?.bucket) });
             return;
           }
         }
@@ -2461,8 +2472,8 @@ const server = http.createServer(async (request, response) => {
     const storyRoute = /^\/api\/content-items\/(\d+)\/story(?:\/(cast|clip-mentions|recorded-draft|editing-prompt|prepare-edit|preview|registry|marks\/(\d+)))?$/u.exec(url.pathname);
     if (storyRoute && ["GET", "PUT", "POST"].includes(request.method)) {
       if (request.timev3Auth?.person.experience !== "full") throw storyError("Agent Director requires a full web account.", 403);
-      const content = organizer.directorContent(storyRoute[1]);
       const [, , action, fileId] = storyRoute;
+      const content = organizer.directorContent(storyRoute[1], { includeSourceAudio: Boolean(fileId) });
       if (request.method !== "GET") requireRequestOrigin(request, new URL(config.publicUrl).origin);
       let result;
       if (fileId && request.method === "GET") result = directorStory.marks(content.id, Number(fileId));

@@ -390,6 +390,16 @@ export async function assertMigrationSpecificIntegrity(
   connection, migration, databaseName, schemaVersion = migration.version,
 ) {
   if (schemaVersion >= 70 && migration.version < 70) return;
+  if (migration.version === 90) {
+    const [columns] = await connection.query(`
+      SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ?
+        AND TABLE_NAME = 'p_content_items' AND COLUMN_NAME = 'content_type'
+    `, [databaseName]);
+    if (JSON.stringify(enumValues(columns[0]?.COLUMN_TYPE)) !== JSON.stringify(requiredEnumColumns.content_items.content_type)) {
+      throw new Error("Migration 0090 must expose the reusable source_audio content type.");
+    }
+    await connection.query("SELECT content_type FROM content_items LIMIT 0");
+  }
   if (migration.version === 89) {
     await connection.query("SELECT clock_scene_edit_json FROM content_items LIMIT 0");
   }
@@ -909,7 +919,7 @@ export async function assertMigrationSpecificIntegrity(
       ? [requiredEnumColumns.content_items.content_status, "draft"]
       : [["draft", "uploaded_unlisted", "published", "unused", "obsolete"], "published"];
     for (const [name, expectedValues, expectedDefault] of [
-      ["content_type", requiredEnumColumns.content_items.content_type, "video_tutorial"],
+      ["content_type", requiredEnumColumns.content_items.content_type.filter((value) => value !== "source_audio"), "video_tutorial"],
       ["content_status", ...contentStatusExpectation],
     ]) {
       const column = columns.find((row) => row.COLUMN_NAME === name);

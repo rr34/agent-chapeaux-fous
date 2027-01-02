@@ -16,6 +16,28 @@
 --   <schema and data SQL>
 --   -- end migration 0032
 
+-- migration 0090: reusable-source-audio
+-- writer downtime: required while the Content Library vocabulary changes.
+-- locking: the content table enum change and scoped view replacement take metadata locks.
+-- recovery: rerun this block after any partial DDL commit.
+
+ALTER TABLE p_content_items MODIFY COLUMN content_type
+  ENUM('video_promo', 'video_personal', 'video_tutorial', 'audio_promo', 'audio_personal',
+       'audio_tutorial', 'image', 'other', 'source_audio') NOT NULL DEFAULT 'video_tutorial'
+  COMMENT 'Content medium and purpose. Source audio is a reusable audio recording for edited videos.';
+
+CREATE OR REPLACE ALGORITHM=MERGE SQL SECURITY INVOKER VIEW content_items AS
+SELECT content_id, content_group_id, sequence, content_type, title, transcript, description,
+       published_at_utc, content_host, content_status, content_url, relationship_to_user,
+       creator_contact_id, personal_notes, external_id, primary_file_id, consumed_at_utc,
+       source_event_id, created_at_utc, updated_at_utc, t3_ref_owner_c4fd0aae6bff8fbe,
+       t3_ref_owner_3f3a11d804340523, t3_ref_owner_55a472634ba31d53, director_json, parent_content_id,
+       medium, video_duration_ms, clock_scene_edit_json
+FROM p_content_items
+WHERE person_id = timev3_current_person_id() WITH CASCADED CHECK OPTION;
+
+-- end migration 0090
+
 -- migration 0089: clock-scene-sequences
 -- writer downtime: required during the content table and scoped view update.
 -- locking: the table alteration and view replacement take metadata locks.

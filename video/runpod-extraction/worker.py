@@ -1453,11 +1453,41 @@ def render_clock_scene(spec):
         width, height = (1080, 1350)
         if photo_size and manifest["edit"].get("fullFrame"):
             width, height = photo_width + photo_width % 2, photo_height + photo_height % 2
+        music = spec.get("music")
+        if music is not None:
+            if not isinstance(music, dict):
+                raise ExtractionError("Invalid Clock Scene music excerpt.")
+            start, length = music.get("startMs"), music.get("durationMs")
+            if (type(start) is not int or type(length) is not int or not 0 <= start <= 86400000
+                    or not 333 <= length <= 9000):
+                raise ExtractionError("Invalid Clock Scene music excerpt.")
+            try:
+                with seekable_recording(r2_url(music.get("url"))) as source:
+                    cut_caption_media(source, staged / "music.wav", start, length, "audio")
+                _, audio, audio_duration, _ = media_probe(staged / "music.wav")
+                if not audio or abs(audio_duration - length) > 34:
+                    raise ExtractionError("The music excerpt is outside the uploaded audio.")
+            except (OSError, subprocess.SubprocessError):
+                raise ExtractionError("Could not read the selected music excerpt.") from None
         run_session_renderer(staged, rendered, {"version": 1, "task": "session.render-clock-scene", "outputs": list(extras)})
         export = rendered / "video.mp4"
-        picture, _, duration, _ = media_probe(export)
+        if music is not None:
+            scored = rendered / "scored.mp4"
+            try:
+                subprocess.run([
+                    os.environ.get("FFMPEG", "ffmpeg"), "-nostdin", "-v", "error",
+                    "-protocol_whitelist", "file,pipe", "-i", str(export), "-i", str(staged / "music.wav"),
+                    "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-ar", "48000",
+                    "-t", str(length / 1000), "-movflags", "+faststart", str(scored),
+                ], check=True, capture_output=True, timeout=180)
+            except (OSError, subprocess.SubprocessError):
+                raise ExtractionError("Could not mix the music excerpt into the Clock Scene.") from None
+            export = scored
+        picture, audio, duration, _ = media_probe(export)
         if not picture or (picture.get("width"), picture.get("height")) != (width, height) or picture.get("codec_name") != "h264":
             raise ExtractionError("The Clock Scene MP4 is missing its expected video stream.")
+        if music is not None and not audio:
+            raise ExtractionError("The Clock Scene MP4 is missing its music excerpt.")
         if picture.get("avg_frame_rate") != "30/1":
             raise ExtractionError("The Clock Scene MP4 does not run at 30 fps.")
         report = {"version": 1, "requestId": request_id, "durationMs": duration, "width": width, "height": height, "fps": 30}

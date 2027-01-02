@@ -1,0 +1,179 @@
+import { useRef, useState } from "react";
+import {
+  clockAudioAnchors, clockMessageGapMs, clockPulseMarks, clockReadoutText, suggestClockMusicCut,
+  type ClockMusicMark, type ClockSocial,
+} from "../../../video/src/session-remotion/clock-social.mjs";
+import type { ClockSceneSource } from "../../../video/src/session-remotion/clock-scene.mjs";
+import { api } from "../api";
+import { useApi } from "../hooks";
+import { uploadStoredSource } from "../r2-multipart";
+import { DirectorMusicMarks } from "./DirectorMusicMarks";
+
+type SourceAudio = { contentId: number; title: string; fileId: number; durationMs: number };
+const endpoint = "/api/clock-admin/scene-audio";
+const noMarks: ClockMusicMark[] = [];
+
+function audioDuration(file: File) {
+  const url = URL.createObjectURL(file);
+  const player = new Audio();
+  const loaded = new Promise<number>((resolve, reject) => {
+    const timeout = window.setTimeout(() => reject(new Error("The browser could not measure this audio.")), 15_000);
+    player.onloadedmetadata = () => {
+      window.clearTimeout(timeout);
+      const ms = Math.round(player.duration * 1000);
+      if (Number.isSafeInteger(ms) && ms > 0) resolve(ms);
+      else reject(new Error("The audio duration is unavailable."));
+    };
+    player.onerror = () => {
+      window.clearTimeout(timeout);
+      reject(new Error("Choose a readable MP3, WAV, or M4A file."));
+    };
+    player.preload = "metadata";
+    player.src = url;
+  });
+  return loaded.finally(() => {
+    player.removeAttribute("src");
+    player.load();
+    URL.revokeObjectURL(url);
+  });
+}
+
+export function ClockSocialEditor({ source, social, durationMs, disabled, onChange, onSourceCreated }: {
+  source: ClockSceneSource; social: ClockSocial; durationMs: number; disabled: boolean;
+  onChange: (social: ClockSocial) => void; onSourceCreated: () => void;
+}) {
+  const library = useApi<{ sources: SourceAudio[] }>(endpoint);
+  const sources = library.data?.sources ?? [];
+  const music = sources.find(({ fileId }) => fileId === social.audioFileId);
+  const marksFeed = useApi<{ marks: ClockMusicMark[] }>(music ? `/api/content-items/${music.contentId}/story/marks/${music.fileId}` : null);
+  const marks = marksFeed.data?.marks ?? noMarks;
+  const readout = useRef<HTMLTextAreaElement>(null);
+  const [anchorId, setAnchorId] = useState("");
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState("");
+  const maxStart = Math.max(0, (music?.durationMs ?? 0) - durationMs);
+  const anchors = marks.filter(({ type }) => Object.hasOwn(clockAudioAnchors, type));
+  const anchor = anchors.find(({ id }) => id === anchorId) ?? anchors[0];
+  const chosenAnchor = anchor && { ms: anchor.ms, type: anchor.type as keyof typeof clockAudioAnchors };
+  const changeMessage = (index: number, update: Partial<ClockSocial["messages"][number]>) =>
+    onChange({ ...social, messages: social.messages.map((entry, n) => n === index ? { ...entry, ...update } : entry) });
+
+  function applyTiming(nextMusic: SourceAudio, nextMarks: ClockMusicMark[], nextAnchor?: typeof chosenAnchor) {
+    const cut = suggestClockMusicCut({ durationMs, musicDurationMs: nextMusic.durationMs, marks: nextMarks,
+      anchor: nextAnchor, count: social.messages.length });
+    onChange({ ...social, audioFileId: nextMusic.fileId, startMs: cut.startMs, pulses: cut.pulses,
+      messages: social.messages.map((entry, n) => ({ ...entry, atMs: cut.transitions[n] })) });
+  }
+
+  async function chooseMusic(next: SourceAudio | undefined) {
+    setError("");
+    setAnchorId("");
+    if (!next) {
+      onChange({ ...social, audioFileId: null, startMs: 0, pulses: [] });
+      return;
+    }
+    setUploading(true);
+    try {
+      const { marks: nextMarks } = await api<{ marks: ClockMusicMark[] }>(`/api/content-items/${next.contentId}/story/marks/${next.fileId}`);
+      const first = nextMarks.find(({ type }) => Object.hasOwn(clockAudioAnchors, type));
+      applyTiming(next, nextMarks, first ? { ms: first.ms, type: first.type as keyof typeof clockAudioAnchors } : undefined);
+    } catch (failure) { setError(String(failure)); }
+    finally { setUploading(false); }
+  }
+
+  async function upload(file: File) {
+    setError("");
+    setUploading(true);
+    try {
+      const durationMs = await audioDuration(file);
+      const { fileId } = await uploadStoredSource(file, "audio", {
+        onProgress: () => {}, signal: AbortSignal.timeout(20 * 60_000),
+      });
+      await api(endpoint, { method: "POST", body: JSON.stringify({ fileId, durationMs }) });
+      setAnchorId("");
+      onChange({ ...social, audioFileId: fileId, startMs: 0, pulses: [] });
+      await library.reload();
+      onSourceCreated();
+    } catch (failure) { setError(String(failure)); }
+    finally { setUploading(false); }
+  }
+
+  return <fieldset className="clock-social-options" disabled={disabled || uploading}>
+    <legend>Social cut</legend>
+    <label>Source audio<select value={social.audioFileId ?? ""}
+      onChange={(event) => void chooseMusic(sources.find(({ fileId }) => fileId === Number(event.target.value)))}>
+      <option value="">No music</option>
+      {social.audioFileId != null && !music && <option value={social.audioFileId}>Saved source audio</option>}
+      {sources.map((entry) => <option key={entry.fileId} value={entry.fileId}>{entry.title}</option>)}
+    </select></label>
+    <label>{uploading ? "Preparing source audio…" : "Upload source audio"}<input type="file" accept=".mp3,.wav,.m4a,audio/*"
+      onChange={(event) => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ""; if (file) void upload(file); }} /></label>
+    {(error || library.error != null || marksFeed.error != null) &&
+      <p className="inline-error" role="alert">{error || String(library.error ?? marksFeed.error)}</p>}
+    {music && <>
+      <DirectorMusicMarks key={music.fileId} contentId={music.contentId} fileId={music.fileId} onSaved={marksFeed.reload} allowImport />
+      <label>Music cut anchor<select value={anchor?.id ?? ""} onChange={(event) => setAnchorId(event.target.value)}>
+        {!anchors.length && <option value="">Start of recording</option>}
+        {anchors.map((mark) => <option key={mark.id} value={mark.id}>
+          {clockAudioAnchors[mark.type as keyof typeof clockAudioAnchors].label} · {(mark.ms / 1000).toFixed(3)} s
+        </option>)}
+      </select></label>
+      <button type="button" className="button button--quiet" disabled={!marksFeed.data || music.durationMs < durationMs}
+        onClick={() => applyTiming(music, marks, chosenAnchor)}>Align music and messages</button>
+      <label>Music start (seconds)<input type="number" min={0} max={maxStart / 1000} step={0.001} value={social.startMs / 1000}
+        onChange={(event) => {
+          const startMs = Math.min(maxStart, Math.max(0, Math.round((event.target.valueAsNumber || 0) * 1000)));
+          onChange({ ...social, startMs, pulses: clockPulseMarks(marks, startMs, durationMs) });
+        }} /></label>
+      {music.durationMs < durationMs && <p className="inline-error">Increase sky speed or choose a longer recording.</p>}
+      {social.startMs > maxStart && <p className="inline-error">Move the music start earlier so the excerpt fits.</p>}
+    </>}
+    <details>
+      <summary>Clock Strings at capture</summary>
+      {!source.scene.clockStrings.text && <p className="object-editor-note">This capture has the Sun timing and location. Export a new scene from Time V3 for the complete readout.</p>}
+      <textarea ref={readout} aria-label="Select a passage from Clock Strings" rows={7} readOnly value={clockReadoutText(source)} />
+    </details>
+    <div className="clock-messages">
+      {social.messages.map(({ text, atMs }, index) => <div className="clock-message-edit" key={index}>
+        <label>Message {index + 1}<textarea rows={2} maxLength={200} value={text}
+          onChange={(event) => changeMessage(index, { text: event.target.value })} /></label>
+        <div className="director-actions">
+          <button type="button" className="button button--quiet" onClick={() => {
+            const field = readout.current;
+            const text = field?.value.slice(field.selectionStart, field.selectionEnd).trim();
+            if (text && text.length <= 200) { setError(""); changeMessage(index, { text }); }
+            else setError("Select a passage of up to 200 characters in Clock Strings.");
+          }}>Use selected clock text</button>
+          {index > 0 && <label>Change at (seconds)<input type="number" step={0.001}
+            min={(social.messages[index - 1].atMs + clockMessageGapMs) / 1000}
+            max={((social.messages[index + 1]?.atMs ?? durationMs) - clockMessageGapMs) / 1000}
+            value={atMs / 1000} onChange={(event) => changeMessage(index, { atMs: Math.round((event.target.valueAsNumber || 0) * 1000) })} /></label>}
+          {social.messages.length > 2 && <button type="button" className="button button--quiet" onClick={() =>
+            onChange({ ...social, messages: social.messages.filter((_, n) => n !== index).map((entry, n) => n ? entry : { ...entry, atMs: 0 }) })
+          }>Remove message {index + 1}</button>}
+        </div>
+      </div>)}
+      {social.messages.length < 4 && <button type="button" className="button button--quiet" onClick={() => {
+        const atMs = Math.round((social.messages.at(-1)!.atMs + durationMs) / 2);
+        onChange({ ...social, messages: [...social.messages, { text: "", atMs }] });
+      }}>Add message</button>}
+    </div>
+    <label>Sky pulse strength ({social.pulse}%)<input type="range" min={0} max={100} value={social.pulse}
+      onChange={(event) => onChange({ ...social, pulse: event.target.valueAsNumber })} /></label>
+    <label>Sky pulse color<select value={social.pulseColor}
+      onChange={(event) => onChange({ ...social, pulseColor: event.target.value as ClockSocial["pulseColor"] })}>
+      <option value="natural">Natural</option><option value="violet">Violet shift</option>
+    </select></label>
+    <label className="object-editor-check"><input type="checkbox" checked={social.reveal !== null}
+      onChange={(event) => onChange({ ...social, reveal: event.target.checked
+        ? { startMs: Math.floor(durationMs / 3), endMs: Math.ceil(durationMs * 2 / 3), amount: 65 } : null })} />Fade foreground to reveal sky</label>
+    {social.reveal && <div className="clock-edit-fields">
+      {([["startMs", "Reveal start"], ["endMs", "Reveal end"]] as const).map(([key, label]) =>
+        <label key={key}>{label} (seconds)<input type="number" min={0} max={durationMs / 1000} step={0.001}
+          value={social.reveal![key] / 1000} onChange={(event) => onChange({ ...social,
+            reveal: { ...social.reveal!, [key]: Math.round((event.target.valueAsNumber || 0) * 1000) } })} /></label>)}
+      <label>Fade amount ({social.reveal.amount}%)<input type="range" min={0} max={100} value={social.reveal.amount}
+        onChange={(event) => onChange({ ...social, reveal: { ...social.reveal!, amount: event.target.valueAsNumber } })} /></label>
+    </div>}
+  </fieldset>;
+}

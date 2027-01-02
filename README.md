@@ -1785,20 +1785,36 @@ crop, part order, clock-card duration, and sky playback speed. Drag inside the
 crop to move it, or use **Full frame (sky only)** for the entire view in the
 original PNG's aspect ratio and dimensions. Odd PNG dimensions get one extra
 pixel on the corresponding video edge for H.264 compatibility.
-The default opens with a four-second clock card, a centered crop, and a sky sweep of up to
-12 playback seconds. The preview and CPU worker seek the saved sky animation
-by the sky part's local frame. The two parts overlap for nine frames at 30 fps.
+New cropped sequences open as social cuts. A single gallery view runs for up
+to nine seconds with two to four bottom messages. Select any passage from
+the complete Clock Strings text captured by Time V3, or write a message.
+Earlier captures provide the location and Sun timing. They can be re-exported
+from the updated Clock to capture its complete text. The original card and
+nine-frame dissolve are available by turning off **Social cut**.
+
+**Source Audio** is a reusable Library content type. Upload an audio
+recording in the sequence editor, then mark it in **Music marks** or import
+its JSON there. Use mark type IDs `chord`, `beat`, `start`, `middle`, and
+`end` for chord changes, beats, and good excerpt anchors. The JSON uses
+`{ "types": [{ "id": "chord", "name": "Chord change", "key": "l" }],
+"marks": [{ "id": "chord-1", "type": "chord", "ms": 2400 }] }` with times
+in milliseconds from the start of the uploaded audio. Save the marks before
+aligning. **Align music and messages** uses one excerpt anchor and prefers
+chord changes for message cuts. Each message time can be edited, and the
+saved render uses the exact excerpt and message timing. Sky pulse strength
+and color operate on the animated fill. The foreground reveal has its own
+range and fade amount.
 
 Queue a saved revision from its editor or select up to 20 sequences from the
 Library. Each sequence has its own RunPod job and render status. A successful
 render registers an MP4 in Files, attaches it as an export, and
 sets it as the Library item's primary video if the revision is still current.
-Cropped exports use a 1080 × 1350 canvas and include the clock card.
+Cropped exports use a 1080 × 1350 canvas.
 Optional exports include the animated sky fill as an MP4, the SVG graphics
 as a ProRes 4444 MOV with alpha, and the original unmodified PNG. Both video
 layers use the saved sky timing and framing. Open the sequence editor to play its render or retry a failed revision.
 
-Agent schema 89 and a CPU worker image built from this revision are required.
+Agent schema 90 and a CPU worker image built from this revision are required.
 Follow the [database operator sequence](db/MIGRATIONS.md#production-operator-sequence)
 and the [RunPod worker deployment instructions](#runpod-worker-deployment).
 On the Agent host, confirm Time V3 serves the saved export through Clock Admin.
