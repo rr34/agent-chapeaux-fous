@@ -121,21 +121,24 @@ export function clockSocialFrame(social, frame) {
   const ms = Math.round(frame * 1000 / clockVideo.fps);
   const messageFrame = ({ atMs }) => Math.round(atMs * clockVideo.fps / 1000);
   const index = social.messages.findLastIndex((message) => messageFrame(message) <= frame);
-  const current = social.messages[index];
+  let text = social.messages[index]?.text ?? "";
   const next = social.messages[index + 1];
   let textOpacity = 1;
-  if (index > 0) {
-    const offset = frame - messageFrame(current);
-    if (offset === 0) textOpacity = 0;
-    if (offset === 1) textOpacity = 0.5;
+  if (next) {
+    const framesToChange = messageFrame(next) - frame;
+    if (framesToChange === 3) textOpacity = 0.5;
+    if (framesToChange === 2) textOpacity = 0;
+    if (framesToChange === 1) {
+      text = next.text;
+      textOpacity = 0.5;
+    }
   }
-  if (next && messageFrame(next) === frame + 1) textOpacity = 0.5;
   const onset = social.pulses.findLast((atMs) => atMs <= ms);
   const pulse = onset === undefined ? 0 : Math.max(0, 1 - (ms - onset) / 240) ** 2 * social.pulse / 100;
   const { reveal } = social;
   const fade = reveal ? Math.max(0, Math.min(1, (ms - reveal.startMs) / 320, (reveal.endMs - ms) / 320)) : 0;
   return {
-    text: current?.text ?? "",
+    text,
     textOpacity,
     pulse,
     photoOpacity: 1 - fade * fade * (3 - 2 * fade) * (reveal?.amount ?? 0) / 100,

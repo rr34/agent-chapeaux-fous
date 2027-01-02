@@ -106,27 +106,51 @@ function ClockCard({ source, cardFrame, frames, onReady, onError }) {
   </>, root)}</div>;
 }
 
-function ClockMessage({ css, text, textOpacity, onReady, onError }) {
+const maxClockMessageFont = 148;
+const maxClockMessageHeight = 580;
+
+function fitClockMessage(element) {
+  let size = maxClockMessageFont;
+  element.style.fontSize = `${size}px`;
+  while (element.scrollHeight > maxClockMessageHeight && size > 8) {
+    size -= 4;
+    element.style.fontSize = `${size}px`;
+  }
+  return size;
+}
+
+function ClockMessage({ css, messages, text, textOpacity, onReady, onError }) {
   const host = useRef(null);
+  const measure = useRef(null);
   const [root, setRoot] = useState(null);
+  const [sizes, setSizes] = useState(null);
   useLayoutEffect(() => setRoot(host.current.shadowRoot ?? host.current.attachShadow({ mode: "open" })), []);
   useLayoutEffect(() => {
     if (!root) return;
     let active = true;
-    loadClockFont(css).then(() => { if (active) onReady?.(); })
+    loadClockFont(css).then(() => {
+      if (!active) return;
+      setSizes(new Map(Array.from(measure.current.children, (element, index) => [messages[index].text, fitClockMessage(element)])));
+    })
       .catch((error) => { if (active) onError?.(error); });
     return () => { active = false; };
-  }, [css, root, onReady, onError]);
+  }, [css, root, messages, onError]);
+  useLayoutEffect(() => {
+    if (sizes) onReady?.();
+  }, [sizes, onReady]);
   return <div ref={host} style={fill}>{root && createPortal(<>
     <style>{css + `
-      .clock-scene-message { position: absolute; inset: auto 0 0; padding: 165px 64px 72px;
-        text-align: center; background: linear-gradient(rgb(0 0 0 / var(--black)), rgb(0 0 0 / var(--black))),
-          linear-gradient(transparent, rgb(12 10 14 / .85)); }
-      .clock-scene-message .clock-strings-value { display: block; font-size: 62px; line-height: 1.04;
-        white-space: pre-line; overflow-wrap: anywhere; text-wrap: balance; }
+      .clock-scene-message { position: absolute; inset: auto 48px 232px; text-align: center; }
+      .clock-scene-message .clock-strings-value { display: block; font-size: ${maxClockMessageFont}px; line-height: 1.04;
+        white-space: pre-line; overflow-wrap: anywhere; text-wrap: balance;
+        text-shadow: 0 2px 10px #000b, 0 4px 24px #0009; }
+      .clock-scene-message.clock-scene-measure { visibility: hidden; pointer-events: none; }
     `}</style>
-    <div className="clock-strings-section--sun clock-scene-message" style={{ "--black": 1 - textOpacity }}>
-      <div className="clock-strings-value" style={{ opacity: textOpacity }}>{text}</div>
+    <div className="clock-strings-section--sun clock-scene-message" style={{ opacity: 0.75 * textOpacity }}>
+      <div className="clock-strings-value" style={{ fontSize: sizes?.get(text) }}>{text}</div>
+    </div>
+    <div ref={measure} aria-hidden="true" className="clock-strings-section--sun clock-scene-message clock-scene-measure">
+      {messages.map(({ text }, index) => <div className="clock-strings-value" key={index}>{text}</div>)}
     </div>
   </>, root)}</div>;
 }
@@ -141,7 +165,7 @@ export function ClockScene({ source, edit, frame, Image, photoUrl, photoSize, on
   if (edit.fullFrame) return sky;
   if (social) return <div style={{ ...fill, backgroundColor: "#000" }}>
     <div style={{ ...fill, opacity: clockSocialEndOpacity(frame, totalFrames) }}>
-      {sky}<ClockMessage css={source.scene.clockStrings.css} text={state.text} textOpacity={state.textOpacity}
+      {sky}<ClockMessage css={source.scene.clockStrings.css} messages={social.messages} text={state.text} textOpacity={state.textOpacity}
         onReady={onReady} onError={onError} />
     </div>
   </div>;

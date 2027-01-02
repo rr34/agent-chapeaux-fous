@@ -128,10 +128,10 @@ test("social cuts use captured text, one anchor and nearby chord changes", () =>
   assert.equal(clockSceneTiming(snapshot.scene, settings).totalFrames, 620);
   assert.equal(clockSceneTiming(snapshot.scene, { ...settings, skySpeed: 2 }).totalFrames, 310);
   assert.equal(clockSceneTiming(snapshot.scene, settings).cardFrames, 0);
-  assert.deepEqual([112, 113, 114, 115, 116].map((frame) => {
+  assert.deepEqual([110, 111, 112, 113, 114, 115].map((frame) => {
     const { text, textOpacity } = clockSocialFrame(settings.social, frame);
     return [text, textOpacity];
-  }), [["Message 1", 1], ["Message 1", 0.5], ["Message 2", 0], ["Message 2", 0.5], ["Message 2", 1]]);
+  }), [["Message 1", 1], ["Message 1", 0.5], ["Message 1", 0], ["Message 2", 0.5], ["Message 2", 1], ["Message 2", 1]]);
   assert.equal(clockSocialFrame(settings.social, 114).pulse, 0.5);
   assert.ok(Math.abs(clockSocialFrame(settings.social, 114).photoOpacity - 0.3) < 1e-9);
   assert.equal(clockSocialFrame({ ...settings.social, reveal: null }, 114).photoOpacity, 1);

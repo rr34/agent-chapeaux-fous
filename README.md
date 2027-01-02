@@ -1790,9 +1790,9 @@ pixel on the corresponding video edge for H.264 compatibility.
 Cropped sequences use the social editor, including earlier saved edits. Sky playback
 speed sets how long the full sweep plays. Changing it repositions the messages and
 foreground reveal to fit the new duration. Two to four bottom messages appear over
-the same gallery view. Each change fades the outgoing message for one frame,
-shows one black frame in the message area, then fades in the next message for
-one frame. Select any passage from
+the same gallery view. Before a message change, the text fades out for one frame,
+disappears for one frame, and fades in for one frame. The new text reaches its
+normal opacity on the frame nearest the change marker. Select any passage from
 the complete Clock Strings text captured by Time V3, or write a message.
 At the end of a social cut, music fades for one second and the picture fades
 to black during the last half second.
