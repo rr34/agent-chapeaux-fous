@@ -106,7 +106,7 @@ function ClockCard({ source, cardFrame, frames, onReady, onError }) {
   </>, root)}</div>;
 }
 
-function ClockMessage({ css, text, onReady, onError }) {
+function ClockMessage({ css, text, textOpacity, onReady, onError }) {
   const host = useRef(null);
   const [root, setRoot] = useState(null);
   useLayoutEffect(() => setRoot(host.current.shadowRoot ?? host.current.attachShadow({ mode: "open" })), []);
@@ -120,12 +120,13 @@ function ClockMessage({ css, text, onReady, onError }) {
   return <div ref={host} style={fill}>{root && createPortal(<>
     <style>{css + `
       .clock-scene-message { position: absolute; inset: auto 0 0; padding: 165px 64px 72px;
-        text-align: center; background: linear-gradient(transparent, rgb(12 10 14 / .85)); }
+        text-align: center; background: linear-gradient(rgb(0 0 0 / var(--black)), rgb(0 0 0 / var(--black))),
+          linear-gradient(transparent, rgb(12 10 14 / .85)); }
       .clock-scene-message .clock-strings-value { display: block; font-size: 62px; line-height: 1.04;
         white-space: pre-line; overflow-wrap: anywhere; text-wrap: balance; }
     `}</style>
-    <div className="clock-strings-section--sun clock-scene-message">
-      <div className="clock-strings-value">{text}</div>
+    <div className="clock-strings-section--sun clock-scene-message" style={{ "--black": 1 - textOpacity }}>
+      <div className="clock-strings-value" style={{ opacity: textOpacity }}>{text}</div>
     </div>
   </>, root)}</div>;
 }
@@ -138,7 +139,8 @@ export function ClockScene({ source, edit, frame, Image, photoUrl, photoSize, on
   const sky = <ClockSky scene={source.scene} crop={edit.crop} photoSize={edit.fullFrame ? photoSize ?? source.scene.photo : undefined}
     legacyFullFrame={edit.legacyFullFrame} time={skyTime} pulse={state?.pulse} pulseColor={social?.pulseColor} photoOpacity={state?.photoOpacity} Image={Image} photoUrl={photoUrl} />;
   if (edit.fullFrame) return sky;
-  if (social) return <>{sky}<ClockMessage css={source.scene.clockStrings.css} text={state.text} onReady={onReady} onError={onError} /></>;
+  if (social) return <>{sky}<ClockMessage css={source.scene.clockStrings.css} text={state.text} textOpacity={state.textOpacity}
+    onReady={onReady} onError={onError} /></>;
   const parts = {
     card: <ClockCard source={source} frames={cardFrames} cardFrame={cardFrame} onReady={onReady} onError={onError} />,
     sky,

@@ -1,14 +1,23 @@
 import { clockCardLines, clockSceneTiming, clockVideo } from "./clock-scene.mjs";
 
-export const clockSocialMaxFrames = 9 * clockVideo.fps;
 export const clockMessageGapMs = 150;
 const changes = new Set(["chord", "key"]);
 const beats = new Set(["beat", "hard", "soft"]);
 export const clockAudioAnchors = {
-  start: { label: "Good start", position: 0 },
-  middle: { label: "Good middle exclamation", position: 0.5 },
-  end: { label: "Good end", position: 1 },
+  start: { label: "Good start point", position: 0, key: "s" },
+  middle: { label: "Good middle exclamation", position: 0.5, key: "m" },
+  end: { label: "Good end point", position: 1, key: "e" },
 };
+export const maxMusicMarkTypes = 36 + Object.keys(clockAudioAnchors).length;
+
+export function withClockAnchorTypes(types) {
+  const existing = new Set(types.map(({ id }) => id));
+  const shortcuts = new Set(types.map(({ key }) => key.toLowerCase()));
+  const missing = Object.entries(clockAudioAnchors).filter(([id]) => !existing.has(id));
+  return missing.length ? [...types, ...missing.map(([id, { label, key }]) => ({
+    id, name: label, key: shortcuts.has(key) ? "" : key,
+  }))] : types;
+}
 
 export function clockReadoutText(source) {
   if (source.scene.clockStrings.text) return source.scene.clockStrings.text;
@@ -37,18 +46,24 @@ export function clockPublishingSettings(source, edit) {
 export function clockPulseMarks(marks, startMs, durationMs) {
   return [...new Set(marks.filter(({ type, ms }) => (changes.has(type) || beats.has(type))
     && ms >= startMs && ms < startMs + durationMs).map(({ ms }) => ms - startMs))]
-    .sort((a, b) => a - b).slice(0, clockSocialMaxFrames);
+    .sort((a, b) => a - b);
 }
 
-export function suggestClockMusicCut({ durationMs, musicDurationMs, marks, anchor, count }) {
+export function suggestClockMusicCut({ durationMs, musicDurationMs, marks, anchor, placement, count }) {
   const available = Math.max(0, musicDurationMs - durationMs);
-  const offset = anchor ? anchor.ms - durationMs * clockAudioAnchors[anchor.type].position : 0;
+  const offset = anchor ? anchor.ms - (placement?.atMs ?? durationMs * clockAudioAnchors[anchor.type].position) : 0;
   const startMs = Math.round(Math.max(0, Math.min(available, offset)));
+  const pinnedIndex = anchor && startMs === offset ? placement?.messageIndex : undefined;
   const nearby = marks.map(({ type, ms }) => ({ type, time: ms - startMs }));
   const transitions = [0];
   for (let n = 1; n < count; n += 1) {
+    if (n === pinnedIndex) {
+      transitions.push(placement.atMs);
+      continue;
+    }
     const minimum = transitions.at(-1) + clockMessageGapMs;
-    const maximum = durationMs - (count - n) * clockMessageGapMs;
+    const maximum = pinnedIndex !== undefined && n < pinnedIndex ? placement.atMs - (pinnedIndex - n) * clockMessageGapMs
+      : durationMs - (count - n) * clockMessageGapMs;
     const ideal = Math.round(n * durationMs / count);
     const nearest = (types) => nearby.filter(({ type, time }) => types.has(type) && time >= minimum && time <= maximum)
       .reduce((best, { time }) => best === undefined || Math.abs(time - ideal) < Math.abs(best - ideal) ? time : best, undefined);
@@ -59,12 +74,24 @@ export function suggestClockMusicCut({ durationMs, musicDurationMs, marks, ancho
 
 export function clockSocialFrame(social, frame) {
   const ms = Math.round(frame * 1000 / clockVideo.fps);
+  const messageFrame = ({ atMs }) => Math.round(atMs * clockVideo.fps / 1000);
+  const index = social.messages.findLastIndex((message) => messageFrame(message) <= frame);
+  const current = social.messages[index];
+  const next = social.messages[index + 1];
+  let textOpacity = 1;
+  if (index > 0) {
+    const offset = frame - messageFrame(current);
+    if (offset === 0) textOpacity = 0;
+    if (offset === 1) textOpacity = 0.5;
+  }
+  if (next && messageFrame(next) === frame + 1) textOpacity = 0.5;
   const onset = social.pulses.findLast((atMs) => atMs <= ms);
   const pulse = onset === undefined ? 0 : Math.max(0, 1 - (ms - onset) / 240) ** 2 * social.pulse / 100;
   const { reveal } = social;
   const fade = reveal ? Math.max(0, Math.min(1, (ms - reveal.startMs) / 320, (reveal.endMs - ms) / 320)) : 0;
   return {
-    text: social.messages.findLast(({ atMs }) => atMs <= ms)?.text ?? "",
+    text: current?.text ?? "",
+    textOpacity,
     pulse,
     photoOpacity: 1 - fade * fade * (3 - 2 * fade) * (reveal?.amount ?? 0) / 100,
   };

@@ -1,6 +1,6 @@
 import { clockSocialFrame } from "./clock-social.mjs";
 import { ClockScene, ClockSky } from "./ClockScene.jsx";
-import { clockEditSkyTime, clockOutputSize, clockSceneTiming, clockVideo } from "./clock-scene.mjs";
+import { clockOutputSize, clockSceneTiming, clockSkyTime, clockVideo } from "./clock-scene.mjs";
 import React, { useMemo } from "react";
 import {
   AbsoluteFill, Audio, Composition, Freeze, Img, OffthreadVideo, Sequence, Still,
@@ -200,7 +200,7 @@ function ClockSkyVideo({ input, layer }) {
   const { skyFrames } = clockSceneTiming(scene, input.edit);
   const social = !input.edit.fullFrame && input.edit.social;
   const pulse = social && layer === "sky" ? clockSocialFrame(social, frame).pulse : 0;
-  return <ClockSky scene={scene} time={clockEditSkyTime(scene, input.edit, skyFrames, frame)} crop={input.edit.crop}
+  return <ClockSky scene={scene} time={clockSkyTime(scene, skyFrames, frame)} crop={input.edit.crop}
     pulse={pulse} pulseColor={social?.pulseColor}
     photoSize={input.edit.fullFrame ? input.photoSize : undefined} legacyFullFrame={input.edit.legacyFullFrame} layer={layer} />;
 }

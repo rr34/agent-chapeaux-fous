@@ -1,11 +1,15 @@
 import type { ClockEditSettings, ClockSceneSource } from "./clock-scene.mjs";
 export type ClockSocial = {
   audioFileId: number | null; startMs: number; messages: { atMs: number; text: string }[];
+  musicAnchor?: { markId: string; target: ClockAnchorTarget };
   pulses: number[]; pulse: number; pulseColor: "natural" | "violet";
   reveal: { startMs: number; endMs: number; amount: number } | null;
 };
+export type ClockAnchorTarget = "start" | "end" | number;
 export type ClockMusicMark = { id: string; type: string; ms: number };
-export const clockAudioAnchors: Record<"start" | "middle" | "end", { label: string; position: number }>;
+export const clockAudioAnchors: Record<"start" | "middle" | "end", { label: string; position: number; key: string }>;
+export const maxMusicMarkTypes: number;
+export function withClockAnchorTypes<T extends { id: string; name: string; key: string }>(types: T[]): { id: string; name: string; key: string }[];
 export const clockMessageGapMs: number;
 export function clockReadoutText(source: ClockSceneSource): string;
 export function defaultClockSocial(source: ClockSceneSource, edit: ClockEditSettings): ClockSocial;
@@ -13,5 +17,6 @@ export function clockPublishingSettings(source: ClockSceneSource, edit: ClockEdi
 export function clockPulseMarks(marks: ClockMusicMark[], startMs: number, durationMs: number): number[];
 export function suggestClockMusicCut(input: {
   durationMs: number; musicDurationMs: number; marks: ClockMusicMark[];
-  anchor?: { ms: number; type: keyof typeof clockAudioAnchors }; count: number;
+  anchor?: { ms: number; type: keyof typeof clockAudioAnchors };
+  placement?: { atMs: number; messageIndex?: number }; count: number;
 }): { startMs: number; transitions: number[]; pulses: number[] };

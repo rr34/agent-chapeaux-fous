@@ -1787,24 +1787,29 @@ crop, part order, clock-card duration, and sky playback speed. Drag inside the
 crop to move it, or use **Full frame (sky only)** for the entire view in the
 original PNG's aspect ratio and dimensions. Odd PNG dimensions get one extra
 pixel on the corresponding video edge for H.264 compatibility.
-Cropped sequences use the social editor, including earlier saved edits. A single gallery view runs for up
-to nine seconds with two to four bottom messages. Select any passage from
+Cropped sequences use the social editor, including earlier saved edits. Sky playback
+speed sets how long the full sweep plays. Two to four bottom messages appear over
+the same gallery view. Each change fades the outgoing message for one frame,
+shows one black frame in the message area, then fades in the next message for
+one frame. Select any passage from
 the complete Clock Strings text captured by Time V3, or write a message.
 Earlier captures provide the location and Sun timing. They can be re-exported
 from the updated Clock to capture its complete text.
 
 The music picker lists Library audio with an attached recording. Uploading in
 the sequence editor files it in **Source Audio**, an ordinary Library group.
-Mark the recording in **Music marks** or import its JSON there. Use mark type IDs `chord`, `beat`, `start`, `middle`, and
+Mark the recording in **Music marks**, drag a mark badge to adjust its timing, or import its JSON there. Use mark type IDs `chord`, `beat`, `start`, `middle`, and
 `end` for chord changes, beats, and good excerpt anchors. The JSON uses
 `{ "types": [{ "id": "chord", "name": "Chord change", "key": "l" }],
 "marks": [{ "id": "chord-1", "type": "chord", "ms": 2400 }] }` with times
 in milliseconds from the start of the uploaded audio. Save the marks before
-aligning. **Align music and messages** uses one excerpt anchor and prefers
-chord changes for message cuts. Each message time can be edited, and the
-saved render uses the exact excerpt and message timing. Sky pulse strength
-and color operate on the animated fill. The foreground reveal has its own
-range and fade amount.
+aligning. Select a **Music cut anchor** and use **Place anchor at** to set it at
+the start, end, or the current time of a message. **Align music and messages**
+pins that placement and prefers chord changes for the remaining message cuts.
+Each message time can be edited, and the saved render uses the exact excerpt and
+message timing. Sky pulses adjust the animated fill in preview and render.
+**Update sky pulse timing** applies changes from music marks without moving the
+messages. The foreground reveal has its own range and fade amount.
 
 Queue a saved revision from its editor or select up to 20 sequences from the
 Library. Each sequence has its own RunPod job and render status. A successful
@@ -1815,7 +1820,7 @@ Optional exports include the animated sky fill as an MP4, the SVG graphics
 as a ProRes 4444 MOV with alpha, and the original unmodified PNG. Both video
 layers use the saved sky timing and framing. Open the sequence editor to play its render or retry a failed revision.
 
-Agent schema 90 and a CPU worker image built from this revision are required.
+Agent schema 91 and a CPU worker image built from this revision are required.
 Follow the [database operator sequence](db/MIGRATIONS.md#production-operator-sequence)
 and the [RunPod worker deployment instructions](#runpod-worker-deployment).
 On the Agent host, confirm Time V3 serves the saved export through Clock Admin.
@@ -2015,7 +2020,9 @@ appears immediately on the timeline beneath playback. A tick shows the exact
 position and nearby badges stack to keep their labels readable.
 One file-scoped `music_marks` text metadata track holds all
 mark types for that audio file. It supports custom names and shortcuts,
-timestamp editing, JSON download, and up to 10,000 marks. Save the sheet before previewing
+timestamp editing, JSON download, and up to 10,000 marks. Good start point,
+Good middle exclamation, and Good end point are available on every recording,
+including existing sheets. Save the sheet before previewing
 the script. A newly selected soundtrack defaults to **Repeat whole track**,
 which restarts the song from the beginning whenever it ends. **Loop a
 marked section** plays only the audio between two chosen marks. **Play once**

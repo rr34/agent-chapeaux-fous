@@ -202,6 +202,33 @@ test("hundreds of keyboard marks retain their source timestamps and custom short
   assert.throws(() => validateMusicMarks({ types: [...types, { id: "duplicate", name: "Other", key: "G" }], marks }), /unique/);
 });
 
+test("old and new music sheets expose all three anchors without taking existing shortcuts", () => {
+  let existing;
+  const story = new DirectorStory({
+    prepare: () => ({ get: () => ({ duration_ms: 1000 }) }),
+    exec() {},
+  }, null, null, {
+    musicMarks: () => existing,
+    saveMusicMarks: (_fileId, current, data) => (existing = { id: 42, revision: (current?.revision ?? 0) + 1, data }),
+  });
+  const ids = ({ types }) => types.map(({ id }) => id);
+  assert.deepEqual(ids(story.marks(7, 23)).slice(-3), ["start", "middle", "end"]);
+  const oldTypes = [...defaultMarkTypes, { id: "break", name: "Break", key: "s" }];
+  const marks = [{ id: "break-one", type: "break", ms: 400 }];
+  existing = { id: 42, revision: 1, data: { types: oldTypes, marks } };
+  const opened = story.marks(7, 23);
+  assert.deepEqual(opened.types.slice(-3), [
+    { id: "start", name: "Good start point", key: "" },
+    { id: "middle", name: "Good middle exclamation", key: "m" },
+    { id: "end", name: "Good end point", key: "e" },
+  ]);
+  assert.deepEqual(opened.marks, marks);
+  assert.deepEqual(existing.data.types, oldTypes);
+  const saved = story.saveMarks(7, 23, { trackId: 42, revision: 1, types: oldTypes, marks });
+  assert.deepEqual(saved.types, opened.types);
+  assert.equal(saved.revision, 2);
+});
+
 test("music marks attract nearby cuts and leave unrelated marks and speech intact", () => {
   const lines = [0, 2000, 4100, 6000].map((timestamp) => line(timestamp, "narration"));
   const marks = [

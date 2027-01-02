@@ -6,6 +6,7 @@ import { normalizeNarrationHighlight } from "../video/src/session-remotion/narra
 import { mentionCaption, mentionPopupDurationMs, timeStoryMentions, validateStoryMentions } from "../video/src/session-remotion/story-mentions.mjs";
 import { alignTimedWordsToDisplay } from "../video/src/word-timing.mjs";
 import { speechSegmentText, speechWordsInRange } from "./director-speech.mjs";
+import { maxMusicMarkTypes, withClockAnchorTypes } from "../video/src/session-remotion/clock-social.mjs";
 
 export const registryKinds = ["characters", "languages", "channels"];
 export const captionTypes = Object.keys(storyCaptionStyles);
@@ -69,9 +70,9 @@ function publicEntry(row, kind) {
 }
 
 export function validateMusicMarks(input, durationMs = musicLimit) {
-  if (!Array.isArray(input?.types) || !input.types.length || input.types.length > 36
+  if (!Array.isArray(input?.types) || !input.types.length || input.types.length > maxMusicMarkTypes
     || !Array.isArray(input.marks) || input.marks.length > 10_000) {
-    throw storyError("A music track supports 1–36 mark types and up to 10,000 marks.");
+    throw storyError(`A music track supports 1–${maxMusicMarkTypes} mark types and up to 10,000 marks.`);
   }
   const ids = new Set();
   const keys = new Set();
@@ -532,11 +533,8 @@ export class DirectorStory {
     const file = this.music(contentId, fileId);
     const track = this.tracks.musicMarks(fileId);
     const durationMs = file.duration_ms == null ? null : Number(file.duration_ms);
-    const clockAnchors = this.organizer.getContent(contentId)?.medium === "audio"
-      ? [{ id: "start", name: "Good start", key: "s" }, { id: "middle", name: "Good middle exclamation", key: "m" }, { id: "end", name: "Good end", key: "e" }]
-      : [];
-    return track ? { durationMs, trackId: track.id, revision: track.revision, types: track.data.types, marks: track.data.marks }
-      : { durationMs, trackId: null, revision: 0, types: [...defaultMarkTypes, ...clockAnchors], marks: [] };
+    return { durationMs, trackId: track?.id ?? null, revision: track?.revision ?? 0,
+      types: withClockAnchorTypes(track?.data.types ?? defaultMarkTypes), marks: track?.data.marks ?? [] };
   }
 
   saveMarks(contentId, fileId, input) {
@@ -547,6 +545,10 @@ export class DirectorStory {
         throw storyError("Marks changed in another editor. Reload before saving.", 409);
       }
       const payload = validateMusicMarks(input, file.duration_ms == null ? musicLimit : Math.min(musicLimit, Number(file.duration_ms) + 50));
+      payload.types = withClockAnchorTypes(payload.types);
+      if (payload.types.length > maxMusicMarkTypes) {
+        throw storyError(`A music track supports up to ${maxMusicMarkTypes} mark types, including the three music anchors.`);
+      }
       const track = this.tracks.saveMusicMarks(fileId, current, payload);
       return { trackId: track.id, revision: track.revision, ...payload };
     });

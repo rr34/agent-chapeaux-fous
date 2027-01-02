@@ -1,7 +1,8 @@
-import { memo, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { api } from "../api";
 import { useApi } from "../hooks";
 import { formatDirectorTime, parseDirectorTime } from "../director-time";
+import { clockAudioAnchors, maxMusicMarkTypes, withClockAnchorTypes } from "../../../video/src/session-remotion/clock-social.mjs";
 
 type Mark = { id: string; type: string; ms: number };
 type MarkType = { id: string; name: string; key: string };
@@ -12,11 +13,18 @@ const badgeWidth = 22;
 const badgeGap = 4;
 const badgeRowHeight = 24;
 
-const MusicMarkTimeline = memo(function MusicMarkTimeline({ marks, types, duration, lastId }: {
+function badgeLeft(width: number, fraction: number) {
+  return Math.max(0, Math.min(width - badgeWidth, fraction * width - badgeWidth / 2));
+}
+
+const MusicMarkTimeline = memo(function MusicMarkTimeline({ marks, types, duration, lastId, busy, onMove, onSeek }: {
   marks: Mark[]; types: MarkType[]; duration: number; lastId: string | null;
+  busy: boolean; onMove: (id: string, ms: number) => void; onSeek: (ms: number) => void;
 }) {
   const [width, setWidth] = useState(0);
   const track = useRef<HTMLDivElement>(null);
+  const gesture = useRef<{ pointerId: number; x: number; width: number; ms: number } | null>(null);
+  const [drag, setDrag] = useState<{ id: string; ms: number } | null>(null);
   useEffect(() => {
     if (!track.current) return;
     const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
@@ -29,28 +37,63 @@ const MusicMarkTimeline = memo(function MusicMarkTimeline({ marks, types, durati
     const rightEdges: number[] = [];
     const markers = width > 0 && duration > 0 ? marks.map((mark) => {
       const fraction = Math.min(1, mark.ms / duration);
-      const left = Math.max(0, Math.min(width - badgeWidth, fraction * width - badgeWidth / 2));
+      const left = badgeLeft(width, fraction);
       const firstOpenRow = rightEdges.findIndex((right) => left >= right + badgeGap);
       const row = firstOpenRow === -1 ? rightEdges.length : firstOpenRow;
       rightEdges[row] = left + badgeWidth;
       const type = typeById.get(mark.type);
-      return { id: mark.id, fraction, left, top: row * badgeRowHeight, color: type?.color,
+      return { id: mark.id, ms: mark.ms, fraction, left, top: row * badgeRowHeight, color: type?.color,
         letter: (type?.key || Array.from(type?.name.trim() || "•")[0]).toUpperCase(),
         label: `${type?.name || "Mark"} at ${formatDirectorTime(mark.ms)}` };
     }) : [];
     return { markers, rows: rightEdges.length };
   }, [duration, marks, types, width]);
 
-  return <div ref={track} className="director-music-mark-timeline" role="img"
-    aria-label={`Music marks timeline, ${marks.length} marks. Open Review marks to read each timestamp.`}>
-    <div className="director-music-mark-ticks">
+  function dragTime(event: PointerEvent<HTMLButtonElement>) {
+    const start = gesture.current;
+    if (!start || start.pointerId !== event.pointerId) return null;
+    const dx = event.clientX - start.x;
+    return Math.abs(dx) < 2 ? start.ms : Math.max(0, Math.min(duration, Math.round(start.ms + dx * duration / start.width)));
+  }
+
+  function clearDrag(event: PointerEvent<HTMLButtonElement>) {
+    if (gesture.current?.pointerId !== event.pointerId) return;
+    gesture.current = null;
+    setDrag(null);
+  }
+
+  return <div ref={track} className="director-music-mark-timeline" role="group" aria-label="Music marks timeline">
+    <div className="director-music-mark-ticks" aria-hidden="true">
       {markers.map(({ id, fraction, color }) => <span key={id} data-color={color} data-latest={id === lastId}
-        className="director-music-mark-tick" style={{ left: `${fraction * 100}%` }} />)}
+        className="director-music-mark-tick" style={{ left: `${100 * (drag?.id === id ? drag.ms / duration : fraction)}%` }} />)}
     </div>
     {rows > 0 && <div className="director-music-badge-scroll">
       <div className="director-music-badges" style={{ height: rows * badgeRowHeight }}>
-        {markers.map(({ id, left, top, color, letter, label }) => <span key={id} data-color={color} data-latest={id === lastId}
-          className="director-music-mark-badge" style={{ left, top }} title={label}>{letter}</span>)}
+        {markers.map(({ id, ms, left, top, color, letter, label }) => <button
+          key={id} type="button" disabled={busy} data-color={color} data-latest={id === lastId} data-dragging={drag?.id === id}
+          className="director-music-mark-badge" style={{ left: drag?.id === id ? badgeLeft(width, drag.ms / duration) : left, top }}
+          aria-label={label} title={drag?.id === id ? formatDirectorTime(drag.ms) : label}
+          onClick={(event) => { if (event.detail === 0) onSeek(ms); }}
+          onPointerDown={(event) => {
+            if (!event.isPrimary || event.button !== 0 || gesture.current) return;
+            const trackWidth = track.current?.getBoundingClientRect().width;
+            if (!trackWidth) return;
+            event.currentTarget.setPointerCapture(event.pointerId);
+            gesture.current = { pointerId: event.pointerId, x: event.clientX, width: trackWidth, ms };
+            setDrag({ id, ms });
+          }}
+          onPointerMove={(event) => {
+            const moved = dragTime(event);
+            if (moved !== null) setDrag({ id, ms: moved });
+          }}
+          onPointerUp={(event) => {
+            const moved = dragTime(event);
+            if (moved === null) return;
+            clearDrag(event);
+            if (moved === ms) onSeek(ms);
+            else onMove(id, moved);
+          }}
+          onPointerCancel={clearDrag} onLostPointerCapture={clearDrag}>{letter}</button>)}
       </div>
     </div>}
   </div>;
@@ -85,7 +128,7 @@ export function DirectorMusicMarks({ contentId, fileId, onSaved, allowImport = f
     try {
       const draft = JSON.parse(sessionStorage.getItem(draftKey) ?? "null") as MarkSheet | null;
       if (draft?.revision === data.revision && draft.trackId === data.trackId) {
-        setSheet(draft);
+        setSheet({ ...draft, types: withClockAnchorTypes(draft.types) });
         setDirty(true);
         return;
       }
@@ -138,6 +181,18 @@ export function DirectorMusicMarks({ contentId, fileId, onSaved, allowImport = f
     setDuration(Number.isFinite(music.duration) ? Math.round(music.duration * 1000) : 0);
   }
 
+  const seek = useCallback((ms: number) => {
+    if (!player.current) return;
+    player.current.currentTime = ms / 1000;
+    setPosition(ms);
+  }, []);
+
+  const moveMark = useCallback((id: string, ms: number) => {
+    setSheet((current) => current && { ...current, marks: current.marks.map((mark) => mark.id === id ? { ...mark, ms } : mark) });
+    setDirty(true);
+    setNotice("");
+  }, []);
+
   async function save() {
     if (!sheet) return;
     setBusy(true);
@@ -166,7 +221,9 @@ export function DirectorMusicMarks({ contentId, fileId, onSaved, allowImport = f
         || parsed.marks.some((mark) => !mark || typeof mark.id !== "string" || typeof mark.type !== "string" || !Number.isSafeInteger(mark.ms))) {
         throw new Error("Provide music mark JSON with types and marks arrays.");
       }
-      setSheet({ ...sheet, types: parsed.types, marks: parsed.marks });
+      const types = withClockAnchorTypes(parsed.types);
+      if (types.length > maxMusicMarkTypes) throw new Error(`Use up to ${maxMusicMarkTypes} mark types, including the three music anchors.`);
+      setSheet({ ...sheet, types, marks: parsed.marks });
       setDirty(true);
       setNotice("Imported into the draft. Save music marks to use them.");
     } catch (error) { setFailure(String(error)); }
@@ -227,13 +284,9 @@ export function DirectorMusicMarks({ contentId, fileId, onSaved, allowImport = f
         <input className="director-music-seek" aria-label="Music playback position"
           aria-valuetext={`${formatDirectorTime(position)} of ${formatDirectorTime(duration)}`}
           type="range" min={0} max={duration || 1} step={1} value={Math.min(position, duration)} disabled={!duration}
-          onChange={(event) => {
-            if (!player.current) return;
-            const ms = event.target.valueAsNumber;
-            player.current.currentTime = ms / 1000;
-            setPosition(ms);
-          }} />
-        <MusicMarkTimeline marks={marks} types={sheet?.types ?? noTypes} duration={duration} lastId={lastId} />
+          onChange={(event) => seek(event.target.valueAsNumber)} />
+        <MusicMarkTimeline marks={marks} types={sheet?.types ?? noTypes} duration={duration} lastId={lastId}
+          busy={busy} onMove={moveMark} onSeek={seek} />
       </div>
       {sheet && <>
         <div className="director-music-mark-mode">
@@ -272,13 +325,14 @@ export function DirectorMusicMarks({ contentId, fileId, onSaved, allowImport = f
             : key && entry.key === key ? { ...entry, key: "" } : entry) });
           setDirty(true);
         }} /></label>
-        <button type="button" className="button button--quiet" disabled={busy || sheet.types.length === 1 || marks.some((mark) => mark.type === type.id)}
+        <button type="button" className="button button--quiet" disabled={busy || Object.hasOwn(clockAudioAnchors, type.id)
+          || sheet.types.length === 1 || marks.some((mark) => mark.type === type.id)}
           onClick={() => {
             setSheet({ ...sheet, types: sheet.types.filter(({ id }) => id !== type.id) });
             setDirty(true);
           }}>Remove type</button>
       </div>)}
-      <button type="button" className="button button--quiet" disabled={busy || sheet.types.length >= 36} onClick={() => {
+      <button type="button" className="button button--quiet" disabled={busy || sheet.types.length >= maxMusicMarkTypes} onClick={() => {
         setSheet({ ...sheet, types: [...sheet.types, { id: crypto.randomUUID(), name: "Custom mark", key: "" }] });
         setDirty(true);
       }}>Add mark type</button>
@@ -287,9 +341,7 @@ export function DirectorMusicMarks({ contentId, fileId, onSaved, allowImport = f
       <summary>Review marks</summary>
       <ul className="director-mark-list">
         {marks.slice(shownPage * pageSize, (shownPage + 1) * pageSize).map((mark) => <li key={mark.id}>
-          <button type="button" className="button button--quiet" onClick={() => {
-            if (player.current) player.current.currentTime = mark.ms / 1000;
-          }}>Go to {formatDirectorTime(mark.ms)}</button>
+          <button type="button" className="button button--quiet" onClick={() => seek(mark.ms)}>Go to {formatDirectorTime(mark.ms)}</button>
           <select aria-label="Mark type" value={mark.type} disabled={busy} onChange={(event) => {
             setSheet({ ...sheet, marks: sheet.marks.map((entry) => entry.id === mark.id ? { ...entry, type: event.target.value } : entry) });
             setDirty(true);
@@ -297,10 +349,7 @@ export function DirectorMusicMarks({ contentId, fileId, onSaved, allowImport = f
           <input aria-label="Mark timestamp" key={mark.ms} defaultValue={formatDirectorTime(mark.ms)} disabled={busy} onBlur={(event) => {
             const ms = parseDirectorTime(event.target.value);
             if (Number.isFinite(ms) && ms >= 0 && ms <= (player.current?.duration || 86400) * 1000) {
-              if (ms !== mark.ms) {
-                setSheet({ ...sheet, marks: sheet.marks.map((entry) => entry.id === mark.id ? { ...entry, ms } : entry) });
-                setDirty(true);
-              }
+              if (ms !== mark.ms) moveMark(mark.id, ms);
               event.target.value = formatDirectorTime(ms);
             } else event.target.value = formatDirectorTime(mark.ms);
           }} />

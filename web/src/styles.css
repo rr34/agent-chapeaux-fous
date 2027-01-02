@@ -1592,7 +1592,10 @@ button.director-source-status:focus-visible { outline: 2px solid var(--accent); 
   display: inline-grid; place-items: center; min-width: 22px; height: 20px; border-radius: 4px;
   background: var(--mark-color, var(--olive-dark)); color: white; font: 700 12px/1 ui-monospace, monospace;
 }
-.director-music-mark-badge { position: absolute; width: 22px; overflow: hidden; }
+.director-music-mark-badge {
+  position: absolute; width: 22px; overflow: hidden; padding: 0; border: 0; touch-action: none; cursor: grab;
+}
+.director-music-mark-badge[data-dragging="true"] { cursor: grabbing; z-index: 1; }
 .director-music-mark-badge[data-latest="true"] { box-shadow: inset 0 0 0 1px white, inset 0 0 0 2px var(--mark-color); }
 .director-music-pads [data-color="0"] { --mark-color: #59428c; }
 .director-music-pads [data-color="1"] { --mark-color: #a63e36; }
@@ -1709,12 +1712,17 @@ button.director-source-status:focus-visible { outline: 2px solid var(--accent); 
 .clock-export-list li:not(:last-child) { border-bottom: 1px solid var(--line); }
 .clock-export-list button { text-align: left; }
 .clock-scene-dialog { width: min(940px, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); overflow: auto; }
-.clock-scene-editor { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 1rem; align-items: start; }
+.clock-sequence-dialog { width: min(1500px, calc(100vw - 2rem)); }
+.clock-scene-editor { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: 1.25rem; align-items: start; }
 .clock-edit-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .65rem; margin-bottom: .75rem; }
 .clock-edit-fields label { display: grid; gap: .3rem; }
 .clock-edit-fields input, .clock-edit-fields select { width: 100%; min-width: 0; }
 .clock-scaled-frame { width: 100%; position: relative; overflow: hidden; background: #100f0e; }
-.clock-preview, .clock-raw-preview { width: min(100%, 420px); margin-inline: auto; }
+.clock-raw-preview { width: min(100%, 420px); margin-inline: auto; }
+.clock-preview {
+  position: sticky; top: 0; margin-inline: auto;
+  width: min(100%, calc((100dvh - 9rem) * var(--clock-preview-aspect)));
+}
 .clock-preview-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-top: .5rem; }
 .clock-preview-controls input { min-width: 4rem; flex: 1; }
 .clock-preview-controls output { white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -1722,8 +1730,9 @@ button.director-source-status:focus-visible { outline: 2px solid var(--accent); 
 .clock-render-history { border-top: 1px solid var(--line); padding-top: .75rem; }
 .clock-batch { margin-block: .75rem; }
 .clock-batch li { padding: .6rem .75rem; }
-@media (max-width: 640px) {
+@media (max-width: 780px) {
   .clock-scene-editor { grid-template-columns: minmax(0, 1fr); }
+  .clock-preview { position: static; width: 100%; }
 }
 .clock-export-options { display: grid; gap: .35rem; margin-block: .75rem; padding: .55rem .75rem; border: 1px solid var(--line); }
 .clock-job-status > a { display: block; width: fit-content; }

@@ -8,6 +8,7 @@ export const clockSceneTemplate = "clock-scene-v1";
 export const clockSceneTask = "session.render-clock-scene";
 
 const sceneError = (message, statusCode = 400) => Object.assign(new Error(message), { statusCode });
+const maxClockDurationSeconds = 480;
 
 export async function readClockScene(sceneId, token) {
   if (!Number.isSafeInteger(sceneId) || sceneId < 1 || sceneId > 2_147_483_647) throw sceneError("Choose a Clock Scene export.");
@@ -41,11 +42,14 @@ export function validateClockEdit(source, edit = defaultClockEdit(source.scene))
     || !Number.isFinite(skySpeed) || skySpeed <= 0) throw sceneError("Choose the first part, card duration, and sky playback speed.");
   const settings = { first, cardSeconds, skySpeed, ...(fullFrame && { fullFrame }), ...(social !== undefined && { social }), crop: { x: crop.x, y: crop.y, width: crop.width, height: crop.height } };
   const { cardFrames, skyFrames, totalFrames } = clockSceneTiming(source.scene, settings);
-  if (skyFrames < minimumPartFrames || totalFrames > clockVideo.fps * 480
+  if (skyFrames < minimumPartFrames || totalFrames > clockVideo.fps * maxClockDurationSeconds
     || (!fullFrame && !social && (cardFrames < minimumPartFrames || cardFrames > clockVideo.fps * 120))) {
     throw sceneError("Each part needs at least 10 frames. The card can run up to 120 seconds and the video up to eight minutes.");
   }
-  if (social != null) settings.social = validateClockSocial(social, fullFrame ? 9000 : Math.round(totalFrames * 1000 / clockVideo.fps));
+  if (social != null) {
+    // Full-frame renders ignore the saved social edit. Its message timing can be adjusted on return to cropped mode.
+    settings.social = validateClockSocial(social, Math.round((fullFrame ? maxClockDurationSeconds : totalFrames / clockVideo.fps) * 1000));
+  }
   if (fullFrame || social) return settings;
   const start = Date.parse(source.industrialMomentUtc);
   const end = start + Math.floor((cardFrames - 1) / clockVideo.fps) * 1000;
@@ -56,11 +60,11 @@ export function validateClockEdit(source, edit = defaultClockEdit(source.scene))
 }
 
 function validateClockSocial(input, durationMs) {
-  const { audioFileId, startMs, messages, pulses, pulse, pulseColor, reveal } = input ?? {};
+  const { audioFileId, startMs, messages, pulses, pulse, pulseColor, reveal, musicAnchor } = input ?? {};
   const whole = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max;
   if ((audioFileId !== null && !whole(audioFileId, 1, Number.MAX_SAFE_INTEGER)) || !whole(startMs, 0, 86_400_000)
     || !whole(pulse, 0, 100) || !["natural", "violet"].includes(pulseColor)
-    || !Array.isArray(pulses) || pulses.length > 270
+    || !Array.isArray(pulses)
     || pulses.some((ms, index) => !whole(ms, 0, durationMs - 1) || (index > 0 && ms <= pulses[index - 1]))) {
     throw sceneError("Choose a valid music excerpt and sky pulse.");
   }
@@ -74,7 +78,13 @@ function validateClockSocial(input, durationMs) {
     || !whole(reveal.endMs, reveal.startMs + 1, durationMs) || !whole(reveal.amount, 0, 100))) {
     throw sceneError("Set the foreground reveal inside the video.");
   }
+  if (musicAnchor !== undefined && (audioFileId == null || typeof musicAnchor?.markId !== "string" || !musicAnchor.markId
+    || musicAnchor.markId.length > 100 || (!["start", "end"].includes(musicAnchor.target)
+      && !whole(musicAnchor.target, 1, messages.length - 1)))) {
+    throw sceneError("Choose a music anchor and where it lands in the cut.");
+  }
   return { audioFileId, startMs, messages: messages.map(({ atMs, text }) => ({ atMs, text: text.trim() })),
+    ...(musicAnchor && { musicAnchor: { markId: musicAnchor.markId, target: musicAnchor.target } }),
     pulses: [...pulses], pulse, pulseColor, reveal: reveal && { startMs: reveal.startMs, endMs: reveal.endMs, amount: reveal.amount } };
 }
 

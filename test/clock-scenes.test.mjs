@@ -1,4 +1,4 @@
-import { clockPublishingSettings, clockReadoutText, clockSocialFrame, suggestClockMusicCut } from "../video/src/session-remotion/clock-social.mjs";
+import { clockPublishingSettings, clockPulseMarks, clockReadoutText, clockSocialFrame, suggestClockMusicCut } from "../video/src/session-remotion/clock-social.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { callClockAdmin, clockAdminRoute } from "../src/clock-admin.mjs";
@@ -122,13 +122,47 @@ test("social cuts use captured text, one anchor and nearby chord changes", () =>
       messages: cut.transitions.map((atMs, index) => ({ atMs, text: `Message ${index + 1}` })),
       pulses: cut.pulses, pulse: 50, pulseColor: "natural", reveal: { startMs: 3400, endMs: 4600, amount: 70 } },
   });
-  assert.equal(clockSceneTiming(snapshot.scene, settings).totalFrames, 270);
+  assert.equal(clockSceneTiming(snapshot.scene, settings).totalFrames, 620);
+  assert.equal(clockSceneTiming(snapshot.scene, { ...settings, skySpeed: 2 }).totalFrames, 310);
   assert.equal(clockSceneTiming(snapshot.scene, settings).cardFrames, 0);
-  assert.equal(clockSocialFrame(settings.social, 114).text, "Message 2");
+  assert.deepEqual([112, 113, 114, 115, 116].map((frame) => {
+    const { text, textOpacity } = clockSocialFrame(settings.social, frame);
+    return [text, textOpacity];
+  }), [["Message 1", 1], ["Message 1", 0.5], ["Message 2", 0], ["Message 2", 0.5], ["Message 2", 1]]);
   assert.equal(clockSocialFrame(settings.social, 114).pulse, 0.5);
   assert.ok(Math.abs(clockSocialFrame(settings.social, 114).photoOpacity - 0.3) < 1e-9);
-  assert.ok(clockSceneFrame(snapshot.scene, settings, 269).skyTime < snapshot.scene.sky.durationSeconds);
+  assert.equal(clockSocialFrame({ ...settings.social, reveal: null }, 114).photoOpacity, 1);
+  assert.equal(clockSocialFrame({ ...settings.social, reveal: null }, 113).photoOpacity, 1);
+  assert.ok(Math.abs(clockSceneFrame(snapshot.scene, settings, 619).skyTime - snapshot.scene.sky.durationSeconds) < 0.001);
   assert.throws(() => validateClockEdit(snapshot, { ...settings, social: { ...settings.social, messages: [{ atMs: 0, text: "One" }] } }), /two to four/u);
+});
+
+test("an anchor can land at either video edge or pin a message while other messages snap to marks", () => {
+  const anchor = { type: "middle", ms: 8000 };
+  const input = { durationMs: 6000, musicDurationMs: 16000, anchor, count: 4, marks: [
+    { type: "chord", ms: 6350 }, { type: "chord", ms: 7970 }, { type: "chord", ms: 9650 },
+  ] };
+  assert.equal(suggestClockMusicCut({ ...input, placement: { atMs: 0 } }).startMs, 8000);
+  assert.equal(suggestClockMusicCut({ ...input, placement: { atMs: 6000 } }).startMs, 2000);
+  const cut = suggestClockMusicCut({ ...input, placement: { atMs: 3000, messageIndex: 2 } });
+  assert.equal(cut.startMs, 5000);
+  assert.deepEqual(cut.transitions, [0, 1350, 3000, 4650]);
+  const edit = validateClockPublishingEdit(source, validateClockEdit(source));
+  const social = { ...edit.social, audioFileId: 7, musicAnchor: { markId: "music-1", target: 1 } };
+  assert.deepEqual(validateClockEdit(source, { ...edit, social }).social.musicAnchor, social.musicAnchor);
+  assert.throws(() => validateClockEdit(source, { ...edit, social: { ...social,
+    musicAnchor: { markId: "music-1", target: 2 } } }), /where it lands/u);
+});
+
+test("longer social edits keep all pulse marks and can switch to a shorter sky-only export", () => {
+  const settings = validateClockPublishingEdit(source, { ...validateClockEdit(source), skySpeed: 1 });
+  const marks = Array.from({ length: 310 }, (_, index) => ({ type: "beat", ms: index * 60 }));
+  const pulses = clockPulseMarks(marks, 0, 20_667);
+  const social = { ...settings.social, pulses };
+  assert.equal(validateClockEdit(source, { ...settings, social }).social.pulses.length, marks.length);
+  const fullFrame = validateClockEdit(source, { ...settings, social, fullFrame: true, skySpeed: 10 });
+  assert.deepEqual(fullFrame.social, social);
+  assert.equal(clockSceneTiming(source.scene, fullFrame).totalFrames, 62);
 });
 
 

@@ -1,6 +1,6 @@
 import { clockPublishingSettings, clockMessageGapMs } from "../../../video/src/session-remotion/clock-social.mjs";
 import { ClockSocialEditor } from "./ClockSocialEditor";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { ClockScene, ClockSky } from "../../../video/src/session-remotion/ClockScene.jsx";
 import {
   clockExtraOutputs, clockOutputSize, clockSceneTiming, clockVideo, minimumPartFrames,
@@ -186,7 +186,7 @@ function ScenePreview({ source, settings, totalFrames, photoSize }: {
   }
   const onError = useCallback((cause: Error) => setError(cause.message), []);
   const { width, height } = clockOutputSize(photoSize, settings.fullFrame);
-  return <div className="clock-preview">
+  return <div className="clock-preview" style={{ "--clock-preview-aspect": width / height } as CSSProperties}>
     {musicFileId && <audio ref={audio} preload="metadata" src={`/api/files/${musicFileId}/preview`} />}
     <ScaledFrame width={width} height={height}>
       <ClockScene source={source} edit={settings} photoSize={photoSize} frame={current} onError={onError} />
@@ -396,7 +396,7 @@ export function ClockSceneDialog({ selection, onClose, onCreated, onChanged }: {
     finally { setBusy(false); }
   }
   const result = rawId !== null ? raw : saved;
-  return <dialog ref={dialog} className="awim-panel awim-clock-dialog clock-scene-dialog" aria-label={title}
+  return <dialog ref={dialog} className={`awim-panel awim-clock-dialog clock-scene-dialog${contentId === null ? "" : " clock-sequence-dialog"}`} aria-label={title}
     onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}>
     <div className="awim-stack">
       <header className="awim-clock-dialog-header"><h2>{title}</h2><button type="button" disabled={busy} onClick={onClose}>Close</button></header>
