@@ -126,15 +126,9 @@ function ClockCropPicker({ source, crop, fullFrame, onChange, onPhotoSize }: {
         }} />
       </ScaledFrame>
     </DirectorCropFrame>
-    {!fullFrame && <>
+    {!fullFrame &&
       <p className="object-editor-note">Drag inside the crop to move it. Drag from outside or hold Shift to draw a new 4:5 crop.</p>
-      <div className="director-crop-coordinates">
-        {([["x", "Left", 1], ["y", "Top", 1], ["width", "Width", 4]] as const).map(([field, label, step]) =>
-          <label key={field}>{label} (px)<input type="number" min={field === "width" ? 4 : 0} step={step} value={crop[field]}
-            onChange={(event) => { if (Number.isInteger(event.target.valueAsNumber)) constrain({ ...crop, [field]: event.target.valueAsNumber }); }} /></label>)}
-        <label>Height (px)<input type="number" readOnly value={crop.height} /></label>
-      </div>
-    </>}
+    }
   </div>;
 }
 

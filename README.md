@@ -1794,6 +1794,10 @@ the same gallery view. Before a message change, the text fades out for one frame
 disappears for one frame, and fades in for one frame. The new text reaches its
 normal opacity on the frame nearest the change marker. Select any passage from
 the complete Clock Strings text captured by Time V3, or write a message.
+Font size, vertical position, and top or bottom alignment apply to all
+messages. The text stays centered horizontally and uses one size that fits
+every message. Top alignment keeps the first line at the chosen position.
+Bottom alignment keeps the last line there.
 At the end of a social cut, music fades for one second and the picture fades
 to black during the last half second.
 Earlier captures provide the location and Sun timing. They can be re-exported

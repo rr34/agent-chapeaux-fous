@@ -1,6 +1,8 @@
 import { clockCardLines, clockSceneTiming, clockVideo, maxClockDurationSeconds, minimumPartFrames } from "./clock-scene.mjs";
 
 export const clockMessageGapMs = 150;
+export const defaultClockTextLayout = { fontSize: 148, position: 83, align: "bottom" };
+export const clockTextLayoutLimits = { minFontSize: 32, maxFontSize: 200, minPosition: 5, maxPosition: 95 };
 const clockVideoFadeFrames = clockVideo.fps / 2;
 const clockAudioFadeMs = 1000;
 

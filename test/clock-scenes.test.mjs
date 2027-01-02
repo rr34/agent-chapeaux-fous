@@ -216,3 +216,17 @@ test("older cropped sequences open and render as social cuts while full-frame ed
   const native = { ...previous, fullFrame: true };
   assert.equal(clockPublishingSettings(source, native), native);
 });
+
+test("shared message layout survives saving and rejects out-of-frame settings", () => {
+  const previous = validateClockPublishingEdit(source, validateClockEdit(source));
+  assert.equal(previous.social.textLayout, undefined);
+  const textLayout = { fontSize: 125, position: 42, align: "top" };
+  assert.deepEqual(validateClockPublishingEdit(source, {
+    ...previous, social: { ...previous.social, textLayout },
+  }).social.textLayout, textLayout);
+  for (const layout of [{ ...textLayout, fontSize: 201 }, { ...textLayout, position: 100 }, { ...textLayout, align: "center" }]) {
+    assert.throws(() => validateClockPublishingEdit(source, {
+      ...previous, social: { ...previous.social, textLayout: layout },
+    }), /font size, vertical position/u);
+  }
+});

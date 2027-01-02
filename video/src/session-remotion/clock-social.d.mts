@@ -2,9 +2,13 @@ import type { ClockEditSettings, ClockSceneSource } from "./clock-scene.mjs";
 export type ClockSocial = {
   audioFileId: number | null; startMs: number; messages: { atMs: number; text: string }[];
   musicAnchor?: { markId: string; target: ClockAnchorTarget };
+  textLayout?: ClockTextLayout;
   pulses: number[]; pulse: number; pulseColor: "natural" | "violet";
   reveal: { startMs: number; endMs: number; amount: number } | null;
 };
+export type ClockTextLayout = { fontSize: number; position: number; align: "top" | "bottom" };
+export const defaultClockTextLayout: ClockTextLayout;
+export const clockTextLayoutLimits: { minFontSize: number; maxFontSize: number; minPosition: number; maxPosition: number };
 export type ClockAnchorTarget = "start" | "end" | number;
 export type ClockMusicMark = { id: string; type: string; ms: number };
 export const clockAudioAnchors: Record<"start" | "middle" | "end", { label: string; position: number; key: string }>;

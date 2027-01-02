@@ -1,4 +1,4 @@
-import { clockMessageGapMs, clockPublishingSettings, defaultClockSocial } from "../video/src/session-remotion/clock-social.mjs";
+import { clockMessageGapMs, clockPublishingSettings, clockTextLayoutLimits, defaultClockSocial } from "../video/src/session-remotion/clock-social.mjs";
 import { createHash } from "node:crypto";
 import { callClockAdmin } from "./clock-admin.mjs";
 import { clockExtraOutputs, clockSceneTiming, clockVideo, defaultClockEdit, maxClockDurationSeconds, minimumPartFrames } from "../video/src/session-remotion/clock-scene.mjs";
@@ -59,7 +59,7 @@ export function validateClockEdit(source, edit = defaultClockEdit(source.scene))
 }
 
 function validateClockSocial(input, durationMs) {
-  const { audioFileId, startMs, messages, pulses, pulse, pulseColor, reveal, musicAnchor } = input ?? {};
+  const { audioFileId, startMs, messages, pulses, pulse, pulseColor, reveal, musicAnchor, textLayout } = input ?? {};
   const whole = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max;
   if ((audioFileId !== null && !whole(audioFileId, 1, Number.MAX_SAFE_INTEGER)) || !whole(startMs, 0, 86_400_000)
     || !whole(pulse, 0, 100) || !["natural", "violet"].includes(pulseColor)
@@ -82,8 +82,14 @@ function validateClockSocial(input, durationMs) {
       && !whole(musicAnchor.target, 1, messages.length - 1)))) {
     throw sceneError("Choose a music anchor and where it lands in the cut.");
   }
+  const { minFontSize, maxFontSize, minPosition, maxPosition } = clockTextLayoutLimits;
+  if (textLayout !== undefined && (!whole(textLayout?.fontSize, minFontSize, maxFontSize)
+    || !whole(textLayout.position, minPosition, maxPosition) || !["top", "bottom"].includes(textLayout.align))) {
+    throw sceneError("Choose a valid font size, vertical position, and text alignment.");
+  }
   return { audioFileId, startMs, messages: messages.map(({ atMs, text }) => ({ atMs, text: text.trim() })),
     ...(musicAnchor && { musicAnchor: { markId: musicAnchor.markId, target: musicAnchor.target } }),
+    ...(textLayout && { textLayout: { fontSize: textLayout.fontSize, position: textLayout.position, align: textLayout.align } }),
     pulses: [...pulses], pulse, pulseColor, reveal: reveal && { startMs: reveal.startMs, endMs: reveal.endMs, amount: reveal.amount } };
 }
 

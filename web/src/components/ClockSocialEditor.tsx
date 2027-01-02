@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  clockAudioAnchors, clockMessageGapMs, clockPulseMarks, clockReadoutText, suggestClockMusicCut,
-  type ClockAnchorTarget, type ClockMusicMark, type ClockSocial,
+  clockAudioAnchors, clockMessageGapMs, clockPulseMarks, clockReadoutText, clockTextLayoutLimits,
+  defaultClockTextLayout, suggestClockMusicCut,
+  type ClockAnchorTarget, type ClockMusicMark, type ClockSocial, type ClockTextLayout,
 } from "../../../video/src/session-remotion/clock-social.mjs";
 import type { ClockSceneSource } from "../../../video/src/session-remotion/clock-scene.mjs";
 import { api } from "../api";
@@ -50,6 +51,9 @@ export function ClockSocialEditor({ source, social, durationMs, disabled, onChan
   const availablePulses = clockPulseMarks(marks, social.startMs, durationMs);
   const pulseTimingChanged = availablePulses.length !== social.pulses.length
     || availablePulses.some((ms, index) => ms !== social.pulses[index]);
+  const textLayout = social.textLayout ?? defaultClockTextLayout;
+  const changeTextLayout = (update: Partial<ClockTextLayout>) =>
+    onChange({ ...social, textLayout: { ...textLayout, ...update } });
   const readout = useRef<HTMLTextAreaElement>(null);
   const [anchorId, setAnchorId] = useState(social.musicAnchor?.markId ?? "");
   const [anchorTarget, setAnchorTarget] = useState<ClockAnchorTarget | undefined>(social.musicAnchor?.target);
@@ -207,6 +211,22 @@ export function ClockSocialEditor({ source, social, durationMs, disabled, onChan
       {!source.scene.clockStrings.text && <p className="object-editor-note">This capture has the Sun timing and location. Export a new scene from Time V3 for the complete readout.</p>}
       <textarea ref={readout} aria-label="Select a passage from Clock Strings" rows={7} readOnly value={clockReadoutText(source)} />
     </details>
+    <div className="clock-edit-fields">
+      <label>Vertical position ({textLayout.position}% from top)
+        <input type="range" min={clockTextLayoutLimits.minPosition} max={clockTextLayoutLimits.maxPosition} value={textLayout.position}
+          onChange={(event) => changeTextLayout({ position: event.target.valueAsNumber })} />
+      </label>
+      <label>Font size ({textLayout.fontSize} px)
+        <input type="range" min={clockTextLayoutLimits.minFontSize} max={clockTextLayoutLimits.maxFontSize} value={textLayout.fontSize}
+          onChange={(event) => changeTextLayout({ fontSize: event.target.valueAsNumber })} />
+      </label>
+      <label>Vertical alignment
+        <select value={textLayout.align} onChange={(event) => changeTextLayout({ align: event.target.value === "top" ? "top" : "bottom" })}>
+          <option value="top">Top</option>
+          <option value="bottom">Bottom</option>
+        </select>
+      </label>
+    </div>
     <div className="clock-messages">
       {social.messages.map(({ text, atMs }, index) => <div className="clock-message-edit" key={index}>
         <label>Message {index + 1}<textarea rows={2} maxLength={200} value={text}

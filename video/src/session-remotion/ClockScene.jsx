@@ -1,4 +1,4 @@
-import { clockSocialEndOpacity, clockSocialFrame } from "./clock-social.mjs";
+import { clockSocialEndOpacity, clockSocialFrame, defaultClockTextLayout } from "./clock-social.mjs";
 import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { clockCardLines, clockSceneFrame, clockSceneTiming, clockSkyPosition, clockVideo } from "./clock-scene.mjs";
@@ -106,48 +106,58 @@ function ClockCard({ source, cardFrame, frames, onReady, onError }) {
   </>, root)}</div>;
 }
 
-const maxClockMessageFont = 148;
 const maxClockMessageHeight = 580;
 
-function fitClockMessage(element) {
-  let size = maxClockMessageFont;
-  element.style.fontSize = `${size}px`;
-  while (element.scrollHeight > maxClockMessageHeight && size > 8) {
-    size -= 4;
-    element.style.fontSize = `${size}px`;
+function fitClockMessageFont(measure, fontSize, maxHeight) {
+  const messages = Array.from(measure.children);
+  const fits = (size) => {
+    measure.style.fontSize = `${size}px`;
+    return messages.every((message) => message.scrollHeight <= maxHeight);
+  };
+  if (fits(fontSize)) return fontSize;
+  let low = 1;
+  let high = fontSize - 1;
+  while (low < high) {
+    const size = Math.ceil((low + high) / 2);
+    if (fits(size)) low = size;
+    else high = size - 1;
   }
-  return size;
+  return low;
 }
 
-function ClockMessage({ css, messages, text, textOpacity, onReady, onError }) {
+function ClockMessage({ css, messages, text, textOpacity, layout = defaultClockTextLayout, onReady, onError }) {
   const host = useRef(null);
   const measure = useRef(null);
   const [root, setRoot] = useState(null);
-  const [sizes, setSizes] = useState(null);
+  const [fittedSize, setFittedSize] = useState(null);
+  const { fontSize, position, align } = layout;
+  const anchor = clockVideo.height * position / 100;
+  const maxHeight = Math.min(maxClockMessageHeight, align === "top" ? clockVideo.height - anchor : anchor);
   useLayoutEffect(() => setRoot(host.current.shadowRoot ?? host.current.attachShadow({ mode: "open" })), []);
   useLayoutEffect(() => {
     if (!root) return;
     let active = true;
     loadClockFont(css).then(() => {
       if (!active) return;
-      setSizes(new Map(Array.from(measure.current.children, (element, index) => [messages[index].text, fitClockMessage(element)])));
+      setFittedSize(fitClockMessageFont(measure.current, fontSize, maxHeight));
     })
       .catch((error) => { if (active) onError?.(error); });
     return () => { active = false; };
-  }, [css, root, messages, onError]);
+  }, [css, root, messages, fontSize, maxHeight, onError]);
   useLayoutEffect(() => {
-    if (sizes) onReady?.();
-  }, [sizes, onReady]);
+    if (fittedSize !== null) onReady?.();
+  }, [fittedSize, onReady]);
   return <div ref={host} style={fill}>{root && createPortal(<>
     <style>{css + `
-      .clock-scene-message { position: absolute; inset: auto 48px 232px; text-align: center; }
-      .clock-scene-message .clock-strings-value { display: block; font-size: ${maxClockMessageFont}px; line-height: 1.04;
+      .clock-scene-message { position: absolute; inset-inline: 48px; text-align: center; }
+      .clock-scene-message .clock-strings-value { display: block; font-size: inherit; line-height: 1.04;
         white-space: pre-line; overflow-wrap: anywhere; text-wrap: balance;
         text-shadow: 0 2px 10px #000b, 0 4px 24px #0009; }
-      .clock-scene-message.clock-scene-measure { visibility: hidden; pointer-events: none; }
+      .clock-scene-message.clock-scene-measure { top: 0; visibility: hidden; pointer-events: none; }
     `}</style>
-    <div className="clock-strings-section--sun clock-scene-message" style={{ opacity: 0.75 * textOpacity }}>
-      <div className="clock-strings-value" style={{ fontSize: sizes?.get(text) }}>{text}</div>
+    <div className="clock-strings-section--sun clock-scene-message" style={{ opacity: 0.75 * textOpacity,
+      [align]: align === "top" ? anchor : clockVideo.height - anchor, fontSize: fittedSize ?? fontSize }}>
+      <div className="clock-strings-value">{text}</div>
     </div>
     <div ref={measure} aria-hidden="true" className="clock-strings-section--sun clock-scene-message clock-scene-measure">
       {messages.map(({ text }, index) => <div className="clock-strings-value" key={index}>{text}</div>)}
@@ -165,7 +175,7 @@ export function ClockScene({ source, edit, frame, Image, photoUrl, photoSize, on
   if (edit.fullFrame) return sky;
   if (social) return <div style={{ ...fill, backgroundColor: "#000" }}>
     <div style={{ ...fill, opacity: clockSocialEndOpacity(frame, totalFrames) }}>
-      {sky}<ClockMessage css={source.scene.clockStrings.css} messages={social.messages} text={state.text} textOpacity={state.textOpacity}
+      {sky}<ClockMessage css={source.scene.clockStrings.css} messages={social.messages} text={state.text} textOpacity={state.textOpacity} layout={social.textLayout}
         onReady={onReady} onError={onError} />
     </div>
   </div>;
